@@ -16,14 +16,14 @@ const VALID_TYPES = new Set(['report', 'url', 'command']);
 const VALID_KINDS = new Set(['command', 'agent', 'pipeline']);
 const ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 const SETTING_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const SETTING_TYPES = new Set(['text', 'path', 'url', 'number', 'secret', 'bool', 'select']);
+const SETTING_TYPES = new Set(['text', 'path', 'url', 'number', 'secret', 'bool', 'select', 'cli-account']);
 
 // app.json "settings": what the user fills in at install time (folders, ports, hosts). Values live only in this
 // hub's app registry (app.env), never in the package, and reach the app's commands as environment variables.
 function normalizeSettings(list) {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
-  return list.slice(0, 40).map((item) => {
+  const settings = list.slice(0, 40).map((item) => {
     const key = String(item?.key || '').trim();
     if (!SETTING_KEY_RE.test(key) || seen.has(key)) throw new Error(`잘못된 설정 키입니다: ${key}`);
     seen.add(key);
@@ -48,8 +48,16 @@ function normalizeSettings(list) {
       default: defaultValue,
       required: Boolean(item.required),
       ...(options && { options }),
+      ...(type === 'cli-account' && { cliSetting: String(item.cliSetting || '') }),
     };
   });
+  for (const field of settings.filter(setting => setting.type === 'cli-account')) {
+    const source = settings.find(setting => setting.key === field.cliSetting);
+    if (source?.type !== 'select' || source.options.some(option => !['codex', 'agy'].includes(option.value)) || field.default) {
+      throw new Error(`잘못된 CLI 계정 설정입니다: ${field.key}`);
+    }
+  }
+  return settings;
 }
 
 function safeJsonRead(file, fallback) {
@@ -145,6 +153,8 @@ module.exports = function appsModule(deps = {}) {
   }));
 
   const activeProcs = new Map(); // appId -> { runId, proc, cancelRequested }
+  const preparing = new Set();
+  const appBusy = id => preparing.has(id) || activeProcs.has(id);
   const exportJobs = new Map(); // jobId -> job state
 
   function pruneExportJobs() {
@@ -511,6 +521,11 @@ module.exports = function appsModule(deps = {}) {
       if (s.required && !applyTemplate(v, settingVars(app))) throw new Error(`필수 설정입니다: ${s.label}`);
       env[s.key] = v;
     }
+    for (const s of app.settings || []) {
+      if (s.type === 'cli-account' && env[s.key] && !deps.listCliAccounts?.(env[s.cliSetting]).some(account => account.id === env[s.key])) {
+        throw new Error(`선택한 CLI 계정을 찾을 수 없습니다. 계정을 다시 선택하세요.`);
+      }
+    }
     return env;
   }
   const MARK = '.store-app';
@@ -630,6 +645,7 @@ module.exports = function appsModule(deps = {}) {
       }
     }
     const actionsIn = Array.isArray(input.actions) ? input.actions : (existing?.actions || []);
+    const settings = normalizeSettings(input.settings ?? existing?.settings);
     const seenActionIds = new Set();
     const actions = actionsIn.map((a, idx) => {
       const aid = String(a.id || `action-${idx + 1}`).trim();
@@ -637,6 +653,10 @@ module.exports = function appsModule(deps = {}) {
       seenActionIds.add(aid);
       const kind = String(a.kind || 'command').trim();
       if (!VALID_KINDS.has(kind)) throw new Error(`지원하지 않는 액션 kind입니다: ${kind}`);
+      const accountSetting = a.accountSetting;
+      if (accountSetting && (kind === 'agent' || !settings.some(s => s.type === 'cli-account' && s.key === accountSetting))) {
+        throw new Error(`잘못된 CLI 계정 설정입니다: ${aid}`);
+      }
       return {
         id: aid,
         label: String(a.label || aid).trim(),
@@ -646,6 +666,7 @@ module.exports = function appsModule(deps = {}) {
         params: Array.isArray(a.params) ? a.params : [],
         timeoutSec: Number(a.timeoutSec) > 0 ? Number(a.timeoutSec) : 180,
         useGpuQueue: Boolean(a.useGpuQueue),
+        ...(accountSetting && { accountSetting }),
       };
     });
 
@@ -685,7 +706,7 @@ module.exports = function appsModule(deps = {}) {
       outputs,
       session,
       schedule: input.schedule && typeof input.schedule === 'object' ? input.schedule : (existing?.schedule || { enabled: false, cron: '' }),
-      settings: normalizeSettings(input.settings ?? existing?.settings),
+      settings,
       hubPlugin,
       createdAt: existing?.createdAt || now,
       updatedAt: now,
@@ -735,7 +756,7 @@ module.exports = function appsModule(deps = {}) {
     const latestRun = runs[0] || null;
     const files = getAppFiles(app);
     const active = activeProcs.get(app.id);
-    const status = active ? 'running' : (latestRun?.status === 'error' ? 'error' : 'idle');
+    const status = appBusy(app.id) ? 'running' : (latestRun?.status === 'error' ? 'error' : 'idle');
     return {
       ...app,
       viewUrl: app.entryUrl ? applyTemplate(app.entryUrl, { ...settingValues(app), ...(app.env || {}) }) : '',
@@ -785,7 +806,7 @@ module.exports = function appsModule(deps = {}) {
   }
 
   async function runAction(app, action, params = {}, scheduled = null) {
-    if (activeProcs.has(app.id)) {
+    if (appBusy(app.id)) {
       const err = new Error('이미 실행 중인 작업이 있습니다');
       err.statusCode = 409;
       throw err;
@@ -799,6 +820,19 @@ module.exports = function appsModule(deps = {}) {
     };
     for (const p of action.params || []) {
       if (paramVars[p.key] === undefined && p.default !== undefined) paramVars[p.key] = p.default;
+    }
+    const accountField = app.settings?.find(s => s.key === action.accountSetting);
+    const accountId = accountField ? app.env?.[accountField.key] : '';
+    let accountEnv;
+    if (accountId) {
+      if (!deps.resolveCliAccount) throw new Error('앱 CLI 계정 실행을 지원하지 않습니다.');
+      const cli = app.env?.[accountField.cliSetting] ?? app.settings.find(s => s.key === accountField.cliSetting).default;
+      preparing.add(app.id);
+      try {
+        accountEnv = await deps.resolveCliAccount(cli, accountId);
+      } finally {
+        preparing.delete(app.id);
+      }
     }
 
     const runId = scheduled?.runId || `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -844,7 +878,7 @@ module.exports = function appsModule(deps = {}) {
     const beforeFiles = getAppFiles(app);
     const proc = spawn(cmdStr, {
       cwd: app.cwd || undefined,
-      env: buildEnv(app, paramVars),
+      env: { ...buildEnv(app, paramVars), ...accountEnv },
       shell: true,
       windowsHide: true,
     });
@@ -946,7 +980,7 @@ module.exports = function appsModule(deps = {}) {
     if (!canSchedule(action)) {
       throw Object.assign(new Error('The app action requires an interactive session, inputs, or GPU queue'), { code: 'CAPABILITY_UNSUPPORTED' });
     }
-    return { app, action, busy: activeProcs.has(app.id) };
+    return { app, action, busy: appBusy(app.id) };
   }
 
   const appScheduleRunner = {
@@ -1071,7 +1105,7 @@ module.exports = function appsModule(deps = {}) {
         const previous = store.apps.find(item => item.storeSource?.key === entry.key) || null;
         if (update && !previous) throw new Error('업데이트할 설치본이 없습니다.');
         if (digest && update) {
-          if (activeProcs.has(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
+          if (appBusy(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
           await runScript(previous, 'stop.ps1'); // the old version's servers, before its folder is replaced
         }
         const result = await appStore.withPackage(entry, digest, (manifest, pkg) => {
@@ -1212,6 +1246,7 @@ module.exports = function appsModule(deps = {}) {
         const updated = normalizeApp({ ...b, id: app.id }, app);
         // store apps: only the declared settings may change their environment
         if (app.storeSource) updated.env = acceptSettings(updated, b.settingValues || b.env || app.env || {});
+        else if (b.settingValues) updated.env = { ...updated.env, ...acceptSettings(updated, b.settingValues) };
         const idx = store.apps.findIndex((a) => a.id === app.id);
         store.apps[idx] = updated;
         saveStore(store);
@@ -1224,7 +1259,7 @@ module.exports = function appsModule(deps = {}) {
 
     if (!sub && req.method === 'DELETE') {
       const purge = url.searchParams.get('purgeOutputs') === 'true' || url.searchParams.get('purgeOutputs') === '1';
-      if (activeProcs.has(app.id)) {
+      if (appBusy(app.id)) {
         return send(409, { error: '실행 중인 작업을 먼저 중단한 뒤 앱을 제거하세요' });
       }
       // store apps: their uninstall.ps1 first (stop servers, unregister); ?force=1 skips a failing one
@@ -1363,7 +1398,7 @@ module.exports = function appsModule(deps = {}) {
 
     if (sub === 'runs' && req.method === 'GET') {
       const runs = loadRuns()[app.id] || [];
-      return send(200, { runs, running: activeProcs.has(app.id) });
+      return send(200, { runs, running: appBusy(app.id) });
     }
 
     if (sub.startsWith('runs/') && req.method === 'DELETE') {

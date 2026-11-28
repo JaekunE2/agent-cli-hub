@@ -539,6 +539,7 @@
             ${app.status === 'running' ? `<button type="button" class="btn-sm danger" id="btnCancelRun">중단</button>` : ''}
             <button type="button" class="btn-sm" id="btnExportApp" title="다른 사람에게 전달할 수 있는 ZIP 패키지로 내보내기">${ICO.upload} 전달용 내보내기</button>
             <button type="button" class="btn-sm" id="btnEditApp" title="앱 설정">${ICO.edit}</button>
+            ${!app.storeSource && app.settings?.some(s => s.type === 'cli-account') ? '<button type="button" class="btn-sm" id="btnAppCliSettings">CLI 계정 설정</button>' : ''}
             <button type="button" class="btn-sm danger" id="btnDelApp" title="앱 제거">${ICO.trash}</button>
           </div>
         </div>
@@ -581,6 +582,7 @@
     });
     body.querySelector('#btnEditApp').onclick = () => (app.storeSource && app.settings?.length
       ? showAppSettings(app, () => viewApps(app.id)) : showAppFormModal(app));
+    body.querySelector('#btnAppCliSettings')?.addEventListener('click', () => showAppSettings(app, () => viewApps(app.id)));
     body.querySelector('#btnDelApp').onclick = () => showDeleteModal(app);
     body.querySelector('#btnCancelRun')?.addEventListener('click', async () => {
       await api(`/api/apps/${encodeURIComponent(app.id)}/cancel`, { method: 'POST' });
@@ -820,14 +822,45 @@
         : s.type === 'select'
         ? `<select id="${id}" data-setting="${esc(s.key)}" ${s.required ? 'required' : ''}><option value="" ${s.required ? 'disabled' : ''} ${s.options.some(option => option.value === v) ? '' : 'selected'}>선택</option>${s.options.map(option =>
           `<option value="${esc(option.value)}" ${option.value === v ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
+        : s.type === 'cli-account'
+        ? `<select id="${id}" data-setting="${esc(s.key)}" data-cli-setting="${esc(s.cliSetting)}" data-saved-account="${esc(v)}"></select>`
         : `<input id="${id}" data-setting="${esc(s.key)}" type="${s.type === 'secret' ? 'password' : s.type === 'number' ? 'number' : 'text'}" value="${esc(v)}" ${s.required ? 'required' : ''} autocomplete="off" spellcheck="false">`;
       return `<label for="${id}"><span>${esc(s.label)}${s.required ? ' <b aria-hidden="true">*</b>' : ''}</span>${input}
         ${s.description ? `<small>${esc(s.description)}</small>` : ''}</label>`;
     }).join('')}<p class="ums">값은 이 허브의 앱 설정에만 저장되고 패키지나 저장소로 나가지 않습니다.</p></fieldset>`;
   }
+  function bindCliAccountSettings(root) {
+    for (const account of root.querySelectorAll('[data-cli-setting]')) {
+      const cli = root.querySelector(`[data-setting="${CSS.escape(account.dataset.cliSetting)}"]`);
+      if (!cli) continue;
+      let request = 0;
+      const load = async saved => {
+        const generation = ++request;
+        account.disabled = true;
+        account.replaceChildren(new Option('CLI 기본 로그인', ''));
+        try {
+          const { accounts } = await api('/api/projects/accounts?' + new URLSearchParams({ agent: cli.value }), { requireOk: true });
+          if (generation !== request) return;
+          for (const row of accounts || []) account.add(new Option(row.label || row.id, row.id));
+        } catch {
+          if (generation !== request) return;
+        }
+        if (saved && ![...account.options].some(option => option.value === saved)) {
+          account.add(new Option('저장된 계정을 다시 선택하세요', saved));
+        }
+        account.value = saved;
+        account.disabled = false;
+      };
+      cli.addEventListener('change', () => void load(''));
+      void load(account.dataset.savedAccount || '');
+    }
+  }
   function readSettingsFields(root) {
     const out = {};
-    root.querySelectorAll('[data-setting]').forEach((el) => { out[el.dataset.setting] = el.value; });
+    root.querySelectorAll('[data-setting]').forEach((el) => {
+      if (el.matches('[data-cli-setting]:disabled')) throw new Error('CLI 계정을 불러오는 중입니다.');
+      out[el.dataset.setting] = el.value;
+    });
     return out;
   }
   function showAppSettings(app, onSaved) {
@@ -835,6 +868,7 @@
       <div class="row" style="justify-content:flex-end;gap:8px"><button type="button" data-close>취소</button><button class="primary">저장</button></div>
       <p role="alert"></p></form>`, (wrap, close) => {
       const form = $('form', wrap);
+      bindCliAccountSettings(form);
       form.onsubmit = async (e) => {
         e.preventDefault();
         try {
@@ -869,6 +903,7 @@
           <p class="ums">${pkg.hasSetup ? '설치를 누르면 초기 환경 구성(<code>setup.ps1</code>)이 앱 폴더 안에서 실행됩니다.' : '설치 후 사용자가 실행을 선택하면 앱 명령이 이 PC의 앱 폴더에서 실행됩니다.'}</p>
           <p role="alert"></p><button type="button" class="primary" data-store-install>${update ? '업데이트' : '설치'}</button>`;
         const install = $('[data-store-install]', body);
+        bindCliAccountSettings(body);
         install.onclick = async () => {
           install.disabled = true;
           install.textContent = pkg.hasSetup ? '설치 및 환경 구성 시작 중…' : '설치 중…';

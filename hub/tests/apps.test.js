@@ -131,21 +131,38 @@ test('GitHub source discovers tagged repositories and installs the reviewed rele
 });
 
 test('daily app schedule runs the selected command once and keeps app and schedule history', async t => {
-  const h = makeHarness();
+  const selected = [];
+  const h = makeHarness({
+    listCliAccounts: cli => [{ id: cli + '-test' }],
+    resolveCliAccount: async (cli, id) => {
+      selected.push([cli, id]);
+      return { TEST_APP_ACCOUNT: id };
+    },
+  });
   t.after(() => {
     h.mod.stop();
     const target = fs.realpathSync(h.tmp);
     assert.equal(path.dirname(target), fs.realpathSync(os.tmpdir()));
     fs.rmSync(target, { recursive: true, force: true });
   });
-  const nodeCommand = `"${process.execPath}" -e "console.log(process.env.APP_PARAM_MODE)"`;
+  const nodeCommand = `"${process.execPath}" -e "console.log(process.env.APP_PARAM_MODE, process.env.TEST_APP_ACCOUNT)"`;
   assert.equal((await h.call('POST', '/api/apps', {
-    id: 'daily-app', name: 'Daily app', cwd: h.appDir, actions: [
-      { id: 'collect', cmd: nodeCommand, params: [{ key: 'mode', default: 'scheduled' }] },
+    id: 'daily-app', name: 'Daily app', cwd: h.appDir,
+    settings: [
+      { key: 'TEST_CLI', type: 'select', default: 'codex', options: [{ value: 'codex' }, { value: 'agy' }] },
+      { key: 'TEST_ACCOUNT', type: 'cli-account', cliSetting: 'TEST_CLI' },
+    ],
+    actions: [
+      { id: 'collect', cmd: nodeCommand, accountSetting: 'TEST_ACCOUNT', params: [{ key: 'mode', default: 'scheduled' }] },
       { id: 'manual', kind: 'agent', prompt: 'Interactive only' },
       { id: 'input', cmd: nodeCommand, params: [{ key: 'mode' }] },
     ],
   })).status, 200);
+  const configure = (cli, account) => h.call('PUT', '/api/apps/daily-app', {
+    settingValues: { TEST_CLI: cli, TEST_ACCOUNT: account },
+  });
+  assert.equal((await configure('codex', 'agy-test')).status, 400);
+  assert.equal((await configure('codex', 'codex-test')).status, 200);
   assert.deepEqual(h.mod.scheduleApps().map(app => app.actions.map(action => action.id)), [['collect']]);
   let now = Date.parse('2026-01-01T23:59:00Z');
   const engine = createScheduleEngine({
@@ -161,6 +178,8 @@ test('daily app schedule runs the selected command once and keeps app and schedu
   assert.equal(resumed.nextRunAt, '2026-01-02T00:00:00.000Z');
   await engine.tick();
   assert.equal(engine.snapshot().runs.length, 0);
+  assert.equal((await configure('agy', 'agy-test')).status, 200);
+  assert.deepEqual(selected, []);
   now += 60_000;
   for (let attempts = 0; attempts < 60; attempts++) {
     await engine.tick();
@@ -173,7 +192,8 @@ test('daily app schedule runs the selected command once and keeps app and schedu
   const history = (await h.call('GET', '/api/apps/daily-app/runs')).payload.runs;
   assert.equal(history.length, 1);
   assert.equal(history[0].runId, run.id);
-  assert.equal(history[0].stdout.trim(), 'scheduled');
+  assert.equal(history[0].stdout.trim(), 'scheduled agy-test');
+  assert.deepEqual(selected, [['agy', 'agy-test']]);
 });
 
 test('apps CRUD, validation, and folder import', async () => {

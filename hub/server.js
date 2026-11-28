@@ -239,6 +239,18 @@ function makeApps() {
     writeInteractiveTerm: (...args) => hub.writeInteractiveTerm(...args),
     artifactsMod,
     termInfo: hub.termInfo,
+    listCliAccounts: agent => hub.projectAccounts.list(agent),
+    async resolveCliAccount(agent, id) {
+      if (agent === 'agy' && id.startsWith('agyswap:')) await hub.agySwap.refresh({ force: false });
+      const auth = hub.projectAccounts.resolve(agent, id);
+      if (agent === 'codex') return { CODEX_HOME: path.join(os.homedir(), '.codex'), ...auth.env };
+      if (auth.switchAgySwap) {
+        const active = hub.agySwap.getFast().accounts.find(account => account.active);
+        if (active?.id !== id) await hub.ensureAgySwap(auth);
+        return { GEMINI_API_KEY: '', GOOGLE_API_KEY: '', HUB_APP_AGY_PROVIDER: 'antigravity' };
+      }
+      return { ...auth.env, HUB_APP_AGY_PROVIDER: 'gemini' };
+    },
   });
 }
 
