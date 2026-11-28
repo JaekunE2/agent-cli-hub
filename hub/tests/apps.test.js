@@ -99,6 +99,8 @@ test('GitHub source discovers tagged repositories and installs the reviewed rele
   fs.writeFileSync(path.join(h.appDir, 'app.json'), JSON.stringify({
     id: 'report-tool', name: 'Report tool', cwd: 'from-author-machine', env: { SAMPLE: 'ignored' },
     secretRefs: ['sample'], schedule: { enabled: true }, actions: [{ cmd: 'example-command' }],
+    settings: [{ key: 'SUMMARY_CLI', type: 'select', default: 'codex', required: true,
+      options: [{ value: 'codex', label: 'Codex' }, { value: 'agy', label: 'Antigravity' }] }],
   }));
   const zipPath = path.join(h.tmp, 'app.zip');
   execFileSync(process.env.CCD_PYTHON || 'python', ['-m', 'zipfile', '-c', zipPath, h.appDir], { windowsHide: true });
@@ -110,6 +112,7 @@ test('GitHub source discovers tagged repositories and installs the reviewed rele
   assert.deepEqual(store.entries.map(item => item.repo), ['team/tools', repo]);
   const preview = (await h.call('POST', '/api/apps-store/package', { key: repo })).payload.package;
   assert.equal(preview.actions[0].cmd, 'example-command');
+  assert.deepEqual(preview.settings[0].options.map(option => option.value), ['codex', 'agy']);
   assert.deepEqual(h.mod.loadStore().apps, []);
   assert.equal((await h.call('POST', '/api/apps-store/package', { key: repo, digest: 'sha256:' + '0'.repeat(64) })).status, 400);
   assert.equal((await h.call('POST', '/api/apps-store/package', { key: repo, digest: preview.digest })).status, 200);
@@ -117,7 +120,11 @@ test('GitHub source discovers tagged repositories and installs the reviewed rele
   assert.equal(app.storeSource.version, 'v1');
   assert.equal(app.schedule.enabled, false);
   assert.deepEqual(app.secretRefs, []);
-  assert.deepEqual(app.env, {});
+  assert.deepEqual(app.env, { SUMMARY_CLI: 'codex' });
+  assert.equal((await h.call('PUT', `/api/apps/${app.id}`, { settingValues: { SUMMARY_CLI: 'unknown' } })).status, 400);
+  const saved = await h.call('PUT', `/api/apps/${app.id}`, { settingValues: { SUMMARY_CLI: 'agy' } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.payload.app.env.SUMMARY_CLI, 'agy');
   assert.equal((await h.call('GET', `/api/apps/${app.id}/runs`)).payload.runs.length, 0);
   assert.equal((await h.call('DELETE', '/api/apps-store/source', { source: 'owner' })).status, 200);
   assert.equal(h.mod.loadStore().apps.length, 1);

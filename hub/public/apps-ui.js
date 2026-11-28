@@ -817,6 +817,9 @@
       const id = `set_${s.key}`;
       const input = s.type === 'bool'
         ? `<select id="${id}" data-setting="${esc(s.key)}"><option value="0" ${v === '1' ? '' : 'selected'}>아니요</option><option value="1" ${v === '1' ? 'selected' : ''}>예</option></select>`
+        : s.type === 'select'
+        ? `<select id="${id}" data-setting="${esc(s.key)}" ${s.required ? 'required' : ''}><option value="" ${s.required ? 'disabled' : ''} ${s.options.some(option => option.value === v) ? '' : 'selected'}>선택</option>${s.options.map(option =>
+          `<option value="${esc(option.value)}" ${option.value === v ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
         : `<input id="${id}" data-setting="${esc(s.key)}" type="${s.type === 'secret' ? 'password' : s.type === 'number' ? 'number' : 'text'}" value="${esc(v)}" ${s.required ? 'required' : ''} autocomplete="off" spellcheck="false">`;
       return `<label for="${id}"><span>${esc(s.label)}${s.required ? ' <b aria-hidden="true">*</b>' : ''}</span>${input}
         ${s.description ? `<small>${esc(s.description)}</small>` : ''}</label>`;

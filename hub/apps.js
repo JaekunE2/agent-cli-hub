@@ -16,7 +16,7 @@ const VALID_TYPES = new Set(['report', 'url', 'command']);
 const VALID_KINDS = new Set(['command', 'agent', 'pipeline']);
 const ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 const SETTING_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const SETTING_TYPES = new Set(['text', 'path', 'url', 'number', 'secret', 'bool']);
+const SETTING_TYPES = new Set(['text', 'path', 'url', 'number', 'secret', 'bool', 'select']);
 
 // app.json "settings": what the user fills in at install time (folders, ports, hosts). Values live only in this
 // hub's app registry (app.env), never in the package, and reach the app's commands as environment variables.
@@ -28,12 +28,26 @@ function normalizeSettings(list) {
     if (!SETTING_KEY_RE.test(key) || seen.has(key)) throw new Error(`잘못된 설정 키입니다: ${key}`);
     seen.add(key);
     const type = SETTING_TYPES.has(item.type) ? item.type : 'text';
+    const defaultValue = item.default == null ? '' : String(item.default).slice(0, 2000);
+    let options;
+    if (type === 'select') {
+      options = Array.isArray(item.options) ? item.options.slice(0, 40).map(option => {
+        const value = typeof option?.value === 'string' ? option.value.trim() : '';
+        if (!value || value.length > 2000 || /[\r\n\0]/.test(value)) throw new Error(`잘못된 선택 옵션입니다: ${key}`);
+        return { value, label: String(option.label || value).slice(0, 120) };
+      }) : [];
+      const values = new Set(options.map(option => option.value));
+      if (!values.size || values.size !== options.length || (defaultValue && !values.has(defaultValue))) {
+        throw new Error(`잘못된 선택 옵션입니다: ${key}`);
+      }
+    }
     return {
       key, type,
       label: String(item.label || key).slice(0, 120),
       description: String(item.description || '').slice(0, 500),
-      default: item.default === undefined || item.default === null ? '' : String(item.default).slice(0, 2000),
+      default: defaultValue,
       required: Boolean(item.required),
+      ...(options && { options }),
     };
   });
 }
@@ -493,6 +507,7 @@ module.exports = function appsModule(deps = {}) {
       if (/[\r\n\0]/.test(v) || v.length > 2000) throw new Error(`설정 값이 올바르지 않습니다: ${s.label}`);
       if (s.type === 'number' && v && !/^-?\d+(\.\d+)?$/.test(v)) throw new Error(`숫자를 입력하세요: ${s.label}`);
       if (s.type === 'url' && v && !/^https?:\/\//i.test(v)) throw new Error(`http(s) 주소를 입력하세요: ${s.label}`);
+      if (s.type === 'select' && v && !s.options.some(option => option.value === v)) throw new Error(`목록에서 값을 선택하세요: ${s.label}`);
       if (s.required && !applyTemplate(v, settingVars(app))) throw new Error(`필수 설정입니다: ${s.label}`);
       env[s.key] = v;
     }
