@@ -307,11 +307,12 @@ function buildScheduleCapabilities() {
   };
 }
 const scheduleCapabilities = buildScheduleCapabilities();
-const scheduleRunnerAvailable = scheduleCapabilities.cli.some(c => c.available);
+Object.defineProperty(scheduleCapabilities, 'apps', { enumerable: true, get: () => appsMod.scheduleApps() });
 const scheduleRoutes = createScheduleRoutes(() => scheduleEngine, scheduleCapabilities, logServerError);
 const scheduleTransport = createScheduleTransport(() => scheduleEngine, logServerError);
 
-function resolveScheduleTarget({ projectId, version, taskId, cwd, sessionId = '', termId = '', cli = 'codex', accountId = 'default', referenceDirs = [] }) {
+function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', cli = 'codex', accountId = 'default', referenceDirs = [] }) {
+  if (appId) return appsMod.scheduleAction({ appId, actionId });
   let workCwd = '';
   let taskText = '';
   const liveTerm = termId ? hub.terms?.get(String(termId)) : null;
@@ -734,9 +735,14 @@ server.listen(PORT, HOST, () => {
     try {
       scheduleEngine = createScheduleEngine({
         resolveTarget: resolveScheduleTarget, onChange: scheduleTransport.broadcast,
+        appRunner: {
+          start: spec => appsMod.appScheduleRunner.start(spec),
+          recover: (id, target) => appsMod.appScheduleRunner.recover(id, target),
+          requestCancel: (id, target) => appsMod.appScheduleRunner.requestCancel(id, target),
+        },
         onError: cause => logServerError('schedules-engine', cause),
       });
-      if (scheduleRunnerAvailable) scheduleEngine.start();
+      scheduleEngine.start();
     } catch (cause) {
       logServerError('schedules-engine', cause);
     }

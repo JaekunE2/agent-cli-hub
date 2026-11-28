@@ -11,11 +11,23 @@ const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
 function fields(input, previous, now) {
   const { name, prompt, target, overlap = 'skip', misfire = 'skip', timeoutSec = 900 } = { ...previous, ...input };
-  if (!isText(name, 120) || !isText(prompt, 16000) ||
+  if (!isText(name, 120) ||
       !['skip', 'queue', 'replace'].includes(overlap) || !['skip', 'run_once'].includes(misfire) ||
       !Number.isInteger(timeoutSec) || timeoutSec < 30 || timeoutSec > 3600) {
     throw error('INVALID_SCHEDULE', 'Invalid schedule fields');
   }
+  const trigger = Object.hasOwn(input, 'trigger') ? normalizeTrigger(input.trigger, now) : previous?.trigger;
+  if (!trigger) throw error('INVALID_TRIGGER', 'A trigger is required');
+  if (Object.hasOwn(target || {}, 'appId') || Object.hasOwn(target || {}, 'actionId')) {
+    if (!isText(target.appId, 48) || !isText(target.actionId, 128) ||
+        Object.keys(target).some(key => !['appId', 'actionId'].includes(key))) {
+      throw error('INVALID_TARGET', 'Invalid app schedule target');
+    }
+    return { name, prompt: '', overlap, misfire, timeoutSec, trigger, target: {
+      appId: target.appId.trim(), actionId: target.actionId.trim(),
+    } };
+  }
+  if (!isText(prompt, 16000)) throw error('INVALID_SCHEDULE', 'A prompt is required for session schedules');
   const hasProject = isText(target?.projectId, 128) && isText(target?.version, 128);
   const hasCwd = isText(target?.cwd, 4096);
   const hasSession = isText(target?.sessionId, 128) || isText(target?.termId, 32);
@@ -37,8 +49,6 @@ function fields(input, previous, now) {
   if (!SUPPORTED_CLIS.includes(cli) || !isText(accountId, 128)) {
     throw error('CAPABILITY_UNSUPPORTED', `Unsupported schedule CLI or account: ${cli}`);
   }
-  const trigger = Object.hasOwn(input, 'trigger') ? normalizeTrigger(input.trigger, now) : previous?.trigger;
-  if (!trigger) throw error('INVALID_TRIGGER', 'A trigger is required');
   return {
     name, prompt, overlap, misfire, timeoutSec, trigger,
     target: {

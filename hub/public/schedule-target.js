@@ -3,6 +3,7 @@ function scheduleTargetFields() {
     <div class="seg sm" role="tablist" aria-label="대상 구분" data-sch-target-tabs>
       <button type="button" data-sch-mode="session">일반 세션</button>
       <button type="button" data-sch-mode="project">프로젝트</button>
+      <button type="button" data-sch-mode="app">앱</button>
     </div>
     <div data-sch-pane="session">
       <label>실행 세션
@@ -28,22 +29,29 @@ function scheduleTargetFields() {
       </div>
       <p class="sch-help" data-sch-proj-session-hint hidden></p>
     </div>
-    <div class="sch-grid-2">
+    <div class="sch-grid-2" data-sch-pane="app" hidden>
+      <label>예약할 앱 <select name="appId"></select></label>
+      <label>실행 동작 <select name="appActionId"></select></label>
+    </div>
+    <div class="sch-grid-2" data-sch-cli>
       <label>CLI <select name="cli" required></select></label>
       <label>계정 <select name="accountId" required></select></label>
     </div>
   </fieldset>`;
 }
 
-function bindScheduleTarget(fields, projects, capabilities, previous = {}) {
-  const { projectId, version, taskId, cwd, sessionPick, projectSessionPick, cli, accountId, referenceDirs } = fields;
+function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps = []) {
+  const { projectId, version, taskId, cwd, sessionPick, projectSessionPick, cli, accountId, referenceDirs,
+    appId, appActionId, prompt } = fields;
   const form = projectId.form;
   const sessionPane = $('[data-sch-pane="session"]', form);
   const projectPane = $('[data-sch-pane="project"]', form);
   const sessionHint = $('[data-sch-session-hint]', form);
   const projSessionHint = $('[data-sch-proj-session-hint]', form);
   const modeBtns = [...form.querySelectorAll('[data-sch-mode]')];
-  let mode = previous.projectId ? 'project' : 'session';
+  let mode = 'session';
+  if (previous.projectId) mode = 'project';
+  if (previous.appId || (!previous.projectId && !capabilities.length && apps.length)) mode = 'app';
 
   const supportedCliIds = new Set(capabilities.map(c => c.id));
   const fill = (select, choices, current) => {
@@ -215,20 +223,27 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}) {
 
   const syncMode = () => {
     const isProj = mode === 'project';
-    sessionPane.hidden = isProj;
+    const isApp = mode === 'app';
+    sessionPane.hidden = mode !== 'session';
     projectPane.hidden = !isProj;
-    sessionPick.disabled = isProj;
-    cwd.required = !isProj;
-    cwd.disabled = isProj;
+    $('[data-sch-pane="app"]', form).hidden = !isApp;
+    $('[data-sch-cli]', form).hidden = isApp;
+    sessionPick.disabled = cwd.disabled = mode !== 'session';
+    cwd.required = mode === 'session';
     projectId.required = isProj;
     projectId.disabled = !isProj;
     version.required = isProj;
     version.disabled = !isProj;
     taskId.disabled = !isProj;
     projectSessionPick.disabled = !isProj;
+    cli.disabled = accountId.disabled = prompt.disabled = referenceDirs.disabled = isApp;
+    prompt.required = !isApp;
+    prompt.closest('label').hidden = referenceDirs.closest('label').hidden = isApp;
+    appId.disabled = appActionId.disabled = !isApp;
+    appId.required = appActionId.required = isApp;
     for (const btn of modeBtns) btn.classList.toggle('on', btn.dataset.schMode === mode);
     if (isProj) applyPickedSession(projectSessionPick, projSessionHint);
-    else applyPickedSession(sessionPick, sessionHint);
+    else if (mode === 'session') applyPickedSession(sessionPick, sessionHint);
   };
   for (const btn of modeBtns) btn.onclick = () => { mode = btn.dataset.schMode; syncMode(); };
   const pickBtn = $('[data-sch-pick-cwd]', form);
@@ -251,6 +266,15 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}) {
     return item.available === false ? `${baseName} (실행기 비활성)` : baseName;
   };
   fill(cli, capabilities.map(item => [item.id, cliLabel(item)]), previous.cli);
+  const appActions = current => {
+    const selected = apps.find(app => app.id === appId.value);
+    const choices = selected?.actions || [];
+    fill(appActionId, [['', '실행 동작 선택'], ...choices.map(action => [action.id, action.label])],
+      current ?? (choices.length === 1 ? choices[0].id : ''));
+  };
+  fill(appId, [['', '앱 선택'], ...apps.map(app => [app.id, app.name])], previous.appId || '');
+  appActions(previous.actionId);
+  appId.onchange = () => appActions();
   accounts(previous.accountId);
   referenceDirs.value = (previous.referenceDirs || []).join('\n');
   projectId.onchange = () => { versions(); populateProjectSessions(''); applyPickedSession(projectSessionPick, projSessionHint); };
@@ -261,6 +285,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}) {
   syncMode();
 
   return () => {
+    if (mode === 'app') return { appId: appId.value, actionId: appActionId.value };
     const activePick = mode === 'project' ? sessionMap.get(projectSessionPick.value) : sessionMap.get(sessionPick.value);
     const sessionFields = activePick
       ? {

@@ -534,6 +534,8 @@
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
             ${actionsHtml}
+            ${app.hasSchedulableActions && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
+              ? '<button type="button" class="btn-sm" id="btnScheduleApp">실행 예약</button>' : ''}
             ${app.status === 'running' ? `<button type="button" class="btn-sm danger" id="btnCancelRun">중단</button>` : ''}
             <button type="button" class="btn-sm" id="btnExportApp" title="다른 사람에게 전달할 수 있는 ZIP 패키지로 내보내기">${ICO.upload} 전달용 내보내기</button>
             <button type="button" class="btn-sm" id="btnEditApp" title="앱 설정">${ICO.edit}</button>
@@ -559,6 +561,24 @@
       b.onclick = () => { activeTab = b.dataset.apptab; renderAppBody(app); };
     });
     body.querySelector('#btnExportApp').onclick = () => showExportModal(app);
+    body.querySelector('#btnScheduleApp')?.addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const [schedule, { projects }] = await Promise.all([
+          scheduleRequest(), api('/api/projects', { requireOk: true }),
+        ]);
+        if (!button.isConnected) return;
+        const { apps = [], cli } = schedule.capabilities;
+        const selected = apps.find(item => item.id === app.id);
+        if (!selected) throw new Error('예약할 수 있는 실행 동작이 없습니다.');
+        openScheduleForm({ projects, capabilities: cli, apps, defaults: {
+          name: app.name, target: { appId: app.id, actionId: selected.actions.length === 1 ? selected.actions[0].id : undefined },
+          trigger: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Seoul' },
+        } });
+      } catch (cause) { toast(cause.message, 5000, 'danger'); }
+      finally { button.disabled = false; }
+    });
     body.querySelector('#btnEditApp').onclick = () => (app.storeSource && app.settings?.length
       ? showAppSettings(app, () => viewApps(app.id)) : showAppFormModal(app));
     body.querySelector('#btnDelApp').onclick = () => showDeleteModal(app);

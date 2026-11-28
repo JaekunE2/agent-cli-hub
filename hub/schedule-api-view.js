@@ -7,7 +7,10 @@ function runView(run, local) {
   const { id, scheduleId, scheduleRevision, trigger, slotAt, createdAt, startedAt, finishedAt,
     durationMs, status, reason, exitCode, sessionId, missedFromAt, missedThroughAt, targetSnapshot } = run;
   let target = null;
-  if (targetSnapshot) {
+  if (targetSnapshot?.appId) {
+    const { appId, actionId, appName, actionLabel } = targetSnapshot;
+    target = { appId, actionId, appName, actionLabel };
+  } else if (targetSnapshot) {
     const { projectId, version, taskId, sessionId, termId, sessionLabel, cli, accountId, primaryCwd, referenceDirs } = targetSnapshot;
     target = {
       projectId, version, taskId,
@@ -27,7 +30,7 @@ function scheduleView(item, local) {
     nextRunAt, createdAt, updatedAt } = item;
   const { projectId, version, taskId, cwd, sessionId, termId, sessionLabel, cli, accountId, model, effort, referenceDirs } = target;
   return { id, name, revision, state, trigger, overlap, misfire, timeoutSec, nextRunAt, createdAt, updatedAt,
-    target: {
+    target: target.appId ? { appId: target.appId, actionId: target.actionId } : {
       projectId, version, taskId,
       ...(cwd ? { cwd } : {}),
       ...(sessionId ? { sessionId } : {}),

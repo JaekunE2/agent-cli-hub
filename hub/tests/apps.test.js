@@ -11,6 +11,8 @@ const { URL } = require('node:url');
 
 const createApps = require('../apps');
 const createArtifacts = require('../artifacts');
+const { createScheduleEngine } = require('../schedules');
+const { setTimeout: delay } = require('node:timers/promises');
 
 function makeHarness(overrides = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ach-apps-test-'));
@@ -119,6 +121,52 @@ test('GitHub source discovers tagged repositories and installs the reviewed rele
   assert.equal((await h.call('GET', `/api/apps/${app.id}/runs`)).payload.runs.length, 0);
   assert.equal((await h.call('DELETE', '/api/apps-store/source', { source: 'owner' })).status, 200);
   assert.equal(h.mod.loadStore().apps.length, 1);
+});
+
+test('daily app schedule runs the selected command once and keeps app and schedule history', async t => {
+  const h = makeHarness();
+  t.after(() => {
+    h.mod.stop();
+    const target = fs.realpathSync(h.tmp);
+    assert.equal(path.dirname(target), fs.realpathSync(os.tmpdir()));
+    fs.rmSync(target, { recursive: true, force: true });
+  });
+  const nodeCommand = `"${process.execPath}" -e "console.log(process.env.APP_PARAM_MODE)"`;
+  assert.equal((await h.call('POST', '/api/apps', {
+    id: 'daily-app', name: 'Daily app', cwd: h.appDir, actions: [
+      { id: 'collect', cmd: nodeCommand, params: [{ key: 'mode', default: 'scheduled' }] },
+      { id: 'manual', kind: 'agent', prompt: 'Interactive only' },
+      { id: 'input', cmd: nodeCommand, params: [{ key: 'mode' }] },
+    ],
+  })).status, 200);
+  assert.deepEqual(h.mod.scheduleApps().map(app => app.actions.map(action => action.id)), [['collect']]);
+  let now = Date.parse('2026-01-01T23:59:00Z');
+  const engine = createScheduleEngine({
+    file: path.join(h.tmp, 'schedules.json'), clock: { now: () => now },
+    resolveTarget: h.mod.scheduleAction, appRunner: h.mod.appScheduleRunner, onError: assert.fail,
+  });
+  const trigger = { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Seoul' };
+  const input = { name: 'Daily collector', trigger, target: { appId: 'daily-app', actionId: 'collect' } };
+  await assert.rejects(engine.create({ ...input, target: { ...input.target, actionId: 'manual' } }), { code: 'CAPABILITY_UNSUPPORTED' });
+  await assert.rejects(engine.create({ ...input, target: { ...input.target, cwd: h.appDir } }), { code: 'INVALID_TARGET' });
+  const { item } = await engine.create(input);
+  const resumed = (await engine.resume(item.id, item.revision)).item;
+  assert.equal(resumed.nextRunAt, '2026-01-02T00:00:00.000Z');
+  await engine.tick();
+  assert.equal(engine.snapshot().runs.length, 0);
+  now += 60_000;
+  for (let attempts = 0; attempts < 60; attempts++) {
+    await engine.tick();
+    if (engine.snapshot().runs[0]?.status === 'succeeded') break;
+    await delay(30);
+  }
+  const [run] = engine.snapshot().runs;
+  assert.equal(run.status, 'succeeded');
+  assert.equal(run.targetSnapshot.actionId, 'collect');
+  const history = (await h.call('GET', '/api/apps/daily-app/runs')).payload.runs;
+  assert.equal(history.length, 1);
+  assert.equal(history[0].runId, run.id);
+  assert.equal(history[0].stdout.trim(), 'scheduled');
 });
 
 test('apps CRUD, validation, and folder import', async () => {

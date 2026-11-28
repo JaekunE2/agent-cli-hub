@@ -1,11 +1,11 @@
-function openScheduleForm({ item, projects, capabilities, defaults, onSaved = () => {}, onClose }) {
+function openScheduleForm({ item, projects, capabilities, defaults, apps = [], onSaved = () => {}, onClose }) {
   const drawer = openDrawer({
     title: item ? '스케줄 편집' : '스케줄 만들기',
     width: 640,
     focus: true,
     onClose,
     bodyHTML: `<form class="schedule-form">
-      <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || '')}"></label>
+      <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || defaults?.name || '')}"></label>
       ${scheduleTriggerFields()}
       ${scheduleTargetFields()}
       <label>프롬프트 <textarea name="prompt" required maxlength="16000" rows="4" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
@@ -33,8 +33,8 @@ function openScheduleForm({ item, projects, capabilities, defaults, onSaved = ()
   const fields = form.elements;
   fields.overlap.value = item?.overlap || 'skip';
   fields.misfire.value = item?.misfire || 'skip';
-  const trigger = bindScheduleTrigger(form, item?.trigger);
-  const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target);
+  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger);
+  const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target, apps);
   const save = $('[data-schedule-save]', drawer);
   const error = $('[data-form-error]', drawer);
   save.onclick = () => form.requestSubmit();
@@ -46,7 +46,8 @@ function openScheduleForm({ item, projects, capabilities, defaults, onSaved = ()
       prompt: fields.prompt.value, overlap: fields.overlap.value,
       misfire: fields.misfire.value, timeoutSec: fields.timeoutSec.valueAsNumber,
     };
-    if (!body.name || !body.prompt.trim()) {
+    if (body.target.appId) delete body.prompt;
+    if (!body.name || (!body.target.appId && !body.prompt.trim())) {
       error.textContent = '이름과 프롬프트를 입력하세요.';
       return;
     }

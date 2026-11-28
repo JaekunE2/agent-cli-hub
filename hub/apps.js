@@ -732,6 +732,7 @@ module.exports = function appsModule(deps = {}) {
       latestData: files.data[0] || null,
       counts: { views: files.views.length, data: files.data.length },
       linkedSession: findLinkedSession(app),
+      hasSchedulableActions: Boolean(app.actions?.some(canSchedule)),
     };
   }
 
@@ -768,7 +769,7 @@ module.exports = function appsModule(deps = {}) {
     return pinned;
   }
 
-  async function runAction(app, action, params = {}) {
+  async function runAction(app, action, params = {}, scheduled = null) {
     if (activeProcs.has(app.id)) {
       const err = new Error('이미 실행 중인 작업이 있습니다');
       err.statusCode = 409;
@@ -785,7 +786,7 @@ module.exports = function appsModule(deps = {}) {
       if (paramVars[p.key] === undefined && p.default !== undefined) paramVars[p.key] = p.default;
     }
 
-    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const runId = scheduled?.runId || `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const runObj = {
       runId,
       appId: app.id,
@@ -832,15 +833,14 @@ module.exports = function appsModule(deps = {}) {
       shell: true,
       windowsHide: true,
     });
-    const entry = { runId, proc, cancelRequested: false };
+    const entry = { runId, proc, cancelRequested: false, cancelReason: null };
     activeProcs.set(app.id, entry);
 
     const timer = setTimeout(() => {
       if (activeProcs.get(app.id)?.runId === runId) {
-        entry.cancelRequested = true;
-        try { proc.kill('SIGTERM'); } catch {}
+        cancelAction(entry, 'TIMEOUT');
       }
-    }, (action.timeoutSec || 180) * 1000);
+    }, Math.min(action.timeoutSec || 180, scheduled?.timeoutSec ?? Infinity) * 1000);
     if (timer.unref) timer.unref();
 
     proc.stdout.on('data', (chunk) => {
@@ -851,6 +851,7 @@ module.exports = function appsModule(deps = {}) {
       runObj.stderr = (runObj.stderr + chunk.toString('utf8')).slice(-32000);
       appendRun(app.id, runObj);
     });
+    proc.on('error', cause => { runObj.stderr = (runObj.stderr + cause.message).slice(-32000); });
     // 'close' waits for every holder of the output pipes; a server the command started in the background may keep
     // them open for good, so a run also ends shortly after the command's own process has exited
     let finished = false;
@@ -870,6 +871,7 @@ module.exports = function appsModule(deps = {}) {
       runObj.exitCode = code;
       runObj.finishedAt = new Date().toISOString();
       runObj.status = entry.cancelRequested ? 'cancelled' : (code === 0 ? 'ok' : 'error');
+      if (entry.cancelReason) runObj.reason = entry.cancelReason;
       if (runObj.status === 'ok') {
         const nextFiles = getAppFiles(app);
         const before = new Map([...beforeFiles.views, ...beforeFiles.data].map((f) => [f.path, f.mtimeMs]));
@@ -896,6 +898,66 @@ module.exports = function appsModule(deps = {}) {
 
     return runObj;
   }
+
+  function cancelAction(entry, reason) {
+    if (entry.cancelRequested || entry.proc.exitCode !== null || entry.proc.signalCode !== null) return;
+    entry.cancelRequested = true;
+    entry.cancelReason = reason;
+    try {
+      if (process.platform === 'win32' && entry.proc.pid) {
+        const stop = spawn('taskkill', ['/pid', String(entry.proc.pid), '/t', '/f'], { windowsHide: true });
+        stop.on('error', () => { try { entry.proc.kill('SIGTERM'); } catch {} });
+      } else entry.proc.kill('SIGTERM');
+    } catch {}
+  }
+
+  const canSchedule = action => action.id.length <= 128 && action.cmd && !action.useGpuQueue &&
+    (action.kind === 'command' || (action.kind === 'pipeline' && !action.prompt)) &&
+    (action.params || []).every(param => param?.default != null && param.default !== '');
+
+  function scheduleApps() {
+    return loadStore().apps.map(app => ({
+      id: app.id, name: app.name,
+      actions: (app.actions || []).filter(canSchedule).map(({ id, label }) => ({ id, label })),
+    })).filter(app => app.actions.length);
+  }
+
+  function scheduleAction(target) {
+    const app = loadStore().apps.find(item => item.id === target.appId);
+    const action = app?.actions?.find(item => item.id === target.actionId);
+    if (!action || (app.cwd && !fs.statSync(app.cwd, { throwIfNoEntry: false })?.isDirectory())) {
+      throw Object.assign(new Error('Scheduled app or action was not found'), { code: 'TARGET_MISSING' });
+    }
+    if (!canSchedule(action)) {
+      throw Object.assign(new Error('The app action requires an interactive session, inputs, or GPU queue'), { code: 'CAPABILITY_UNSUPPORTED' });
+    }
+    return { app, action, busy: activeProcs.has(app.id) };
+  }
+
+  const appScheduleRunner = {
+    async start({ runId, target, timeoutSec }) {
+      const { app, action } = scheduleAction(target);
+      return runAction(app, action, {}, { runId, timeoutSec });
+    },
+    recover(id, { appId }) {
+      const run = loadRuns()[appId]?.find(item => item.runId === id);
+      if (!run) return { state: 'closed' };
+      if (run.status === 'running') {
+        if (activeProcs.get(appId)?.runId === id) return { state: 'running', startedAt: run.startedAt };
+        appendRun(appId, { ...run, status: 'error', reason: 'APP_INTERRUPTED', finishedAt: new Date().toISOString() });
+        return { state: 'closed' };
+      }
+      const outcome = run.status === 'ok' ? 'succeeded' : run.reason === 'REPLACED' ? 'cancelled' : 'failed';
+      return { state: 'finished', result: {
+        outcome, startedAt: run.startedAt, finishedAt: run.finishedAt, exitCode: run.exitCode,
+        reason: run.reason || (outcome === 'failed' ? 'APP_FAILED' : null),
+      } };
+    },
+    requestCancel(id, { appId }) {
+      const entry = activeProcs.get(appId);
+      if (entry?.runId === id) cancelAction(entry, 'REPLACED');
+    },
+  };
 
   let recentCatalog = null, recentCatalogPending = null;
   async function handle(p, url, req, readBody, send, res) {
@@ -1280,14 +1342,7 @@ module.exports = function appsModule(deps = {}) {
     if (sub === 'cancel' && req.method === 'POST') {
       const active = activeProcs.get(app.id);
       if (!active) return send(200, { ok: true, wasRunning: false });
-      active.cancelRequested = true;
-      try {
-        if (process.platform === 'win32' && active.proc?.pid) {
-          spawn('taskkill', ['/pid', String(active.proc.pid), '/t', '/f'], { windowsHide: true });
-        } else {
-          active.proc.kill('SIGTERM');
-        }
-      } catch {}
+      cancelAction(active, 'CANCELLED');
       return send(200, { ok: true, wasRunning: true, runId: active.runId });
     }
 
@@ -1430,5 +1485,5 @@ module.exports = function appsModule(deps = {}) {
     activeProcs.clear();
   }
 
-  return { handle, stop, loadStore, enrichApp };
+  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner };
 };

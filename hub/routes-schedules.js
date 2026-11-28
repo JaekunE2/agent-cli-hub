@@ -45,8 +45,8 @@ function createScheduleRoutes(getEngine, capabilities, logError) {
       const { revision, ...input } = await scheduleInput(req, operation);
       if (operation === 'preview') send(res, 200, engine.preview(input.trigger));
       else if (operation === 'runNow' || operation === 'resume') {
-        if (!capabilities.cli.some(cli => cli.available)) {
-          itemFor(engine.snapshot(), id);
+        const item = itemFor(engine.snapshot(), id);
+        if (!item.target.appId && !capabilities.cli.some(cli => cli.available)) {
           throw error('SCHEDULE_UNAVAILABLE', 'Schedule runner is unavailable');
         }
         if (operation === 'runNow') {
@@ -77,7 +77,7 @@ function sendRead(send, res, operation, data, id, query, local, capabilities) {
     const items = schedules.filter(item => item.state !== 'archived').map(item => ({
       ...scheduleView(item, local), lastRun: runView(last.get(item.id), local),
     }));
-    send(res, 200, { items, seq, capabilities });
+    send(res, 200, { items, seq, capabilities: { ...capabilities, ...(!local && { apps: undefined }) } });
   } else {
     const item = itemFor(data, id);
     if (operation === 'get') sendItem(send, res, 200, { item, seq }, local);

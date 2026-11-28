@@ -10,7 +10,7 @@ function viewSchedules() {
   const notice = $('[data-schedule-note]', view);
   const error = $('[data-schedule-error]', view);
   const create = $('[data-schedule-create]', $('#bar'));
-  let items = [], capabilities = [];
+  let items = [], capabilities = [], apps = [];
   let requestedHistory = state.sel.id;
   let history, editor, stopped, busy, refreshTask, queued;
   let filterState = 'all', filterQuery = '';
@@ -32,7 +32,8 @@ function viewSchedules() {
       if (filterState === 'active' && it.state !== 'active') return false;
       if (filterState === 'paused' && it.state === 'active') return false;
       if (filterQuery) {
-        const hay = `${it.name} ${it.target?.cwd || ''} ${it.target?.sessionLabel || ''} ${it.target?.cli || ''}`.toLowerCase();
+        const app = apps.find(app => app.id === it.target?.appId);
+        const hay = `${it.name} ${it.target?.cwd || ''} ${it.target?.sessionLabel || ''} ${it.target?.cli || ''} ${app?.name || ''}`.toLowerCase();
         if (!hay.includes(filterQuery.toLowerCase())) return false;
       }
       return true;
@@ -45,7 +46,7 @@ function viewSchedules() {
       </div>
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
     </div>` : '';
-    list.innerHTML = toolbar + scheduleRows(filtered, capabilities, local, busy, state.projects, items.length > 0);
+    list.innerHTML = toolbar + scheduleRows(filtered, capabilities, local, busy, state.projects, items.length > 0, apps);
     const searchEl = $('[data-sch-search]', list);
     if (searchEl) {
       searchEl.oninput = (ev) => { filterQuery = ev.target.value; render(); };
@@ -73,9 +74,10 @@ function viewSchedules() {
           if (stopped) break;
           items = result.items;
           capabilities = result.capabilities.cli;
-          create.disabled = !local || !capabilities.length || Boolean(busy);
+          apps = result.capabilities.apps || [];
+          create.disabled = !local || !(capabilities.length || apps.length) || Boolean(busy);
           notice.textContent = !local ? '원격 접속에서는 스케줄과 이력을 볼 수 있습니다.'
-            : capabilities.some(cli => cli.available) ? '' : '스케줄 실행기를 사용할 수 없습니다.';
+            : capabilities.some(cli => cli.available) || apps.length ? '' : '스케줄 실행기를 사용할 수 없습니다.';
           render();
           if (requestedHistory) {
             const id = requestedHistory;
@@ -99,7 +101,7 @@ function viewSchedules() {
       if (stopped) return;
       editor?.close();
       history?.close();
-      editor = openScheduleForm({ item, projects, capabilities, onSaved: refresh, onClose: () => { editor = null; } });
+      editor = openScheduleForm({ item, projects, capabilities, apps, onSaved: refresh, onClose: () => { editor = null; } });
     } catch (cause) { if (!stopped) error.textContent = cause.message; }
   };
 
@@ -135,7 +137,7 @@ function viewSchedules() {
         if (!stopped) error.textContent = cause.message;
       } finally {
         busy = null;
-        if (!stopped) { render(); create.disabled = !local || !capabilities.length; }
+        if (!stopped) { render(); create.disabled = !local || !(capabilities.length || apps.length); }
       }
       return;
     }
@@ -161,7 +163,7 @@ function viewSchedules() {
       busy = null;
       if (!stopped) {
         render();
-        create.disabled = !local || !capabilities.length;
+        create.disabled = !local || !(capabilities.length || apps.length);
         if (failure) error.textContent = failure;
         if (document.activeElement === document.body || list.contains(document.activeElement)) focusAction(item.id, action);
       }
@@ -199,30 +201,33 @@ function formatScheduleCadence(trigger) {
   return `${human} · ${trigger.timeZone}`;
 }
 
-function scheduleRows(items, capabilities, local, busy, projects, hasAny = false) {
+function scheduleRows(items, capabilities, local, busy, projects, hasAny = false, apps = []) {
   if (!items.length) {
     if (hasAny) return '<div class="h-empty-card"><b>조건에 맞는 스케줄이 없습니다</b><span class="ums">필터나 검색어를 변경해 보세요.</span></div>';
     return `<div class="h-empty-card">
       <b>등록된 스케줄이 없습니다</b>
       <span class="ums">정기 점검, 리포트 생성, 빌드 확인 같은 반복 작업을 스케줄로 자동화해 보세요.</span>
-      ${local && capabilities.length ? '<button type="button" class="primary btn-sm" data-schedule-create-inline>첫 스케줄 만들기</button>' : ''}
+      ${local && (capabilities.length || apps.length) ? '<button type="button" class="primary btn-sm" data-schedule-create-inline>첫 스케줄 만들기</button>' : ''}
     </div>`;
   }
   return `<ul class="schedule-list">${items.map(item => {
     const active = item.state === 'active';
-    const runner = capabilities.some(cli => cli.id === item.target.cli && cli.available);
+    const isApp = Boolean(item.target.appId);
+    const app = apps.find(app => app.id === item.target.appId);
+    const action = app?.actions.find(action => action.id === item.target.actionId);
+    const runner = isApp ? Boolean(action) : capabilities.some(cli => cli.id === item.target.cli && cli.available);
     const noRunnerTip = !runner ? '현재 스케줄 실행기가 비활성 상태여서 실행할 수 없습니다.' : '';
     const button = (action, label, disabled = false, extraCls = '', title = '') => `<button type="button" class="${extraCls}" data-schedule-action="${action}"
       data-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
     const sessName = item.target.sessionLabel || (item.target.sessionId ? `세션 ${item.target.sessionId.slice(0, 8)}` : (item.target.termId ? `터미널 t:${item.target.termId}` : ''));
-    const target = item.target.projectId
+    const target = isApp ? `${app?.name || item.target.appId} · ${action?.label || item.target.actionId}` : item.target.projectId
       ? `${projects.find(project => project.id === item.target.projectId)?.name || item.target.projectId} · ${item.target.version}${sessName ? ` · ${sessName}` : ''}`
       : (sessName ? `${sessName}${item.target.cwd ? ` (${base(item.target.cwd)})` : ''}` : (item.target.cwd || '일반 세션'));
     const cadence = formatScheduleCadence(item.trigger);
     return `<li class="schedule-card">
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
         <span class="schedule-badge ${active ? 'ok' : 'warn'}">${active ? '활성' : '일시정지됨'}</span></div>
-      <p class="schedule-target">${esc(target)} · <span class="badge">${esc(item.target.cli)}</span> · ${esc(cadence)}</p>
+      <p class="schedule-target">${esc(target)} · <span class="badge">${isApp ? '앱' : esc(item.target.cli)}</span> · ${esc(cadence)}</p>
       <dl><div><dt>다음 실행</dt><dd>${item.nextRunAt
         ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt))}</time> <span class="schedule-countdown"></span>` : '—'}</dd></div>
         <div><dt>최근 실행 결과</dt><dd>${scheduleRunBadge(item.lastRun)}</dd></div></dl>

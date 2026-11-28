@@ -15,7 +15,7 @@ const DAY = 86_400_000;
 function createScheduleEngine({
   file = path.join(__dirname, 'data', 'schedules.json'),
   runner = createWorkerRunner(path.join(path.dirname(file), 'schedule-workers')),
-  clock = Date, timers = globalThis, resolveTarget, onChange = () => {}, onError = console.error,
+  clock = Date, timers = globalThis, resolveTarget, appRunner, onChange = () => {}, onError = console.error,
 } = {}) {
   if (typeof resolveTarget !== 'function') throw new TypeError('Schedules require a target resolver');
   const store = openStore(file);
@@ -153,7 +153,8 @@ function createScheduleEngine({
   async function reconcile(data, now) {
     const current = data.runs.find(ownsSlot);
     if (!current) return;
-    const evidence = await runner.recover(current.id);
+    const worker = current.targetSnapshot?.appId ? appRunner : runner;
+    const evidence = await worker.recover(current.id, current.targetSnapshot);
     const item = itemFor(data, current.scheduleId);
     if (evidence.state === 'finished') {
       const result = evidence.result;
@@ -162,7 +163,7 @@ function createScheduleEngine({
       for (const run of data.runs) if (run.status === 'queued' && run.reason === 'WORKER_UNCERTAIN') run.reason = null;
     } else if (evidence.state === 'closed') {
       finish(current, current.cancelRequestedAt ? 'cancelled' : 'interrupted',
-        current.cancelRequestedAt ? 'REPLACED' : 'START_INTERRUPTED', now);
+        current.cancelRequestedAt ? 'REPLACED' : current.targetSnapshot?.appId ? 'APP_INTERRUPTED' : 'START_INTERRUPTED', now);
     } else if (evidence.state === 'uncertain') {
       if (current.reason !== 'WORKER_UNCERTAIN') finish(current, 'interrupted', 'WORKER_UNCERTAIN', now);
       for (const run of data.runs) if (run.status === 'queued') run.reason = 'WORKER_UNCERTAIN';
@@ -175,12 +176,17 @@ function createScheduleEngine({
   async function dispatch(data, now) {
     const current = data.runs.find(ownsSlot);
     if (current) {
-      if (current.cancelRequestedAt) await runner.requestCancel(current.id);
+      const worker = current.targetSnapshot?.appId ? appRunner : runner;
+      if (current.cancelRequestedAt) await worker.requestCancel(current.id, current.targetSnapshot);
       return;
     }
     const run = data.runs.findLast(row => row.status === 'queued');
     if (!run) return;
     const item = itemFor(data, run.scheduleId);
+    if (item.target.appId) {
+      await dispatchApp(data, item, run, now);
+      return;
+    }
     let spec;
     try {
       const resolved = await resolveTarget(structuredClone(item.target));
@@ -220,6 +226,29 @@ function createScheduleEngine({
     run.reason = null;
     commit(data);
     await runner.start(spec);
+  }
+
+  async function dispatchApp(data, item, run, now) {
+    try {
+      if (!appRunner) throw error('CAPABILITY_UNSUPPORTED', 'App schedule runner is unavailable');
+      const { app, action, busy } = await resolveTarget(structuredClone(item.target));
+      run.targetSnapshot = { ...item.target, appName: app.name, actionLabel: action.label };
+      if (busy) {
+        finish(run, 'skipped', 'APP_BUSY', now);
+        commit(data);
+        return;
+      }
+      run.status = 'starting';
+      run.reason = null;
+      commit(data);
+      await appRunner.start({ runId: run.id, target: item.target, timeoutSec: item.timeoutSec });
+    } catch (cause) {
+      const reason = ['TARGET_MISSING', 'CAPABILITY_UNSUPPORTED'].includes(cause.code)
+        ? cause.code : cause.statusCode === 409 ? 'APP_BUSY' : 'APP_FAILED';
+      finish(run, reason === 'APP_BUSY' ? 'skipped' : 'failed', reason, now);
+      commit(data);
+      if (reason === 'APP_FAILED') onError(cause);
+    }
   }
 
   async function advance(timersDue) {
