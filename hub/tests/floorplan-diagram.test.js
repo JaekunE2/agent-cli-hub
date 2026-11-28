@@ -17,17 +17,30 @@ const graph = {
   edges: [{ from: 'b', to: 'a', kind: 'api', label: 'GET /sample' }], stats: { files: 3 },
 };
 
-test('share diagram shows only detected links and escapes workspace labels', () => {
-  const result = renderFloorplanDiagram(graph, options);
-  assert.equal((result.svg.match(/class="edge"/g) || []).length, 1);
-  assert.match(result.svg, /GET \/sample/);
+test('share diagram counts directed links across layers and retains disconnected files', () => {
+  const complete = {
+    nodes: [
+      { ...graph.nodes[0], layer: 'api' }, { ...graph.nodes[1], layer: 'ui' },
+      { ...graph.nodes[2], layer: 'test' }, { ...node('d', 'model.js'), layer: 'data' },
+      { ...node('e', 'store.js'), layer: 'data' },
+    ],
+    edges: [...graph.edges, { from: 'd', to: 'e', kind: 'import', label: 'store.js' }],
+    stats: { files: 5 },
+  };
+  const result = renderFloorplanDiagram(complete, options);
+  assert.equal((result.svg.match(/class="cell linked"/g) || []).length, 2);
+  assert.match(result.svg, /href="#links-ui-api" aria-label="UI → API · 1"/);
+  assert.match(result.svg, /href="#links-data-data"/);
+  assert.match(result.html, /GET \/sample/);
   assert.match(result.html, /Sample &lt;script&gt;/);
   assert.match(result.html, /Source commit/);
-  assert.doesNotMatch(result.html, /other\.js|fonts\.googleapis/);
+  assert.match(result.html, /id="files-test"[\s\S]*other\.js/);
+  assert.doesNotMatch(result.html, /fonts\.googleapis/);
+  assert.equal(result.evidence.length, 5);
   assert.ok(result.evidence.every(entry => /^node-[a-f0-9]{16}$/.test(entry.id)));
-  const repeat = renderFloorplanDiagram(graph, { ...options, scannedAt: 10 });
+  const repeat = renderFloorplanDiagram(complete, { ...options, scannedAt: 10 });
   assert.deepEqual(repeat.evidence.map(e => e.id), result.evidence.map(e => e.id));
-  assert.doesNotMatch(renderFloorplanDiagram({ ...graph, edges: [] }, options).svg, /class="edge"/);
+  assert.doesNotMatch(renderFloorplanDiagram({ ...graph, edges: [] }, options).svg, /class="cell linked"/);
 });
 
 test('source excerpt is served separately and the snapshot cannot follow a path out of the workspace', async t => {
@@ -72,14 +85,16 @@ test('share diagrams can render Python imports outside the overview node limit',
   const full = scanFloorplan(dir, { fullGraph: true });
   assert.equal(overview.nodes.length, 120);
   assert.equal(full.nodes.length, 124);
-  assert.doesNotMatch(renderFloorplanDiagram(overview, options).svg, /class="edge"/);
+  assert.doesNotMatch(renderFloorplanDiagram(overview, options).svg, /class="cell linked"/);
   const paths = new Map(full.nodes.map(node => [node.id, node.relPath]));
   assert.deepEqual(full.edges.map(edge => [paths.get(edge.from), paths.get(edge.to)]).sort(), [
     ['src/pkg/main.py', 'src/pkg/helper.py'],
     ['src/pkg/main.py', 'src/pkg/util.py'],
     ['src/pkg/main.py', 'src/shared.py'],
   ]);
-  assert.match(renderFloorplanDiagram(full, options).svg, /class="edge"/);
+  const diagram = renderFloorplanDiagram(full, options);
+  assert.match(diagram.svg, /aria-label="Core → Core · 3"/);
+  assert.equal(diagram.evidence.length, 124);
 });
 
 test('unregistered workspaces resolve from a managed terminal or a recorded session', async t => {

@@ -33,7 +33,11 @@ async function saveDiagram(base, sourceDir, floorplan, options) {
   const root = await fs.realpath(sourceDir);
   const id = randomUUID();
   const result = renderFloorplanDiagram(floorplan, options);
-  const sources = await Promise.all(result.evidence.map(item => snapshotSource(root, item)));
+  const sources = [];
+  for (let start = 0; start < result.evidence.length; start += 24) {
+    const batch = result.evidence.slice(start, start + 24);
+    sources.push(...await Promise.all(batch.map(item => snapshotSource(root, item))));
+  }
   const file = diagramFile(base, id, 'html');
   await fs.mkdir(path.dirname(file), { recursive: true });
   await Promise.all([
