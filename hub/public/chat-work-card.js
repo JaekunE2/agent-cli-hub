@@ -83,6 +83,7 @@ function chatRegionOutcomeHTML(outcome) {
     <div class="chat-work-observations">${statuses.map(([tone, label]) =>
       `<strong class="badge ${tone}">${label}</strong>`).join('')}
       ${statuses.some(([tone]) => tone === 'lim') ? '<button type="button" class="ghost btn-sm" data-work-image-fix>이미지 수정 요청</button>' : ''}
+      ${outcome.runId ? `<button type="button" class="ghost btn-sm" data-verification-run="${esc(outcome.runId)}">같은 조건으로 재검사</button>` : ''}
     </div>
   </div>`;
 }
@@ -141,6 +142,81 @@ function regionPixelCheck(before, after, regions) {
   return changed ? 'inside' : 'unchanged';
 }
 
+function regionFingerprint(image, regions) {
+  const { width, height, data } = image;
+  const boxes = regionPixelBoxes(image, regions);
+  let all = 2166136261, outside = all;
+  const pixels = new Uint32Array(data.buffer, data.byteOffset, width * height);
+  for (let i = 0; i < pixels.length; i++) {
+    const x = i % width, y = Math.floor(i / width);
+    all = Math.imul(all ^ pixels[i], 16777619);
+    if (!boxes.some(([l, t, r, b]) => x >= l && x < r && y >= t && y < b)) {
+      outside = Math.imul(outside ^ pixels[i], 16777619);
+    }
+  }
+  return { width, height, all: all >>> 0, outside: outside >>> 0 };
+}
+
+async function saveVerification(input) {
+  const { run } = await api('/api/transcript/verification', { method: 'POST', requireOk: true, body: input });
+  return run;
+}
+
+function savedVerificationHTML(run) {
+  if (run.kind === 'image') {
+    return chatRegionOutcomeHTML({ ...run.criteria, ...run.evidence, thumbnail: run.thumbnail, runId: run.id,
+      item: { path: run.path, name: base(run.path), kind: 'image' } });
+  }
+  const heading = run.kind === 'html';
+  const status = heading
+    ? (run.evidence.outsideChanged ? '본문 제목 밖도 변경됨' : run.status === 'pass' ? '본문 제목 변경 확인' : '본문 제목이 기대값과 다름')
+    : `요청 ${run.criteria.expected}개 · 실제 ${run.evidence.actual}개`;
+  return `<div class="chat-work-observations"><strong class="badge ${run.status === 'pass' ? 'ok' : 'lim'}">${status}</strong>
+    ${heading ? `<span>${esc(run.evidence.actual)}</span>` : ''}
+    ${run.status === 'fail' ? `<button type="button" class="ghost btn-sm" data-verify-fix="${esc(run.id)}">${heading ? '제목 수정 요청' : '데이터 수정 요청'}</button>` : ''}
+    <button type="button" class="ghost btn-sm" data-verification-run="${esc(run.id)}">같은 조건으로 재검사</button></div>`;
+}
+
+function verificationHistoryHTML(runs) {
+  return runs.length ? `<details class="chat-work-card"><summary>검증 실행 이력</summary><ul>
+    ${runs.map(run => `<li>${esc(new Date(run.createdAt).toLocaleString(uiLocale()))} · ${esc(base(run.path))}
+      · ${run.status === 'pass' ? '통과' : run.status === 'fail' ? '실패' : '확인 불가'}
+      <code title="${esc(run.version)}">${esc(run.version.slice(1, -1).split('-')[0])} B</code></li>`).join('')}
+  </ul></details>` : '';
+}
+
+async function rerunSavedVerification(run) {
+  const url = artUrl(run.sid, run.path);
+  const headers = run.kind === 'data' ? { Range: 'bytes=0-65535' } : {};
+  const response = await fetch(url, { headers, cache: 'no-store', signal: AbortSignal.timeout(6500) });
+  if (!response.ok) throw new Error('검사 대상 파일을 열 수 없습니다.');
+  const version = response.headers.get('etag');
+  let evidence, thumbnail;
+  if (run.kind === 'data') {
+    const text = await readCompleteArtifactData(response);
+    const actual = text === null ? null : artifactDataCount(text, run.path.split('.').at(-1).toLowerCase());
+    if (actual === null) throw new Error('데이터 전체를 검사할 수 없습니다.');
+    evidence = { actual };
+  } else if (run.kind === 'html') {
+    evidence = await readHeadingVerification(response);
+    if (!evidence) throw new Error('본문 제목 하나가 있는 HTML만 확인할 수 있습니다.');
+  } else {
+    const bitmap = await createImageBitmap(await response.blob());
+    try {
+      const image = imagePixels(bitmap);
+      const { baseline, regions, color } = run.criteria;
+      const next = image && regionFingerprint(image, regions);
+      const scope = !next || !baseline ? 'unavailable'
+        : next.width !== baseline.width || next.height !== baseline.height ? 'size'
+        : next.outside !== baseline.outside ? 'outside' : next.all === baseline.all ? 'unchanged' : 'inside';
+      evidence = { scope, ...(image && color && { colorCheck: regionColorCheck(image, regions, color) }) };
+      thumbnail = regionThumbnail(bitmap);
+    } finally { bitmap.close(); }
+  }
+  return saveVerification({ sid: run.sid, at: run.at, stamp: run.stamp, kind: run.kind, path: run.path,
+    version, criteria: run.criteria, evidence, thumbnail, previousId: run.id });
+}
+
 function requestedRegionColor(comment) {
   const text = String(comment || '').trim().toLowerCase().replace(/[.!?]+$/, '');
   const ko = /^(?:(?:여기|이\s*부분|선택\s*영역)(?:만|을)?\s*)?(빨갛게|빨간색으로|흑백으로|회색조로)\s*(?:변경|수정|바꿔|칠해|만들어)?\s*(?:해\s*)?(?:\s*주(?:세|십시)요|\s*줘)?$/.exec(text)?.[1];
@@ -177,8 +253,10 @@ function regionThumbnail(bitmap) {
 }
 
 async function sendWithRegionCheck(image, item, regions, target, text, send, comment) {
-  if (!target || item.kind !== 'image' || !/\.png$/i.test(item.path) || !regions?.length
-    || regions.length > 16 || image.tagName !== 'IMG' || !image.naturalWidth) return send();
+  if (!target) return send();
+  const heading = item.kind === 'html' && typeof requestedReportHeading === 'function' && requestedReportHeading(comment);
+  if (!heading && (item.kind !== 'image' || !/\.png$/i.test(item.path) || !regions?.length
+    || regions.length > 16 || image.tagName !== 'IMG' || !image.naturalWidth)) return send();
   const url = new URL(image.src, location.href);
   if (url.origin !== location.origin || url.pathname !== '/api/artifact-file') return send();
   const key = regionTargetKey(target);
@@ -186,7 +264,16 @@ async function sendWithRegionCheck(image, item, regions, target, text, send, com
   // Replies to overlapping edits cannot establish which request changed a pixel.
   const overlapping = previous?.item.path === item.path;
   let before;
-  if (!overlapping) {
+  let html;
+  if (heading) {
+    if (overlapping) return send();
+    try {
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      const original = await readHeadingVerification(res);
+      if (original) html = { expected: heading, outside: original.outside };
+    } catch {}
+    if (!html) return send();
+  } else if (!overlapping) {
     try {
       if (reviewedImages.has(image)) {
         const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
@@ -199,7 +286,7 @@ async function sendWithRegionCheck(image, item, regions, target, text, send, com
     } catch {}
     if (!before) return send();
   }
-  const entry = { before, url, item, regions, comment, color: requestedRegionColor(comment), text: text.trim(), sentAt: Date.now() };
+  const entry = { before, html, url, item, regions, comment, color: requestedRegionColor(comment), text: text.trim(), sentAt: Date.now() };
   if (!pendingRegionChecks.has(key) && pendingRegionChecks.size >= 4) {
     pendingRegionChecks.delete(pendingRegionChecks.keys().next().value);
   }
@@ -223,7 +310,7 @@ function observedRegionCheck(sid, message, index) {
   return completedRegionChecks.get(JSON.stringify([sid, message.ts, index]));
 }
 
-async function settleRegionCheck(target, sid, messages, base) {
+async function settleRegionCheck(target, sid, messages, base, persistent = false) {
   const key = regionTargetKey(target), entry = pendingRegionChecks.get(key);
   if (!entry || !messages.length) return '';
   if (Date.now() - entry.sentAt > 30 * 60_000) { pendingRegionChecks.delete(key); return ''; }
@@ -234,12 +321,23 @@ async function settleRegionCheck(target, sid, messages, base) {
   if (answer <= user) return '';
   const resultKey = JSON.stringify([sid, messages[answer].ts, base + answer]);
   entry.check ||= (async () => {
+    if (entry.html) {
+      try {
+        const res = await fetch(entry.url, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+        const evidence = await readHeadingVerification(res);
+        if (persistent && evidence && pendingRegionChecks.get(key) === entry) await saveVerification({ sid, at: base + answer,
+          stamp: messages[answer].ts, kind: 'html', path: entry.item.path, version: res.headers.get('etag'), criteria: entry.html, evidence });
+      } catch (error) { toast(error.message); }
+      if (pendingRegionChecks.get(key) === entry) pendingRegionChecks.delete(key);
+      return '';
+    }
     const observation = {
       item: entry.item, url: entry.url.href, regions: entry.regions, comment: entry.comment, scope: 'unavailable', color: entry.color,
     };
     try {
       const res = await fetch(entry.url, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
       if (res.ok) {
+        observation.version = res.headers.get('etag');
         const bitmap = await createImageBitmap(await res.blob());
         try {
           const after = imagePixels(bitmap);
@@ -253,6 +351,16 @@ async function settleRegionCheck(target, sid, messages, base) {
       }
     } catch {}
     if (pendingRegionChecks.get(key) !== entry) return '';
+    if (persistent && observation.version) {
+      try {
+        const run = await saveVerification({ sid, at: base + answer, stamp: messages[answer].ts,
+          kind: 'image', path: entry.item.path, version: observation.version, thumbnail: observation.thumbnail,
+          criteria: { regions: entry.regions, color: entry.color, comment: entry.comment,
+            baseline: entry.before ? regionFingerprint(entry.before, entry.regions) : null },
+          evidence: { scope: observation.scope, colorCheck: observation.colorCheck } });
+        observation.runId = run.id;
+      } catch (error) { toast(error.message); }
+    }
     pendingRegionChecks.delete(key);
     if (completedRegionChecks.size >= 40) completedRegionChecks.delete(completedRegionChecks.keys().next().value);
     completedRegionChecks.set(resultKey, observation);

@@ -257,6 +257,34 @@ function createProjectRoutes(hub) {
   }
 
   async function handleProjectRoutes(p, url, req, res, body, send, authed) {
+    if (p === '/api/projects/behavior-verification' && ['GET', 'POST'].includes(req.method)) {
+      if (req.method === 'POST' && !require('./schedule-api-input').localAccess(req)) {
+        send(res, 403, { error: '테스트 실행은 Hub가 설치된 PC에서 시작하세요.' }); return true;
+      }
+      let input;
+      try {
+        input = req.method === 'POST' ? await require('./verification-runs').readVerificationBody(req, 4096)
+          : Object.fromEntries(url.searchParams);
+      } catch (error) { send(res, error.status || 400, { error: error.message }); return true; }
+      const project = projects.list().find(item => item.id === input.project);
+      const task = project?.tasks.find(item => item.id === input.task);
+      if (!task) { send(res, 404, { error: '프로젝트 작업을 찾을 수 없습니다.' }); return true; }
+      if (req.method === 'GET') {
+        const runs = (hub.verificationRuns?.forTask(project.id, task.id) || []).map(({ workspace, ...run }) => run);
+        send(res, 200, { runs });
+        return true;
+      }
+      const cwd = task.worktreePath || versionWorkspace(project, task.version);
+      if (!cwd || !hub.verifyProjectBehavior) { send(res, 409, { error: '작업 폴더를 먼저 여세요.' }); return true; }
+      try {
+        const { workspace, ...run } = await hub.verifyProjectBehavior(project.id, task.id, cwd, input);
+        send(res, 200, { run });
+      } catch (error) {
+        if (!error.status) throw error;
+        send(res, error.status, { error: error.message });
+      }
+      return true;
+    }
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
 
     if (p === '/api/projects/accounts' && req.method === 'GET') {

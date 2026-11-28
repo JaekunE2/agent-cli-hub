@@ -251,11 +251,25 @@ const projectRoutes = createProjectRoutes(hub);
 const hookTransport = createHookTransport(hub);
 hub.toolHooks = hookTransport.toolHooks;
 hub.artifacts = artifactsMod;
+hub.verificationRuns = require('./verification-runs').createVerificationRuns(path.join(__dirname, 'data', 'verification-runs.json'));
 const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', 'workspace-contexts.json'));
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
 hub.workspaceExecution = createWorkspaceExecution(workspaceContexts, sessionRoutes.folderSession);
+hub.verifyProjectBehavior = require('./project-verification').createProjectVerification(hub.verificationRuns,
+  cwd => hub.workspaceExecution.plan({ folders: { primaryCwd: cwd, referenceDirs: [] }, cwd }));
 const workspaceFolderRoutes = createWorkspaceFolderRoutes(workspaceContexts, sessionRoutes.folderSession, logServerError);
 let scheduleEngine;
+hub.scheduleAttention = () => {
+  const data = scheduleEngine?.snapshot();
+  if (!data) return [];
+  const latest = new Map();
+  for (const run of data.runs) {
+    if (!latest.has(run.scheduleId) || run.createdAt >= latest.get(run.scheduleId).createdAt) latest.set(run.scheduleId, run);
+  }
+  return data.schedules.filter(item => item.state !== 'archived' &&
+    ['failed', 'timeout', 'timed_out', 'interrupted'].includes(latest.get(item.id)?.status))
+    .map(item => ({ kind: 'schedules', id: item.id, title: item.name, reason: '예약 실행 실패', event: latest.get(item.id).id }));
+};
 function detectScheduleCli(cliId) {
   const raw = cliId === 'codex'
     ? (hub.codexExe?.() || 'codex.exe')
@@ -521,6 +535,8 @@ const STATIC = {
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
   '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
+  '/project-verification-ui.js': 'public/project-verification-ui.js',
+  '/chat-work-html.js': 'public/chat-work-html.js',
   '/chat-work-data.js': 'public/chat-work-data.js', '/usage-ui.js': 'public/usage-ui.js',
   '/switch-gpu-ui.js': 'public/switch-gpu-ui.js', '/research-ui.js': 'public/research-ui.js',
   '/dock.js': 'public/dock.js', '/preview.js': 'public/preview.js', '/vault.js': 'public/vault.js', '/apps-ui.js': 'public/apps-ui.js', '/app-store-ui.js': 'public/app-store-ui.js',

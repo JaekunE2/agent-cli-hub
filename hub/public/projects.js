@@ -265,6 +265,7 @@ function openProjectTaskDrawer(p, task, focusSubChat = false) {
       <div class="drw-lbl">작업 지시 · 완료 기준</div>
       ${task.detail ? `<div class="pj-task-instructions">${projectTaskTextHTML(task.detail)}</div>` : '<div class="ums">아직 작성된 작업 지시가 없습니다. 아래 수정 버튼으로 추가할 수 있습니다.</div>'}
     </div>
+    <div class="drw-sec" data-task-verification></div>
     <div class="drw-sec">
       <div class="drw-lbl">Vault 적용 기록</div>
       <div data-vault-runs class="ums">적용 기록을 불러오는 중…</div>
@@ -319,6 +320,7 @@ function openProjectTaskDrawer(p, task, focusSubChat = false) {
     <button type="button" data-drw-edit>${ico.edit || ''} 수정</button>
     <button type="button" class="primary" data-drw-start>${term ? '메인 터미널 열기 ↗' : '메인 터미널 시작'}</button>`;
   const d = openDrawer({ title: task.title, bodyHTML: body, footerHTML: foot, width: 600 });
+  if (typeof mountTaskVerification === 'function') mountTaskVerification($('[data-task-verification]', d), p.id, task.id);
 
   d.addEventListener('click', async (e) => {
     const snapshot = e.target.closest('[data-drw-file-run]');
@@ -800,6 +802,11 @@ async function viewProjects() {
     else if (projectTab === 'refs' && typeof projectRefsView === 'function') projectRefsView(p, gen);
     else if (projectTab === 'terms') projectTerminals(p, gen);
     else projectBoard(p);
+    if (state.sel.task) {
+      const task = p.tasks.find(item => item.id === state.sel.task);
+      delete state.sel.task;
+      if (task) openProjectTaskDrawer(p, task);
+    }
   } catch (e) {
     if (gen !== viewGen) return;
     $('#view').innerHTML = `<div class="pj"><div class="pj-empty"><p role="alert">${esc(e.message)}</p><button id="projectRetry">다시 불러오기</button></div></div>`;

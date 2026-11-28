@@ -558,7 +558,7 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
   const items = await loadChatArtifactItems(sid, termId).catch(() => []);
   const stick = scroller?.isConnected && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   let added = false;
-  for (const { bubble, output, observation, outcome, latest, request } of rows) {
+  for (const { bubble, output, observation, outcome, latest, request, verification } of rows) {
     if (!bubble?.isConnected) continue;
     const matches = chatResultArtifacts(output, request, items);
     if (observation && !matches.some(item => item.path === observation.item.path)) matches.unshift(observation.item);
@@ -573,7 +573,11 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
       const url = artUrl(sid, item.path, termId);
       const autoOpen = latest && ['image', 'text', 'markdown', 'html'].includes(item.kind);
       const count = autoOpen && dataFiles.length === 1 && item === dataFiles[0] ? requestedArtifactRows(request) : null;
-      group.append(createChatArtifactCard(sid, item, url, { autoOpen, count }));
+      const publish = count !== null && verification && !verification.runs.some(run => run.kind === 'data' && run.path === item.path)
+        ? (actual, version) => void saveVerification({ sid, at: verification.at, stamp: verification.stamp, kind: 'data',
+          path: item.path, version, criteria: { expected: count }, evidence: { actual } }).catch(error => toast(error.message))
+        : null;
+      group.append(createChatArtifactCard(sid, item, url, { autoOpen, count, publish }));
     }
     if (visible.length > 2) {
       const count = document.createElement('span');
@@ -587,7 +591,7 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
   if (added && stick) scroller.scrollTop = scroller.scrollHeight;
 }
 
-function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null } = {}) {
+function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null, publish = null } = {}) {
   const card = document.createElement('details');
   card.className = 'chat-result-card';
   const image = item.kind === 'image';
@@ -642,7 +646,7 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
       try {
         if (/^(csv|tsv|json)$/i.test(item.ext)) {
           const onFix = target ? text => stageReviewInChat(text, [], target) : null;
-          if (await renderChatArtifactData(content, item, url, count, onFix)) return;
+          if (await renderChatArtifactData(content, item, url, count, onFix, publish)) return;
         }
         const snippet = await readChatArtifactSnippet(url);
         const pre = document.createElement('pre');

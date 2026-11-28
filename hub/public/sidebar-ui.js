@@ -553,10 +553,14 @@ function renderSide() {
       title: term ? termLabel(term) : recent ? sessionLabel(recent) : consoleLabel(consoleItem),
       reason: record.uncertain ? '전달 여부 확인 필요' : '전송 실패', tab: 'chat' });
   }
+  for (const item of state.attention || []) {
+    attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
+      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version }) });
+  }
   const needsAttention = attention.length ? `<section class="ssec side-attention"><div class="ssec-hd">
     <span class="ssec-title">확인 필요 <span class="badge lim">${attention.length}</span></span></div>
-    ${attention.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-tab="${item.tab}">
-      <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>`).join('')}</section>` : '';
+    <div class="side-attention-list">${attention.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
+      <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>`).join('')}</div></section>` : '';
   let h = `${navigation}${needsAttention}<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('projects', pjFolded, 'Project')}
@@ -870,7 +874,7 @@ function renderSide() {
   side.scrollTop = prevTop;
   if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
   if (focusedAttention) [...side.querySelectorAll('[data-side-attention]')]
-    .find((row) => row.dataset.sideAttention === focusedAttention.sideAttention && row.dataset.attentionTab === focusedAttention.attentionTab)
+    .find((row) => row.dataset.sideAttention === focusedAttention.sideAttention && row.dataset.attentionTab === focusedAttention.attentionTab && row.dataset.attentionEvent === focusedAttention.attentionEvent)
     ?.focus({ preventScroll: true });
   if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
     ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
@@ -1024,6 +1028,7 @@ $('#side')?.addEventListener('click', async (e) => {
   const it = e.target.closest('[data-key]');
   const attentionItem = e.target.closest('[data-side-attention]');
   if (attentionItem) {
+    if (attentionItem.dataset.attentionTarget) return select(JSON.parse(attentionItem.dataset.attentionTarget), attentionItem.dataset.attentionTab);
     const key = attentionItem.dataset.sideAttention;
     const split = key.indexOf(':');
     return select({ kind: key.slice(0, split), id: key.slice(split + 1) }, attentionItem.dataset.attentionTab);

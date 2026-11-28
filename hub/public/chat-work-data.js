@@ -38,16 +38,32 @@ function readChatDelimited(text, delimiter) {
   return records;
 }
 
-async function renderChatArtifactData(content, item, url, expected, onFix = null) {
+async function readCompleteArtifactData(response) {
   const cap = 65536;
-  if (item.size > cap) return false;
-  const response = await fetch(url, { headers: { Range: 'bytes=0-65535' }, signal: AbortSignal.timeout(5000) });
   const length = Number(response.headers.get('content-length')) || 0;
   if (!response.ok || !length || length > cap || (response.status === 206 && response.headers.get('content-range') !== `bytes 0-${length - 1}/${length}`)) {
     await response.body?.cancel();
-    return false;
+    return null;
   }
-  const text = await response.text();
+  return response.text();
+}
+
+function artifactDataCount(text, ext) {
+  if (ext === 'json') {
+    let parsed;
+    try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return null; }
+    return Array.isArray(parsed) ? parsed.length : null;
+  }
+  const rows = readChatDelimited(text, ext === 'tsv' ? '\t' : ',');
+  return rows?.length && rows.every(row => row.length === rows[0].length) ? rows.length - 1 : null;
+}
+
+async function renderChatArtifactData(content, item, url, expected, onFix = null, publish = null) {
+  if (item.size > 65536) return false;
+  const response = await fetch(url, { headers: { Range: 'bytes=0-65535' }, signal: AbortSignal.timeout(5000) });
+  const text = await readCompleteArtifactData(response);
+  if (text === null) return false;
+  const version = response.headers.get('etag');
   if (item.ext === 'json') {
     let data;
     try { data = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return false; }
@@ -57,6 +73,7 @@ async function renderChatArtifactData(content, item, url, expected, onFix = null
     const sample = Array.isArray(data) ? data.slice(0, 3) : data;
     view.textContent = JSON.stringify(sample, null, 2).slice(0, 400);
     showChatDataExcerpt(content, view, count, expected, false, item, onFix);
+    if (count !== null && expected !== null && version) publish?.(count, version);
   } else {
     const rows = readChatDelimited(text, item.ext === 'tsv' ? '\t' : ',');
     if (!rows?.length || rows.some(row => row.length !== rows[0].length)) return false;
@@ -72,6 +89,7 @@ async function renderChatArtifactData(content, item, url, expected, onFix = null
       }
     }
     showChatDataExcerpt(content, table, data.length, expected, true, item, onFix);
+    if (expected !== null && version) publish?.(data.length, version);
   }
   return true;
 }

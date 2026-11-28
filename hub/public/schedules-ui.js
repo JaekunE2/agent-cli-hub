@@ -11,6 +11,7 @@ function viewSchedules() {
   const error = $('[data-schedule-error]', view);
   const create = $('[data-schedule-create]', $('#bar'));
   let items = [], capabilities = [];
+  let requestedHistory = state.sel.id;
   let history, editor, stopped, busy, refreshTask, queued;
   let filterState = 'all', filterQuery = '';
   const runKeys = new Map();
@@ -76,6 +77,11 @@ function viewSchedules() {
           notice.textContent = !local ? '원격 접속에서는 스케줄과 이력을 볼 수 있습니다.'
             : capabilities.some(cli => cli.available) ? '' : '스케줄 실행기를 사용할 수 없습니다.';
           render();
+          if (requestedHistory) {
+            const id = requestedHistory;
+            requestedHistory = '';
+            list.querySelector(`[data-id="${CSS.escape(id)}"][data-schedule-action="history"]`)?.click();
+          }
           notice.hidden = !notice.textContent;
           error.textContent = '';
           await history?.load();
