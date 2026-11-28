@@ -45,7 +45,7 @@ function renderFloorplanDiagram(floorplan, { title, commit, dirty, locale, scann
     baseline: 'Base commit · working tree changes included', revision: 'Source commit', date: 'Scanned at',
   } : {
     architecture: '아키텍처 개요', connected: '정적 스캔에서 찾은 주요 연결',
-    isolated: '정적 스캔에서 로컬 연결을 찾지 못했습니다.', fit: '화면에 맞춤', zoom: '확대',
+    isolated: '스캔 범위에서 확인된 로컬 연결이 없습니다.', fit: '화면에 맞춤', zoom: '확대',
     evidence: '코드 근거', open: '원본 코드 열기', files: '스캔한 파일',
     baseline: '기준 커밋 · 작업 폴더 변경 포함', revision: '소스 커밋', date: '스캔 시각',
   };

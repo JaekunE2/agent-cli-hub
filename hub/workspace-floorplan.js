@@ -138,7 +138,43 @@ function extractApiCalls(content, relPath) {
   return calls;
 }
 
+function extractPythonImports(content, relPath, allRelSet) {
+  const imports = new Set();
+  const dir = path.posix.dirname(relPath);
+  const absoluteRoots = [...new Set(['.', 'src', dir])];
+  const add = file => { if (file && file !== relPath) imports.add(file); };
+  const moduleFile = (root, spec) => {
+    const stem = path.posix.join(root, spec.replace(/\./g, '/'));
+    return [stem + '/__init__.py', stem + '.py'].find(file => allRelSet.has(file));
+  };
+  const names = list => list.replace(/#[^\r\n]*/g, '').split(',')
+    .map(item => item.trim().match(/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*/)?.[0])
+    .filter(Boolean);
+  const statements = /^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+)?import[ \t]+(?:\(([^)]*)\)|([^\r\n#;]+))/gm;
+  for (const [, source, multiline, singleLine] of content.matchAll(statements)) {
+    const members = names(multiline ?? singleLine);
+    if (!source) {
+      for (const name of members) add(absoluteRoots.map(root => moduleFile(root, name)).find(Boolean));
+      continue;
+    }
+    const dots = source.match(/^\.+/)?.[0].length || 0;
+    const module = source.slice(dots);
+    const roots = dots ? [path.posix.join(dir, '../'.repeat(dots - 1))] : absoluteRoots;
+    for (const root of roots) {
+      const parent = module && moduleFile(root, module);
+      const children = parent && !parent.endsWith('/__init__.py') ? [] :
+        members.map(name => moduleFile(root, module ? module + '.' + name : name)).filter(Boolean);
+      if (!parent && children.length === 0) continue;
+      add(parent);
+      children.forEach(add);
+      break;
+    }
+  }
+  return [...imports];
+}
+
 function extractImports(content, relPath, allRelSet, ext) {
+  if (ext === '.py') return extractPythonImports(content, relPath, allRelSet);
   const imps = new Set();
   const dir = path.posix.dirname(relPath.replace(/\\/g, '/'));
   const tryResolve = (rawSpec) => {
@@ -438,8 +474,8 @@ function scanFloorplan(rootDir, opts = {}) {
     exists: true,
     rootDir: resolvedRoot,
     scannedAt: Date.now(),
-    nodes: nodes.slice(0, 120),
-    edges: edges.slice(0, 300),
+    nodes: opts.fullGraph ? nodes : nodes.slice(0, 120),
+    edges: opts.fullGraph ? edges : edges.slice(0, 300),
     parts,
     endpoints: allEndpoints.slice(0, 120),
     externalServices: [...externalServices],

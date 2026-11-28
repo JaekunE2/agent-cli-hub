@@ -551,7 +551,7 @@ function createProjectRoutes(hub) {
           }
         }
         if (!targetDir && !version) throw new Error('분석할 작업 폴더를 찾을 수 없습니다.');
-        const floorplan = scanFloorplan(targetDir);
+        const floorplan = scanFloorplan(targetDir, { fullGraph: Boolean(diagramRoute) });
         if (diagramRoute) {
           if (!floorplan.exists || !floorplan.nodes?.length) throw new Error('다이어그램으로 만들 코드가 없습니다.');
           let revision = commit || '';

@@ -8,6 +8,7 @@ const path = require('node:path');
 const { renderFloorplanDiagram } = require('../floorplan-diagram');
 const { saveDiagram, diagramFile, diagramSource } = require('../floorplan-diagram-store');
 const { createProjectRoutes } = require('../routes-projects');
+const { scanFloorplan } = require('../workspace-floorplan');
 
 const node = (id, file) => ({ id, name: file, relPath: file, endpoints: [], calls: [] });
 const options = { title: 'Sample <script>', commit: '0'.repeat(40), locale: 'en', scannedAt: 0 };
@@ -52,6 +53,35 @@ test('source excerpt is served separately and the snapshot cannot follow a path 
   assert.equal(await diagramSource(dir, file.id, 'unlisted'), null);
 });
 
+test('share diagrams can render Python imports outside the overview node limit', async t => {
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'hub-python-floorplan-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const files = {
+    ...Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`a${i}/main.py`, '# filler\n'])),
+    'src/pkg/main.py': 'from . import (\n    helper as local, # a sibling\n)\nfrom ..shared import task\nimport pkg.util as util, nonexistent\n',
+    'src/pkg/helper.py': 'pass\n',
+    'src/pkg/util.py': 'pass\n',
+    'src/shared.py': 'def task(): pass\n',
+  };
+  for (const [file, content] of Object.entries(files)) {
+    const target = path.join(dir, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content);
+  }
+  const overview = scanFloorplan(dir);
+  const full = scanFloorplan(dir, { fullGraph: true });
+  assert.equal(overview.nodes.length, 120);
+  assert.equal(full.nodes.length, 124);
+  assert.doesNotMatch(renderFloorplanDiagram(overview, options).svg, /class="edge"/);
+  const paths = new Map(full.nodes.map(node => [node.id, node.relPath]));
+  assert.deepEqual(full.edges.map(edge => [paths.get(edge.from), paths.get(edge.to)]).sort(), [
+    ['src/pkg/main.py', 'src/pkg/helper.py'],
+    ['src/pkg/main.py', 'src/pkg/util.py'],
+    ['src/pkg/main.py', 'src/shared.py'],
+  ]);
+  assert.match(renderFloorplanDiagram(full, options).svg, /class="edge"/);
+});
+
 test('unregistered workspaces resolve from a managed terminal or a recorded session', async t => {
   const temp = await fs.realpath(os.tmpdir());
   const dir = await fs.mkdtemp(path.join(temp, 'hub-session-diagram-'));
@@ -66,7 +96,7 @@ test('unregistered workspaces resolve from a managed terminal or a recorded sess
     baseDir: dir, config: {}, projects: { list: () => [] },
     terms: new Map([['31', { id: '31', cwd: workspace }]]),
     index: { get: id => id === 'recorded' ? { cwd: workspace } : null },
-    scanFloorplan: cwd => { seen.push(cwd); return { ...graph, exists: true, scannedAt: 0 }; },
+    scanFloorplan: (cwd, opts) => { seen.push([cwd, opts.fullGraph]); return { ...graph, exists: true, scannedAt: 0 }; },
     artifactsMod: { pinFile: key => pinned.push(key) },
   });
   const post = async selection => {
@@ -79,6 +109,6 @@ test('unregistered workspaces resolve from a managed terminal or a recorded sess
   assert.equal((await post({ sessionId: 'unknown', cwd: workspace })).status, 400);
   assert.equal((await post({ sessionId: 'term:31' })).status, 200);
   assert.equal((await post({ sessionId: 'recorded' })).status, 200);
-  assert.deepEqual(seen, [workspace, workspace]);
+  assert.deepEqual(seen, [[workspace, true], [workspace, true]]);
   assert.deepEqual(pinned, ['term:31', 'recorded']);
 });
