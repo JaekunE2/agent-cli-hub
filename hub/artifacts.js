@@ -142,7 +142,8 @@ function serve(req, res, file) {
   fs.createReadStream(file).pipe(res);
 }
 
-module.exports = function artifacts({ dir, index, terms = null }) {
+module.exports = function artifacts({ dir, index, terms = null, termSessionId }) {
+  const reviews = require('./artifact-reviews').createArtifactReviews(path.join(dir, 'data', 'artifact-reviews'), { list, index, terms, termSessionId, serve });
   const STORE = path.join(dir, 'artifacts-store.json');
   let store = {};
   try { store = JSON.parse(fs.readFileSync(STORE, 'utf8')); } catch {}
@@ -272,6 +273,7 @@ module.exports = function artifacts({ dir, index, terms = null }) {
   }
 
   async function handle(p, url, req, res, body, send) {
+    if (p === '/api/artifact-reviews') return reviews(url, req, res, body, send);
     if (p === '/api/artifacts') {
       const sid = url.searchParams.get('session') || '';
       const termId = url.searchParams.get('term') || '';

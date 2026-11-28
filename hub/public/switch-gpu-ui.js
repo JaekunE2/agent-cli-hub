@@ -73,9 +73,9 @@ async function switchRecommended(sid, termId = '', button = null) {
   }
 }
 
-async function openSwitch(sid, termId = '') {
+async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath = '' } = {}) {
   const d = openDrawer({
-    title: '다른 계정 · 에이전트로 이어하기',
+    title: workHandoff ? '다른 CLI로 이어하기' : '다른 계정 · 에이전트로 이어하기',
     bodyHTML: '<div id="swBody">AI 사용량 및 계정 확인 중…</div>',
     footerHTML: '<button data-drw-close>취소</button><button class="primary" id="swGo" disabled>이어하기</button>',
     width: 520,
@@ -98,8 +98,12 @@ async function openSwitch(sid, termId = '') {
           ${c.best ? '<span class="badge c">가장 여유</span>' : ''}
         </span>
         <span class="swm">5h ${pct(c.fiveH)}</span><span class="swm">주 ${pct(c.weekly)}</span></label>`;
-  const samePlat = r.candidates.filter((c) => !c.agent || c.agent === srcAgent);
+  const samePlat = workHandoff ? [] : r.candidates.filter((c) => !c.agent || c.agent === srcAgent);
   const crossPlat = r.candidates.filter((c) => c.agent && c.agent !== srcAgent);
+  if (workHandoff && !crossPlat.some(c => c.usable && !c.current)) {
+    body.textContent = '이어갈 수 있는 다른 CLI 계정이 없습니다.';
+    return;
+  }
   const meFieldsHTML = `<div class="pj-me-grid" style="margin:8px 0 2px">
     <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)">모델
       <select name="modelPick"></select>
@@ -111,21 +115,22 @@ async function openSwitch(sid, termId = '') {
   </div><small data-cli-opt-hint class="ums" style="margin:0 0 4px"></small>`;
   body.innerHTML = `
     ${s?.limit ? `<div class="err" style="padding:0 0 6px">${esc(s.limit.text)}</div>` : ''}
-    <div class="empty" style="padding:0 0 4px">숫자는 남은 한도(%) 기준입니다. 같은 플랫폼은 그대로 재개하고, 다른 플랫폼은 직전 맥락(handoff)을 자동 인계합니다.</div>
+    ${workHandoff ? `<p>마지막 요청과 작업 폴더의 Git 변경을 전달합니다.${artifactPath ? ' 열린 산출물도 함께 전달합니다.' : ''}</p>` : '<div class="empty" style="padding:0 0 4px">숫자는 남은 한도(%) 기준입니다. 같은 플랫폼은 그대로 재개하고, 다른 플랫폼은 직전 맥락(handoff)을 자동 인계합니다.</div>'}
     <div class="swlist">
       ${samePlat.length ? `<div class="swgrp-hd">같은 플랫폼 · 즉시 재개</div>${samePlat.map(rowHTML).join('')}` : ''}
       ${crossPlat.length ? `<div class="swgrp-hd">다른 플랫폼 · 맥락 교차 인계</div>${crossPlat.map(rowHTML).join('')}` : ''}
     </div>
     ${meFieldsHTML}
-    <div class="row" style="gap:14px;padding:6px 0 2px;flex-wrap:wrap">
+    ${workHandoff ? '' : `<div class="row" style="gap:14px;padding:6px 0 2px;flex-wrap:wrap">
       <span class="ums" style="font-weight:600;color:var(--text)">열기 위치:</span>
       <label class="row" style="gap:5px"><input type="radio" name="swMode" value="dashboard" checked> 대시보드 터미널</label>
       <label class="row" style="gap:5px"><input type="radio" name="swMode" value="external"> 외부 Windows 콘솔 창</label>
     </div>
     <label class="row"><input type="checkbox" id="swCont"> 전환 후 즉시 “계속 진행해” 자동 실행 (교차 플랫폼은 미체크여도 맥락 파일은 항상 전달)</label>
-    <label class="row" id="swSkipRow"><input type="checkbox" id="swSkip" checked> YOLO 모드 자동 승인으로 실행 (Claude · Codex · Antigravity)</label>
+    <label class="row" id="swSkipRow"><input type="checkbox" id="swSkip" checked> YOLO 모드 자동 승인으로 실행 (Claude · Codex · Antigravity)</label>`}
     <div id="swHint" class="empty" style="padding:4px 0 0"></div>`;
   const goBtn = $('#swGo', d);
+  if (workHandoff && !$('input[name=acc]:checked:enabled', d)) $('input[name=acc]:enabled', d).checked = true;
   if (goBtn) goBtn.disabled = !r.candidates.some((c) => c.best);
   const initSelAcc = $('input[name=acc]:checked', d);
   const initSelAgent = initSelAcc?.dataset.agent || srcAgent;
@@ -187,12 +192,13 @@ async function openSwitch(sid, termId = '') {
       account: acc,
       model: meVals.model,
       effort: meVals.effort,
-      cont: $('#swCont', d).checked,
-      skip: $('#swSkip', d)?.checked ?? true,
+      cont: workHandoff || $('#swCont', d).checked,
+      skip: workHandoff ? false : ($('#swSkip', d)?.checked ?? true),
+      ...(workHandoff && { workHandoff, artifactPath }),
       openMode,
     };
     let res;
-    try { res = await runSwitchRequest(payload); }
+    try { res = workHandoff ? await api('/api/switch', { method: 'POST', body: payload }) : await runSwitchRequest(payload); }
     catch (e) { res = { ok: false, error: e.message }; }
     if (!res.ok) { go.disabled = false; go.textContent = '이어하기'; if (!res.busy) body.insertAdjacentHTML('afterbegin', `<div class="err" style="padding:0 0 8px">${esc(res.error)}</div>`); return; }
     d.close();
@@ -202,6 +208,10 @@ async function openSwitch(sid, termId = '') {
       toast(`${shortLabel} 계정으로 외부 콘솔 창에서 이어서 실행했습니다`);
     } else if (res.term) {
       select({ kind: 'term', id: res.term.id });
+      if (workHandoff && res.followUpSubmitted === false) {
+        toast(res.deliveryError || '이어하기 요청의 전달을 확인하지 못했습니다.', 8000, 'danger');
+        return;
+      }
       toast(`${shortLabel}${res.crossPlatform ? ' (교차 인계)' : ''} 계정으로 이어서 실행`);
     }
   };

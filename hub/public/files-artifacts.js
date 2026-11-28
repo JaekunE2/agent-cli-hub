@@ -689,7 +689,7 @@ const rAbs = (dir, rel) => `${String(dir || '').replace(/[\\/]+$/, '')}\\${Strin
 
 // A PC file (session output, research output) → a running dashboard terminal: the path goes into its
 // input (with a message: sent). Sessions open the path themselves — nothing is copied.
-function sendPathDialog(abs, { message = '', attachment = '', onSent, ...drawerOptions } = {}) {
+function sendPathDialog(abs, { message = '', attachment = '', onSent, sendReview, ...drawerOptions } = {}) {
   const targets = state.terms.filter((t) => t.exited === null).map((t) => ({ id: t.id, label: termLabel(t) }));
   const active = currentReviewTerminal();
   const cur = active ? String(active.id) : null;
@@ -707,8 +707,12 @@ function sendPathDialog(abs, { message = '', attachment = '', onSent, ...drawerO
     const msg = $('#spM', d).value.trim();
     const text = [msg, quotePath(abs), attachment ? quotePath(attachment) : ''].filter(Boolean).join('\n') + (msg ? '' : ' ');
     try {
-      const r = await api('/api/term/send', { method: 'POST', body: { id: $('#spT', d).value, text, submit: !!msg } });
-      if (!r.ok) throw Object.assign(new Error(r.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: r.delivery });
+      const id = $('#spT', d).value;
+      if (sendReview && msg) await sendReview(id, text);
+      else {
+        const r = await api('/api/term/send', { method: 'POST', body: { id, text, submit: !!msg } });
+        if (!r.ok) throw Object.assign(new Error(r.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: r.delivery });
+      }
       d.close();
       await onSent?.();
       toast(msg ? '세션에 보냈습니다' : '경로를 세션 입력칸에 넣었습니다');
@@ -1106,6 +1110,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       ${target ? '<button type="button" class="btn-sm" data-av-ask>이 결과에 질문</button>' : ''}
       ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
       ${reviewable ? '<button type="button" class="btn-sm" data-av-review>영역 코멘트</button><button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
+      ${reviewable && artifactReviewApi(url) ? '<button type="button" class="btn-sm" data-av-review-history>코멘트 이력</button>' : ''}
       ${it.kind === 'html' && navigator.mediaDevices?.getDisplayMedia ? '<button type="button" class="btn-sm" data-av-capture>실제 화면 코멘트</button>' : ''}<button class="ghost icon-btn btn-sm" id="avClose" autofocus aria-label="닫기">${ICO.close}</button></div>
     <div class="ums mono" style="word-break:break-all">${esc(it.path)} · ${fmtSize(it.size)}</div>
     <div data-av-review-slot></div>
@@ -1187,6 +1192,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     else { let t = txt; if (it.ext === 'json') { try { t = JSON.stringify(JSON.parse(txt), null, 2); } catch {} } body.innerHTML = `<pre class="mdpre">${esc(t)}</pre>`; }
   } else body.innerHTML = `<div class="empty">이 형식(${esc(it.ext)})은 브라우저에서 미리 볼 수 없습니다. 다운로드해서 여세요.</div>`;
   if (reviewable) bindArtifactReview(d, body, url, it);
+  $('[data-av-review-history]', d)?.addEventListener('click', () => openArtifactReviews(url, it, target));
   if (diagramId) bindFloorplanDiagramSource(d, diagramId);
 }
 
@@ -1619,10 +1625,11 @@ function bindArtifactReview(dialog, body, url, item) {
       if (uncertain && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
       const text = [message, file, attachment ? quotePath(attachment) : ''].filter(Boolean).join('\n');
       try {
-        await sendWithRegionCheck(initial, item, regions, { kind: 'term', id: term.id }, text, async () => {
-          const result = await api('/api/term/send', { method: 'POST', body: { id: term.id, text, submit: true } });
-          if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: result.delivery });
-        }, comment);
+        const target = { kind: 'term', id: term.id };
+        const send = message => sendWithRegionCheck(initial, item, regions, target, message,
+          () => sendArtifactReviewToTerm(term.id, message), comment);
+        if (comment !== undefined) await sendTrackedArtifactReview(url, target, text, comment, send);
+        else await send(text);
       } catch (error) {
         if (comment !== undefined) throw error;
         uncertain = error.delivery !== 'not-sent';
@@ -1633,13 +1640,22 @@ function bindArtifactReview(dialog, body, url, item) {
       toast('세션에 보냈습니다');
       return;
     }
-    if (!hasOtherRegions && typeof stageReviewInChat === 'function' && stageReviewInChat(`${message}\n${file}`, attachment)) {
+    const current = artifactChatTarget();
+    if (comment !== undefined && current?.kind === 'recent') {
+      await sendTrackedArtifactReview(url, current, `${message}\n${file}`, comment,
+        text => sendAreaReviewInChat(text, current));
+      await onSent();
+      return;
+    }
+    if (comment === undefined && !hasOtherRegions && typeof stageReviewInChat === 'function' && stageReviewInChat(`${message}\n${file}`, attachment)) {
       dialog.close();
       return;
     }
     const box = $('.aview', dialog);
     sendPathDialog(item.abs || item.path, {
       parent: dialog, focus: true, attachment, message, onSent,
+      sendReview: comment === undefined ? undefined : (id, text) => sendTrackedArtifactReview(url,
+        { kind: 'term', id }, text, comment, prompt => sendArtifactReviewToTerm(id, prompt)),
       onClose: () => { box.inert = false; ($('textarea', slot) || capture || trigger).focus(); },
     });
     box.inert = true;

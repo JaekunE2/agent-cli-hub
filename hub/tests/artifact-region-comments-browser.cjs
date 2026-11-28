@@ -68,6 +68,7 @@ async function dragArea(page, overlay, fraction) {
       };
     });
     await page.addScriptTag({content: fs.readFileSync(path.join(root, 'files-artifacts.js'), 'utf8')});
+    await page.addScriptTag({content: fs.readFileSync(path.join(root, 'artifact-review-history.js'), 'utf8')});
 
     for (const [kind, ext] of [['image', 'svg'], ['html', 'html']]) {
       await page.evaluate(([kind, ext]) => openArtifact('', {kind, ext, path: 'fixture.' + ext, name: 'fixture.' + ext},

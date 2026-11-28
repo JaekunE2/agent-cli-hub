@@ -327,6 +327,7 @@
         <div class="row pv-actions">
           <button type="button" class="btn-sm" data-pv-ask hidden>이 결과에 질문</button>
           <button type="button" class="btn-sm" data-pv-area hidden>영역 코멘트</button>
+          <button type="button" class="btn-sm" data-pv-review-history hidden>코멘트 이력</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-copy title="내용 복사" aria-label="복사">${UI_ICO.copy}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-ext title="새 탭에서 열기" aria-label="새 탭">${UI_ICO.external}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-refresh title="목록 새로고침" aria-label="새로고침">${UI_ICO.refresh}</button>
@@ -342,6 +343,7 @@
     const modesEl = $('[data-pv-modes]', rootEl);
     const askEl = $('[data-pv-ask]', rootEl);
     const areaEl = $('[data-pv-area]', rootEl);
+    const reviewHistory = $('[data-pv-review-history]', rootEl);
     const askTarget = artifactChatTarget();
     const bodyEl = $('[data-pv-body]', rootEl);
     const reviewSlot = $('[data-pv-review]', rootEl);
@@ -506,6 +508,7 @@
       modesEl.hidden = !canSource;
       if (!canSource) viewMode = 'preview';
       areaEl.hidden = !(askTarget && viewMode === 'preview' && canReviewArtifactArea(cur?.artifact));
+      reviewHistory.hidden = !(viewMode === 'preview' && canReviewArtifactArea(cur?.artifact));
       modesEl.querySelectorAll('[data-pv-mode]').forEach((b) => b.classList.toggle('on', b.dataset.pvMode === viewMode));
 
       if (!cur) {
@@ -667,6 +670,10 @@
       if (window.matchMedia('(max-width: 900px)').matches) setVisible(false);
       askArtifactQuestion([cur.artifact], askTarget);
     };
+    reviewHistory.onclick = () => {
+      const initial = $('img, iframe', bodyEl), item = findItem(selectedId)?.artifact;
+      if (item && initial) openArtifactReviews(initial.src, item, askTarget);
+    };
     areaEl.onclick = () => {
       const item = findItem(selectedId)?.artifact;
       const initial = $('img, iframe', bodyEl);
@@ -681,7 +688,9 @@
           initial, slot: reviewSlot, item, isActive,
           async onSubmit(message, sent, regions, comment) {
             const text = `${quotePath(item.abs || item.path)}\n${message}`;
-            await sendWithRegionCheck(initial, item, regions, askTarget, text, () => sendAreaReviewInChat(text, askTarget), comment);
+            await sendTrackedArtifactReview(initial.src, askTarget, text, comment,
+              message => sendWithRegionCheck(initial, item, regions, askTarget, message,
+                () => sendAreaReviewInChat(message, askTarget), comment));
             await sent();
           },
           onStop() { stopPaneAreaReview(); areaEl.focus(); },

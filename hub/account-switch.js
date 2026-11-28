@@ -7,7 +7,9 @@ const { recommendedAccount } = require('./account-recommendation');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const { randomUUID } = require('node:crypto');
+const { handoffChanges } = require('./handoff-changes');
 const { dispatchTerminalPrompt, waitForTerminalInput } = require('./term-manager');
 const { createAgyQuotaService } = require('./agy-quota');
 const { findAgySwapExe, createAgySwapService } = require('./agy-swap');
@@ -303,18 +305,28 @@ function createAccountSwitchService(hub) {
     };
   }
 
-  function writeHandoffFile({ sessionId, d, t0, sourceAgent, targetAgent, cwd, followUp = '', cont = false }) {
+  function writeHandoffFile({ sessionId, d, t0, sourceAgent, targetAgent, cwd, followUp = '', cont = false, work }) {
     const dir = path.join(baseDir, 'uploads');
     fs.mkdirSync(dir, { recursive: true });
     const tag = (sessionId || (t0 && `term-${t0.id}`) || String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
-    const file = path.join(dir, `handoff-${tag}.md`);
+    const file = path.join(dir, `handoff-${tag}-${randomUUID()}.md`);
     const lines = [
       `# 세션 이어받기 맥락 (${sourceAgent.toUpperCase()} → ${targetAgent.toUpperCase()})`,
       `- 원본 세션 ID: ${sessionId || (t0 ? `t:${t0.id}` : 'unknown')}`,
       `- 작업 폴더: ${cwd || ''}`,
       d?.title || d?.firstPrompt ? `- 세션 제목: ${(d.title || d.firstPrompt).split('\n')[0]}` : '',
-      '', '## 최근 대화 기록 (직전 맥락)',
     ].filter((x) => x !== null);
+    if (work) {
+      const last = d?.msgs?.findLast(m => m.role === 'user' && String(m.text ?? '').trim());
+      if (last) lines.push('', '## 마지막 사용자 요청', String(last.text).slice(0, 6000));
+      lines.push('', '## 작업 폴더의 Git 변경', ...(work.changes === null ? ['Git 변경 상태 확인 불가']
+        : work.changes.length ? work.changes.map(file => '- ' + file) : ['감지된 변경 없음']));
+      const latestWork = d?.msgs?.findLast(m => m.workResult?.files?.length)?.workResult.files || [];
+      if (latestWork.length) lines.push('', '## 직전 작업에서 수정한 파일',
+        ...latestWork.slice(0, 20).map(file => '- ' + JSON.stringify(file.path)));
+      if (work.artifact) lines.push('', '## 사용자에게 열려 있던 산출물', JSON.stringify(work.artifact.path));
+    }
+    lines.push('', '## 최근 대화 기록 (직전 맥락)');
     const msgs = d?.msgs?.length ? d.msgs.filter((m) => !String(m.text || '').startsWith('⚙') || /^⚙ \[(?:설정|터미널)/.test(String(m.text || ''))).slice(-20) : [];
     if (msgs.length) {
       for (const m of msgs) {
@@ -369,12 +381,14 @@ function createAccountSwitchService(hub) {
     return { ok: true, external: true, openMode: 'external' };
   }
 
-  async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard' }) {
+  async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
+    if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
     if (termId && (!t0 || t0.exited !== null)) return { ok: false, error: '터미널이 이미 전환되었거나 종료되었습니다. 목록을 새로고침하세요.' };
     let sid = sessionId || (t0 && hub.termSessionId(t0)) || '';
     if (!t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
     const d = sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null);
+    if (workHandoff && !d && !t0) return { ok: false, error: '이어갈 원본 세션을 찾을 수 없습니다.' };
     if (d) { sid = sid || d.id; if (d.file) await index.updateFile(d.file); }
 
     const cons = (await hub.helperCall({ op: 'list' })).consoles || [];
@@ -391,6 +405,10 @@ function createAccountSwitchService(hub) {
     if (!cliDirect && !pick.usable) return { ok: false, error: '선택한 계정의 한도가 소진됐거나 사용량 조회에 실패했습니다. 다른 계정을 선택하세요.' };
 
     const targetAgent = pick.agent || 'claude';
+    if (workHandoff && (targetAgent === sourceAgent || openMode !== 'dashboard')) {
+      return { ok: false, error: '다른 CLI와 대시보드 터미널을 선택하세요.' };
+    }
+    if (workHandoff) { cont = true; skip = false; }
     const { hasAgyCliConversation } = require('./agy-session');
     const canNativeAgy = !(targetAgent === 'agy' && sid && !hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
@@ -410,8 +428,15 @@ function createAccountSwitchService(hub) {
 
     let handoffFile = null;
     let handoffPrompt = null;
+    let work;
+    if (workHandoff) {
+      const artifact = typeof artifactPath === 'string' && artifactPath
+        ? (await hub.artifactsMod?.list(sid, { termId: t0?.id }) || []).find(item => item.path === artifactPath)
+        : null;
+      work = { changes: await handoffChanges(cwd), artifact };
+    }
     if (!samePlatform && (d?.msgs?.length || t0 || sid)) {
-      handoffFile = writeHandoffFile({ sessionId: sid, d, t0, sourceAgent, targetAgent, cwd, followUp, cont });
+      handoffFile = writeHandoffFile({ sessionId: sid, d, t0, sourceAgent, targetAgent, cwd, followUp, cont, work });
       if (followUp && String(followUp).trim()) {
         handoffPrompt = `이전 ${sourceAgent.toUpperCase()} 세션의 작업을 이어받았습니다. "${handoffFile}" 파일에 정리된 직전 대화 맥락과 마지막의 [이관 후 즉시 실행할 요청]을 먼저 읽고 바로 실행해 주세요.`;
       } else if (cont) {
@@ -447,10 +472,10 @@ function createAccountSwitchService(hub) {
       }
     }
     const effectiveFollowUp = followUp && String(followUp).trim() ? String(followUp).trim() : (cont ? '계속 진행해' : '');
-    const nativeInitialPrompt = nativeConverted ? effectiveFollowUp : '';
+    const nativeInitialPrompt = nativeConverted ? (work && handoffPrompt ? handoffPrompt : effectiveFollowUp) : '';
 
     const verifySameClaude = sameAgentOnly && samePlatform && targetAgent === 'claude' && cont && !!sid && openMode === 'dashboard';
-    const verifyHandoff = verifySameClaude || (verifyFollowUp === true && !!(nativeConverted ? nativeInitialPrompt : handoffPrompt) && openMode === 'dashboard');
+    const verifyHandoff = verifySameClaude || ((workHandoff || verifyFollowUp === true) && !!(nativeConverted ? nativeInitialPrompt : handoffPrompt) && openMode === 'dashboard');
     const inheritedProjectTask = t0?.meta?.projectTask || null;
     if (t0 && inheritedProjectTask) {
       if (d?.file) await index.updateFile(d.file).catch(() => {});
@@ -625,7 +650,7 @@ function createAccountSwitchService(hub) {
       ...(nativeConverted ? { convertedSessionId: nativeConverted.sessionId } : {}),
       ...(verifyHandoff ? { followUpSubmitted: !deliveryError, deliveryError } : {}),
       ...(handoffFile ? { handoffFile } : {}),
-      stopped: t0 ? `t:${t0.id}` : loc.live ? (loc.term ? `t:${loc.term.id}` : `c:${loc.console?.id}`) : null,
+      stopped: workHandoff ? null : t0 ? `t:${t0.id}` : loc.live ? (loc.term ? `t:${loc.term.id}` : `c:${loc.console?.id}`) : null,
     };
   }
 

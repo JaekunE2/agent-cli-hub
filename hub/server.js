@@ -195,7 +195,7 @@ async function procTable() {
   return (r.ok && r.procs) ? new Map(r.procs.map(([pid, name, ppid]) => [pid, { name, ppid }])) : null;
 }
 
-const artifactsMod = require('./artifacts')({ dir: __dirname, index, terms: hub.terms });
+const artifactsMod = require('./artifacts')({ dir: __dirname, index, terms: hub.terms, termSessionId: hub.termSessionId });
 const notifier = require('./notify')(CONFIG);
 const watchdogOn = INSTANCE.watchdog;
 
@@ -545,6 +545,7 @@ const STATIC = {
   '/tool-stream-ui.js': 'public/tool-stream-ui.js',
   '/subagent-viewer.js': 'public/subagent-viewer.js',
   '/files-artifacts.js': 'public/files-artifacts.js', '/chat-composer.js': 'public/chat-composer.js',
+  '/artifact-review-history.js': 'public/artifact-review-history.js',
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
   '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
