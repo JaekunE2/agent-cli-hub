@@ -1,5 +1,6 @@
 """Add Korean notes and recommendations to the latest collected report."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -59,18 +60,49 @@ def write_text(path, text):
     temporary.replace(path)
 
 
+def agy_response(stdout):
+    for line in stdout.splitlines():
+        event = json.loads(line)
+        if event.get("event") == "result":
+            result = event["result"]
+            if result.get("error") or not result.get("response"):
+                raise RuntimeError(f"Antigravity 요약 실패: {result.get('error') or result.get('status')}")
+            return result["response"]
+    raise RuntimeError("Antigravity가 요약 결과를 반환하지 않았습니다.")
+
+
 def request_summary(payload):
-    cli = shutil.which("codex")
+    engine = os.getenv("TREND_SUMMARY_CLI", "codex").strip().lower()
+    if engine not in {"codex", "agy"}:
+        raise ValueError("요약·추천 엔진은 codex 또는 agy로 설정하세요.")
+    cli = shutil.which(engine)
     if cli is None:
-        raise RuntimeError("PATH에 Codex CLI가 없습니다. 설치하고 로그인해 주세요.")
+        raise RuntimeError(f"PATH에 {engine} CLI가 없습니다. 설치하고 로그인해 주세요.")
+    prompt = PROMPT + "\n\n" + json.dumps(payload, ensure_ascii=False)
+    print(f"요약·추천 엔진: {engine}", flush=True)
     with tempfile.TemporaryDirectory(prefix="trend-summary-") as work:
-        subprocess.run(
-            [cli, "exec", "--skip-git-repo-check", "--ephemeral", "--disable", "hooks",
-             "--json", "--color", "never", "-s", "read-only", "-o", "answer.json", "-"],
-            input=PROMPT + "\n\n" + json.dumps(payload, ensure_ascii=False),
-            encoding="utf-8", cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=200,
-        )
-        raw = (Path(work) / "answer.json").read_text(encoding="utf-8").strip()
+        if engine == "agy":
+            message = {"event": "user", "message": {"content": prompt}}
+            settings = Path(work) / "permissions.json"
+            settings.write_text(json.dumps({"permissions": {"deny": [
+                "command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)",
+                "read_url(*)", "execute_url(*)", "mcp(*)",
+            ]}}), encoding="utf-8")
+            run = subprocess.run(
+                [cli, "--input-format", "stream-json", "--output-format", "stream-json",
+                 "--settings", str(settings), "--sandbox", "--disable-slash-commands", "--print-timeout", "190s"],
+                input=json.dumps(message, ensure_ascii=False) + "\n", stdout=subprocess.PIPE,
+                encoding="utf-8", cwd=work, check=True, timeout=200,
+            )
+            raw = agy_response(run.stdout)
+        else:
+            subprocess.run(
+                [cli, "exec", "--skip-git-repo-check", "--ephemeral", "--disable", "hooks",
+                 "--json", "--color", "never", "-s", "read-only", "-o", "answer.json", "-"],
+                input=prompt, stdout=subprocess.DEVNULL, encoding="utf-8", cwd=work, check=True, timeout=200,
+            )
+            raw = (Path(work) / "answer.json").read_text(encoding="utf-8")
+    raw = raw.strip()
     raw = re.sub(r"^\s*\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60\s*$", "", raw)
     return json.loads(raw)
 

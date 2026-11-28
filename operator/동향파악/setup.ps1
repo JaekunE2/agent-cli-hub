@@ -18,6 +18,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 & $appPython -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'App dependency installation failed.' }
-if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
-    Write-Warning 'Korean summaries require a signed-in Codex CLI on PATH.'
+$summaryCli = if ($env:TREND_SUMMARY_CLI -eq 'agy') { 'agy' } else { 'codex' }
+if (-not (Get-Command $summaryCli -ErrorAction SilentlyContinue)) {
+    Write-Warning "Korean summaries require a signed-in $summaryCli CLI on PATH."
 }
