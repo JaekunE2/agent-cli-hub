@@ -84,10 +84,14 @@ def request_summary(payload):
         if engine == "agy":
             message = {"event": "user", "message": {"content": prompt}}
             settings = Path(work) / "permissions.json"
-            settings.write_text(json.dumps({"permissions": {"deny": [
+            config = {"permissions": {"deny": [
                 "command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)",
                 "read_url(*)", "execute_url(*)", "mcp(*)",
-            ]}}), encoding="utf-8")
+            ]}}
+            provider = os.getenv("HUB_APP_AGY_PROVIDER")
+            if provider in {"gemini", "antigravity"}:
+                config["modelProvider"] = "gemini" if provider == "gemini" else ""
+            settings.write_text(json.dumps(config), encoding="utf-8")
             run = subprocess.run(
                 [cli, "--input-format", "stream-json", "--output-format", "stream-json",
                  "--settings", str(settings), "--sandbox", "--disable-slash-commands", "--print-timeout", "190s"],
