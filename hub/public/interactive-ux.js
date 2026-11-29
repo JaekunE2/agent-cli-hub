@@ -246,58 +246,10 @@ window.HUB_UX = (() => {
     }
   }
 
-  // ---------- #5 Question Anchor Mini-Rail (Visible While Scrolling Long Chats) ----------
-  function syncQuestionRail(container, msgsHost) {
-    if (!container || !msgsHost) return;
-    const shell = container.closest('.chat-shell');
-    if (!shell) return;
-    let rail = shell.querySelector('.chat-q-rail');
-    const userMsgs = [...msgsHost.querySelectorAll('.msg.user[data-gi]')];
-    if (userMsgs.length < 4) {
-      if (rail) rail.remove();
-      return;
-    }
-    if (!rail) {
-      rail = document.createElement('nav');
-      rail.className = 'chat-q-rail';
-      rail.setAttribute('aria-label', '질문 빠른 이동');
-      shell.append(rail);
-    }
-    const sample = userMsgs.slice(-14);
-    const sig = sample.map((m) => m.dataset.gi).join(',');
-    if (rail.dataset.sig !== sig) {
-      rail.dataset.sig = sig;
-      rail.innerHTML = sample.map((m, idx) => {
-        const preview = (m.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48);
-        const qTitle = `Q${idx + 1} · ${preview}`;
-        const qAria = `질문 ${idx + 1}로 이동`;
-        return `<button type="button" class="chat-q-dot" data-q-gi="${safeEsc(m.dataset.gi)}" title="${safeEsc(qTitle)}" aria-label="${safeEsc(qAria)}"></button>`;
-      }).join('');
-      rail.querySelectorAll('.chat-q-dot').forEach((btn) => {
-        btn.onclick = () => {
-          const target = msgsHost.querySelector(`.msg.user[data-gi="${btn.dataset.qGi}"]`);
-          if (target) target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
-        };
-      });
-    }
-    if (!container._uxRailBound) {
-      container._uxRailBound = true;
-      let hideT = null;
-      container.addEventListener('scroll', () => {
-        const rEl = shell.querySelector('.chat-q-rail');
-        if (!rEl) return;
-        rEl.classList.add('visible');
-        clearTimeout(hideT);
-        hideT = setTimeout(() => rEl.classList.remove('visible'), 1800);
-        // Highlight closest active question dot
-        const cTop = container.getBoundingClientRect().top + 40;
-        let activeGi = '';
-        for (const m of msgsHost.querySelectorAll('.msg.user[data-gi]')) {
-          if (m.getBoundingClientRect().top <= cTop) activeGi = m.dataset.gi;
-        }
-        rEl.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d.dataset.qGi === activeGi));
-      }, { passive: true });
-    }
+  // ---------- #5 Question Anchor Rail (disabled: avoids duplicate scrollbar alongside native .chat-scroll scrollbar) ----------
+  function syncQuestionRail(container) {
+    const shell = container?.closest?.('.chat-shell');
+    shell?.querySelector?.('.chat-q-rail')?.remove();
   }
 
   // ---------- #6 Contextual One-Tap Follow-Up Chips ----------
