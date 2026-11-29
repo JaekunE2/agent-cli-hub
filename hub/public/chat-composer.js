@@ -1,4 +1,110 @@
 // ---------- Chat Workspace, Transcript & Message Composer ----------
+window.HUB_DIRECT_CLI = (() => {
+  const PREF_KEY = 'ach.directCliPrefs.v1';
+  let candCache = { at: 0, list: [] };
+  let inflight = null;
+
+  function loadPrefs() {
+    try {
+      const o = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+      return o && typeof o === 'object' ? o : {};
+    } catch { return {}; }
+  }
+  function getPref(agent) {
+    const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
+    const all = loadPrefs();
+    return { account: 'auto', effort: 'low', ...(all[ag] || {}) };
+  }
+  function setPref(agent, patch) {
+    const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
+    const all = loadPrefs();
+    all[ag] = { ...getPref(ag), ...(patch || {}) };
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(all)); } catch {}
+    return all[ag];
+  }
+  async function getCandidates(force = false) {
+    if (!force && Date.now() - candCache.at < 30_000 && candCache.list.length) return candCache.list;
+    if (inflight) return inflight;
+    inflight = api('/api/switch/candidates').then((r) => {
+      candCache = { at: Date.now(), list: Array.isArray(r?.candidates) ? r.candidates : [] };
+      return candCache.list;
+    }).catch(() => candCache.list).finally(() => { inflight = null; });
+    return inflight;
+  }
+  function buildAccountOptionsHTML(agent, candidates, selectedAcc) {
+    const list = (candidates || []).filter((c) => c.agent === agent);
+    const opts = [
+      `<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>자동 추천 (여유 최대)</option>`,
+      `<option value="default"${selectedAcc === 'default' ? ' selected' : ''}>기본 로그인</option>`,
+    ];
+    for (const c of list) {
+      if (!c.id || c.id === 'default') continue;
+      const pct = typeof c.fiveH === 'number' ? ` · 5h ${Math.max(0, 100 - Math.round(c.fiveH))}%` : '';
+      const tag = c.limited ? ' (제한)' : (c.current ? ' · 현재' : '');
+      opts.push(`<option value="${esc(c.id)}"${selectedAcc === c.id ? ' selected' : ''}>${esc(c.label || c.id)}${esc(pct)}${esc(tag)}</option>`);
+    }
+    return opts.join('');
+  }
+  function buildEffortOptionsHTML(selectedEffort) {
+    const items = [
+      ['low', '빠름 (low)'],
+      ['medium', '균형 (medium)'],
+      ['high', '깊게 (high)'],
+    ];
+    return items.map(([v, lbl]) => `<option value="${v}"${selectedEffort === v ? ' selected' : ''}>${lbl}</option>`).join('');
+  }
+  function effortLabel(ef) {
+    if (ef === 'low') return '빠름';
+    if (ef === 'medium') return '균형';
+    if (ef === 'high') return '깊게';
+    return ef || '기본';
+  }
+  async function streamSidechat(payload, { signal, onMeta, onDelta } = {}) {
+    const resp = await fetch('/api/transcript/sidechat', {
+      method: 'POST',
+      headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...payload, stream: true }),
+      signal,
+    });
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('text/event-stream')) {
+      const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      if (!resp.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${resp.status}`);
+      return data;
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let finalRes = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        let ev = 'message';
+        let dataStr = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) ev = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        let parsed = null;
+        try { parsed = JSON.parse(dataStr); } catch { continue; }
+        if (ev === 'meta') onMeta?.(parsed);
+        else if (ev === 'delta') onDelta?.(parsed.text || '');
+        else if (ev === 'done') finalRes = parsed;
+        else if (ev === 'error') throw new Error(parsed.error || '외부 CLI 호출 실패');
+      }
+    }
+    if (!finalRes) throw new Error('응답이 완료되기 전에 연결이 종료되었습니다.');
+    return finalRes;
+  }
+  return { getPref, setPref, getCandidates, buildAccountOptionsHTML, buildEffortOptionsHTML, effortLabel, streamSidechat };
+})();
+
 function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat = true, showFiles = true, curTab = 'dock', termTitle = '터미널 패널 열기/닫기' }) {
   const on = (id) => !isContentTab && openSet.has(id);
   return `<div class="seg bar-dock-seg" role="group" aria-label="분할 패널 토글">
@@ -420,6 +526,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <span class="chat-quote-lbl" data-chat-quote-txt></span>
       <button type="button" class="ghost icon-btn btn-sm" data-chat-quote-clear aria-label="참조 해제" title="참조 해제">${ICO.close}</button>
     </div>
+    <div class="chat-me-bar chat-direct-bar" data-direct-cli-bar hidden>
+      <span class="badge c" data-direct-badge>@CLI</span>
+      <label class="chat-me-field chat-me-account"><span>호출 계정</span><select data-direct-acc aria-label="외부 CLI 호출 계정"></select></label>
+      <label class="chat-me-field"><span>속도 · 추론</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
+    </div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
@@ -639,10 +750,42 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     syncConn();
   }, 1500);
 
+  const directBar = $('[data-direct-cli-bar]', barHost);
+  const directBadge = $('[data-direct-badge]', barHost);
+  const directAccSel = $('[data-direct-acc]', barHost);
+  const directEffSel = $('[data-direct-effort]', barHost);
+  let directAgentShown = '';
+  const syncDirectCliBar = async () => {
+    if (!directBar || !repIn) return;
+    const m = /^@(claude|codex|agy)(?:\s|$)/i.exec(repIn.value.trimStart());
+    if (!m) {
+      directBar.hidden = true;
+      directAgentShown = '';
+      return;
+    }
+    const ag = m[1].toLowerCase();
+    directBar.hidden = false;
+    if (directAgentShown === ag) return;
+    directAgentShown = ag;
+    if (directBadge) directBadge.textContent = `@${providerName(ag)} 직접 호출`;
+    const pref = window.HUB_DIRECT_CLI.getPref(ag);
+    if (directEffSel) directEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(pref.effort);
+    const cands = await window.HUB_DIRECT_CLI.getCandidates();
+    if (!directBar.isConnected || directAgentShown !== ag) return;
+    if (directAccSel) directAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands, pref.account);
+  };
+  directAccSel?.addEventListener('change', () => {
+    if (directAgentShown) window.HUB_DIRECT_CLI.setPref(directAgentShown, { account: directAccSel.value });
+  });
+  directEffSel?.addEventListener('change', () => {
+    if (directAgentShown) window.HUB_DIRECT_CLI.setPref(directAgentShown, { effort: directEffSel.value });
+  });
+
   const fitRep = () => {
     repIn.style.height = 'auto';
     repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
     updateSendAvailability();
+    syncDirectCliBar();
   };
   repIn.addEventListener('input', fitRep);
 
@@ -903,45 +1046,89 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const targetAg = mentionMatch[1].toLowerCase();
       const question = mentionMatch[2].trim();
       const selectedText = quotedMsg?.text ? String(quotedMsg.text) : '';
+      const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
+      const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : pref.account;
+      const chosenEff = (directAgentShown === targetAg && directEffSel?.value) ? directEffSel.value : pref.effort;
+      window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, effort: chosenEff });
       if (quotedMsg) setQuotedMsg(null);
       repIn.value = ''; fitRep();
       const agLabel = providerName(targetAg);
+      const ac = new AbortController();
+      const startedAt = Date.now();
       const card = document.createElement('div');
       card.className = 'rcard';
       card.style.cssText = 'margin:8px 14px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--panel2);';
-      card.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-        <span class="badge c">${esc(agLabel)} 위임</span>
-        <button type="button" class="ghost icon-btn btn-sm" data-del-close aria-label="닫기">${ICO.close}</button>
+      card.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <span class="badge c">${esc(agLabel)} 직접 호출</span>
+          <span class="badge" data-del-acc>${esc(chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : chosenAcc)}</span>
+          <span class="badge">${esc(window.HUB_DIRECT_CLI.effortLabel(chosenEff))}</span>
+          <span class="ums" data-del-time style="margin:0;font-variant-numeric:tabular-nums">0.0초</span>
+        </div>
+        <div class="row" style="gap:4px">
+          <button type="button" class="ghost btn-sm danger" data-del-cancel>중단</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-del-close aria-label="닫기">${ICO.close}</button>
+        </div>
       </div>
       <div class="ums" style="margin:0 0 6px">${esc(question.slice(0, 140))}${question.length > 140 ? '…' : ''}</div>
-      <div class="del-body" style="font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere">${esc(agLabel)}에게 의견을 요청하는 중…</div>`;
-      card.querySelector('[data-del-close]').onclick = () => card.remove();
+      <div class="del-body" style="font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere">${esc(agLabel)}에게 빠르게 요청하는 중…</div>`;
+      const timeEl = card.querySelector('[data-del-time]');
+      const accBadge = card.querySelector('[data-del-acc]');
+      const cancelBtn = card.querySelector('[data-del-cancel]');
+      const bodyEl = card.querySelector('.del-body');
+      const tickTimer = setInterval(() => {
+        if (!card.isConnected) return clearInterval(tickTimer);
+        if (timeEl) timeEl.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}초`;
+      }, 200);
+      cancelBtn.onclick = () => { ac.abort(); cancelBtn.disabled = true; };
+      card.querySelector('[data-del-close]').onclick = () => { ac.abort(); clearInterval(tickTimer); card.remove(); };
       if (chatHost) {
         chatHost.appendChild(card);
         chatHost.scrollTop = chatHost.scrollHeight;
       }
+      let streamed = '';
       try {
         const curTerm = findLiveTerm();
-        const r = await api('/api/transcript/sidechat', {
-          method: 'POST',
-          body: { sessionId: resolveTermSessionId(curTerm) || sid || '', selectedText, question, agent: targetAg, cwd },
+        const r = await window.HUB_DIRECT_CLI.streamSidechat({
+          sessionId: resolveTermSessionId(curTerm) || sid || '',
+          selectedText,
+          question,
+          agent: targetAg,
+          cwd,
+          account: chosenAcc,
+          effort: chosenEff,
+          fast: chosenEff === 'low',
+        }, {
+          signal: ac.signal,
+          onMeta: (m) => {
+            if (accBadge && m.accountLabel) accBadge.textContent = m.accountLabel;
+          },
+          onDelta: (txt) => {
+            streamed += txt;
+            if (bodyEl) bodyEl.textContent = streamed;
+            if (chatHost) chatHost.scrollTop = chatHost.scrollHeight;
+          },
         });
-        if (!r?.ok) throw new Error(r?.error || '위임 응답을 받지 못했습니다.');
-        const bodyEl = card.querySelector('.del-body');
+        clearInterval(tickTimer);
+        cancelBtn?.remove();
+        if (accBadge && r.accountLabel) accBadge.textContent = r.accountLabel;
+        if (timeEl) timeEl.textContent = `${((r.ms || (Date.now() - startedAt)) / 1000).toFixed(1)}초`;
+        const finalText = r.reply || streamed || '';
         if (bodyEl) {
-          if (typeof renderMarkdown === 'function') {
+          if (typeof md === 'function') {
             bodyEl.style.whiteSpace = 'normal';
-            bodyEl.innerHTML = renderMarkdown(r.reply || '');
+            bodyEl.innerHTML = `<div class="md">${md(finalText)}</div>`;
           } else {
-            bodyEl.textContent = r.reply || '';
+            bodyEl.textContent = finalText;
           }
         }
         const acts = document.createElement('div');
         acts.className = 'row';
         acts.style.cssText = 'gap:6px;margin-top:8px;justify-content:flex-end';
-        acts.innerHTML = `<button type="button" class="btn-sm" data-del-quote>입력창에 인용</button>`;
+        acts.innerHTML = `<button type="button" class="ghost btn-sm" data-del-copy>복사</button><button type="button" class="btn-sm" data-del-quote>입력창에 인용</button>`;
+        acts.querySelector('[data-del-copy]').onclick = () => window.copyText?.(finalText);
         acts.querySelector('[data-del-quote]').onclick = () => {
-          const snippet = `[${agLabel} 의견]\n${String(r.reply || '').trim()}`;
+          const snippet = `[${agLabel} 의견]\n${String(finalText).trim()}`;
           repIn.value = repIn.value ? `${repIn.value}\n\n${snippet}` : snippet;
           fitRep();
           repIn.focus();
@@ -949,8 +1136,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         card.appendChild(acts);
         if (chatHost) chatHost.scrollTop = chatHost.scrollHeight;
       } catch (err) {
-        const bodyEl = card.querySelector('.del-body');
-        if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--danger)">${esc(err.message || '위임 실패')}</span>`;
+        clearInterval(tickTimer);
+        cancelBtn?.remove();
+        if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--danger)">${esc(err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'))}</span>`;
       }
       return;
     }

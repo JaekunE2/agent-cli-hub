@@ -920,3 +920,6 @@ body.remote .desk { display: none; }
 .ops-kbd-list { display: flex; flex-direction: column; gap: 6px; }
 .ops-kbd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
 .ops-kbd-row:last-child { border-bottom: 0; }
+.chat-direct-bar { align-items: center; gap: 6px; padding: 6px 8px; border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--panel2)); }
+.chat-direct-bar[hidden] { display: none; }
+.sidechat-opts { display: flex; align-items: center; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }

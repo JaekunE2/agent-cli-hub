@@ -837,13 +837,92 @@ function createAccountSwitchService(hub) {
   }
   setInterval(() => codexLimitWatch().catch((e) => console.error('[codex-switch]', e.message)), 30_000).unref?.();
 
+  async function resolveCliAccountEnv(targetAgent, accountId = '', { fallbackCodexHome = '' } = {}) {
+    const ag = ['claude', 'codex', 'agy'].includes(targetAgent) ? targetAgent : 'claude';
+    const rawAcc = String(accountId || '').trim();
+    const wantAuto = rawAcc === 'auto';
+    const wantDefault = !rawAcc || rawAcc === 'default' || rawAcc === `__cli__:${ag}`;
+    let pick = null;
+    try {
+      const info = await allSwitchCandidates({});
+      const list = (info.candidates || []).filter((c) => c.agent === ag);
+      if (wantAuto) {
+        pick = list.find((c) => c.best && !c.limited) || list.find((c) => !c.limited) || list.find((c) => c.current) || list[0] || null;
+      } else if (wantDefault) {
+        pick = list.find((c) => c.current) || list[0] || null;
+      } else {
+        pick = list.find((c) => c.id === rawAcc) || null;
+      }
+    } catch {}
+
+    const env = {};
+    let label = pick?.label || `${ag.toUpperCase()} (기본)`;
+    let resolvedId = pick?.id || (wantDefault ? 'default' : rawAcc);
+
+    if (ag === 'codex') {
+      const acc = pick && pick.id !== 'default'
+        ? CA.accounts(USAGE_DIR).find((a) => a.id === pick.id)
+        : (!wantDefault ? CA.accounts(USAGE_DIR).find((a) => a.id === rawAcc) : null);
+      if (acc) {
+        Object.assign(env, CA.envFor(acc));
+        label = acc.email || acc.label || label;
+        resolvedId = acc.id;
+      } else if (fallbackCodexHome) {
+        env.CODEX_HOME = fallbackCodexHome;
+      }
+    } else if (ag === 'agy') {
+      const targetId = pick?.id || rawAcc;
+      if (String(targetId).startsWith('agyswap:')) {
+        if (!pick?.current) {
+          try {
+            await agySwap.switchTo(pick?.email || targetId);
+            agyQuota.noteAccount(pick?.email || String(targetId).slice(8));
+          } catch (e) {
+            return { ok: false, error: `Antigravity 계정 전환 실패: ${e.message}` };
+          }
+        }
+        label = pick?.label || pick?.email || String(targetId).slice(8);
+        resolvedId = targetId;
+      } else if (!wantDefault && targetId) {
+        const gAcc = geminiAccounts().find((a) => a.id === targetId);
+        const gKey = gAcc?.apiKey?.();
+        if (gKey) {
+          env.GEMINI_API_KEY = gKey;
+          env.GOOGLE_API_KEY = gKey;
+          label = gAcc.label || label;
+          resolvedId = gAcc.id;
+        }
+      }
+    } else {
+      const targetId = pick?.id || rawAcc;
+      if (targetId && targetId !== 'default' && targetId !== '__cli__:claude') {
+        const acc = tokenAccounts().find((a) => a.id === targetId);
+        if (acc?.type === 'claude' && acc.credentialsPath) {
+          env.CLAUDE_CONFIG_DIR = path.dirname(acc.credentialsPath);
+          label = acc.label || label;
+          resolvedId = acc.id;
+        } else if (acc) {
+          try {
+            env.CLAUDE_CODE_OAUTH_TOKEN = acc.token();
+            label = acc.label || label;
+            resolvedId = acc.id;
+          } catch (e) {
+            return { ok: false, error: `토큰을 읽지 못함: ${e.message}` };
+          }
+        }
+      }
+    }
+
+    return { ok: true, agent: ag, accountId: resolvedId, accountLabel: label, env };
+  }
+
   return {
     USAGE_URL, USAGE_DIR, agyExe, agyQuota, agySwapExe, agySwap, codexExe, codexLaunch,
     checkUsageServer, startUsageServer, ensureTrayMonitor, aiUsage,
     clearUsageCache: () => { usageCache = { at: 0, data: null }; },
     tokenAccounts, geminiAccounts, ensureAgySwap, projectAccounts,
     switchCandidates, codexCandidates, locateSession, allSwitchCandidates, onOldLogin,
-    launchExternalWindow, switchAccount, projectCliOptions,
+    launchExternalWindow, switchAccount, projectCliOptions, resolveCliAccountEnv,
   };
 }
 

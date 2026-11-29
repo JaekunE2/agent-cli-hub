@@ -1681,57 +1681,83 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return true;
     }
     if (p === '/api/transcript/sidechat' && req.method === 'POST') {
+      const t0 = Date.now();
       const b = await body(req);
       const id = String(b.sessionId || '').trim();
-      const selectedText = String(b.selectedText || '').trim().slice(0, 3000);
+      const selectedText = String(b.selectedText || '').trim().slice(0, 2400);
       const question = String(b.question || '').trim().slice(0, 2000);
       if (!question) { send(res, 400, { error: '질문을 입력하세요.' }); return true; }
       const d = id ? index.get(id) : null;
-      const fallback = (!d && id) ? transcript(id, 40) : null;
+      const fallback = (!d && id) ? transcript(id, 24) : null;
       const msgs = d?.msgs || fallback?.messages || [];
       const agent = ['claude', 'codex', 'agy'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
+      const wantStream = b.stream === true;
+      const model = String(b.model || '').trim();
+      const requestedEffort = String(b.effort || '').trim();
+      const effectiveEffort = requestedEffort || (b.fast === false ? '' : 'low');
+
+      const fallbackCodexHome = agent === 'codex' ? inferCodexHomeFromFile?.(d?.file) : '';
+      const resolvedAcc = hub.resolveCliAccountEnv
+        ? await hub.resolveCliAccountEnv(agent, b.account || '', { fallbackCodexHome })
+        : { ok: true, agent, accountId: 'default', accountLabel: `${agent.toUpperCase()} (기본)`, env: fallbackCodexHome ? { CODEX_HOME: fallbackCodexHome } : {} };
+      if (!resolvedAcc.ok) { send(res, 400, { ok: false, error: resolvedAcc.error }); return true; }
+      const cliEnv = { ...process.env, ...(resolvedAcc.env || {}) };
+      const meArgs = cliModelEffortArgs(agent, model, effectiveEffort);
+
+      // Compact, focused context window for faster TTFT and lower token overhead
       const normSel = selectedText.replace(/\s+/g, ' ').slice(0, 80);
-      let ctxMsgs = msgs.slice(-12);
+      let ctxMsgs = msgs.slice(-6);
       if (normSel) {
         const hitIdx = msgs.findIndex((m) => String(m.text || '').replace(/\s+/g, ' ').includes(normSel));
-        if (hitIdx >= 0) ctxMsgs = msgs.slice(Math.max(0, hitIdx - 4), Math.min(msgs.length, hitIdx + 5));
+        if (hitIdx >= 0) ctxMsgs = msgs.slice(Math.max(0, hitIdx - 3), Math.min(msgs.length, hitIdx + 3));
       }
-      const ctxText = ctxMsgs.map((m) => `[${m.role}] ${String(m.text || '').slice(0, 1400)}`).join('\n\n');
+      const ctxText = ctxMsgs.map((m) => `[${m.role}] ${String(m.text || '').slice(0, 700)}`).join('\n\n');
       const histText = Array.isArray(b.history) && b.history.length
-        ? b.history.slice(-6).map((h) => `[${h.role === 'user' ? 'User' : 'Assistant'}] ${String(h.text || '').slice(0, 800)}`).join('\n')
+        ? b.history.slice(-4).map((h) => `[${h.role === 'user' ? 'User' : 'Assistant'}] ${String(h.text || '').slice(0, 600)}`).join('\n')
         : '';
       const prompt = [
         'Answer the user question concisely based on the selected excerpt and conversation context below. Do not modify files or run tools.',
         ctxText ? `[기존 대화 맥락 발췌]\n${ctxText}` : '',
-        selectedText ? `[사용자가 드래그해 선택한 부분]\n${selectedText}` : '',
+        selectedText ? `[사용자가 선택한 부분]\n${selectedText}` : '',
         histText ? `[사이드 채팅 이전 질문/답변]\n${histText}` : '',
         `[질문]\n${question}`,
       ].filter(Boolean).join('\n\n');
       const nativeSidePrompt = [
         'Answer the user side question concisely using the current conversation context and the selected excerpt below. Do not modify files or run tools.',
-        selectedText ? `[사용자가 드래그해 선택한 부분]\n${selectedText}` : '',
+        selectedText ? `[사용자가 선택한 부분]\n${selectedText}` : '',
         histText ? `[사이드 채팅 이전 질문/답변]\n${histText}` : '',
         `[질문]\n${question}`,
       ].filter(Boolean).join('\n\n');
+
+      const ac = new AbortController();
+      req.on('close', () => { if (!res.writableEnded) ac.abort(); });
+
+      const sendSse = (ev, payload) => {
+        if (!wantStream || res.writableEnded) return;
+        try { res.write(`event: ${ev}\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
+      };
+      if (wantStream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
+        sendSse('meta', { agent, accountId: resolvedAcc.accountId, accountLabel: resolvedAcc.accountLabel, model, effort: effectiveEffort });
+      }
+
       try {
         let reply = '';
         let native = false;
         if (agent === 'codex') {
           const outFile = path.join(os.tmpdir(), `sidechat-${crypto.randomUUID()}.txt`);
-          const codexHome = inferCodexHomeFromFile?.(d?.file);
-          const codexEnv = codexHome ? { ...process.env, CODEX_HOME: codexHome } : process.env;
           try {
-            const { args, cmd } = hub.codexLaunch(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', '-o', outFile, '-']);
-            const { stdout } = await spawnCli(cmd, args, { cwd, env: codexEnv, timeoutMs: 90_000, stdinText: prompt });
+            const { args, cmd } = hub.codexLaunch(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', ...meArgs, '-o', outFile, '-']);
+            const { stdout } = await spawnCli(cmd, args, { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: prompt, signal: ac.signal });
             reply = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8').trim() : stripAnsi(stdout).trim();
           } finally { fs.rmSync(outFile, { force: true }); }
         } else if (agent === 'agy') {
           const logFile = path.join(os.tmpdir(), `sidechat-agy-${crypto.randomUUID()}.log`);
           let convId = '';
           try {
-            const agyPrompt = prompt.length > 20_000 ? `${prompt.slice(0, 20_000)}\n...(truncated)` : prompt;
-            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: process.env, timeoutMs: 90_000 });
+            const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
+            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: 90_000, signal: ac.signal });
             try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
               convId = parsed.conversation_id || '';
@@ -1748,22 +1774,46 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             }
           }
         } else {
-          const canNativeClaude = !!(id && validSessionId(id) && (d?.agent || 'claude') === 'claude');
+          const customAccount = !!(b.account && b.account !== 'default' && b.account !== '__cli__:claude');
+          const canNativeClaude = !customAccount && !!(id && validSessionId(id) && (d?.agent || 'claude') === 'claude' && !b.fast);
+          const onStdout = wantStream ? (chunk) => { const clean = stripAnsi(chunk); if (clean) sendSse('delta', { text: clean }); } : undefined;
           if (canNativeClaude) {
             try {
-              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', '--tools', '', '--output-format', 'text'], { cwd, env: process.env, timeoutMs: 90_000, stdinText: nativeSidePrompt });
+              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
               reply = stripAnsi(stdout).trim();
               native = !!reply;
             } catch {}
           }
           if (!reply) {
-            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', '--tools', '', '--output-format', 'text'], { cwd, env: process.env, timeoutMs: 90_000, stdinText: prompt });
+            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: prompt, signal: ac.signal, onStdout });
             reply = stripAnsi(stdout).trim();
           }
         }
-        send(res, 200, { ok: true, reply: reply || '(응답 없음)', agent, native });
+        const resultPayload = {
+          ok: true,
+          reply: reply || '(응답 없음)',
+          agent,
+          accountId: resolvedAcc.accountId,
+          accountLabel: resolvedAcc.accountLabel,
+          model,
+          effort: effectiveEffort,
+          ms: Date.now() - t0,
+          native,
+        };
+        if (wantStream) {
+          sendSse('done', resultPayload);
+          if (!res.writableEnded) res.end();
+        } else {
+          send(res, 200, resultPayload);
+        }
       } catch (e) {
-        send(res, 502, { ok: false, error: e.message || '사이드 채팅 응답 생성 실패' });
+        const msg = ac.signal.aborted ? '요청이 중단되었습니다.' : (e.message || '사이드 채팅 응답 생성 실패');
+        if (wantStream) {
+          sendSse('error', { ok: false, error: msg });
+          if (!res.writableEnded) res.end();
+        } else {
+          send(res, 502, { ok: false, error: msg });
+        }
       }
       return true;
     }

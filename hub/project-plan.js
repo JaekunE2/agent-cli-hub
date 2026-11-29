@@ -226,7 +226,7 @@ function enrichedCliEnv(env) {
   return baseEnv;
 }
 
-function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 * 1024, onProgress, stdinText = null, signal = null } = {}) {
+function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 * 1024, onProgress, onStdout, stdinText = null, signal = null } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('작업 흐름 생성이 취소되었습니다.'));
     let stdout = '';
@@ -280,7 +280,9 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const errBuf = { rest: '' };
 
     child.stdout.on('data', (d) => {
-      if (stdout.length < maxBuffer) stdout += d.toString('utf8');
+      const chunkText = d.toString('utf8');
+      if (stdout.length < maxBuffer) stdout += chunkText;
+      if (onStdout) { try { onStdout(chunkText); } catch {} }
       emitLines(outBuf, d);
     });
     child.stderr.on('data', (d) => {

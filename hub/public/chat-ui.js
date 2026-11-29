@@ -284,6 +284,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const msgsHtml = sideChatState.history.length
       ? sideChatState.history.map((m) => `<div class="sidechat-msg ${m.role === 'user' ? 'u' : 'a'}">${m.role === 'user' ? esc(m.text) : md(m.text)}</div>`).join('')
       : '<div class="ums" style="margin:6px 0">선택한 부분을 기준으로 단발성 질문을 입력하세요. (세션별 유지 · 대화 기록에는 미저장)</div>';
+    const scAgent = sideChatState.agent || (['claude', 'codex', 'agy'].includes(ag) ? ag : 'claude');
+    const scPref = window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.getPref(scAgent) : { account: 'auto', effort: 'low' };
     sidePop.innerHTML = `
       <div class="sidechat-resize" title="드래그하여 너비 조절"></div>
       <div class="sidechat-hd">
@@ -293,12 +295,48 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           <button type="button" class="ghost icon-btn btn-sm" data-sc-close aria-label="사이드 채팅 닫기">${ICO.close}</button>
         </div>
       </div>
+      <div class="sidechat-opts">
+        <select class="btn-sm" data-sc-agent aria-label="사이드 채팅 CLI">
+          <option value="claude"${scAgent === 'claude' ? ' selected' : ''}>Claude</option>
+          <option value="codex"${scAgent === 'codex' ? ' selected' : ''}>Codex</option>
+          <option value="agy"${scAgent === 'agy' ? ' selected' : ''}>AGY</option>
+        </select>
+        <select class="btn-sm" data-sc-acc aria-label="사이드 채팅 계정" style="flex:1;min-width:110px">
+          <option value="auto">자동 추천 (여유 최대)</option>
+          <option value="default">기본 로그인</option>
+        </select>
+        <select class="btn-sm" data-sc-effort aria-label="사이드 채팅 추론 속도">
+          ${window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.buildEffortOptionsHTML(scPref.effort) : '<option value="low">빠름 (low)</option>'}
+        </select>
+      </div>
       <blockquote class="sidechat-quote" ${quote ? '' : 'hidden'}>${esc(quote)}</blockquote>
-      <div class="sidechat-msgs">${msgsHtml}${sideChatState.busy ? '<div class="ums" style="margin:4px 0">응답 생성 중…</div>' : ''}</div>
+      <div class="sidechat-msgs">${msgsHtml}${sideChatState.busy ? `<div class="sidechat-msg a" data-sc-stream>${sideChatState.streamText ? esc(sideChatState.streamText) : '빠르게 응답 생성 중…'}</div>` : ''}</div>
       <div class="sidechat-bar">
         <input type="text" data-sc-in placeholder="선택한 내용에 대해 질문…" ${sideChatState.busy ? 'disabled' : ''}>
-        <button type="button" class="primary btn-sm" data-sc-send ${sideChatState.busy ? 'disabled' : ''}>질문</button>
+        ${sideChatState.busy
+          ? '<button type="button" class="danger btn-sm" data-sc-cancel>중단</button>'
+          : '<button type="button" class="primary btn-sm" data-sc-send>질문</button>'}
       </div>`;
+    const scAgentSel = $('[data-sc-agent]', sidePop);
+    const scAccSel = $('[data-sc-acc]', sidePop);
+    const scEffSel = $('[data-sc-effort]', sidePop);
+    if (window.HUB_DIRECT_CLI && scAccSel) {
+      window.HUB_DIRECT_CLI.getCandidates().then((cands) => {
+        if (!scAccSel.isConnected) return;
+        const p = window.HUB_DIRECT_CLI.getPref(scAgentSel?.value || scAgent);
+        scAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(scAgentSel?.value || scAgent, cands, p.account);
+      });
+    }
+    scAgentSel?.addEventListener('change', () => {
+      sideChatState.agent = scAgentSel.value;
+      renderSideChat();
+    });
+    scAccSel?.addEventListener('change', () => {
+      window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { account: scAccSel.value });
+    });
+    scEffSel?.addEventListener('change', () => {
+      window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { effort: scEffSel.value });
+    });
     const bodyEl = $('.sidechat-msgs', sidePop);
     const quoteEl = $('.sidechat-quote', sidePop);
     if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
@@ -338,37 +376,62 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       renderSideChat();
     };
     const scIn = $('[data-sc-in]', sidePop);
+    $('[data-sc-cancel]', sidePop)?.addEventListener('click', () => { sideChatState.ac?.abort(); });
     const sendSide = async () => {
       const q = (scIn?.value || '').trim();
       if (!q || sideChatState.busy) return;
+      const targetAgent = scAgentSel?.value || sideChatState.agent || ag || 'claude';
+      const p = window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.getPref(targetAgent) : { account: 'auto', effort: 'low' };
+      const chosenAcc = scAccSel?.value || p.account;
+      const chosenEff = scEffSel?.value || p.effort;
       const prevHist = sideChatState.history.slice();
+      const ac = new AbortController();
       sideChatState.history.push({ role: 'user', text: q });
       sideChatState.busy = true;
+      sideChatState.streamText = '';
+      sideChatState.ac = ac;
       renderSideChat();
       try {
-        const res = await api('/api/transcript/sidechat', {
-          method: 'POST',
-          body: {
-            sessionId: curSid || '',
-            selectedText: sideChatState.selectedText,
-            question: q,
-            history: prevHist,
-            agent: ag || 'claude',
-          },
-        });
+        const res = window.HUB_DIRECT_CLI
+          ? await window.HUB_DIRECT_CLI.streamSidechat({
+              sessionId: curSid || '',
+              selectedText: sideChatState.selectedText,
+              question: q,
+              history: prevHist,
+              agent: targetAgent,
+              account: chosenAcc,
+              effort: chosenEff,
+              fast: chosenEff === 'low',
+            }, {
+              signal: ac.signal,
+              onDelta: (txt) => {
+                sideChatState.streamText = (sideChatState.streamText || '') + txt;
+                const el = $('[data-sc-stream]', sidePop);
+                if (el) el.textContent = sideChatState.streamText;
+                const scBody = $('.sidechat-msgs', sidePop);
+                if (scBody) scBody.scrollTop = scBody.scrollHeight;
+              },
+            })
+          : await api('/api/transcript/sidechat', {
+              method: 'POST',
+              body: { sessionId: curSid || '', selectedText: sideChatState.selectedText, question: q, history: prevHist, agent: targetAgent, account: chosenAcc, effort: chosenEff },
+            });
         if (!res?.ok) throw new Error(res?.error || '응답 생성 실패');
-        sideChatState.history.push({ role: 'assistant', text: res.reply || '' });
+        const metaTag = res.accountLabel ? `\n\n_${res.accountLabel} · ${((res.ms || 0) / 1000).toFixed(1)}초_` : '';
+        sideChatState.history.push({ role: 'assistant', text: `${res.reply || ''}${metaTag}` });
       } catch (err) {
-        sideChatState.history.push({ role: 'assistant', text: `⚠ ${err.message}` });
+        sideChatState.history.push({ role: 'assistant', text: err.name === 'AbortError' ? '요청이 중단되었습니다.' : `⚠ ${err.message}` });
       } finally {
         sideChatState.busy = false;
+        sideChatState.streamText = '';
+        sideChatState.ac = null;
         if (sideChatState.open) {
           renderSideChat();
           $('[data-sc-in]', sidePop)?.focus();
         }
       }
     };
-    $('[data-sc-send]', sidePop).onclick = sendSide;
+    $('[data-sc-send]', sidePop)?.addEventListener('click', sendSide);
     scIn?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); sendSide(); }
     });
