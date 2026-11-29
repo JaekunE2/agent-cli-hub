@@ -1723,6 +1723,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const agent = ['claude', 'codex', 'agy'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
       const wantStream = b.stream === true;
+      const allowReadTools = b.allowReadTools === true;
       const model = String(b.model || '').trim();
       const requestedEffort = String(b.effort || '').trim();
       const effectiveEffort = requestedEffort || (b.fast === false ? '' : 'low');
@@ -1735,26 +1736,31 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const cliEnv = { ...process.env, ...(resolvedAcc.env || {}) };
       const meArgs = cliModelEffortArgs(agent, model, effectiveEffort);
 
-      // Compact, focused context window for faster TTFT and lower token overhead
+      // Direct @CLI calls get richer context + read-only workspace inspection; drag-select sidechat stays compact
       const normSel = selectedText.replace(/\s+/g, ' ').slice(0, 80);
-      let ctxMsgs = msgs.slice(-6);
+      const msgWindow = allowReadTools ? 12 : 6;
+      const msgCharCap = allowReadTools ? 1200 : 700;
+      let ctxMsgs = msgs.slice(-msgWindow);
       if (normSel) {
         const hitIdx = msgs.findIndex((m) => String(m.text || '').replace(/\s+/g, ' ').includes(normSel));
-        if (hitIdx >= 0) ctxMsgs = msgs.slice(Math.max(0, hitIdx - 3), Math.min(msgs.length, hitIdx + 3));
+        if (hitIdx >= 0) ctxMsgs = msgs.slice(Math.max(0, hitIdx - Math.floor(msgWindow / 2)), Math.min(msgs.length, hitIdx + Math.ceil(msgWindow / 2)));
       }
-      const ctxText = ctxMsgs.map((m) => `[${m.role}] ${String(m.text || '').slice(0, 700)}`).join('\n\n');
+      const ctxText = ctxMsgs.map((m) => `[${m.role}] ${String(m.text || '').slice(0, msgCharCap)}`).join('\n\n');
       const histText = Array.isArray(b.history) && b.history.length
         ? b.history.slice(-4).map((h) => `[${h.role === 'user' ? 'User' : 'Assistant'}] ${String(h.text || '').slice(0, 600)}`).join('\n')
         : '';
+      const instruction = allowReadTools
+        ? `Answer the user's request concisely in the user's language. Workspace directory: ${cwd}. You may use read-only tools (reading files, git status/diff/log, checking workspace state) to verify facts directly instead of guessing from excerpts alone. Do NOT modify files or stop running processes.`
+        : 'Answer the user question concisely based on the selected excerpt and conversation context below. Do not modify files or run tools.';
       const prompt = [
-        'Answer the user question concisely based on the selected excerpt and conversation context below. Do not modify files or run tools.',
-        ctxText ? `[기존 대화 맥락 발췌]\n${ctxText}` : '',
+        instruction,
+        ctxText ? `[기존 대화 맥락 (최근 ${ctxMsgs.length}건)]\n${ctxText}` : '',
         selectedText ? `[사용자가 선택한 부분]\n${selectedText}` : '',
         histText ? `[사이드 채팅 이전 질문/답변]\n${histText}` : '',
         `[질문]\n${question}`,
       ].filter(Boolean).join('\n\n');
       const nativeSidePrompt = [
-        'Answer the user side question concisely using the current conversation context and the selected excerpt below. Do not modify files or run tools.',
+        instruction,
         selectedText ? `[사용자가 선택한 부분]\n${selectedText}` : '',
         histText ? `[사이드 채팅 이전 질문/답변]\n${histText}` : '',
         `[질문]\n${question}`,
@@ -1848,15 +1854,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             job.reply += clean;
             sendSse('delta', { text: clean });
           };
+          const claudeToolArgs = allowReadTools
+            ? ['--permission-mode', 'plan', '--allowedTools', 'Read,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git log:*)']
+            : ['--tools', ''];
           if (canNativeClaude) {
             try {
-              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
+              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
               reply = stripAnsi(stdout).trim();
               native = !!reply;
             } catch {}
           }
           if (!reply) {
-            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal, onStdout });
+            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal, onStdout });
             reply = stripAnsi(stdout).trim();
           }
         }

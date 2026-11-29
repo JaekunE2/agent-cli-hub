@@ -1389,6 +1389,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           model: chosenModel,
           effort: chosenEff,
           fast: chosenEff === 'low',
+          allowReadTools: true,
         }, {
           signal: ac.signal,
           onMeta: (m) => {
