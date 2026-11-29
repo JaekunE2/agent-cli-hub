@@ -196,6 +196,32 @@ test('AGY, Claude, and Codex terminal model changes sync to meta without false c
     assert.equal(claudeDef.model, '');
     assert.equal(claudeDef.modelReset, true);
 
+    // Pasted/mentioned model names in conversation text must NEVER trigger false terminal model changes
+    const agyWithPastedCodex = parseTerminalScreenState([
+      '> gpt-6.2-sol',
+      '균형',
+      '241.2초',
+      'EPERM, Permission denied: ...',
+      '왜 [터미널 변경] 모델: gpt-6.2-sol... 이게 뜨는건지',
+    ].join('\n'), 'agy');
+    assert.equal(agyWithPastedCodex.model, '');
+    assert.equal(agyWithPastedCodex.effort, '');
+
+    const codexWithChatMention = parseTerminalScreenState([
+      '사용자가 gpt-6.2-sol... 에러를 붙여넣음',
+      'claude-opus-4-6 와 비교해줘',
+      '응답을 생성하고 있습니다',
+      '› ',
+    ].join('\n'), 'codex');
+    assert.equal(codexWithChatMention.model, '');
+
+    const claudeWithChatMention = parseTerminalScreenState([
+      'gpt-6.2-sol 에서 오류가 났습니다',
+      'gemini-4-neon-high 도 확인',
+      '❯ ',
+    ].join('\n'), 'claude');
+    assert.equal(claudeWithChatMention.model, '');
+
     // 3. Monitor updates meta immediately on first reattach inspection when terminal screen differs from launch meta
     const store = createTermEventStore(path.join(dir, 'ev.json'));
     let curScreen = agyScreen;

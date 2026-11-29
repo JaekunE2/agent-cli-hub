@@ -192,6 +192,7 @@ function parseTerminalScreenState(screenText, agent = '') {
   const s = String(screenText || '');
   const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const tail = lines.slice(-18).join('\n');
+  const footer = lines.slice(-4).join('\n');
 
   let mode = '';
   if (/plan mode/i.test(tail)) mode = 'plan';
@@ -199,41 +200,57 @@ function parseTerminalScreenState(screenText, agent = '') {
   else if (/bypass permissions/i.test(tail)) mode = 'bypass';
   else if (/auto mode/i.test(tail)) mode = 'auto';
   else if (agent === 'codex') {
-    if (/\bread-only\b/i.test(tail)) mode = 'read-only';
-    else if (/\bfull access\b/i.test(tail)) mode = 'full-access';
-    else if (/\bworkspace-write\b/i.test(tail)) mode = 'workspace-write';
+    if (/\bread-only\b/i.test(footer)) mode = 'read-only';
+    else if (/\bfull access\b/i.test(footer)) mode = 'full-access';
+    else if (/\bworkspace-write\b/i.test(footer)) mode = 'workspace-write';
   }
 
   let rawModel = '';
   let rawEffort = '';
-  const claudeParen = /Set model to\s+[^\r\n(]*\(\s*(claude-[\w.-]+)\s*\)(?:[^\r\n]*?\b(low|medium|high|xhigh|max)\s+effort\b)?/i.exec(tail);
+  const claudeParen = /Set model to\s+[^\r\n(]*\(\s*(claude-[\w.-]*[a-z0-9])\s*\)(?:[^\r\n]*?\b(low|medium|high|xhigh|max)\s+effort\b)?/i.exec(tail);
   const claudeSet = /Set model to\s+([^\r\n(]+?)(?:\s*\([^)]*\))?(?:\s*[·|-]\s*(low|medium|high|xhigh|max)(?:\s+effort)?)?\s*$/im.exec(tail);
   const codexSet = /(?:Model changed to|Switched model to|Set model to)\s+([^\r\n(]+?)(?:\s*\([^)]*\))?\s*$/im.exec(tail);
-  const agyFooter = /(Gemini\s+4\s+(?:Neon|Carbon|Argon|Hydrogen)|Gemini\s+3\.8\s+Flash|Claude\s+(?:Opus|Sonnet)\s+5\.5|GPT-OSS\s*120B|Orchestrator(?:\s*\((?:Neon|Carbon|Argon)\))?)(?:\s*[·|]\s*(low|medium|high|xhigh|max))?\s*$/im.exec(tail);
-  const codexFooter = /(?:^|\s)(gpt-[\w.-]+|o[1-9][\w.-]*)(?:\s+(low|medium|high|xhigh|max|ultra))?\s*·\s*(?:[A-Za-z]:[\\/]|~|\/|\d+%)/im.exec(tail);
-  const statusModel = /(?:^|\s|\|)(claude-[\w.-]+|opus(?:\s+[\d.]+)?|sonnet(?:\s+[\d.]+)?|haiku(?:\s+[\d.]+)?|gpt-[\w.-]+|o[1-9][\w.-]*|gemini-[\w.-]+)(?:\s+(low|medium|high|xhigh|max|ultra))?(?=\s|$|[·|])/im.exec(tail);
+  const agyFooter = /(Gemini\s+4\s+(?:Neon|Carbon|Argon|Hydrogen)|Gemini\s+3\.8\s+Flash|Claude\s+(?:Opus|Sonnet)\s+5\.5|GPT-OSS\s*120B|Orchestrator(?:\s*\((?:Neon|Carbon|Argon)\))?)(?:\s*[·|]\s*(low|medium|high|xhigh|max))?\s*$/im.exec(footer);
+  const codexFooter = /(?:^|\s)(gpt-[\w.-]*[a-z0-9]|o[1-9][\w.-]*[a-z0-9])(?:\s+(low|medium|high|xhigh|max|ultra))?\s*·\s*(?:[A-Za-z]:[\\/]|~|\/|\d+%|full\s+access|read-only|workspace-write)/im.exec(footer);
+  const claudeFooter = /(?:^|\s|\|)(claude-[\w.-]*[a-z0-9]|opus(?:\s+[\d.]+)?|sonnet(?:\s+[\d.]+)?|haiku(?:\s+[\d.]+)?)(?:\s+(low|medium|high|xhigh|max|ultra))?(?=\s*[·|]|\s*$)/im.exec(footer);
+  const genericFooter = /(?:^|\s|\|)(claude-[\w.-]*[a-z0-9]|gpt-[\w.-]*[a-z0-9]|o[1-9][\w.-]*[a-z0-9]|gemini-[\w.-]*[a-z0-9])(?:\s+(low|medium|high|xhigh|max|ultra))?(?=\s*[·|])/im.exec(footer);
 
-  if (claudeParen) {
-    rawModel = claudeParen[1];
-    rawEffort = claudeParen[2] || '';
-  } else if (claudeSet) {
-    rawModel = claudeSet[1];
-    rawEffort = claudeSet[2] || '';
-  } else if (codexSet) {
-    rawModel = codexSet[1];
-  } else if (agyFooter) {
-    rawModel = agyFooter[1];
-    rawEffort = agyFooter[2] || '';
-  } else if (codexFooter) {
-    rawModel = codexFooter[1];
-    rawEffort = codexFooter[2] || '';
-  } else if (statusModel) {
-    rawModel = statusModel[1];
-    rawEffort = statusModel[2] || '';
+  if (agent === 'agy') {
+    if (agyFooter) {
+      rawModel = agyFooter[1];
+      rawEffort = agyFooter[2] || '';
+    }
+  } else if (agent === 'codex') {
+    if (codexSet) {
+      rawModel = codexSet[1];
+    } else if (codexFooter) {
+      rawModel = codexFooter[1];
+      rawEffort = codexFooter[2] || '';
+    }
+  } else if (agent === 'claude') {
+    if (claudeParen) {
+      rawModel = claudeParen[1];
+      rawEffort = claudeParen[2] || '';
+    } else if (claudeSet) {
+      rawModel = claudeSet[1];
+      rawEffort = claudeSet[2] || '';
+    } else if (claudeFooter) {
+      rawModel = claudeFooter[1];
+      rawEffort = claudeFooter[2] || '';
+    }
+  } else {
+    if (claudeParen) { rawModel = claudeParen[1]; rawEffort = claudeParen[2] || ''; }
+    else if (claudeSet) { rawModel = claudeSet[1]; rawEffort = claudeSet[2] || ''; }
+    else if (codexSet) { rawModel = codexSet[1]; }
+    else if (agyFooter) { rawModel = agyFooter[1]; rawEffort = agyFooter[2] || ''; }
+    else if (codexFooter) { rawModel = codexFooter[1]; rawEffort = codexFooter[2] || ''; }
+    else if (genericFooter) { rawModel = genericFooter[1]; rawEffort = genericFooter[2] || ''; }
   }
 
-  const effMatch = /(?:reasoning\s*effort|effort)\s*(?:set\s*to|changed\s*to|:|=)\s*(low|medium|high|xhigh|max|ultra)\b/i.exec(tail);
-  if (effMatch) rawEffort = effMatch[1].toLowerCase();
+  if (agent !== 'agy') {
+    const effMatch = /(?:reasoning\s*effort|effort)\s*(?:set\s*to|changed\s*to)\s*(low|medium|high|xhigh|max|ultra)\b/i.exec(tail);
+    if (effMatch) rawEffort = effMatch[1].toLowerCase();
+  }
 
   const norm = normalizeDetectedModelEffort(rawModel, rawEffort, agent);
   const model = norm.model;
