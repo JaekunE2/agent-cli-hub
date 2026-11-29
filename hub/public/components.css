@@ -101,7 +101,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height:
 .session-views .seg { max-width: 100%; flex-wrap: wrap; background: transparent; border: 0; padding: 0; border-radius: 0; gap: 2px; }
 .session-views .bar-dock-seg + .bar-tab-seg { position: relative; margin-left: 8px; padding-left: 10px; }
 .session-views .bar-dock-seg + .bar-tab-seg::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 1px; height: 14px; background: var(--line-strong); }
-.session-views .seg button { position: relative; height: 34px; min-height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; }
+.session-views .seg button { position: relative; height: 34px; min-height: 34px; min-width: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-sm) var(--radius-sm) 0 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.session-views .seg button .ico svg, .session-views .bar-face-btn .ico svg { width: 15px; height: 15px; }
+.session-views .bar-face-btn { min-width: 32px; padding: 0 8px; justify-content: center; }
 .session-views .seg button:hover { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
 .session-views .seg button.on { background: transparent; color: var(--text); font-weight: 650; box-shadow: none; }
 .session-views .seg button.on::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
@@ -746,7 +748,8 @@ body.remote .desk { display: none; }
   .session-views { flex-wrap: nowrap; gap: 2px; background: var(--panel2); border-radius: var(--radius-md); padding: 3px; }
   .session-views .seg { min-width: 0; display: contents; }
   .session-views .seg::before, .session-views .seg button.on::after { display: none; }
-  .session-views .seg button, .session-views .session-mobile-views { display: inline-flex; flex: 1 1 auto; min-width: 0; min-height: 38px; height: 38px; padding: 0 4px; font-size: 11.5px; border-radius: var(--radius-sm); }
+  .session-views .seg button, .session-views .session-mobile-views { display: inline-flex; align-items: center; justify-content: center; flex: 1 1 auto; min-width: 0; min-height: 38px; height: 38px; padding: 0 4px; font-size: 11.5px; border-radius: var(--radius-sm); }
+  .session-views .seg button .ico svg, .session-views .session-mobile-views .ico svg { width: 16px; height: 16px; }
   .session-views .seg button.on { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-xs); }
   .session-views:has([data-tab="floorplan"].on, [data-dock-toggle="windows"].on) > .session-mobile-views { color: var(--accent); }
   .session-views .seg :is([data-dock-toggle="windows"], [data-tab="floorplan"]),

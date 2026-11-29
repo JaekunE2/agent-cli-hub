@@ -343,15 +343,15 @@ window.HUB_DIRECT_CLI = (() => {
 function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat = true, showFiles = true, curTab = 'dock', termTitle = '터미널 패널 열기/닫기' }) {
   const on = (id) => !isContentTab && openSet.has(id);
   return `<div class="seg bar-dock-seg" role="group" aria-label="분할 패널 토글">
-    ${hasTerm ? `<button type="button" data-dock-toggle="term" aria-pressed="${on('term')}" class="${on('term') ? 'on' : ''}" title="${esc(termTitle)}">${ICO.terminal} 터미널</button>` : ''}
-    ${hasChat ? `<button type="button" data-dock-toggle="chat" aria-pressed="${on('chat')}" class="${on('chat') ? 'on' : ''}" title="채팅 창 패널 열기/닫기">${ICO.chat} 채팅 창</button>` : ''}
-    <button type="button" data-dock-toggle="windows" aria-pressed="${on('windows')}" class="${on('windows') ? 'on' : ''}" title="연결된 창 · 브라우저 미리보기 패널 열기/닫기">${ICO.monitor} 창 <span class="seg-cnt" data-dock-win-cnt></span></button>
+    ${hasTerm ? `<button type="button" data-dock-toggle="term" aria-label="터미널" aria-pressed="${on('term')}" class="${on('term') ? 'on' : ''}" title="${esc(termTitle)}">${ICO.terminal}</button>` : ''}
+    ${hasChat ? `<button type="button" data-dock-toggle="chat" aria-pressed="${on('chat')}" class="${on('chat') ? 'on' : ''}" aria-label="채팅 창" title="채팅 창 패널 열기/닫기">${ICO.chat}</button>` : ''}
+    <button type="button" data-dock-toggle="windows" aria-pressed="${on('windows')}" class="${on('windows') ? 'on' : ''}" aria-label="창" title="연결된 창 · 브라우저 미리보기 패널 열기/닫기">${ICO.monitor}<span class="seg-cnt" data-dock-win-cnt></span></button>
   </div>
   <div class="seg bar-tab-seg" role="tablist" aria-label="전용 화면 탭">
-    ${showFiles ? `<button type="button" role="tab" aria-selected="${curTab === 'files'}" data-tab="files" class="${curTab === 'files' ? 'on' : ''}" title="이 세션의 산출물 보기 및 지정">산출물</button>` : ''}
-    <button type="button" role="tab" aria-selected="${curTab === 'floorplan'}" data-tab="floorplan" class="${curTab === 'floorplan' ? 'on' : ''}" title="코드 구조(Floorplan) 및 보안·품질 점검">${ICO.layers} 코드 구조</button>
+    ${showFiles ? `<button type="button" role="tab" aria-selected="${curTab === 'files'}" data-tab="files" class="${curTab === 'files' ? 'on' : ''}" aria-label="산출물" title="이 세션의 산출물 보기 및 지정">${ICO.clip}</button>` : ''}
+    <button type="button" role="tab" aria-selected="${curTab === 'floorplan'}" data-tab="floorplan" class="${curTab === 'floorplan' ? 'on' : ''}" aria-label="코드 구조" title="코드 구조(Floorplan) 및 보안·품질 점검">${ICO.layers}</button>
   </div>
-  ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle title="TUI(터미널) ↔ GUI(채팅 창) 즉시 전환 (Alt+J)">${ICO.swap || ''} TUI / GUI</button>` : ''}`;
+  ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle aria-label="TUI / GUI" title="TUI(터미널) ↔ GUI(채팅 창) 즉시 전환 (Alt+J)">${ICO.swap || ''}</button>` : ''}`;
 }
 
 function setSessionBar(identity, views, actions, subagents, folders) {
@@ -359,7 +359,7 @@ function setSessionBar(identity, views, actions, subagents, folders) {
   const canSwitch = subagents?.sessionId || switchTerm?.claude || switchTerm?.codex || switchTerm?.agy;
   const switchMenu = canSwitch ? `<button type="button" class="ghost btn-sm session-account-menu" data-session-accounts aria-haspopup="menu" aria-expanded="false">${ICO.swap} 계정 · CLI</button>` : '';
   setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${switchMenu}${actions}</div></div>
-    <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false">${ICO.more} 보기</button></div>`);
+    <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.more}</button></div>`);
   const bar = $('#bar');
   const viewButton = $('[data-session-views]', bar);
   const accountButton = $('[data-session-accounts]', bar);
