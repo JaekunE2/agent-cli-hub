@@ -2,7 +2,9 @@
 window.HUB_DIRECT_CLI = (() => {
   const PREF_KEY = 'ach.directCliPrefs.v1';
   let candCache = { at: 0, list: [] };
-  let inflight = null;
+  let inflightCand = null;
+  let optsCache = { at: 0, options: null };
+  let inflightOpts = null;
 
   function loadPrefs() {
     try {
@@ -13,7 +15,7 @@ window.HUB_DIRECT_CLI = (() => {
   function getPref(agent) {
     const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
     const all = loadPrefs();
-    return { account: 'auto', effort: 'low', ...(all[ag] || {}) };
+    return { account: 'auto', model: '', effort: 'low', ...(all[ag] || {}) };
   }
   function setPref(agent, patch) {
     const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
@@ -24,12 +26,21 @@ window.HUB_DIRECT_CLI = (() => {
   }
   async function getCandidates(force = false) {
     if (!force && Date.now() - candCache.at < 30_000 && candCache.list.length) return candCache.list;
-    if (inflight) return inflight;
-    inflight = api('/api/switch/candidates').then((r) => {
+    if (inflightCand) return inflightCand;
+    inflightCand = api('/api/switch/candidates').then((r) => {
       candCache = { at: Date.now(), list: Array.isArray(r?.candidates) ? r.candidates : [] };
       return candCache.list;
-    }).catch(() => candCache.list).finally(() => { inflight = null; });
-    return inflight;
+    }).catch(() => candCache.list).finally(() => { inflightCand = null; });
+    return inflightCand;
+  }
+  async function getCliOptions(force = false) {
+    if (!force && Date.now() - optsCache.at < 60_000 && optsCache.options) return optsCache.options;
+    if (inflightOpts) return inflightOpts;
+    inflightOpts = api('/api/projects/cli-options').then((r) => {
+      optsCache = { at: Date.now(), options: r?.options || {} };
+      return optsCache.options;
+    }).catch(() => optsCache.options || {}).finally(() => { inflightOpts = null; });
+    return inflightOpts;
   }
   function buildAccountOptionsHTML(agent, candidates, selectedAcc) {
     const list = (candidates || []).filter((c) => c.agent === agent);
@@ -45,18 +56,46 @@ window.HUB_DIRECT_CLI = (() => {
     }
     return opts.join('');
   }
-  function buildEffortOptionsHTML(selectedEffort) {
-    const items = [
-      ['low', '빠름 (low)'],
-      ['medium', '균형 (medium)'],
-      ['high', '깊게 (high)'],
-    ];
-    return items.map(([v, lbl]) => `<option value="${v}"${selectedEffort === v ? ' selected' : ''}>${lbl}</option>`).join('');
+  function buildModelOptionsHTML(agent, options, selectedModel) {
+    const cliOpt = options?.[agent] || {};
+    const models = Array.isArray(cliOpt.models) ? cliOpt.models : [];
+    const defLbl = cliOpt.defaultModel ? `자동 기본 (${cliOpt.defaultModel})` : '자동 기본 모델';
+    const opts = [`<option value=""${!selectedModel ? ' selected' : ''}>${esc(defLbl)}</option>`];
+    const seen = new Set(['']);
+    for (const m of models) {
+      const id = String(m?.id || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      opts.push(`<option value="${esc(id)}"${selectedModel === id ? ' selected' : ''}>${esc(m.label || id)}</option>`);
+    }
+    if (selectedModel && !seen.has(selectedModel)) {
+      opts.push(`<option value="${esc(selectedModel)}" selected>${esc(selectedModel)}</option>`);
+    }
+    return opts.join('');
+  }
+  function buildEffortOptionsHTML(selectedEffort, agent, options) {
+    const cliOpt = options?.[agent] || {};
+    const raw = Array.isArray(cliOpt.efforts) && cliOpt.efforts.length
+      ? cliOpt.efforts.filter((e) => e && typeof e.id === 'string')
+      : [
+          { id: 'low', label: '빠름 (low)' },
+          { id: 'medium', label: '균형 (medium)' },
+          { id: 'high', label: '깊게 (high)' },
+        ];
+    const normalized = raw.map((e) => ({
+      id: e.id,
+      label: e.id === '' ? 'CLI 기본' : (e.id === 'low' ? '빠름 (low)' : e.id === 'medium' ? '균형 (medium)' : e.id === 'high' ? '깊게 (high)' : (e.label || e.id)),
+    }));
+    const validIds = new Set(normalized.map((e) => e.id));
+    const active = validIds.has(selectedEffort) ? selectedEffort : (validIds.has('low') ? 'low' : (normalized[0]?.id || ''));
+    return normalized.map((e) => `<option value="${esc(e.id)}"${active === e.id ? ' selected' : ''}>${esc(e.label)}</option>`).join('');
   }
   function effortLabel(ef) {
     if (ef === 'low') return '빠름';
     if (ef === 'medium') return '균형';
     if (ef === 'high') return '깊게';
+    if (ef === 'xhigh') return '최고 (xhigh)';
+    if (ef === 'max') return '최대 (max)';
     return ef || '기본';
   }
   async function streamSidechat(payload, { signal, onMeta, onDelta } = {}) {
@@ -102,7 +141,7 @@ window.HUB_DIRECT_CLI = (() => {
     if (!finalRes) throw new Error('응답이 완료되기 전에 연결이 종료되었습니다.');
     return finalRes;
   }
-  return { getPref, setPref, getCandidates, buildAccountOptionsHTML, buildEffortOptionsHTML, effortLabel, streamSidechat };
+  return { getPref, setPref, getCandidates, getCliOptions, buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel, streamSidechat };
 })();
 
 function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat = true, showFiles = true, curTab = 'dock', termTitle = '터미널 패널 열기/닫기' }) {
@@ -529,7 +568,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-me-bar chat-direct-bar" data-direct-cli-bar hidden>
       <span class="badge c" data-direct-badge>@CLI</span>
       <label class="chat-me-field chat-me-account"><span>호출 계정</span><select data-direct-acc aria-label="외부 CLI 호출 계정"></select></label>
-      <label class="chat-me-field"><span>속도 · 추론</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
+      <label class="chat-me-field chat-me-model"><span>모델</span><select data-direct-model aria-label="외부 CLI 모델"></select></label>
+      <label class="chat-me-field"><span>추론력</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
     </div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
@@ -753,9 +793,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const directBar = $('[data-direct-cli-bar]', barHost);
   const directBadge = $('[data-direct-badge]', barHost);
   const directAccSel = $('[data-direct-acc]', barHost);
+  const directModelSel = $('[data-direct-model]', barHost);
   const directEffSel = $('[data-direct-effort]', barHost);
   let directAgentShown = '';
-  const syncDirectCliBar = async () => {
+  const syncDirectCliBar = async (forceRefresh = false) => {
     if (!directBar || !repIn) return;
     const m = /^@(claude|codex|agy)(?:\s|$)/i.exec(repIn.value.trimStart());
     if (!m) {
@@ -765,27 +806,136 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
     const ag = m[1].toLowerCase();
     directBar.hidden = false;
-    if (directAgentShown === ag) return;
+    if (!forceRefresh && directAgentShown === ag) return;
     directAgentShown = ag;
     if (directBadge) directBadge.textContent = `@${providerName(ag)} 직접 호출`;
     const pref = window.HUB_DIRECT_CLI.getPref(ag);
-    if (directEffSel) directEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(pref.effort);
-    const cands = await window.HUB_DIRECT_CLI.getCandidates();
+    const [cands, cliOpts] = await Promise.all([
+      window.HUB_DIRECT_CLI.getCandidates(),
+      window.HUB_DIRECT_CLI.getCliOptions(),
+    ]);
     if (!directBar.isConnected || directAgentShown !== ag) return;
     if (directAccSel) directAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands, pref.account);
+    if (directModelSel) directModelSel.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts, pref.model);
+    if (directEffSel) {
+      directEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(pref.effort, ag, cliOpts);
+      window.HUB_DIRECT_CLI.setPref(ag, { effort: directEffSel.value });
+    }
   };
   directAccSel?.addEventListener('change', () => {
     if (directAgentShown) window.HUB_DIRECT_CLI.setPref(directAgentShown, { account: directAccSel.value });
   });
+  directModelSel?.addEventListener('change', () => {
+    if (directAgentShown) window.HUB_DIRECT_CLI.setPref(directAgentShown, { model: directModelSel.value });
+  });
   directEffSel?.addEventListener('change', () => {
     if (directAgentShown) window.HUB_DIRECT_CLI.setPref(directAgentShown, { effort: directEffSel.value });
   });
+
+  // @ Mention & Direct Model Picker (anchored right above .chat-reply-in)
+  const replyRow = repIn.parentElement;
+  replyRow?.classList.add('slash-anchor');
+  const mentionMenu = document.createElement('div');
+  mentionMenu.className = 'slash-menu';
+  mentionMenu.setAttribute('role', 'listbox');
+  mentionMenu.setAttribute('aria-label', 'CLI 및 모델 직접 호출');
+  mentionMenu.hidden = true;
+  replyRow?.append(mentionMenu);
+
+  let mentionItems = [];
+  let mentionActive = 0;
+  const closeMention = () => { mentionMenu.hidden = true; mentionItems = []; };
+  const setMentionActive = (idx) => {
+    mentionActive = Math.max(0, Math.min(idx, mentionItems.length - 1));
+    [...mentionMenu.querySelectorAll('[role=option]')].forEach((el, i) => {
+      el.setAttribute('aria-selected', String(i === mentionActive));
+      if (i === mentionActive) el.scrollIntoView({ block: 'nearest' });
+    });
+  };
+  const applyMentionChoice = (item) => {
+    if (!item) return;
+    const after = repIn.value.replace(/^\s*@[^\s]*\s?/, '');
+    if (item.model !== undefined) {
+      window.HUB_DIRECT_CLI.setPref(item.agent, { model: item.model });
+    }
+    repIn.value = `@${item.agent} ${after}`;
+    const pos = `@${item.agent} `.length;
+    repIn.setSelectionRange(pos, pos);
+    closeMention();
+    fitRep();
+    syncDirectCliBar(true);
+    repIn.focus();
+  };
+  const syncMentionPicker = async () => {
+    if (!repIn || document.activeElement !== repIn) return closeMention();
+    const val = repIn.value;
+    const caret = repIn.selectionStart ?? val.length;
+    const before = val.slice(0, caret);
+    const m = /^\s*@([a-zA-Z0-9._:-]*)$/.exec(before);
+    if (!m) return closeMention();
+    const q = m[1].toLowerCase();
+    const cliOpts = await window.HUB_DIRECT_CLI.getCliOptions();
+    if (!repIn.isConnected || document.activeElement !== repIn) return closeMention();
+    const cliList = [
+      { grp: 'CLI 직접 호출', agent: 'claude', title: '@claude', desc: 'Claude Code 직접 호출 (기본/저장된 모델)' },
+      { grp: 'CLI 직접 호출', agent: 'codex', title: '@codex', desc: 'Codex CLI 직접 호출 (기본/저장된 모델)' },
+      ...(cliOpts?.agyDisabled ? [] : [{ grp: 'CLI 직접 호출', agent: 'agy', title: '@agy', desc: 'Antigravity CLI 직접 호출 (기본/저장된 모델)' }]),
+    ];
+    const modelEntries = [];
+    for (const ag of ['codex', 'claude', ...(cliOpts?.agyDisabled ? [] : ['agy'])]) {
+      const models = Array.isArray(cliOpts?.[ag]?.models) ? cliOpts[ag].models : [];
+      for (const mod of models.slice(0, 12)) {
+        const id = String(mod?.id || '').trim();
+        if (!id) continue;
+        modelEntries.push({
+          grp: `${providerName(ag)} 모델 바로 호출`,
+          agent: ag,
+          model: id,
+          title: `@${ag}`,
+          desc: `${mod.label || id}`,
+          tag: id,
+        });
+      }
+    }
+    const all = [...cliList, ...modelEntries];
+    mentionItems = all.filter((it) => {
+      if (!q) return true;
+      return `${it.agent} ${it.title} ${it.desc} ${it.model || ''}`.toLowerCase().includes(q);
+    }).slice(0, 18);
+    if (!mentionItems.length) return closeMention();
+
+    let lastGrp = '';
+    mentionMenu.innerHTML = mentionItems.map((it, i) => {
+      const hd = it.grp !== lastGrp ? `<div class="slash-group" aria-hidden="true">${esc(it.grp)}</div>` : '';
+      lastGrp = it.grp;
+      return `${hd}<div role="option" data-m-idx="${i}" class="slash-option" aria-selected="${i === 0}">
+        <strong>${esc(it.title)}</strong><span>${esc(it.desc)}</span>${it.model ? `<small>${esc(it.model)}</small>` : ''}
+      </div>`;
+    }).join('');
+    mentionMenu.hidden = false;
+    setMentionActive(0);
+  };
+  mentionMenu.addEventListener('pointerdown', (e) => {
+    const opt = e.target.closest('[data-m-idx]');
+    if (!opt) return;
+    e.preventDefault();
+    applyMentionChoice(mentionItems[Number(opt.dataset.mIdx)]);
+  });
+  repIn.addEventListener('keydown', (e) => {
+    if (mentionMenu.hidden || !mentionItems.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); setMentionActive((mentionActive + 1) % mentionItems.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); setMentionActive((mentionActive - 1 + mentionItems.length) % mentionItems.length); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopImmediatePropagation(); applyMentionChoice(mentionItems[mentionActive]); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMention(); }
+  }, true);
+  repIn.addEventListener('blur', () => setTimeout(closeMention, 140));
 
   const fitRep = () => {
     repIn.style.height = 'auto';
     repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
     updateSendAvailability();
     syncDirectCliBar();
+    syncMentionPicker();
   };
   repIn.addEventListener('input', fitRep);
 
@@ -1048,8 +1198,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const selectedText = quotedMsg?.text ? String(quotedMsg.text) : '';
       const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
       const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : pref.account;
-      const chosenEff = (directAgentShown === targetAg && directEffSel?.value) ? directEffSel.value : pref.effort;
-      window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, effort: chosenEff });
+      const chosenModel = (directAgentShown === targetAg && directModelSel) ? directModelSel.value : (pref.model || '');
+      const chosenEff = (directAgentShown === targetAg && directEffSel) ? directEffSel.value : pref.effort;
+      window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
       if (quotedMsg) setQuotedMsg(null);
       repIn.value = ''; fitRep();
       const agLabel = providerName(targetAg);
@@ -1062,6 +1213,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <span class="badge c">${esc(agLabel)} 직접 호출</span>
           <span class="badge" data-del-acc>${esc(chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : chosenAcc)}</span>
+          ${chosenModel ? `<span class="badge">${esc(chosenModel)}</span>` : ''}
           <span class="badge">${esc(window.HUB_DIRECT_CLI.effortLabel(chosenEff))}</span>
           <span class="ums" data-del-time style="margin:0;font-variant-numeric:tabular-nums">0.0초</span>
         </div>
@@ -1096,6 +1248,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           agent: targetAg,
           cwd,
           account: chosenAcc,
+          model: chosenModel,
           effort: chosenEff,
           fast: chosenEff === 'low',
         }, {

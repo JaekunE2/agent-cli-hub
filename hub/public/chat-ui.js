@@ -305,8 +305,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           <option value="auto">자동 추천 (여유 최대)</option>
           <option value="default">기본 로그인</option>
         </select>
+        <select class="btn-sm" data-sc-model aria-label="사이드 채팅 모델" style="flex:1;min-width:110px">
+          <option value="">자동 기본 모델</option>
+        </select>
         <select class="btn-sm" data-sc-effort aria-label="사이드 채팅 추론 속도">
-          ${window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.buildEffortOptionsHTML(scPref.effort) : '<option value="low">빠름 (low)</option>'}
+          ${window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.buildEffortOptionsHTML(scPref.effort, scAgent, null) : '<option value="low">빠름 (low)</option>'}
         </select>
       </div>
       <blockquote class="sidechat-quote" ${quote ? '' : 'hidden'}>${esc(quote)}</blockquote>
@@ -319,12 +322,19 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       </div>`;
     const scAgentSel = $('[data-sc-agent]', sidePop);
     const scAccSel = $('[data-sc-acc]', sidePop);
+    const scModelSel = $('[data-sc-model]', sidePop);
     const scEffSel = $('[data-sc-effort]', sidePop);
     if (window.HUB_DIRECT_CLI && scAccSel) {
-      window.HUB_DIRECT_CLI.getCandidates().then((cands) => {
+      Promise.all([
+        window.HUB_DIRECT_CLI.getCandidates(),
+        window.HUB_DIRECT_CLI.getCliOptions(),
+      ]).then(([cands, cliOpts]) => {
         if (!scAccSel.isConnected) return;
-        const p = window.HUB_DIRECT_CLI.getPref(scAgentSel?.value || scAgent);
-        scAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(scAgentSel?.value || scAgent, cands, p.account);
+        const curAg = scAgentSel?.value || scAgent;
+        const p = window.HUB_DIRECT_CLI.getPref(curAg);
+        scAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(curAg, cands, p.account);
+        if (scModelSel) scModelSel.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(curAg, cliOpts, p.model);
+        if (scEffSel) scEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(p.effort, curAg, cliOpts);
       });
     }
     scAgentSel?.addEventListener('change', () => {
@@ -333,6 +343,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     });
     scAccSel?.addEventListener('change', () => {
       window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { account: scAccSel.value });
+    });
+    scModelSel?.addEventListener('change', () => {
+      window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { model: scModelSel.value });
     });
     scEffSel?.addEventListener('change', () => {
       window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { effort: scEffSel.value });
@@ -383,7 +396,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const targetAgent = scAgentSel?.value || sideChatState.agent || ag || 'claude';
       const p = window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.getPref(targetAgent) : { account: 'auto', effort: 'low' };
       const chosenAcc = scAccSel?.value || p.account;
-      const chosenEff = scEffSel?.value || p.effort;
+      const chosenModel = scModelSel ? scModelSel.value : (p.model || '');
+      const chosenEff = scEffSel ? scEffSel.value : p.effort;
       const prevHist = sideChatState.history.slice();
       const ac = new AbortController();
       sideChatState.history.push({ role: 'user', text: q });
@@ -400,6 +414,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
               history: prevHist,
               agent: targetAgent,
               account: chosenAcc,
+              model: chosenModel,
               effort: chosenEff,
               fast: chosenEff === 'low',
             }, {

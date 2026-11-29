@@ -4847,5 +4847,18 @@
   "사이드 채팅 추론 속도": "Sidechat reasoning effort",
   "빠르게 응답 생성 중…": "Generating fast response…",
   "초_": "s_",
-  "[사용자가 선택한 부분]": "[Selected excerpt]"
+  "[사용자가 선택한 부분]": "[Selected excerpt]",
+  "자동 기본 (": "Auto default (",
+  "자동 기본 모델": "Auto default model",
+  "CLI 기본": "CLI default",
+  "최고 (xhigh)": "Extra High (xhigh)",
+  "외부 CLI 모델": "External CLI model",
+  "추론력": "Reasoning",
+  "CLI 및 모델 직접 호출": "Direct CLI & model picker",
+  "CLI 직접 호출": "Direct CLI call",
+  "Claude Code 직접 호출 (기본/저장된 모델)": "Direct Claude Code call (default/saved model)",
+  "Codex CLI 직접 호출 (기본/저장된 모델)": "Direct Codex CLI call (default/saved model)",
+  "Antigravity CLI 직접 호출 (기본/저장된 모델)": "Direct Antigravity CLI call (default/saved model)",
+  "모델 바로 호출": "Direct model call",
+  "사이드 채팅 모델": "Sidechat model"
 }
