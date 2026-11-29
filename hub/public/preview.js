@@ -44,7 +44,7 @@
         fitBtn.classList.add('on');
         return;
       }
-      scale = Math.min(4, Math.max(0.25, Math.round(nextScale * 100) / 100));
+      scale = Math.min(10, Math.max(0.1, Math.round(nextScale * 100) / 100));
       stage.classList.add('is-zoomed');
       img.style.width = `${Math.max(40, Math.round(baseWidth() * scale))}px`;
       pctBtn.textContent = `${Math.round(scale * 100)}%`;
@@ -53,7 +53,7 @@
     const currentRatio = () => {
       if (scale != null) return scale;
       const nw = img.naturalWidth || img.clientWidth || 1;
-      return Math.max(0.25, (img.clientWidth || nw) / nw);
+      return Math.max(0.1, (img.clientWidth || nw) / nw);
     };
 
     stage.querySelector('.pv-zoom-bar').addEventListener('click', (e) => {
@@ -74,10 +74,21 @@
     });
 
     scroller.addEventListener('wheel', (e) => {
-      if (!e.ctrlKey && !e.metaKey && scale == null) return;
+      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      const prevRect = img.getBoundingClientRect();
+      const relX = prevRect.width ? (e.clientX - prevRect.left) / prevRect.width : 0.5;
+      const relY = prevRect.height ? (e.clientY - prevRect.top) / prevRect.height : 0.5;
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       applyZoom(currentRatio() * factor);
+      const nextRect = img.getBoundingClientRect();
+      const scRect = scroller.getBoundingClientRect();
+      if (prevRect.width && nextRect.width) {
+        scroller.scrollLeft += (nextRect.left + relX * nextRect.width - e.clientX);
+        scroller.scrollTop += (nextRect.top + relY * nextRect.height - e.clientY);
+      } else if (scRect.width) {
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft);
+      }
     }, { passive: false });
 
     let pan = null;
