@@ -15,6 +15,7 @@ const { requiredMcpMessage } = require('./vault-cli-ops');
 const { resolveLaunchFolders } = require('./workspace-launch');
 const { nativeFolderKey } = require('./workspace-execution');
 const { WorkspaceError } = require('./workspace-paths');
+const cliAdapters = require('./adapters');
 
 const SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|SESSION_ATTENDED|MESSAGING_SOCKET|MESSAGING_TOKEN|ENTRYPOINT|EXECPATH))$/;
 const CODEX_BUSY = /esc to interrupt|esc to cancel/i;
@@ -141,7 +142,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     await submitPrompt({
       text, read, guard, explicitDraft: submitDraft, clearDraft: clearDraft && !nativeSlash, resend, nativeSlash, waitFor: hub.waitFor || waitFor, sleep: hub.sleep || sleep,
       previousDraft, onDraft: (draft) => { term._pendingPromptDraft = { text, inputSeq, draft }; },
-      paste: !nativeSlash && (cli === 'codex' || ((cli === 'agy' || cli === 'claude') && text.length > 80) || /[\n\t]/.test(text)) ? `\x1b[200~${text}\x1b[201~` : text,
+      paste: cliAdapters.formatPastePayload(cli, text, { nativeSlash }),
       pasteMarker: cli,
       write: async (data) => {
         guard(read());
@@ -573,8 +574,7 @@ function createTermManager(hub) {
   function launchSpecWithShared(cmd, args, env, agent, preparedVault) {
     const wrapper = path.basename(String(cmd || '')).toLowerCase();
     const base = wrapper === 'cmd.exe' && args[0] === '/c' ? path.basename(String(args[1] || '')).toLowerCase() : wrapper;
-    const kind = agent || (/^(claude|codex|agy|cursor-agent)(?:\.(?:exe|cmd))?$/.exec(base)?.[1]?.replace('cursor-agent', 'cursor'))
-      || (wrapper === 'wsl.exe' && args.includes('codex') ? 'codex' : '');
+    const kind = agent || cliAdapters.detectAdapterFromCommand(cmd, args)?.id || '';
     const prep = preparedVault || (kind && unifiedVault?.prepareLaunch(kind, {
       env: { ...cleanEnv(), ...env },
       native: wrapper !== 'wsl.exe',

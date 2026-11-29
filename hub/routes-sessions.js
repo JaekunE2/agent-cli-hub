@@ -2052,6 +2052,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
       }
       if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent) {
+        if (!nativeSlash && t.cwd && hub.gitCheckpoints) {
+          hub.gitCheckpoints.createCheckpoint(t.cwd, {
+            label: b.text.trim().replace(/\s+/g, ' ').slice(0, 80),
+            source: 'turn',
+            termId: t.id,
+            dedupe: true,
+          }).catch(() => {});
+        }
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate, resend: b.resendIfMissing, clearDraft: !!b.clearDraft });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });

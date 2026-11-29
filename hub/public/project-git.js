@@ -8,6 +8,9 @@ function gitDiffLineClass(line) {
 async function projectGitView(p, gen) {
   const host = $('#projectContent');
   if (!host) return;
+  if (typeof window.mountGitReviewPanel === 'function') {
+    return window.mountGitReviewPanel(host, { projectId: p.id, cwd: p.cwd, compact: false });
+  }
   host.innerHTML = '<div class="empty">Git 상태를 불러오는 중…</div>';
   try {
     const r = await api(`/api/projects/git?id=${encodeURIComponent(p.id)}`);

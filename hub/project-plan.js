@@ -6,6 +6,7 @@ const { validate, kinds, MODEL_RE, efforts, inferTaskKind } = require('./project
 const { buildTaskHarnessPrompt } = require('./project-harness');
 const { readSession } = require('./agy-session');
 const { scanFloorplan } = require('./workspace-floorplan');
+const cliAdapters = require('./adapters');
 
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const stripAnsi = (s) => String(s || '').replace(ANSI_RE, '');
@@ -341,19 +342,10 @@ function cliModelEffortArgs(agent, model, effort) {
   const ef = String(effort || '').trim();
   const safeM = m && MODEL_RE.test(m) ? m : '';
   const safeE = ef && efforts.includes(ef) ? ef : '';
-  const out = [];
-  if (agent === 'codex') {
-    if (safeM) out.push('-m', safeM);
-    if (safeE) out.push('-c', `model_reasoning_effort="${safeE}"`);
-  } else if (agent === 'claude') {
-    if (safeM) out.push('--model', safeM);
-    if (safeE) out.push('--effort', safeE);
-  } else if (agent === 'agy') {
-    const agyME = resolveAgyModelEffort(safeM, safeE);
-    if (agyME.model) out.push('--model', agyME.model);
-    if (agyME.effort) out.push('--effort', agyME.effort);
+  if (cliAdapters.getAdapter(agent)) {
+    return cliAdapters.buildModelEffortArgs(agent, safeM, safeE);
   }
-  return out;
+  return [];
 }
 
 async function runStructuredPlan({ exe, agent, model, effort, prompt, planSchema, cwd, env, launchArgs = [], onProgress, timeoutMs = 120_000, signal }) {

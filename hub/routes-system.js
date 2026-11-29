@@ -5,6 +5,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { parseAgyQuotaTui } = require('./agy-quota');
 const { createResetCreditsService } = require('./codex-reset-credits');
+const cliAdapters = require('./adapters');
 
 /** Create system, usage, account-switching, subsystem proxy, and Unified Vault routes. */
 function createSystemRoutes(hub) {
@@ -16,6 +17,16 @@ function createSystemRoutes(hub) {
 
   async function handleSystemRoutes(p, url, req, res, body, send, authed) {
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
+
+    if (p === '/api/adapters' && req.method === 'GET') {
+      send(res, 200, { ok: true, adapters: cliAdapters.listAdapters() });
+      return true;
+    }
+    if (p === '/api/adapters/reload' && req.method === 'POST') {
+      const loaded = cliAdapters.loadLocalAdapters(path.join(baseDir, 'local', 'adapters'));
+      send(res, 200, { ok: true, loaded, adapters: cliAdapters.listAdapters() });
+      return true;
+    }
 
     if (p === '/api/open-url' && req.method === 'POST') {
       const addr = req.socket?.remoteAddress || '';

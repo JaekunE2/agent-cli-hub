@@ -610,6 +610,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const showGitChanges = async () => {
     const targetCwd = findLiveTerm()?.cwd || cwd;
     if (!targetCwd) return;
+    if (typeof window.mountGitReviewPanel === 'function') {
+      const drw = openDrawer({
+        title: `Git 변경 검토 · 체크포인트 (${base(targetCwd)})`,
+        width: 760,
+        bodyHTML: '<div id="chatGitReviewHost"></div>',
+      });
+      const host = drw?.querySelector?.('#chatGitReviewHost') || $('#chatGitReviewHost');
+      if (host) window.mountGitReviewPanel(host, { cwd: targetCwd, compact: true });
+      return;
+    }
     try {
       const r = await api(`/api/session/git-summary?cwd=${encodeURIComponent(targetCwd)}&diff=1`, { requireOk: true });
       if (!barHost.isConnected) return;
@@ -803,13 +813,19 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   toolsBtn.onclick = () => {
     const selection = selectedText || getSelectedText();
     selectedText = '';
+    const msgCount = chatHost ? chatHost.querySelectorAll('.msg').length : 0;
+    const liveTermNow = findLiveTerm();
     openMoreMenu(toolsBtn, [
       { label: '선택한 텍스트 첨부', icon: ICO.clip, onClick: () => {
         if (!selection) return toast('보낼 로그나 텍스트를 먼저 선택하세요.');
         addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '');
       } },
       ...(navigator.mediaDevices?.getDisplayMedia ? [{ label: '화면 영역', icon: ICO.monitor, onClick: captureScreenReview }] : []),
-      ...(findLiveTerm()?.cwd || cwd ? [{ label: 'Git 변경 내역', onClick: showGitChanges }] : []),
+      ...(liveTermNow?.cwd || cwd ? [{ label: 'Git 변경 검토 · 체크포인트', icon: ICO.branch, onClick: showGitChanges }] : []),
+      ...(window.HUB_OPS ? [
+        { label: `세션 요약 · 다른 계정으로 인계${msgCount ? ` (${msgCount}개 메시지)` : ''}`, icon: ICO.refresh || ICO.branch, onClick: () => window.HUB_OPS.triggerContextHandoff({ term: liveTermNow, sid, cwd }) },
+        { label: '레이아웃 프리셋 · 단축키 (?)', icon: ICO.grid, onClick: () => window.HUB_OPS.openShortcutsModal() },
+      ] : []),
     ]);
   };
   const quoteBar = $('[data-chat-quote]', barHost);

@@ -14,6 +14,7 @@ const { createFileRuns, fileRunPath } = require('./project-file-runs');
 const { VERSION_RE } = require('./project-validation');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { inspectGit } = require('./git-inspector');
+const { createGitCheckpoints } = require('./git-checkpoints');
 const { diagramFile, saveDiagram, diagramSource } = require('./floorplan-diagram-store');
 const { serve: serveArtifact } = require('./artifacts');
 
@@ -31,6 +32,8 @@ function createProjectRoutes(hub) {
   const PROJECTS_DIR = path.resolve(config.projectsDir || path.join(baseDir, '..', 'projects'));
   const VERSION_DIR = path.resolve(config.versionStorageDir || path.join(baseDir, '..', '..', 'agent-cli-hub-versions'));
   hub.fileRuns = createFileRuns(hub, VERSION_DIR);
+  const gitCheckpoints = createGitCheckpoints({ dataDir: path.join(baseDir, 'data') });
+  hub.gitCheckpoints = gitCheckpoints;
   const copyingVersions = new Set();
   const planningLocks = new Map(); // lockKey -> startedAt
   const activePlanRuns = new Map(); // lockKey -> { sig, promise, controller }
@@ -989,6 +992,64 @@ function createProjectRoutes(hub) {
       const data = await inspectGit(cwd, { file, staged, untracked });
       send(res, 200, data);
       return true;
+    }
+
+    if (p.startsWith('/api/git/')) {
+      if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
+      const resolveCwd = (pid, rawCwd) => {
+        const proj = pid ? projects.list().find((x) => x.id === pid) : null;
+        return String(rawCwd || proj?.cwd || '').trim();
+      };
+      const collectWorktreeCtx = () => {
+        const activeCwds = [];
+        for (const t of (hub.terms?.values?.() || [])) {
+          if (t && t.exited === null && t.cwd) activeCwds.push(t.cwd);
+        }
+        const referencedNames = [];
+        for (const proj of (projects.list?.() || [])) {
+          for (const task of (proj.tasks || [])) {
+            if (task.worktree) referencedNames.push(task.worktree, path.basename(task.worktree));
+            if (task.integrationWorktree) referencedNames.push(task.integrationWorktree, path.basename(task.integrationWorktree));
+          }
+        }
+        return { activeCwds, referencedNames };
+      };
+
+      try {
+        if (p === '/api/git/review' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          const git = await inspectGit(cwd);
+          if (!git.ok) { send(res, 200, git); return true; }
+          const [ck, wt] = await Promise.all([
+            gitCheckpoints.listCheckpoints(git.root).catch(() => ({ checkpoints: [] })),
+            gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
+          ]);
+          send(res, 200, { ...git, checkpoints: ck.checkpoints || [], worktreeDetails: wt.worktrees || [], worktreeCounts: wt.counts || { total: 0, safe: 0, referenced: 0, protected: 0 } });
+          return true;
+        }
+        if (p === '/api/git/diff' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          const file = url.searchParams.get('file') || '';
+          const staged = url.searchParams.get('staged') === '1';
+          const untracked = url.searchParams.get('untracked') === '1';
+          send(res, 200, await inspectGit(cwd, { file, staged, untracked }));
+          return true;
+        }
+        if (req.method === 'POST') {
+          const b = await body(req);
+          const cwd = resolveCwd(b.id, b.cwd);
+          if (p === '/api/git/stage') { send(res, 200, await gitCheckpoints.stageFile(cwd, b.file, { all: !!b.all })); return true; }
+          if (p === '/api/git/unstage') { send(res, 200, await gitCheckpoints.unstageFile(cwd, b.file)); return true; }
+          if (p === '/api/git/revert-file') { send(res, 200, await gitCheckpoints.revertFile(cwd, b.file, { untracked: !!b.untracked })); return true; }
+          if (p === '/api/git/checkpoint') { send(res, 200, await gitCheckpoints.createCheckpoint(cwd, { label: b.label || '', source: b.source || 'manual', termId: b.termId || '' })); return true; }
+          if (p === '/api/git/checkpoint/restore') { send(res, 200, await gitCheckpoints.restoreCheckpoint(cwd, b.checkpointId)); return true; }
+          if (p === '/api/git/worktree/remove') { send(res, 200, await gitCheckpoints.removeWorktree(cwd, b.path, { force: !!b.force, ...collectWorktreeCtx() })); return true; }
+          if (p === '/api/git/worktree/prune-safe') { send(res, 200, await gitCheckpoints.pruneSafeWorktrees(cwd, collectWorktreeCtx())); return true; }
+        }
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message || String(e) });
+        return true;
+      }
     }
 
     return false;
