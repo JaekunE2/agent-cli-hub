@@ -1345,6 +1345,32 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     schedulePoll(working);
   };
   container._triggerPoll = () => tick(true);
+  container._jumpToIndex = async (targetGi, totalHint = 0) => {
+    const gi = Number(targetGi);
+    if (!Number.isFinite(gi) || gi < 0) return false;
+    const focusMsg = (el) => {
+      if (!el) return false;
+      el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+      el.classList.remove('msg-jump-flash');
+      void el.offsetWidth;
+      el.classList.add('msg-jump-flash');
+      setTimeout(() => el.classList.remove('msg-jump-flash'), 1400);
+      return true;
+    };
+    const existing = msgsHost.querySelector(`[data-gi="${gi}"]`);
+    if (existing) return focusMsg(existing);
+    const totalEst = Math.max(totalHint || 0, container._chatMsgTotal || 0);
+    const needed = totalEst > gi ? (totalEst - gi + 24) : 2000;
+    if (needed <= 2000) {
+      msgLimit = Math.max(msgLimit, Math.min(2000, needed));
+      lastSig = '';
+      await tick(true);
+      const loaded = msgsHost.querySelector(`[data-gi="${gi}"]`);
+      if (loaded) return focusMsg(loaded);
+    }
+    select({ ...state.sel, at: gi }, hostEl ? state.tab : 'chat');
+    return true;
+  };
   container._notifyOutput = () => {
     if (!jump && !document.hidden && gen === viewGen && !outputTimer) {
       outputTimer = setTimeout(() => {

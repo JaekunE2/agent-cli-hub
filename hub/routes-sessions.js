@@ -1616,6 +1616,31 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       catch { send(res, 404, { error: '기록된 변경 내용을 찾을 수 없습니다.' }); }
       return true;
     }
+    if (p === '/api/transcript/questions' && req.method === 'GET') {
+      const id = String(url.searchParams.get('id') || '').trim();
+      if (!id || projects.hidden().has(id)) { send(res, 404, { ok: false, questions: [] }); return true; }
+      let d = index.get(id);
+      if (!d && validSessionId(id)) {
+        const file = transcriptFile(hub, id);
+        if (file) await index.updateFile(file);
+        d = index.get(id);
+      }
+      if (d) await index.updateFile(d.file);
+      const msgs = d ? (termEvents ? termEvents.mergeIntoMessages(d.msgs, id) : d.msgs) : (transcript(id)?.messages || []);
+      const questions = [];
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (!m || m.role !== 'user') continue;
+        const clean = String(m.text || '')
+          .replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!clean) continue;
+        questions.push({ gi: i, text: clean.slice(0, 140), ts: m.ts || '' });
+      }
+      send(res, 200, { ok: true, total: msgs.length, questions });
+      return true;
+    }
     if (p === '/api/transcript') {
       const id = url.searchParams.get('id'), at = Number(url.searchParams.get('at') ?? -1);
       const limit = Number(url.searchParams.get('limit') || 120);

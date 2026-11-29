@@ -742,6 +742,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   barHost.innerHTML = `<div class="chat-reply-bar${compact ? ' compact' : ''}">
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
+      <button type="button" class="ghost btn-sm" data-chat-toc aria-haspopup="dialog" aria-expanded="false" title="전체 질문 목차에서 원하는 위치로 이동">${ICO.list || ''}<span>목차</span></button>
       <button type="button" class="ghost btn-sm" data-chat-tools aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
       <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="실행 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
     </div>
@@ -802,6 +803,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const sendError = $('[data-chat-send-error]', barHost);
   const sendNote = $('[data-chat-send-note]', barHost);
   const settingsBtn = $('[data-chat-settings]', barHost);
+  const tocBtn = $('[data-chat-toc]', barHost);
+  if (tocBtn) {
+    tocBtn.onclick = () => {
+      const lt = findLiveTerm();
+      const targetSid = resolveTermSessionId(lt) || sid || '';
+      window.HUB_UX?.toggleQuestionToc?.(tocBtn, { sid: targetSid, chatHost });
+    };
+  }
   const settingsBar = $('[data-chat-me]', barHost);
   settingsBtn.onclick = () => {
     settingsBar.hidden = !settingsBar.hidden;

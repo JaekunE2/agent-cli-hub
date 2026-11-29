@@ -246,10 +246,145 @@ window.HUB_UX = (() => {
     }
   }
 
-  // ---------- #5 Question Anchor Rail (disabled: avoids duplicate scrollbar alongside native .chat-scroll scrollbar) ----------
+  // ---------- #5 Full-Conversation Question TOC Popover ----------
+  let tocPop = null;
+  let tocAnchor = null;
+
+  function closeQuestionToc() {
+    if (tocPop) { tocPop.remove(); tocPop = null; }
+    if (tocAnchor) { tocAnchor.setAttribute('aria-expanded', 'false'); tocAnchor = null; }
+  }
+
   function syncQuestionRail(container) {
     const shell = container?.closest?.('.chat-shell');
     shell?.querySelector?.('.chat-q-rail')?.remove();
+  }
+
+  async function toggleQuestionToc(anchorBtn, { sid = '', chatHost = null } = {}) {
+    if (!anchorBtn) return;
+    if (tocPop && tocAnchor === anchorBtn) { closeQuestionToc(); return; }
+    closeQuestionToc();
+    tocAnchor = anchorBtn;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+
+    const pop = document.createElement('div');
+    pop.className = 'ux-toc-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '질문 목차');
+    pop.innerHTML = `<div class="toc-hd">
+        <span class="toc-title" data-toc-title>질문 목차</span>
+        <button type="button" class="ghost icon-btn btn-sm" data-toc-close aria-label="닫기">${(window.UI_ICO || {}).close || '✕'}</button>
+      </div>
+      <div class="toc-search"><input type="search" data-toc-filter placeholder="질문 검색…" aria-label="질문 검색" autocomplete="off"></div>
+      <div class="toc-list" data-toc-list><div class="toc-empty">불러오는 중…</div></div>`;
+    document.body.append(pop);
+    tocPop = pop;
+
+    const place = () => {
+      if (!pop.isConnected || !anchorBtn.isConnected) return;
+      const r = anchorBtn.getBoundingClientRect();
+      const vw = window.innerWidth || 1200;
+      const vh = window.innerHeight || 800;
+      const w = Math.min(400, vw - 24);
+      pop.style.width = `${w}px`;
+      const left = Math.max(12, Math.min(r.right - w, vw - w - 12));
+      const h = pop.offsetHeight || 320;
+      const top = r.top - h - 8 > 12 ? (r.top - h - 8) : Math.max(12, Math.min(r.bottom + 8, vh - h - 12));
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    };
+    place();
+    pop.querySelector('[data-toc-close]').onclick = closeQuestionToc;
+
+    const onDocDown = (e) => {
+      if (!pop.isConnected) { document.removeEventListener('pointerdown', onDocDown, true); return; }
+      if (!pop.contains(e.target) && !anchorBtn.contains(e.target)) {
+        document.removeEventListener('pointerdown', onDocDown, true);
+        closeQuestionToc();
+      }
+    };
+    const onKey = (e) => {
+      if (!pop.isConnected) { document.removeEventListener('keydown', onKey, true); return; }
+      if (e.key === 'Escape') {
+        document.removeEventListener('keydown', onKey, true);
+        closeQuestionToc();
+        anchorBtn.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onDocDown, true);
+    document.addEventListener('keydown', onKey, true);
+
+    let items = [];
+    let totalMsgs = 0;
+    if (sid && typeof api === 'function') {
+      try {
+        const res = await api(`/api/transcript/questions?id=${encodeURIComponent(sid)}`);
+        if (res?.ok && Array.isArray(res.questions)) {
+          items = res.questions;
+          totalMsgs = Number(res.total) || 0;
+        }
+      } catch {}
+    }
+    if (!items.length && chatHost) {
+      items = [...chatHost.querySelectorAll('.msg.user[data-gi]')].map((el) => ({
+        gi: Number(el.dataset.gi),
+        text: (el.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+        ts: '',
+      })).filter((x) => x.text);
+      totalMsgs = chatHost._chatMsgTotal || items.length;
+    }
+    if (!pop.isConnected) return;
+
+    // Detect currently visible user question in viewport
+    let activeGi = -1;
+    if (chatHost) {
+      const cTop = chatHost.getBoundingClientRect().top + 48;
+      for (const el of chatHost.querySelectorAll('.msg.user[data-gi]')) {
+        if (el.getBoundingClientRect().top <= cTop) activeGi = Number(el.dataset.gi);
+      }
+    }
+
+    const titleEl = pop.querySelector('[data-toc-title]');
+    const listEl = pop.querySelector('[data-toc-list]');
+    const filterIn = pop.querySelector('[data-toc-filter]');
+    if (titleEl) titleEl.textContent = `질문 목차 (${items.length}개)`;
+
+    const renderList = (q = '') => {
+      const needle = String(q || '').trim().toLowerCase();
+      const filtered = items
+        .map((it, idx) => ({ ...it, num: idx + 1 }))
+        .filter((it) => !needle || it.text.toLowerCase().includes(needle));
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="toc-empty">${items.length ? '일치하는 질문이 없습니다' : '기록된 질문이 없습니다'}</div>`;
+        place();
+        return;
+      }
+      listEl.innerHTML = filtered.map((it) => {
+        const dt = it.ts ? new Date(it.ts) : null;
+        const when = dt && !Number.isNaN(dt.getTime()) ? dt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+        const isCur = it.gi === activeGi;
+        return `<button type="button" class="toc-item${isCur ? ' on' : ''}" data-toc-gi="${it.gi}">
+          <span class="toc-num">#${it.num}</span>
+          <span class="toc-txt">${safeEsc(it.text)}</span>
+          ${when ? `<span class="toc-ts">${safeEsc(when)}</span>` : ''}
+        </button>`;
+      }).join('');
+      listEl.querySelectorAll('[data-toc-gi]').forEach((btn) => {
+        btn.onclick = () => {
+          const gi = Number(btn.dataset.tocGi);
+          closeQuestionToc();
+          chatHost?._jumpToIndex?.(gi, totalMsgs);
+        };
+      });
+      place();
+      if (!needle) {
+        const curBtn = listEl.querySelector('.toc-item.on') || listEl.lastElementChild;
+        curBtn?.scrollIntoView({ block: 'center' });
+      }
+    };
+    renderList();
+    filterIn?.addEventListener('input', () => renderList(filterIn.value));
+    filterIn?.focus();
   }
 
   // ---------- #6 Contextual One-Tap Follow-Up Chips ----------
@@ -746,6 +881,8 @@ window.HUB_UX = (() => {
     buildTurnFooterHTML,
     hydrateTurnCheckpoints,
     syncQuestionRail,
+    toggleQuestionToc,
+    closeQuestionToc,
     syncSmartFollowups,
     detectComposerIntent,
     detectPasteIntent,
