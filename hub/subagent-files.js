@@ -124,7 +124,7 @@ function transcriptFile(hub, id, term) {
   return null;
 }
 
-const FAST_SUBAGENT_RE = /(?:"(?:Agent|Task|spawn_agent|invoke_subagent|swarm|wait_agent|send_input|close_agent|SubAgentActivity|agent_message|turn_aborted|task_complete|turn_complete|tool_result|function_call_output|custom_tool_call_output|TOOL_RESULT|FUNCTION_RESULT|GENERIC|INVOKE_SUBAGENT|SYSTEM_MESSAGE)"|conversationId|task-notification|<task-id>|Subagent\s+[\w-]{8,}|FINAL_ANSWER)/;
+const FAST_SUBAGENT_RE = /(?:"(?:Agent|Task|spawn_agent|invoke_subagent|run_command|swarm|wait_agent|send_input|close_agent|SubAgentActivity|agent_message|turn_aborted|task_complete|turn_complete|tool_result|function_call_output|custom_tool_call_output|TOOL_RESULT|FUNCTION_RESULT|GENERIC|INVOKE_SUBAGENT|SYSTEM_MESSAGE)"|conversationId|task-notification|<task-id>|Subagent\s+[\w-]{8,}|FINAL_ANSWER)/;
 
 function parseLinesChunk(text, consume, prefilter) {
   for (let from = 0; from < text.length; ) {

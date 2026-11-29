@@ -255,8 +255,9 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
   background: var(--popover); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-high);
 }
 .ts-subagent-list h3, .ts-subagent-list p { margin: var(--sp-2); font-size: 13px; }
-.ts-subagent-list button { display: flex; justify-content: space-between; gap: var(--sp-2); text-align: left; width: 100%; }
-.ts-subagent-list button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.ts-subagent-list button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2); text-align: left; width: 100%; min-height: 44px; }
+.ts-subagent-list button > span:first-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.ts-subagent-list button > span:last-child { white-space: nowrap; }
 .ts-subagent-list small { display: block; color: var(--muted); }
 .ts-subagent-viewer pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--sp-2); background: var(--panel2); }
 .ts-subagent-viewer ol { padding-inline-start: var(--sp-6); }

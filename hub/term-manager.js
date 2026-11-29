@@ -27,6 +27,9 @@ const consoleSubmitDelay = (text) => SUBMIT_DELAY + Math.min(6000, String(text |
 const safeUploadName = (n) => (String(n || 'file').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-120) || 'file');
 
 const { terminalResponse } = require('./terminal-response');
+const { readAgySubagents } = require('./agy-subagents');
+const { agyBackgroundTasks } = require('./agy-background-tasks');
+const { transcriptFile: subagentTranscriptFile } = require('./subagent-files');
 
 function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
@@ -409,9 +412,16 @@ function createTermManager(hub) {
   function agyStatus(t) {
     if (t.exited !== null) return 'exited';
     if (t.restoring) return 'idle';
-    let screen = ''; try { screen = readTerm(t, 16).join('\n'); } catch { return 'idle'; }
+    const sid = agySessionOf(t);
+    const native = readAgySubagents(sid, index.agyRoot);
+    const background = native?.running || native?.children.some(child => child.status === 'running' &&
+      (!t._subagentsInterruptedAt || child.at > t._subagentsInterruptedAt)) ||
+      agyBackgroundTasks(subagentTranscriptFile(hub, sid, t), sid).some(task => task.status === 'running' &&
+        !task.daemon && (!t._subagentsInterruptedAt || task.startedAt > t._subagentsInterruptedAt));
+    let screen = ''; try { screen = readTerm(t, 16).join('\n'); } catch {}
     return agyStatusFromScreen(screen, {
       exited: t.exited,
+      background,
       lastOutputAt: t.lastOutputAt,
       lastResizeAt: t.lastResizeAt || 0,
       spawnedAt: t.meta?.spawnedAt || t.startedAt || 0,

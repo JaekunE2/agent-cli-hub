@@ -28,17 +28,20 @@ function mountSubagents(bar, params) {
     if (list.hidden) return;
     const r = anchor().getBoundingClientRect();
     const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 800;
     const w = Math.min(360, vw - 24);
     const left = Math.max(12, Math.min(r.right - w, vw - w - 12));
+    const top = Math.max(12, Math.min(r.bottom + 6, vh - 180));
     list.style.position = 'fixed';
-    list.style.top = `${Math.min(r.bottom + 6, (window.innerHeight || 800) - 180)}px`;
+    list.style.top = `${top}px`;
+    list.style.maxHeight = `min(420px, 60dvh, ${Math.max(0, vh - top - 12)}px)`;
     list.style.left = `${left}px`;
     list.style.right = 'auto';
     list.style.width = `${w}px`;
   }
   function paint() {
-    const running = items.filter(item => item.status === 'running');
-    const history = items.filter(item => item.status !== 'running');
+    const running = items.filter(item => item.status === 'running' && !item.daemon);
+    const services = items.filter(item => item.status === 'running' && item.daemon);
     button.classList.toggle('busy', !!running.length);
     button.classList.toggle('active', !!running.length);
     button.querySelector('.dot').hidden = !running.length;
@@ -48,7 +51,7 @@ function mountSubagents(bar, params) {
     if (counter.textContent !== count) counter.textContent = count;
     button.title = running.length
       ? `실행 중인 서브에이전트: ${running.map(x => x.name || x.tool).join(', ')}`
-      : history.length ? `서브에이전트 이전 기록 ${history.length}건 보기` : '서브에이전트 기록 보기';
+      : services.length ? '백그라운드 서비스 보기' : '실행 중인 작업이 없습니다.';
     if (list.hidden) return;
     placePopover();
     const group = (title, entries) => entries.length ? `<h3>${title}</h3>${entries.map(item => {
@@ -59,14 +62,14 @@ function mountSubagents(bar, params) {
       const duration = new Intl.NumberFormat(uiLocale(), { style: 'unit', unit }).format(Math.floor(elapsed / { second: 1000, minute: 60_000, hour: 3_600_000 }[unit]));
       return `<button type="button" data-ts-item="${esc(item.id)}" title="${action}">
         <span><strong>${esc(item.name || item.tool)}</strong> · ${esc(providerName(item.agent))}
-        <small>${esc(item.description || '')}</small></span>
+        <small>${item.tool === 'run_command' && item.agent === 'agy' && !item.daemon ? '백그라운드 작업' : esc(item.description || '')}</small></span>
         <span>${item.startedAt ? esc(duration) : ''} ${opensSession ? '↗' : '›'}</span>
       </button>`;
     }).join('')}` : '';
     const focused = document.activeElement?.dataset.tsItem;
     list.innerHTML = failure ? `<p role="alert">${esc(failure)}</p>`
-      : group('실행 중', running) + group('최근 완료/중단', history) || '<p>서브에이전트 기록이 없습니다.</p>';
-    if (focused) [...list.querySelectorAll('button')].find(b => b.dataset.tsItem === focused)?.focus();
+      : group('실행 중', running) + group('백그라운드 서비스', services) || '<p>실행 중인 작업이 없습니다.</p>';
+    if (focused) ([...list.querySelectorAll('button')].find(b => b.dataset.tsItem === focused) || list).focus();
   }
   async function refresh(afterHook = false) {
     if (request.signal.aborted) return;

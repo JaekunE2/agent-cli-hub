@@ -5,6 +5,8 @@ const path = require('node:path');
 const { existing, transcriptFile, readEvents, safeId, safeTermId, parentSession } = require('./subagent-files');
 const { applyEvent, finish } = require('./subagent-state');
 const { outputText } = require('./subagent-events');
+const { readAgySubagents } = require('./agy-subagents');
+const { agyBackgroundTasks } = require('./agy-background-tasks');
 
 const monitors = new WeakMap();
 const getTerm = (hub, id) => safeTermId(id) && hub.terms.get(String(id));
@@ -91,6 +93,27 @@ function sync(hub, state) {
       }
     }
   }, 2_000_000, false, { fastScan: true });
+  const native = agent === 'agy' && readAgySubagents(state.sessionId, hub.index?.agyRoot);
+  const nativeChildren = new Map((native?.children || []).map(child => [child.id, child]));
+  for (const child of nativeChildren.values()) {
+    const id = `agy-child:${child.id}`;
+    const matched = [...calls.values()].find(call => call.id !== id && call.childSessionId === child.id);
+    if (matched) {
+      calls.delete(id);
+      if (child.status === 'stopped' || child.status === 'done' && matched.status === 'running') {
+        finish(matched, child.status, child.at);
+      }
+      if (child.status === 'running' && child.at >= (matched.finishedAt || 0) && !matched.stoppedAt) {
+        Object.assign(matched, { status: 'running', finishedAt: null });
+      }
+      continue;
+    }
+    const call = calls.get(id) || { id, agent, tool: 'invoke_subagent', name: child.name,
+      childSessionId: child.id, status: 'running', async: true, startedAt: child.at || Date.now(), finishedAt: null };
+    if (child.status === 'running') Object.assign(call, { status: 'running', finishedAt: null, stoppedAt: null });
+    else if (child.status && call.status !== child.status) finish(call, child.status, child.at);
+    calls.set(id, call);
+  }
   claudeLogs(state);
   const now = Date.now();
   let parentLogMtime = 0;
@@ -121,7 +144,8 @@ function sync(hub, state) {
         // Codex forks can copy an aborted parent turn into a still-running child log.
         if (e.type === 'terminal-status' || (agent === 'agy' && e.type === 'child-turn-complete')) child.end = e;
       });
-      if (child.end && child.end.ts >= (call.resumedAt || call.startedAt) && (call.status === 'running' || call.stoppedAt)) {
+      if (nativeChildren.get(call.childSessionId)?.status !== 'running' && child.end &&
+          child.end.ts >= (call.resumedAt || call.startedAt) && (call.status === 'running' || call.stoppedAt)) {
         finish(call, child.end.status, child.end.ts, child.lastMessage);
       }
     }
@@ -138,7 +162,8 @@ function sync(hub, state) {
     }
     const latestActivityMtime = Math.max(parentLogMtime, childLogMtime);
     const asyncAlive = !interruptedOrExited && !!call.async && call.status === 'running'
-      && (status === 'busy' || !latestActivityMtime || (now - latestActivityMtime < 5 * 60_000));
+      && (nativeChildren.get(call.childSessionId)?.status === 'running' ||
+        status === 'busy' || !latestActivityMtime || (now - latestActivityMtime < 5 * 60_000));
     const parentIdleOrDetached = !term || status === 'idle' || status === 'exited';
     const staleAfterIdle = parentIdleOrDetached && latestActivityMtime > 0 && (now - latestActivityMtime >= 5 * 60_000);
     const effectiveCutoff = stoppedAt || (staleAfterIdle ? now : 0);
@@ -167,6 +192,12 @@ function listCalls(hub, params) {
   sync(hub, state);
   const items = [...state.calls.values()];
   const parent = state.term;
+  if (state.agent === 'agy') {
+    for (const task of agyBackgroundTasks(state.file, state.sessionId)) {
+      items.push(parent && parent.exited != null && task.status === 'running'
+        ? { ...task, status: 'stopped', finishedAt: parent.exitedAt || Date.now() } : task);
+    }
+  }
   const task = parent?.meta?.projectTask;
   const project = task && hub.projects?.list?.().find(item => item.id === task.projectId);
   const parentTask = project?.tasks.find(item => item.id === task.taskId);
@@ -198,8 +229,9 @@ function listCalls(hub, params) {
 }
 
 function listSubagents(hub, params) {
-  return listCalls(hub, params).map(({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath }) =>
-    ({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath }));
+  return listCalls(hub, params).map(({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath, daemon }) =>
+    ({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath,
+      ...(daemon ? { daemon: true } : {}) }));
 }
 
 function readSubagentDetail(hub, { id, logPath, ...params }) {

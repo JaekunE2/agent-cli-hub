@@ -55,8 +55,19 @@ function* transcriptEvents(row) {
     const output = decode(row.result ?? row.output ?? row.content);
     yield { type: 'result', id: row.call_id || row.tool_call_id, tool: row.tool_name || row.name, output, ts };
   }
+  if (row.type === 'GENERIC' && row.status === 'RUNNING') {
+    const content = outputText(row.content);
+    const id = /^Tool is running as a background task with task id: ([\w-]+\/task-\d+)\s*$/m.exec(content)?.[1];
+    const command = /^Task Description: ([^\r\n]+)/m.exec(content)?.[1]?.trim();
+    if (id) yield { type: 'agy-task-start', id, command, ts };
+  }
   if (row.type === 'SYSTEM_MESSAGE') {
     const text = outputText(row.content);
+    const task = /^\[Message\][^\r\n]*sender=([\w-]+\/task-\d+)\s+[^\r\n]*content=Task id "\1" (finished|was cancel(?:l)?ed) with result:\s*([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|(?![\s\S]))/m.exec(text);
+    if (task) yield { type: 'agy-task-end', id: task[1], failed: task[2] !== 'finished', text: task[3], ts };
+    if (/^\[Message\][^\r\n]*sender=system\s+[^\r\n]*All your subagents and background tasks have been stopped due to server restart/m.test(text)) {
+      yield { type: 'agy-tasks-stopped', ts };
+    }
     const doneM = /Subagent\s+([\w-]{8,100})\s+has gone idle(?:\.\s*This was the subagent's most recent response:\s*([\s\S]*?))?(?:\r?\n<\/SYSTEM_MESSAGE>|$)/i.exec(text);
     if (doneM) {
       yield { type: 'child-status', childId: doneM[1], status: 'done', text: (doneM[2] || '').trim(), ts };

@@ -16,6 +16,9 @@ const { transcriptFile } = require('../subagent-files');
 const { createHookTransport } = require('../session-hook-transport');
 const { createSessionRoutes } = require('../routes-sessions');
 const { sessionId: validSessionId } = require('../project-history');
+const { readAgySubagents } = require('../agy-subagents');
+const { agyStatusFromScreen } = require('../agy-session');
+const { agyBackgroundTasks } = require('../agy-background-tasks');
 
 function setup(t, agent) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-test-')));
@@ -315,6 +318,60 @@ test('AGY parallel invoke_subagent decodes quoted Role, survives parent idle, an
   const b = afterOne.find(x => x.description === 'Worker B');
   assert.equal(a.status, 'done');
   assert.equal(b.status, 'running');
+});
+
+test('AGY native child is visible and keeps an idle-looking parent busy without a transcript', async t => {
+  let DatabaseSync;
+  try { ({ DatabaseSync } = require('node:sqlite')); } catch { return t.skip('Node SQLite is unavailable'); }
+  const { hub, term, root, list } = setup(t, 'agy');
+  const parent = '00000001-ffff-ffff-ffff-ffffffffffff';
+  const child = '00000002-ffff-ffff-ffff-ffffffffffff';
+  term.sessionId = parent;
+  term.status = 'idle';
+  hub.index.agyRoot = [path.join(root, 'brain')];
+  const db = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+  try {
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT, parent_conversation_id TEXT, title TEXT, agent_name TEXT,
+        status TEXT, not_fully_idle INTEGER, killed INTEGER, last_modified_time TEXT
+      );`);
+    const insert = db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)');
+    insert.run(parent, '', '', '', 'CASCADE_RUN_STATUS_IDLE', 0, 0, new Date().toISOString());
+    insert.run(child, parent, 'Dataset worker', 'research', 'CASCADE_RUN_STATUS_IDLE', 1, 0, new Date().toISOString());
+    const background = () => readAgySubagents(parent, hub.index.agyRoot).children.some(row => row.status === 'running');
+    assert.deepEqual(list().map(row => [row.name, row.status]), [['Dataset worker', 'running']]);
+    assert.equal(agyStatusFromScreen('> ', { background: background() }), 'busy');
+    db.prepare('UPDATE conversation_summaries SET not_fully_idle = 0 WHERE conversation_id = ?').run(child);
+    await new Promise(resolve => setTimeout(resolve, 1050));
+    assert.equal(list()[0].status, 'done');
+    assert.equal(agyStatusFromScreen('> ', { background: background() }), 'idle');
+  } finally { db.close(); }
+});
+
+test('AGY background tasks appear and finite commands stay active until their result arrives', t => {
+  const { sessionId, file, append, list, hub } = setup(t, 'agy');
+  const ts = new Date().toISOString();
+  for (const [step, command, daemon] of [[10, 'python server.py', true], [12, 'python analysis.py', false]]) {
+    append(file,
+      { type: 'PLANNER_RESPONSE', step_index: step - 1, timestamp: ts, tool_calls: [
+        { name: 'run_command', args: { CommandLine: command, IsDaemon: daemon, toolSummary: command } },
+      ] },
+      { type: 'GENERIC', status: 'RUNNING', timestamp: ts,
+        content: `Tool is running as a background task with task id: ${sessionId}/task-${step}\nTask Description: ${command}` });
+  }
+  const active = () => agyBackgroundTasks(file, sessionId).some(task => task.status === 'running' && !task.daemon);
+  assert.equal(active(), true);
+  assert.equal(list().find(row => row.id === 'agy-task:task-10').daemon, true);
+  append(file, { type: 'SYSTEM_MESSAGE', timestamp: ts,
+    content: `[Message] sender=${sessionId}/task-12 priority=MESSAGE_PRIORITY_HIGH content=Task id "${sessionId}/task-12" finished with result:\nCommand exited with code 0.\nexample result` });
+  assert.equal(active(), false);
+  const result = readSubagentDetail(hub, { termId: '1', id: 'agy-task:task-12' });
+  assert.equal(result.status, 'done');
+  assert.match(result.lastMessage, /example result/);
+  append(file, { type: 'SYSTEM_MESSAGE', timestamp: ts,
+    content: `[Message] sender=${sessionId}/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id "${sessionId}/task-10" was canceled with result:\nTool execution was canceled` });
+  assert.equal(list().find(row => row.id === 'agy-task:task-10').status, 'stopped');
 });
 
 test('large transcripts (>2MB) still discover earlier subagents via streaming fastScan', t => {
