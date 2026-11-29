@@ -314,9 +314,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const directBusySessions = new Set();
     const directBusyTerms = new Set();
     if (hub._sidechatJobs) {
-      const nowMs = Date.now();
       for (const j of hub._sidechatJobs.values()) {
-        if (j?.status !== 'running' || (nowMs - (j.startedAt || 0)) > 360_000) continue;
+        if (j?.status !== 'running') continue;
         if (j.sessionId) directBusySessions.add(String(j.sessionId));
         if (j.termId) directBusyTerms.add(String(j.termId));
       }
@@ -1784,7 +1783,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const ac = new AbortController();
       const jobId = crypto.randomUUID();
       const termId = String(b.termId || '').trim();
-      const cliTimeoutMs = effectiveEffort === 'low' ? 120_000 : 300_000;
+      // No forced timeout on direct @CLI / sidechat calls: let long tasks finish naturally or be stopped via Cancel
+      const cliTimeoutMs = 0;
       const safeRm = (file) => {
         if (!file) return;
         try { fs.rmSync(file, { force: true }); } catch {
@@ -1812,9 +1812,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       };
       hub._sidechatJobs.set(jobId, job);
       overviewStale();
-      // Prune jobs older than 15 minutes
+      // Prune only finished jobs older than 15 minutes (never evict still-running jobs)
       for (const [k, v] of hub._sidechatJobs) {
-        if (Date.now() - v.startedAt > 15 * 60_000) hub._sidechatJobs.delete(k);
+        if (v.status !== 'running' && Date.now() - v.startedAt > 15 * 60_000) hub._sidechatJobs.delete(k);
       }
 
       const sendSse = (ev, payload) => {

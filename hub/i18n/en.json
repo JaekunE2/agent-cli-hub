@@ -4926,5 +4926,6 @@
   "코드 워크스페이스 파일 저장": "Save file in Code Workspace",
   "편집 저장 전 백업 (": "Backup before editor save (",
   "파일이 외부에서 삭제되었습니다. 새로고침 후 확인하거나 강제 저장하세요.": "File was deleted externally. Reload to inspect or force save.",
-  "직접 호출 · 실행 중": "Direct call · Running"
+  "직접 호출 · 실행 중": "Direct call · Running",
+  "작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…": "Still working — waiting for completion…"
 }

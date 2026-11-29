@@ -112,9 +112,11 @@ window.HUB_DIRECT_CLI = (() => {
 
     const pollJob = async () => {
       let lastReply = '';
-      for (let i = 0; i < 280; i++) {
+      let polls = 0;
+      while (true) {
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
-        await new Promise((r) => setTimeout(r, 1200));
+        await new Promise((r) => setTimeout(r, polls < 50 ? 1200 : 2000));
+        polls++;
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
         try {
           const st = await api(`/api/transcript/sidechat/status?jobId=${encodeURIComponent(jobId)}`);
@@ -128,7 +130,6 @@ window.HUB_DIRECT_CLI = (() => {
           if (err?.message && !/Failed to fetch|network/i.test(err.message)) throw err;
         }
       }
-      throw new Error('응답 대기 시간이 초과되었습니다.');
     };
 
     try {
@@ -292,13 +293,17 @@ window.HUB_DIRECT_CLI = (() => {
   function renderCallHTML(entry) {
     const agLabel = providerName(entry.agent || 'claude');
     const when = entry.ts ? new Date(entry.ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+    const elapsedSec = entry.status === 'running' ? ((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000) : 0;
     const sec = entry.status === 'running'
-      ? `${((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000).toFixed(1)}초`
+      ? `${elapsedSec.toFixed(1)}초`
       : (entry.ms ? `${(entry.ms / 1000).toFixed(1)}초` : '');
+    const waitHint = elapsedSec >= 60
+      ? '작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…'
+      : `${agLabel}에게 빠르게 요청하는 중…`;
     const bodyContent = entry.status === 'error'
       ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
       : entry.status === 'running'
-        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(agLabel)}에게 빠르게 요청하는 중…</span></span>`}</div>`
+        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
         : (typeof md === 'function' ? md(entry.reply || '') : `<div class="msg-body" style="white-space:pre-wrap">${esc(entry.reply || '')}</div>`);
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
@@ -1436,8 +1441,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       window.HUB_DIRECT_CLI.notifyStatusChange();
       chatHost?._triggerPoll?.();
       const tickTimer = setInterval(() => {
+        const elapsedSec = (Date.now() - startedAt) / 1000;
         const el = chatHost?.querySelector?.(`[data-direct-time="${callId}"]`);
-        if (el) el.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}초`;
+        if (el) el.textContent = `${elapsedSec.toFixed(1)}초`;
+        if (!streamed && elapsedSec >= 60) {
+          const hintEl = chatHost?.querySelector?.(`[data-direct-wait-hint="${callId}"]`);
+          if (hintEl && !hintEl.dataset.longWait) {
+            hintEl.dataset.longWait = '1';
+            hintEl.textContent = '작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…';
+          }
+        }
       }, 250);
       let streamed = '';
       try {

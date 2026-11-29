@@ -258,7 +258,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const onAbort = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       killProcessTree(child);
       reject(new Error('작업 흐름 생성이 취소되었습니다.'));
     };
@@ -267,14 +267,14 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
       child.stdin.on('error', () => {});
       child.stdin.end(String(stdinText));
     }
-    const timer = setTimeout(() => {
+    const timer = (Number.isFinite(timeoutMs) && timeoutMs > 0) ? setTimeout(() => {
       settled = true;
       if (signal) signal.removeEventListener('abort', onAbort);
       killProcessTree(child);
       const error = new Error(`CLI 실행 제한 시간(${Math.ceil(timeoutMs / 1000)}초)을 초과했습니다.`);
       error.code = 'CLI_TIMEOUT';
       reject(error);
-    }, timeoutMs);
+    }, timeoutMs) : null;
 
     const emitLines = (bufObj, chunk) => {
       bufObj.rest += chunk.toString('utf8');
@@ -304,14 +304,14 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       reject(new Error(`CLI를 실행하지 못했습니다 (${exe}): ${err.message}`));
     });
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
       if (code === 0) return resolve({ stdout, stderr });
       reject(new Error(summarizeCliError(stderr, stdout, code)));
