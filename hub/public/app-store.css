@@ -169,9 +169,9 @@
 .ast-lightbox { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: color-mix(in srgb, #000 78%, transparent); padding: 4vh 4vw; animation: ast-fade-in var(--ast-mid) ease both; }
 .ast-lightbox.is-closing { animation: ast-fade-out var(--ast-fast) ease both; }
 .ast-lightbox img { max-width: 100%; max-height: 92vh; border-radius: var(--radius-lg); box-shadow: var(--shadow-high); will-change: transform; }
-.ast-lightbox button { position: absolute; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .14); color: #fff; cursor: pointer; font-size: 20px; }
+.ast-lightbox button { position: absolute; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .14); color: var(--on-accent); cursor: pointer; font-size: 20px; }
 .ast-lightbox .x { top: 16px; right: 16px; } .ast-lightbox .p { left: 16px; top: 50%; } .ast-lightbox .n { right: 16px; top: 50%; }
-.ast-lightbox button:focus-visible { outline: 2px solid #fff; }
+.ast-lightbox button:focus-visible { outline: 2px solid var(--on-accent); }
 @keyframes ast-fade-in { from { opacity: 0; } }
 @keyframes ast-fade-out { to { opacity: 0; } }
 
@@ -233,10 +233,17 @@
   .ast-tab { padding: 0 10px; }
   .ast-slide-text .ast-icon-lg { width: 68px; height: 68px; }
 }
-/* the store's bar on a phone: tabs only (Apps and sources stay one tap away in the store itself) */
 @media (max-width: 600px) {
-  .ast-bar-title, #astBack { display: none; }
-  #astSources { padding: 0 10px; }
+  #bar:has(.ast-tabs, #btnAppList) { height: auto; flex-wrap: wrap; }
+  #bar:has(.ast-tabs) > .sp { flex: 1; margin: 0; }
+  .ast-tabs { order: 1; flex: 1 0 100%; }
+  .ast-tab { flex: 1; }
+  .ast-ink { display: none; }
+  .ast-tab[aria-current="page"] { background: var(--panel); box-shadow: var(--shadow-xs); }
+  #astSources, #astBack { padding: 0 8px; }
+  .ast-search input[type=search] { font-size: 16px; }
+  .ast-chips { flex-wrap: wrap; gap: var(--sp-1); }
+  .ast-chips button { min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .ast *, .ast *::before, .ast *::after, .ast-lightbox, .ast-tabs * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
