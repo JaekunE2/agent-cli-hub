@@ -363,19 +363,6 @@
     });
   }
 
-  function triggerContextHandoff({ term, sid, cwd } = {}) {
-    if (typeof openSwitchModal === 'function') {
-      openSwitchModal({
-        sessionId: sid || '',
-        termId: term?.id || '',
-        cwd: cwd || term?.cwd || '',
-        workHandoff: true,
-      });
-      return;
-    }
-    toast('세션 헤더의 계정 · CLI 전환 메뉴에서 이어가기를 시작할 수 있습니다.');
-  }
-
   // Global keyboard bindings
   document.addEventListener('keydown', (e) => {
     const tag = (document.activeElement?.tagName || '').toLowerCase();
@@ -413,7 +400,6 @@
     openEventInbox,
     openMultiMonitor,
     openShortcutsModal,
-    triggerContextHandoff,
     syncInboxBadge,
   };
 })();

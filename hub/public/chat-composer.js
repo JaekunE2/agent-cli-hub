@@ -1001,10 +1001,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     window.HUB_UX?.syncQuotaChip?.(connBarEl, {
       agent: lt?.agent || getSelectedAgent(),
       accountId: lt?.account?.id || accSel?.value || '',
-      msgTotal: chatHost?._chatMsgTotal || 0,
       term: lt,
       sid,
-      cwd: curCwd,
     });
     window.HUB_UX?.syncGpuChip?.();
     window.HUB_UX?.syncFloatingDirectPill?.();
@@ -1404,7 +1402,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   toolsBtn.onclick = () => {
     const selection = selectedText || getSelectedText();
     selectedText = '';
-    const msgCount = chatHost ? chatHost.querySelectorAll('.msg').length : 0;
     const liveTermNow = findLiveTerm();
     openMoreMenu(toolsBtn, [
       { label: '선택한 텍스트 첨부', icon: ICO.clip, onClick: () => {
@@ -1420,7 +1417,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         { label: 'Git 변경 검토 · 체크포인트', icon: ICO.branch, onClick: showGitChanges },
       ] : []),
       ...(window.HUB_OPS ? [
-        { label: `세션 요약 · 다른 계정으로 인계${msgCount ? ` (${msgCount}개 메시지)` : ''}`, icon: ICO.refresh || ICO.branch, onClick: () => window.HUB_OPS.triggerContextHandoff({ term: liveTermNow, sid, cwd }) },
         { label: '레이아웃 프리셋 · 단축키 (?)', icon: ICO.grid, onClick: () => window.HUB_OPS.openShortcutsModal() },
       ] : []),
     ]);

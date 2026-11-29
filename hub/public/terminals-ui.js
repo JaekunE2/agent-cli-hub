@@ -543,9 +543,16 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     socket.onmessage = (m) => {
       if (!current()) return;
       const msg = JSON.parse(m.data);
-      if (msg.type === 'data') xterm?.write(msg.data);
+      if (msg.type === 'data') {
+        xterm?.write(msg.data);
+        chatHost?._notifyOutput?.();
+      }
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
-      if (msg.type === 'exit') showExit(msg.code);
+      if (msg.type === 'exit') {
+        showExit(msg.code);
+        void refreshOverview();
+        chatHost?._notifyOutput?.();
+      }
     };
     socket.onclose = () => {
       clearTimeout(timeout);

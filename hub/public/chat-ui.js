@@ -491,6 +491,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
 
   let lastSig = '';
   let deferredRender = false;
+  let renderedThrough = -1;
+  let newReplies = [];
   let previousResultReply = null;
   const shownResultFeedback = new Set();
   let lastLiveMode = '';
@@ -594,7 +596,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       lastPreviewText = '';
       lastPreviewAt = 0;
       lastLiveAction = '';
-      window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: false, deferred: deferredRender, hasMore: false });
+      window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: false, deferred: deferredRender, newReplies: newReplies.length, hasMore: false });
       return false;
     }
     if (!workingStartedAt) workingStartedAt = hint?.sentAt || Date.now();
@@ -618,7 +620,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const liveAction = window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
     lastLiveAction = liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
-    window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: true, deferred: deferredRender, actionText: liveAction });
+    window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: true, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
     const modeKey = `${showPendingUser ? hint.pendingText : ''}|${canImmediate ? 'imm1' : 'imm0'}|${hasScreen ? 'pre' : 'dots'}|${hasToggle ? '1' : '0'}|${interactive?.key || ''}`;
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
 
@@ -802,12 +804,35 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (!url) return m;
     return `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${trail}`;
   });
-  const tick = async (force = false) => {
+  let inFlight;
+  let outputTimer;
+  const tick = (force = false) => {
+    if (gen !== viewGen || !container.isConnected) return Promise.resolve();
+    if (inFlight) return force ? inFlight.then(() => tick(true)) : inFlight;
+    clearTimeout(chatPollTimer);
+    clearTimeout(outputTimer);
+    outputTimer = null;
+    inFlight = pollChat(force).finally(() => { inFlight = null; });
+    return inFlight;
+  };
+
+  const schedulePoll = (working) => {
+    if (!jump && gen === viewGen && container.isConnected) {
+      chatPollTimer = setTimeout(tick, working ? 900 : 3000);
+    }
+  };
+
+  const pollChat = async (force) => {
     if (gen !== viewGen) return;
     if (state.sel.kind === 'term') {
       const t = state.terms.find((x) => String(x.id) === String(state.sel.id));
       const updated = t?.sessionId || resolveTermSessionId(t);
-      if (updated && curSid !== updated) { lastSig = ''; curSid = updated; }
+      if (updated && curSid !== updated) {
+        lastSig = '';
+        curSid = updated;
+        renderedThrough = -1;
+        newReplies = [];
+      }
     }
     const box = $('.chat', container);
     if (!box) return;
@@ -815,7 +840,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (tCur?.agy) {
         msgsHost.innerHTML = '<div class="empty">AGY 대화 기록을 기다리는 중입니다. 이 터미널에 기록이 생기면 자동으로 표시됩니다.</div>';
         const working = await updateLiveBubble([]);
-        chatPollTimer = setTimeout(tick, working ? 1100 : 3000);
+        schedulePoll(working);
         return;
       }
       msgsHost.innerHTML = `<div class="h-empty-card" style="margin:24px auto;max-width:480px">
@@ -825,7 +850,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       </div>`;
       msgsHost.querySelectorAll('[data-goto-tab]').forEach((b) => (b.onclick = () => select(state.sel, b.dataset.gotoTab, true)));
       const working = await updateLiveBubble([]);
-      chatPollTimer = setTimeout(tick, working ? 1100 : 3000);
+      schedulePoll(working);
       return;
     }
     const d = await api(`/api/transcript?id=${encodeURIComponent(curSid)}${jump ? '&at=' + at : `&limit=${msgLimit}`}`).catch((e) => ({ error: e.message }));
@@ -849,7 +874,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (d.error && !d.messages?.length) {
       if (lastMessages.length) {
         const working = await updateLiveBubble(lastMessages);
-        if (!jump) chatPollTimer = setTimeout(tick, working ? 1100 : 3000);
+        schedulePoll(working);
         return;
       }
       const earlyParentTxt = d.lineage?.parent
@@ -877,12 +902,19 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (!force && !atBottom && box.dataset.painted) {
         deferredRender = true;
         lastMessages = d.messages || [];
+        const baseIndex = d.base || 0;
+        newReplies = lastMessages.flatMap((message, index) => {
+          const gi = baseIndex + index;
+          const text = String(message.text || '').trim();
+          return gi > renderedThrough && message.role === 'assistant' && text && !text.startsWith('⚙') ? [gi] : [];
+        });
         if (floatWrap.isConnected) {
           floatWrap.hidden = false;
-          window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: true, actionText: lastLiveAction });
+          window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: true, newReplies: newReplies.length, actionText: lastLiveAction });
         }
       } else {
       deferredRender = false;
+      newReplies = [];
       lastSig = sig;
       lastMessages = d.messages || [];
       let scrollAnchor = null;
@@ -1267,6 +1299,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           if (p && window.HUB_CODE?.open) window.HUB_CODE.open({ cwd: d.cwd || tCur?.cwd || '', path: p, mode: 'files' });
         };
       }
+      renderedThrough = b + d.messages.length - 1;
       container._chatMsgTotal = d.total || d.messages.length;
       if (curSid && atBottom && d.messages.length) window.HUB_UX?.seen?.set(curSid, b + d.messages.length - 1);
       window.HUB_UX?.syncQuestionRail?.(v, msgsHost);
@@ -1278,7 +1311,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
         floatWrap.hidden = !(dist > 48 || hasMore || deferredRender);
-        window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, hasMore, actionText: lastLiveAction });
+        window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore, actionText: lastLiveAction });
         if (deferredRender && dist < 64) {
           deferredRender = false;
           clearTimeout(chatPollTimer);
@@ -1291,8 +1324,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       floatWrap.querySelector('button').onclick = async () => {
         if (hasMore) return jumpLatest();
         if (deferredRender) {
-          deferredRender = false;
+          const firstReply = newReplies[0];
           await tick(true);
+          const row = firstReply == null ? null : msgsHost.querySelector('[data-gi="' + firstReply + '"]');
+          if (row) {
+            v.scrollTop += row.getBoundingClientRect().top - v.getBoundingClientRect().top - 12;
+            row.tabIndex = -1;
+            row.focus({ preventScroll: true });
+            syncChatBottom();
+            return;
+          }
         }
         v.scrollTo({ top: v.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
         setTimeout(syncChatBottom, 220);
@@ -1301,11 +1342,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
     }
     const working = pendingWork ?? await updateLiveBubble(lastMessages);
-    if (!jump) chatPollTimer = setTimeout(tick, working ? 1100 : 3000);
+    schedulePoll(working);
   };
-  container._triggerPoll = () => {
-    clearTimeout(chatPollTimer);
-    tick(true);
+  container._triggerPoll = () => tick(true);
+  container._notifyOutput = () => {
+    if (!jump && !document.hidden && gen === viewGen && !outputTimer) {
+      outputTimer = setTimeout(() => {
+        outputTimer = null;
+        void tick();
+      }, 450);
+    }
   };
   tick();
 }

@@ -662,6 +662,8 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 .home-attention-list > button + button { border-top: 1px solid var(--line); }
 .home-attention-list strong { min-width: 0; overflow-wrap: anywhere; }
 .home-attention-list .badge { flex: none; }
+.home-attention-list h3 { margin: 0; padding: var(--sp-2) var(--sp-4); }
+.home-attention [data-home-attention-more] { margin: var(--sp-2) var(--sp-4); }
 .h-empty-card { background: var(--panel); border: 1px dashed var(--line-strong); border-radius: var(--radius-xl); padding: 32px 24px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 @media (max-width: 1080px) { .h-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .h-two { grid-template-columns: minmax(0, 1fr); } }
 

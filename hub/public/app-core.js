@@ -416,6 +416,7 @@ async function refreshOverview() {
     state.attention = o.attention || [];
     state.directBusy = o.directBusy || { sessions: [], terms: [] };
     Object.assign(state, { live: o.live || [], consoles: o.consoles || [], terms: o.terms || [], err: o.consoleError || null, services: o.services || state.services, hubDown: false });
+    syncTerminalAttention();
     if (o.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(o.accountPrefs);
     if (Array.isArray(o.favs)) state.favs = new Set(o.favs);
     if (o.sessionGroups && Array.isArray(o.sessionGroups.groups)) state.sessionGroups = o.sessionGroups;
@@ -512,8 +513,11 @@ async function refreshOverview() {
       if (typeof openProject === 'function') openProject(state.sel.id, projectTab);
     }
   }
-  if (booted && (state.sel.kind === 'home' || state.sel.kind === 'terms') && homeKeyOf() !== homeKey) select({ kind: state.sel.kind });
-  else refreshHomeWidgets();
+  if (booted && state.sel.kind === 'terms' && homeKeyOf() !== homeKey) {
+    select({ kind: 'terms' });
+  } else if (booted && state.sel.kind === 'terms' && state.termsTab === 'active' && activeTerminalsKey() !== activeTerminalListKey) {
+    paintTermsBody();
+  } else refreshHomeWidgets();
 }
 async function refreshRecent(fresh = false) {
   try { state.recent = (await api(`/api/recent?n=100${fresh ? '&fresh=1' : ''}`)).sessions || []; } catch {}

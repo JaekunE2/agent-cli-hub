@@ -419,7 +419,45 @@ function sideAttentionReason(term) {
   if (term.responseKind === 'approval') return '승인 필요';
   if (term.responseKind === 'selection') return '선택 필요';
   if (term.startupBlock === 'login') return '로그인 필요';
-  return '';
+  if (term.startupBlock === 'hooks-menu') return '훅 설정 확인 필요';
+  if (term.startupBlock) return terminalStartupLabel(term);
+  return term.needsInput ? '입력 필요' : '';
+}
+
+function attentionItems() {
+  const replies = [], attention = [];
+  for (const term of state.terms || []) {
+    if (isEphemeralTerm(term) && !term.projectTask) continue;
+    const reason = sideAttentionReason(term);
+    if (!reason) continue;
+    replies.push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: 'screen' });
+  }
+  for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
+    if (!record.error || key === 'console:null') continue;
+    const term = (state.terms || []).find(t => `term:${t.id}` === key);
+    const recent = !key.includes(':') && recentSession(key);
+    const consoleItem = (state.consoles || []).find(c => `console:${c.id}` === key);
+    if (!term && !recent && !consoleItem) continue;
+    attention.push({ key: recent ? `recent:${key}` : key,
+      title: term ? termLabel(term) : recent ? sessionLabel(recent) : consoleLabel(consoleItem),
+      reason: record.uncertain ? '전달 여부 확인 필요' : '전송 실패', tab: 'chat' });
+  }
+  for (const item of state.attention || []) {
+    if (window.isAttentionAcked(item)) continue;
+    attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
+      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event }) });
+  }
+  return { replies, attention };
+}
+
+function openAttentionItem({ key, tab, target }) {
+  if (target) {
+    const item = JSON.parse(target);
+    window.acknowledgeAttention(item);
+    return select(item, tab);
+  }
+  const split = key.indexOf(':');
+  return select({ kind: key.slice(0, split), id: key.slice(split + 1) }, tab);
 }
 
 function renderSide() {
@@ -554,28 +592,7 @@ function renderSide() {
       </span>
     </div>`;
   }).join('') || `<div class="srow-empty">${fTerms.length ? '필터 일치 항목 없음' : 'Project 없음'}</div>`);
-  const replies = [], attention = [];
-  for (const term of state.terms || []) {
-    if (isEphemeralTerm(term) && !term.projectTask) continue;
-    const reason = sideAttentionReason(term);
-    if (!reason) continue;
-    (term.responseKind ? replies : attention).push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: 'screen' });
-  }
-  for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
-    if (!record.error || key === 'console:null') continue;
-    const term = (state.terms || []).find(t => `term:${t.id}` === key);
-    const recent = !key.includes(':') && recentSession(key);
-    const consoleItem = (state.consoles || []).find(c => `console:${c.id}` === key);
-    if (!term && !recent && !consoleItem) continue;
-    attention.push({ key: recent ? `recent:${key}` : key,
-      title: term ? termLabel(term) : recent ? sessionLabel(recent) : consoleLabel(consoleItem),
-      reason: record.uncertain ? '전달 여부 확인 필요' : '전송 실패', tab: 'chat' });
-  }
-  for (const item of state.attention || []) {
-    if (window.isAttentionAcked(item)) continue;
-    attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
-      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event }) });
-  }
+  const { replies, attention } = attentionItems();
   const attentionSection = (label, items) => items.length ? `<section class="ssec side-attention"><div class="ssec-hd">
     <span class="ssec-title">${label} <span class="badge lim">${items.length}</span></span></div>
     <div class="side-attention-list">${items.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
@@ -886,22 +903,25 @@ function renderSide() {
     h += `<div class="ssec"><div class="ssec-hd">${foldBtnHTML('research', resFolded, '자율 연구')}<span class="ssec-title">자율 연구 <span class="srow-meta">${state.research.length}</span></span></div>${rRows}</div>`;
   }
 
-  side.innerHTML = h;
-  if (termDoneMotion.size) {
-    for (const row of side.querySelectorAll('.srow.just-done')) {
-      if (termDoneMotion.has(row.dataset.key)) row.classList.add('srow-done-arrived');
+  if (side._sidebarHTML !== h || termDoneMotion.size) {
+    side._sidebarHTML = h;
+    side.innerHTML = h;
+    if (termDoneMotion.size) {
+      for (const row of side.querySelectorAll('.srow.just-done')) {
+        if (termDoneMotion.has(row.dataset.key)) row.classList.add('srow-done-arrived');
+      }
+      termDoneMotion.clear();
     }
-    termDoneMotion.clear();
+    const historyList = $('.side-history', side);
+    if (historyList) historyList.scrollTop = prevHistoryTop;
+    side.scrollTop = prevTop;
+    if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
+    if (focusedAttention) [...side.querySelectorAll('[data-side-attention]')]
+      .find((row) => row.dataset.sideAttention === focusedAttention.sideAttention && row.dataset.attentionTab === focusedAttention.attentionTab && row.dataset.attentionEvent === focusedAttention.attentionEvent)
+      ?.focus({ preventScroll: true });
+    if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
+      ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
   }
-  const historyList = $('.side-history', side);
-  if (historyList) historyList.scrollTop = prevHistoryTop;
-  side.scrollTop = prevTop;
-  if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
-  if (focusedAttention) [...side.querySelectorAll('[data-side-attention]')]
-    .find((row) => row.dataset.sideAttention === focusedAttention.sideAttention && row.dataset.attentionTab === focusedAttention.attentionTab && row.dataset.attentionEvent === focusedAttention.attentionEvent)
-    ?.focus({ preventScroll: true });
-  if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
-    ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
 
   const banner = $('#diskBanner');
   if (banner) {
@@ -1051,17 +1071,11 @@ $('#side')?.addEventListener('click', async (e) => {
   }
   const it = e.target.closest('[data-key]');
   const attentionItem = e.target.closest('[data-side-attention]');
-  if (attentionItem) {
-    if (attentionItem.dataset.attentionTarget) {
-      const target = JSON.parse(attentionItem.dataset.attentionTarget);
-      window.acknowledgeAttention(target);
-      renderSide();
-      return select(target, attentionItem.dataset.attentionTab);
-    }
-    const key = attentionItem.dataset.sideAttention;
-    const split = key.indexOf(':');
-    return select({ kind: key.slice(0, split), id: key.slice(split + 1) }, attentionItem.dataset.attentionTab);
-  }
+  if (attentionItem) return openAttentionItem({
+    key: attentionItem.dataset.sideAttention,
+    tab: attentionItem.dataset.attentionTab,
+    target: attentionItem.dataset.attentionTarget,
+  });
   if (!it) return;
   const k = it.dataset.key;
   if (k === 'home') return select({ kind: 'home' });

@@ -370,10 +370,6 @@ document.addEventListener('keydown', e => {
   if (toggleTuiGuiFace()) e.preventDefault();
 });
 
-// calendar counts in the TopNav (todo.md changes come from other sessions too)
-loadCalendar();
-setInterval(whenShown(loadCalendar), 60000);
-
 // polling only while the page is visible (another tab / phone app in the background → no load)
 function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshOverview(); refreshGpu(); refreshResearch(); } });
@@ -757,12 +753,12 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
 });
 
 (async () => {
-  await Promise.all([refreshOverview(), refreshRecent(), refreshProjects(), refreshUsage(), refreshResearch(), typeof loadCalendar === 'function' ? loadCalendar() : Promise.resolve()]);
-  setInterval(whenShown(() => typeof loadCalendar === 'function' && loadCalendar()), 300000);
+  await Promise.all([refreshOverview(), refreshRecent(), refreshProjects()]);
+  setInterval(whenShown(loadCalendar), 60000);
   booted = true;
   bootedAt = Date.now();
   setInterval(whenShown(refreshResearch), 10000);
-  refreshGpu(); setInterval(whenShown(refreshGpu), 5000);
+  setInterval(whenShown(refreshGpu), 5000);
   setInterval(whenShown(refreshUsage), 120000);
   const open = qs.get('open') || '';
   if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
@@ -797,8 +793,18 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     if (restored) select(restored.sel, restored.tab);
     else select({ kind: 'home' });
   }
-  setInterval(() => {
-    if (!document.hidden || (desktopInvoke && state.notifyEnabled)) refreshOverview();
-  }, 4000);
+  if (state.sel.kind !== 'calendar') void loadCalendar();
+  void refreshUsage();
+  void refreshResearch();
+  void refreshGpu();
+  const pollOverview = async () => {
+    try {
+      if (!document.hidden || (desktopInvoke && state.notifyEnabled)) await refreshOverview();
+    } finally {
+      const active = !document.hidden && state.terms.some(t => termStateOf(t) === 'busy');
+      setTimeout(pollOverview, active ? 2000 : 4000);
+    }
+  };
+  setTimeout(pollOverview, state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
   setInterval(whenShown(refreshRecent), 10000);
 })();

@@ -65,22 +65,25 @@ window.HUB_UX = (() => {
   };
 
   // ---------- #1 Situation-Aware Floating Bottom Chip ----------
-  function updateFloatingChip(floatWrap, { working = false, deferred = false, hasMore = false, actionText = '' } = {}) {
+  function updateFloatingChip(floatWrap, { working = false, deferred = false, newReplies = 0, hasMore = false, actionText = '' } = {}) {
     if (!floatWrap || !floatWrap.isConnected) return;
     const btn = floatWrap.querySelector('.scroll-bottom-btn');
     if (!btn) return;
-    btn.classList.toggle('state-working', !!working);
-    btn.classList.toggle('state-arrived', !working && !!deferred);
+    btn.classList.toggle('state-working', working && !newReplies);
+    btn.classList.toggle('state-arrived', !!newReplies || (!working && deferred));
     const icoDown = (window.UI_ICO || {}).chevDown || '↓';
     let html;
     let label;
-    if (working) {
+    if (newReplies) {
+      label = '새 응답 ' + newReplies + '건 · 첫 새 응답으로 이동';
+      html = '<span>새 응답 ' + newReplies + '건</span>' + icoDown;
+    } else if (working) {
       const shortAct = actionText ? ` · ${actionText}` : '';
       html = `<span class="dot busy" style="width:6px;height:6px"></span><span>작업 중${safeEsc(shortAct)} · 보기</span>${icoDown}`;
       label = '작업 중 · 최신 진행 보기';
     } else if (deferred) {
-      html = `<span>✓ 새 응답 도착</span>${icoDown}`;
-      label = '새 응답 도착 · 맨 아래로 이동';
+      html = `<span>최근 변경 보기</span>${icoDown}`;
+      label = '최근 변경 보기 · 맨 아래로 이동';
     } else if (hasMore) {
       html = `${icoDown}<span>최신 대화</span>`;
       label = '최신 대화로 이동';
@@ -571,21 +574,17 @@ window.HUB_UX = (() => {
     msgsHost.addEventListener('touchcancel', endSwipe, { passive: true });
   }
 
-  // ---------- #14 Account Quota & Context Threshold Chip ----------
-  function syncQuotaChip(connBar, { agent = '', accountId = '', msgTotal = 0, term = null, sid = '', cwd = '' } = {}) {
+  // ---------- #14 Account Quota Chip ----------
+  function syncQuotaChip(connBar, { agent = '', accountId = '', term = null, sid = '' } = {}) {
     if (!connBar || !connBar.isConnected) return;
     let chip = connBar.querySelector('[data-ux-quota-chip]');
-    const cands = window.HUB_DIRECT_CLI ? null : null; // use async cached candidates below
     const apply = (list) => {
       if (!connBar.isConnected) return;
       const cur = (list || []).find((c) => c.agent === agent && (accountId ? c.id === accountId : c.current)) || null;
       const fiveH = typeof cur?.fiveH === 'number' ? Math.round(cur.fiveH) : 0;
       const weekly = typeof cur?.weekly === 'number' ? Math.round(cur.weekly) : 0;
-      let label = '';
-      let mode = '';
-      if (fiveH >= 85) { label = `⚠ 5h ${fiveH}% · 계정 전환`; mode = 'switch'; }
-      else if (weekly >= 85) { label = `⚠ 주간 ${weekly}% · 계정 전환`; mode = 'switch'; }
-      else if (msgTotal >= 260) { label = `대화 ${msgTotal}건 · 세션 인계`; mode = 'handoff'; }
+      const label = fiveH >= 85 ? `⚠ 5h ${fiveH}% · 계정 전환`
+        : weekly >= 85 ? `⚠ 주간 ${weekly}% · 계정 전환` : '';
 
       if (!label) {
         if (chip) chip.remove();
@@ -599,13 +598,9 @@ window.HUB_UX = (() => {
         connBar.insertBefore(chip, connBar.querySelector('[data-chat-tools]') || null);
       }
       chip.textContent = label;
-      chip.classList.toggle('warn', mode === 'switch');
+      chip.classList.add('warn');
       chip.onclick = () => {
-        if (mode === 'switch' && typeof switchRecommended === 'function') {
-          switchRecommended(sid || term?.sessionId || '', term?.id || '', chip);
-        } else if (window.HUB_OPS?.triggerContextHandoff) {
-          window.HUB_OPS.triggerContextHandoff({ term, sid, cwd });
-        }
+        if (typeof switchRecommended === 'function') switchRecommended(sid || term?.sessionId || '', term?.id || '', chip);
       };
     };
     if (window.HUB_DIRECT_CLI?.getCandidates) {

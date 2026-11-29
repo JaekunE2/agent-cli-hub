@@ -1,22 +1,62 @@
 // ---------- Home: Minimal, Airy, Scannable Overview (Zero Sidebar Clutter) ----------
-const homeKeyOf = () => visibleConsoles().map((c) => c.id).join(',') + '|' + state.terms.map((t) => t.id + (t.exited === null ? '' : 'x')).join(',');
+const terminalAttentionSince = new Map();
+let activeTerminalListKey = '';
 
-function homeAttentionHTML() {
-  const actions = [];
+function syncTerminalAttention() {
+  const pending = new Set();
   for (const term of state.terms) {
     const reason = sideAttentionReason(term);
-    if (reason) actions.push({ kind: 'term', id: term.id, title: termLabel(term), reason });
+    if (!reason) continue;
+    pending.add(term.id);
+    if (terminalAttentionSince.get(term.id)?.reason !== reason) {
+      terminalAttentionSince.set(term.id, { reason, at: Date.now() });
+    }
   }
-  actions.push(...(state.attention || []).filter((x) => !window.isAttentionAcked?.(x)));
-  if (!actions.length) return '';
-  return `<section class="home-attention sheet" aria-labelledby="home-attention-title">
-    <div class="sheet-hd"><h2 id="home-attention-title">확인할 작업 <span class="badge lim">${actions.length}</span></h2></div>
-    <div class="home-attention-list">${actions.slice(0, 5).map(({ title, reason, ...target }) =>
-      `<button type="button" class="ghost" data-home-attention="${esc(JSON.stringify(target))}">
+  for (const id of terminalAttentionSince.keys()) {
+    if (!pending.has(id)) terminalAttentionSince.delete(id);
+  }
+}
+
+function terminalAttentionAge(term) {
+  const at = terminalAttentionSince.get(term.id)?.at;
+  return at ? ago(at) : '';
+}
+
+function termAttentionBadge(term) {
+  const reason = sideAttentionReason(term);
+  const age = terminalAttentionAge(term);
+  return reason ? '<span class="badge warn">' + esc([reason, age].filter(Boolean).join(' · ')) + '</span>' : '';
+}
+
+function activeTerminalsKey() {
+  return JSON.stringify([
+    state.terms.map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
+    visibleConsoles().map(c => [c.id, consoleStateOf(c)]),
+  ]);
+}
+
+const homeKeyOf = () => visibleConsoles().map((c) => c.id).join(',') + '|' + state.terms.map((t) => t.id + (t.exited === null ? '' : 'x')).join(',');
+
+let homeAttentionExpanded = false;
+
+function homeAttentionHTML() {
+  const { replies, attention } = attentionItems();
+  const total = replies.length + attention.length;
+  if (!total) return '';
+  const shownReplies = homeAttentionExpanded ? replies : replies.slice(0, attention.length ? 4 : 5);
+  const shownAttention = homeAttentionExpanded ? attention : attention.slice(0, Math.max(0, 5 - shownReplies.length));
+  const group = (title, items) => items.length ? `<div class="home-attention-list" role="group" aria-label="${title}">
+    <h3 class="ums">${title}</h3>
+    ${items.map(({ title, reason, key, tab, target }) =>
+      `<button type="button" class="ghost" data-home-attention="${esc(JSON.stringify({ key, tab, target }))}">
         <strong>${esc(title)}</strong><span class="badge warn">${esc(reason)}</span>
       </button>`).join('')}
-      ${actions.length > 5 ? '<button type="button" class="ghost btn-sm" data-home-attention-more>목록에서 더 보기</button>' : ''}
-    </div>
+  </div>` : '';
+  return `<section class="home-attention sheet" aria-labelledby="home-attention-title">
+    <div class="sheet-hd"><h2 id="home-attention-title">확인할 작업 <span class="badge lim">${total}</span></h2></div>
+    <div id="homeAttentionItems">${group('입력 필요', shownReplies)}${group('실패·검토', shownAttention)}</div>
+    ${total > 5 ? `<button type="button" class="ghost btn-sm" data-home-attention-more
+      aria-controls="homeAttentionItems" aria-expanded="${homeAttentionExpanded}">${homeAttentionExpanded ? '접기' : `${total - 5}건 더 보기`}</button>` : ''}
   </section>`;
 }
 
@@ -53,7 +93,8 @@ function homeStatsHTML() {
   }
   const minRemaining = rems.length ? Math.min(...rems) : null;
 
-  const calItems = ((typeof CAL !== 'undefined' && CAL?.data?.items) || []).filter((x) => !(x.kind === 'task' && x.done));
+  const calendar = typeof CAL !== 'undefined' ? CAL.data : null;
+  const calItems = (calendar?.items || []).filter((x) => !(x.kind === 'task' && x.done));
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const todayList = calItems.filter((x) => x.date === today).sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
@@ -79,8 +120,8 @@ function homeStatsHTML() {
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}</span>` : ''}</div>
-      <div class="h-stat-val">${todayList.length}건</div>
-      <div class="h-stat-sub">${nextEv ? `${nextEv.date === today ? '' : esc(nextEv.date.slice(5)) + ' · '}${nextEv.time ? esc(nextEv.time) + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
+      <div class="h-stat-val">${calendar && !calendar.error ? todayList.length + '건' : '—'}</div>
+      <div class="h-stat-sub">${!calendar ? '불러오는 중…' : calendar.error ? '일정 조회 실패' : nextEv ? `${nextEv.date === today ? '' : esc(nextEv.date.slice(5)) + ' · '}${nextEv.time ? esc(nextEv.time) + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-gpu" data-hnav="gpu">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico gpu">${ICO.gpu}</span>GPU 사용률</span></div>
@@ -174,9 +215,9 @@ function homeListsHTML() {
 }
 
 let homeExtrasAt = 0;
-function loadHomeExtras(force = false) {
+function loadHomeExtras() {
   const now = Date.now();
-  if (!force && now - homeExtrasAt < 10_000) return;
+  if (now - homeExtrasAt < 10_000) return;
   homeExtrasAt = now;
   Promise.all([
     api('/api/apps', { requireOk: true }).then((r) => { state.homeApps = r?.apps || []; state.homeAppsError = false; }).catch(() => { state.homeAppsError = true; }),
@@ -193,7 +234,7 @@ function refreshHomeWidgets() {
   updateHomeWidget('homeAttention', homeAttentionHTML());
   updateHomeWidget('homeStats', homeStatsHTML());
   updateHomeWidget('homeLists', homeListsHTML());
-  loadHomeExtras(false);
+  loadHomeExtras();
 }
 
 function termCardHTML(t, extraBadge = '') {
@@ -204,7 +245,7 @@ function termCardHTML(t, extraBadge = '') {
   const pj = projectOfTerm(t);
   const pjBadge = pj && !extraBadge ? `<span class="badge c" title="Project: ${esc(pj.name)}">${esc(pj.name)}</span>` : '';
   const kindBadge = `<span class="badge">${esc(t.operator ? '관제' : t.agent ? '터미널' : '셸')}</span>`;
-  const stBadge = `<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span>`;
+  const stBadge = termAttentionBadge(t) || `<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span>`;
   const closeBtn = st === 'exited'
     ? `<button class="ghost icon-btn btn-sm" data-term-close="${esc(t.id)}" aria-label="종료된 터미널 닫기" title="종료된 터미널 제거">${ICO.close}</button>`
     : '';
@@ -279,20 +320,16 @@ function viewHome() {
     <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
     <div class="h-two" id="homeLists">${homeListsHTML()}</div>
   </div>`;
-  loadHomeExtras(true);
+  loadHomeExtras();
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
     const attention = e.target.closest('[data-home-attention]');
-    if (attention) {
-      const target = JSON.parse(attention.dataset.homeAttention);
-      window.acknowledgeAttention?.(target);
-      renderSide?.();
-      return select(target, target.kind === 'term' ? 'split' : target.kind === 'recent' ? 'chat' : undefined);
-    }
+    if (attention) return openAttentionItem(JSON.parse(attention.dataset.homeAttention));
     if (e.target.closest('[data-home-attention-more]')) {
-      if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(true);
-      else setSideCollapsed(false);
-      return $('.side-attention [data-side-attention]')?.focus();
+      homeAttentionExpanded = !homeAttentionExpanded;
+      $('#homeAttention').innerHTML = homeAttentionHTML();
+      $('[data-home-attention-more]')?.focus();
+      return;
     }
     const resBtn = e.target.closest('[data-hresume]');
     if (resBtn) { e.stopPropagation(); return resumeRecentSession(resBtn.dataset.hresume, resBtn); }
@@ -369,21 +406,25 @@ function paintTermsBody() {
   const terms = sortTermsByState(state.terms);
 
   if (tab === 'active') {
+    activeTerminalListKey = activeTerminalsKey();
+    const focusedFilter = host.contains(document.activeElement) ? document.activeElement.dataset.tviewFilt : undefined;
     const tf = state.termFilter || '';
     const counts = { all: terms.length + cons.length, busy: 0, idle: 0, exited: 0 };
     for (const t of terms) counts[termStateOf(t)]++;
     for (const c of cons) counts[consoleStateOf(c)]++;
-    const shownTerms = tf ? terms.filter((t) => termStateOf(t) === tf) : terms;
-    const shownCons = tf === 'exited' ? [] : tf ? cons.filter((c) => consoleStateOf(c) === tf) : cons;
+    const needingInput = terms.filter(sideAttentionReason);
+    const shownTerms = tf === 'input' ? needingInput : tf ? terms.filter((t) => termStateOf(t) === tf) : terms;
+    const shownCons = tf === 'exited' || tf === 'input' ? [] : tf ? cons.filter((c) => consoleStateOf(c) === tf) : cons;
     const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
     const mergedActive = [
       ...shownTerms.map((t) => ({ kind: 'term', rank: STATE_RANK[termStateOf(t)] ?? 9, item: t })),
       ...shownCons.map((c) => ({ kind: 'console', rank: STATE_RANK[consoleStateOf(c)] ?? 9, item: c })),
     ].sort((a, b) => compareUnifiedEntries(a, b, recentMap));
-    const segBtn = (val, label, cnt) => `<button data-tview-filt="${val}" class="${tf === val ? 'on' : ''}">${label} <span class="seg-cnt">${cnt}</span></button>`;
+    const segBtn = (val, label, cnt) => `<button data-tview-filt="${val}" aria-pressed="${tf === val}" class="${tf === val ? 'on' : ''}">${label} <span class="seg-cnt">${cnt}</span></button>`;
     const controls = `<div class="row terms-controls" style="justify-content:space-between;gap:10px">
-      <div class="seg" role="tablist" aria-label="터미널 상태 탭">
+      <div class="seg" role="group" aria-label="터미널 상태 필터">
         ${segBtn('', '전체', counts.all)}
+        ${segBtn('input', '입력 필요', needingInput.length)}
         ${segBtn('busy', '실행 중', counts.busy)}
         ${segBtn('idle', '대기', counts.idle)}
         ${segBtn('exited', '종료됨', counts.exited)}
@@ -416,7 +457,7 @@ function paintTermsBody() {
               ${branchTagHTML(t.branch)}
               ${fk ? `<span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0">${on ? ICO.starFill : ICO.star}</span>` : ''}
               ${pj ? `<span class="badge c">${esc(pj.name)}</span>` : ''}
-              <span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span>
+              ${termAttentionBadge(t) || `<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span>`}
               ${st === 'exited' ? `<button class="ghost icon-btn btn-sm" data-term-close="${esc(t.id)}" aria-label="닫기">${ICO.close}</button>` : ''}
             </div>
           </div>`;
@@ -434,6 +475,10 @@ function paintTermsBody() {
       body = `<div class="grid">${mergedActive.map((e) => (e.kind === 'term' ? termCardHTML(e.item) : conCardHTML(e.item))).join('')}</div>`;
     }
     host.innerHTML = `${controls}${body}`;
+    if (focusedFilter !== undefined) {
+      [...host.querySelectorAll('[data-tview-filt]')].find(button => button.dataset.tviewFilt === focusedFilter)
+        ?.focus({ preventScroll: true });
+    }
     if (state.termsView !== 'list') bindMiniTerminals(gen, shownTerms, shownCons);
     return;
   }
@@ -623,14 +668,14 @@ function viewTerms() {
     const openProj = e.target.closest('[data-open-proj]');
     if (openProj) return typeof openProject === 'function' ? openProject(openProj.dataset.openProj) : select({ kind: 'projects', id: openProj.dataset.openProj });
     const openT = e.target.closest('[data-open-term]');
-    if (openT) return select({ kind: 'term', id: openT.dataset.openTerm });
+    if (openT) return select({ kind: 'term', id: openT.dataset.openTerm }, state.termFilter === 'input' ? 'screen' : undefined);
     const openC = e.target.closest('[data-open-con]');
     if (openC) return select({ kind: 'console', id: openC.dataset.openCon });
     const recRow = e.target.closest('[data-key^="recent:"]');
     if (recRow) return select({ kind: 'recent', id: recRow.dataset.key.slice(7) }, 'chat');
     const card = e.target.closest('.card');
     if (!card) return;
-    if (card.dataset.term) select({ kind: 'term', id: card.dataset.term });
+    if (card.dataset.term) select({ kind: 'term', id: card.dataset.term }, state.termFilter === 'input' ? 'screen' : undefined);
     else select({ kind: 'console', id: card.dataset.id });
   };
 }
