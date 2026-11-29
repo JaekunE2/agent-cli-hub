@@ -4992,5 +4992,8 @@
   "연결이 불안정합니다 · 재연결 중…": "Connection unstable · Reconnecting…",
   "✓ 연결 복구 · 최신 상태 동기화됨": "✓ Reconnected · Synced",
   "GPU 실시간 상태 · 클릭하여 열기": "Live GPU status · Click to open",
-  "초안": "Draft"
+  "초안": "Draft",
+  "다른 CLI 교차 검증 ▾": "Cross-check with another CLI ▾",
+  "방금 오류 원인과 해결 방향을 검증해줘": "verify the error root cause and fix direction",
+  "로 교차 검증": " — cross-check"
 }

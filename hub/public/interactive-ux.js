@@ -298,7 +298,7 @@ window.HUB_UX = (() => {
   }
 
   // ---------- #6 Contextual One-Tap Follow-Up Chips ----------
-  async function syncSmartFollowups(hostEl, { cwd = '', chatHost = null, isBusy = false, hasText = false, onRunPrompt, onOpenGit } = {}) {
+  async function syncSmartFollowups(hostEl, { cwd = '', agent = '', chatHost = null, isBusy = false, hasText = false, onRunPrompt, onOpenGit } = {}) {
     if (!hostEl || !hostEl.isConnected) return;
     if (isBusy || hasText) {
       hostEl.hidden = true;
@@ -314,6 +314,9 @@ window.HUB_UX = (() => {
     if (!hostEl.isConnected) return;
     const dirtyCount = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
 
+    const curAg = String(agent || '').toLowerCase();
+    const otherClis = ['claude', 'codex', ...(state?.features?.agy === false ? [] : ['agy'])].filter((a) => a !== curAg);
+
     const chips = [];
     if (dirtyCount > 0) {
       chips.push({ id: 'git-review', label: `변경 검토 (${dirtyCount})`, kind: 'git' });
@@ -321,7 +324,9 @@ window.HUB_UX = (() => {
     }
     if (hasRealError) {
       chips.push({ id: 'fix-err', label: '원인 분석 후 수정', prompt: '방금 발생한 오류의 원인을 분석해서 바로 수정해줘' });
-      chips.push({ id: 'codex-check', label: '@codex 교차 검증', fill: '@codex 방금 오류 원인과 해결 방향을 검증해줘' });
+      if (otherClis.length) {
+        chips.push({ id: 'cross-check', label: '다른 CLI 교차 검증 ▾', kind: 'cross-check', targets: otherClis });
+      }
     } else if (lastText.length > 480 && chips.length < 3) {
       if (/(?:제안|추천|방안|계획|진행할까요|해 드릴까요|적용해 드릴까요)/i.test(lastText)) {
         chips.push({ id: 'proceed', label: '이대로 진행', prompt: '제안한 대로 바로 진행해줘' });
@@ -333,7 +338,7 @@ window.HUB_UX = (() => {
       hostEl.hidden = true;
       return;
     }
-    const sig = finalChips.map((c) => `${c.id}:${c.label}`).join('|');
+    const sig = finalChips.map((c) => `${c.id}:${c.label}:${(c.targets || []).join(',')}`).join('|');
     if (hostEl.dataset.sig !== sig) {
       hostEl.dataset.sig = sig;
       hostEl.innerHTML = finalChips.map((c, idx) => `<button type="button" class="smart-chip" data-sc-idx="${idx}">${safeEsc(c.label)}</button>`).join('');
@@ -342,6 +347,17 @@ window.HUB_UX = (() => {
           const item = finalChips[Number(btn.dataset.scIdx)];
           if (!item) return;
           if (item.kind === 'git') onOpenGit?.();
+          else if (item.kind === 'cross-check') {
+            const fillFor = (ag) => onRunPrompt?.(`@${ag} 방금 오류 원인과 해결 방향을 검증해줘`, false);
+            if (typeof openMoreMenu === 'function' && item.targets.length > 1) {
+              openMoreMenu(btn, item.targets.map((ag) => ({
+                label: `@${typeof providerName === 'function' ? providerName(ag) : ag} 로 교차 검증`,
+                onClick: () => fillFor(ag),
+              })));
+            } else if (item.targets[0]) {
+              fillFor(item.targets[0]);
+            }
+          }
           else if (item.fill) onRunPrompt?.(item.fill, false);
           else if (item.prompt) onRunPrompt?.(item.prompt, true);
         };

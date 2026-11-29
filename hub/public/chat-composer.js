@@ -984,6 +984,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (busyBarEl) busyBarEl.hidden = !(isBusyNow && hasTyped && !directMode);
     window.HUB_UX?.syncSmartFollowups?.(smartChipsEl, {
       cwd: curCwd,
+      agent: lt?.agent || getSelectedAgent(),
       chatHost,
       isBusy: isBusyNow,
       hasText: hasTyped,
