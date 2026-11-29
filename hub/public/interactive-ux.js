@@ -366,7 +366,9 @@ window.HUB_UX = (() => {
         const qs = rail._uxQuestions || [];
         if (!qs.length) return -1;
         const r = rail.getBoundingClientRect();
-        const ratio = r.height > 0 ? Math.max(0, Math.min(1, (clientY - r.top) / r.height)) : 0;
+        const pad = 8;
+        const span = Math.max(1, r.height - pad * 2);
+        const ratio = Math.max(0, Math.min(1, (clientY - r.top - pad) / span));
         const idx = Math.round(ratio * (qs.length - 1));
         scrubIdx = idx;
         const q = qs[idx];
