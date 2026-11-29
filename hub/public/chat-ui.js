@@ -499,6 +499,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let lastMessages = [];
   let msgLimit = 120;
   let pendingJumpGi = null;
+  let loadingOlder = false;
   let wasWorking = false;
   let workingStartTailTs = 0;
   let workingStartedAt = 0;
@@ -1311,7 +1312,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       renderedThrough = b + d.messages.length - 1;
       container._chatMsgTotal = d.total || d.messages.length;
       if (curSid && atBottom && d.messages.length) window.HUB_UX?.seen?.set(curSid, b + d.messages.length - 1);
-      window.HUB_UX?.syncQuestionRail?.(v, msgsHost);
+      void window.HUB_UX?.syncQuestionRail?.(v, msgsHost, { sid: curSid, total: d.total || d.messages.length });
       window.HUB_UX?.bindMessageSwipe?.(msgsHost);
       void window.HUB_UX?.hydrateTurnCheckpoints?.(msgsHost, d.cwd || tCur?.cwd || '');
 
@@ -1325,6 +1326,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           deferredRender = false;
           clearTimeout(chatPollTimer);
           tick(true);
+        }
+        // Infinite upward auto-load when user scrolls near top of a truncated history
+        if (!jump && !loadingOlder && b > 0 && msgLimit < 2000 && box.dataset.painted === '1' && dist > 160 && v.scrollTop < 140) {
+          loadingOlder = true;
+          msgLimit = Math.min(2000, msgLimit + 160);
+          lastSig = '';
+          const loadBtn = $('[data-load-older]', msgsHost);
+          if (loadBtn) { loadBtn.disabled = true; loadBtn.textContent = '불러오는 중…'; }
+          Promise.resolve(tick(true)).finally(() => { loadingOlder = false; });
         }
       };
       if (v._chatScrollFn) v.removeEventListener('scroll', v._chatScrollFn);

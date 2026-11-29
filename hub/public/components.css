@@ -1001,6 +1001,14 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .chat-unread-divider { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: var(--accent); font-size: 11.5px; font-weight: 650; }
 .chat-unread-divider::before, .chat-unread-divider::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 40%, transparent); }
 .chat-shell { position: relative; }
+.chat-q-rail { position: absolute; right: 22px; top: 50%; transform: translateY(-50%); z-index: 14; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 5px; border-radius: 999px; background: color-mix(in srgb, var(--panel) 90%, transparent); border: 1px solid var(--line); box-shadow: var(--shadow-low); opacity: 0; pointer-events: none; transition: opacity .2s ease; cursor: ns-resize; touch-action: none; user-select: none; }
+.chat-q-rail.visible, .chat-q-rail.scrubbing, .chat-q-rail:hover { opacity: 1; pointer-events: auto; }
+.chat-q-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--line-strong); transition: transform .12s ease, background .12s ease; pointer-events: none; }
+.chat-q-dot.on { background: var(--accent); transform: scale(1.45); }
+.chat-q-tip { position: absolute; right: 44px; z-index: 20; display: inline-flex; align-items: center; gap: 6px; max-width: min(320px, calc(100% - 64px)); padding: 5px 10px; border-radius: var(--radius-md); background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-med); font-size: 12px; color: var(--text); pointer-events: none; white-space: nowrap; overflow: hidden; }
+.chat-q-tip[hidden] { display: none; }
+.chat-q-tip .qtip-num { font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; flex: none; }
+.chat-q-tip .qtip-txt { overflow: hidden; text-overflow: ellipsis; }
 .ux-toc-pop { position: fixed; z-index: 82; display: flex; flex-direction: column; max-height: min(440px, 64dvh); border-radius: var(--radius-lg); background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-high, var(--shadow-med)); overflow: hidden; }
 .ux-toc-pop .toc-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel2); font-size: 12.5px; font-weight: 650; }
 .ux-toc-pop .toc-search { padding: 6px 8px; border-bottom: 1px solid var(--line); }
@@ -1078,6 +1086,8 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .hub-net-bar.ok { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); color: var(--ok); }
 
 @media (max-width: 760px) {
+  .chat-q-rail { right: 6px; }
+  .chat-q-tip { right: 28px; max-width: calc(100% - 44px); }
   .chat-live-action { max-width: 140px; }
   .hub-direct-float { bottom: 88px; right: 10px; }
   .ux-gpu-chip { display: none; }

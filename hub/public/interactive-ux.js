@@ -246,18 +246,192 @@ window.HUB_UX = (() => {
     }
   }
 
-  // ---------- #5 Full-Conversation Question TOC Popover ----------
+  // ---------- #5 Full-Conversation Scrubbable Question Dot Rail + TOC Popover ----------
   let tocPop = null;
   let tocAnchor = null;
+  const qCache = new Map(); // sid -> { total, at, questions }
 
   function closeQuestionToc() {
     if (tocPop) { tocPop.remove(); tocPop = null; }
     if (tocAnchor) { tocAnchor.setAttribute('aria-expanded', 'false'); tocAnchor = null; }
   }
 
-  function syncQuestionRail(container) {
-    const shell = container?.closest?.('.chat-shell');
-    shell?.querySelector?.('.chat-q-rail')?.remove();
+  async function fetchFullQuestions(sid, totalHint = 0) {
+    if (!sid || typeof api !== 'function') return null;
+    const hit = qCache.get(sid);
+    if (hit && hit.total === totalHint && Date.now() - hit.at < 20_000) return hit;
+    try {
+      const res = await api(`/api/transcript/questions?id=${encodeURIComponent(sid)}`);
+      if (res?.ok && Array.isArray(res.questions)) {
+        const rec = { total: Number(res.total) || totalHint || 0, at: Date.now(), questions: res.questions };
+        qCache.set(sid, rec);
+        return rec;
+      }
+    } catch {}
+    return hit || null;
+  }
+
+  async function syncQuestionRail(container, msgsHost, { sid = '', total = 0 } = {}) {
+    if (!container || !msgsHost) return;
+    const shell = container.closest('.chat-shell');
+    if (!shell) return;
+
+    let full = sid ? await fetchFullQuestions(sid, total) : null;
+    if (!container.isConnected) return;
+    let questions = full?.questions || [];
+    let totalMsgs = full?.total || total || container._chatMsgTotal || 0;
+    if (!questions.length) {
+      questions = [...msgsHost.querySelectorAll('.msg.user[data-gi]')].map((el) => ({
+        gi: Number(el.dataset.gi),
+        text: (el.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+        ts: '',
+      })).filter((x) => x.text);
+    }
+    let rail = shell.querySelector('.chat-q-rail');
+    if (questions.length < 3) {
+      if (rail) rail.remove();
+      return;
+    }
+    if (!rail) {
+      rail = document.createElement('nav');
+      rail.className = 'chat-q-rail';
+      rail.setAttribute('aria-label', '전체 질문 빠른 이동');
+      shell.append(rail);
+    }
+    rail._uxQuestions = questions;
+    rail._uxTotal = totalMsgs;
+
+    // Represent the FULL conversation (#1 to #N) with up to 20 evenly distributed dots; scrubbing accesses every single question 1..N
+    const maxDots = 20;
+    const dotIndices = [];
+    if (questions.length <= maxDots) {
+      for (let i = 0; i < questions.length; i++) dotIndices.push(i);
+    } else {
+      for (let i = 0; i < maxDots; i++) {
+        dotIndices.push(Math.round((i * (questions.length - 1)) / (maxDots - 1)));
+      }
+    }
+    const sig = `${questions.length}:${dotIndices[0]}:${dotIndices[dotIndices.length - 1]}`;
+    if (rail.dataset.sig !== sig) {
+      rail.dataset.sig = sig;
+      rail.innerHTML = dotIndices.map((qIdx, dIdx) => {
+        const q = questions[qIdx];
+        const tip = `#${qIdx + 1}/${questions.length} · ${q.text.slice(0, 48)}`;
+        return `<span class="chat-q-dot" data-dot-idx="${dIdx}" data-q-idx="${qIdx}" title="${safeEsc(tip)}"></span>`;
+      }).join('');
+    }
+
+    const updateActiveDot = () => {
+      const qs = rail._uxQuestions || [];
+      if (!qs.length) return;
+      const cTop = container.getBoundingClientRect().top + 48;
+      let visGi = -1;
+      for (const el of msgsHost.querySelectorAll('.msg[data-gi]')) {
+        if (el.getBoundingClientRect().top <= cTop) visGi = Number(el.dataset.gi);
+      }
+      if (visGi < 0) return;
+      let activeQ = 0;
+      for (let i = 0; i < qs.length; i++) {
+        if (qs[i].gi <= visGi) activeQ = i;
+        else break;
+      }
+      let bestDot = null, bestDiff = Infinity;
+      for (const d of rail.querySelectorAll('.chat-q-dot')) {
+        const diff = Math.abs(Number(d.dataset.qIdx) - activeQ);
+        if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
+      }
+      rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
+    };
+    updateActiveDot();
+
+    if (!rail._uxScrubBound) {
+      rail._uxScrubBound = true;
+      let tipEl = null;
+      let dragging = false;
+      let scrubIdx = -1;
+
+      const ensureTip = () => {
+        if (!tipEl || !tipEl.isConnected) {
+          tipEl = document.createElement('div');
+          tipEl.className = 'chat-q-tip';
+          tipEl.hidden = true;
+          shell.append(tipEl);
+        }
+        return tipEl;
+      };
+      const hideTip = () => {
+        if (tipEl) tipEl.hidden = true;
+      };
+      const pickAtY = (clientY) => {
+        const qs = rail._uxQuestions || [];
+        if (!qs.length) return -1;
+        const r = rail.getBoundingClientRect();
+        const ratio = r.height > 0 ? Math.max(0, Math.min(1, (clientY - r.top) / r.height)) : 0;
+        const idx = Math.round(ratio * (qs.length - 1));
+        scrubIdx = idx;
+        const q = qs[idx];
+        const t = ensureTip();
+        const shellR = shell.getBoundingClientRect();
+        t.innerHTML = `<span class="qtip-num">#${idx + 1}/${qs.length}</span><span class="qtip-txt">${safeEsc(q.text.slice(0, 64))}</span>`;
+        t.hidden = false;
+        const relY = Math.max(16, Math.min(shellR.height - 44, clientY - shellR.top - 14));
+        t.style.top = `${relY}px`;
+        // Highlight closest dot while scrubbing
+        let bestDot = null, bestDiff = Infinity;
+        for (const d of rail.querySelectorAll('.chat-q-dot')) {
+          const diff = Math.abs(Number(d.dataset.qIdx) - idx);
+          if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
+        }
+        rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
+        return idx;
+      };
+      const commitJump = (idx) => {
+        const qs = rail._uxQuestions || [];
+        if (idx < 0 || idx >= qs.length) return;
+        const q = qs[idx];
+        container._jumpToIndex?.(q.gi, rail._uxTotal || 0);
+      };
+
+      rail.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        rail.classList.add('scrubbing');
+        try { rail.setPointerCapture(e.pointerId); } catch {}
+        pickAtY(e.clientY);
+      });
+      rail.addEventListener('pointermove', (e) => {
+        if (dragging || e.pointerType === 'mouse') pickAtY(e.clientY);
+      });
+      rail.addEventListener('pointerup', (e) => {
+        if (!dragging) return;
+        dragging = false;
+        rail.classList.remove('scrubbing');
+        try { rail.releasePointerCapture(e.pointerId); } catch {}
+        const idx = pickAtY(e.clientY);
+        hideTip();
+        commitJump(idx);
+      });
+      rail.addEventListener('pointercancel', () => {
+        dragging = false;
+        rail.classList.remove('scrubbing');
+        hideTip();
+      });
+      rail.addEventListener('pointerleave', () => {
+        if (!dragging) { hideTip(); updateActiveDot(); }
+      });
+    }
+
+    if (!container._uxRailBound) {
+      container._uxRailBound = true;
+      let hideT = null;
+      container.addEventListener('scroll', () => {
+        const rEl = shell.querySelector('.chat-q-rail');
+        if (!rEl) return;
+        rEl.classList.add('visible');
+        clearTimeout(hideT);
+        hideT = setTimeout(() => { if (!rEl.classList.contains('scrubbing')) rEl.classList.remove('visible'); }, 1800);
+        updateActiveDot();
+      }, { passive: true });
+    }
   }
 
   async function toggleQuestionToc(anchorBtn, { sid = '', chatHost = null } = {}) {
