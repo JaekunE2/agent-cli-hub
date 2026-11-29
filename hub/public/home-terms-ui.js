@@ -1,14 +1,36 @@
 // ---------- Home: Minimal, Airy, Scannable Overview (Zero Sidebar Clutter) ----------
 const homeKeyOf = () => visibleConsoles().map((c) => c.id).join(',') + '|' + state.terms.map((t) => t.id + (t.exited === null ? '' : 'x')).join(',');
 
+function homeAttentionHTML() {
+  const actions = [];
+  for (const term of state.terms) {
+    const reason = sideAttentionReason(term);
+    if (reason) actions.push({ kind: 'term', id: term.id, title: termLabel(term), reason });
+  }
+  actions.push(...(state.attention || []).filter((x) => !window.isAttentionAcked?.(x)));
+  if (!actions.length) return '';
+  return `<section class="home-attention sheet" aria-labelledby="home-attention-title">
+    <div class="sheet-hd"><h2 id="home-attention-title">확인할 작업 <span class="badge lim">${actions.length}</span></h2></div>
+    <div class="home-attention-list">${actions.slice(0, 5).map(({ title, reason, ...target }) =>
+      `<button type="button" class="ghost" data-home-attention="${esc(JSON.stringify(target))}">
+        <strong>${esc(title)}</strong><span class="badge warn">${esc(reason)}</span>
+      </button>`).join('')}
+      ${actions.length > 5 ? '<button type="button" class="ghost btn-sm" data-home-attention-more>목록에서 더 보기</button>' : ''}
+    </div>
+  </section>`;
+}
+
+function updateHomeWidget(id, html) {
+  const host = document.getElementById(id);
+  if (!host || host.contains(document.activeElement) || host._homeHTML === html) return;
+  host.innerHTML = html;
+  host._homeHTML = html;
+}
+
 function homeStatsHTML() {
   const cons = visibleConsoles();
-  const allRunTerms = state.terms.filter((t) => t.exited === null);
-  const runTerms = allRunTerms.filter((t) => !isProjectSubSession(t));
-  const subRunN = allRunTerms.length - runTerms.length;
+  const runTerms = state.terms.filter((t) => t.exited === null && !isProjectSubSession(t));
   const busyN = runTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const dormantN = runTerms.filter((t) => isTermDormant(t)).length;
-  const idleN = (runTerms.length + cons.length) - busyN - dormantN;
 
   const u = state.usage;
   const okAccs = (u?.accounts || []).filter((a) => a.ok && a.meters?.length);
@@ -30,7 +52,6 @@ function homeStatsHTML() {
     if (pcts.length) rems.push(Math.max(0, Math.round(100 - Math.max(...pcts))));
   }
   const minRemaining = rems.length ? Math.min(...rems) : null;
-  const tightAccounts = rems.filter((pct) => pct <= 10).length;
 
   const calItems = ((typeof CAL !== 'undefined' && CAL?.data?.items) || []).filter((x) => !(x.kind === 'task' && x.done));
   const now = new Date();
@@ -41,34 +62,30 @@ function homeStatsHTML() {
 
   const g = state.gpu;
   const g0 = (g?.gpus || []).find((x) => x.index >= 0 && x.enabled !== false);
-  const g0Mem = g0 && g0.totalMB ? Math.round((g0.usedMB / g0.totalMB) * 100) : 0;
 
   const remColor = minRemaining == null ? '' : minRemaining <= 10 ? ' style="color:var(--danger)"' : minRemaining <= 30 ? ' style="color:var(--warn)"' : ' style="color:var(--ok)"';
   const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
   const gpuColor = g0 && (g0.util || 0) >= 90 ? ' style="color:var(--danger)"' : '';
-  const gpuTone = g0Mem >= 85 ? 'hi' : g0Mem >= 60 ? 'mid' : 'lo';
   return `
     <button type="button" class="h-stat h-stat-term" data-hnav="terms">
-      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span>${busyN ? `<span class="badge warn">실행 중 ${busyN}</span>` : ''}</div>
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>
       <div class="h-stat-val">${runTerms.length + cons.length}개</div>
-      <div class="h-stat-sub">${runTerms.length + cons.length ? `실행 중 ${busyN} · 대기 ${idleN}${dormantN ? ` · 유휴 ${dormantN}` : ''}${subRunN ? ` · 프로젝트 서브 ${subRunN}` : ''}` : (subRunN ? `프로젝트 서브 ${subRunN}개 실행 중` : '열린 세션 없음')}</div>
+      <div class="h-stat-sub">${busyN ? `실행 중 ${busyN}` : '실행 중인 세션 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
-      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>AI 남은 한도</span>${tightAccounts ? `<span class="badge lim">임박 ${tightAccounts}개</span>` : ''}</div>
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>AI 남은 한도</span></div>
       <div class="h-stat-val"${remColor}>${minRemaining != null ? `${minRemaining}%` : '—'}</div>
-      <div class="h-stat-bar"><i class="${remTone}" style="width:${minRemaining != null ? Math.max(4, Math.min(100, minRemaining)) : 0}%"></i></div>
       <div class="h-stat-sub">${minRemaining != null ? `조회된 ${rems.length}개 계정 중 최저` : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}</span>` : ''}</div>
       <div class="h-stat-val">${todayList.length}건</div>
-      <div class="h-stat-sub">${nextEv ? `${nextEv.time ? nextEv.time + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
+      <div class="h-stat-sub">${nextEv ? `${nextEv.date === today ? '' : esc(nextEv.date.slice(5)) + ' · '}${nextEv.time ? esc(nextEv.time) + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-gpu" data-hnav="gpu">
-      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico gpu">${ICO.gpu}</span>GPU</span>${g?.waiting?.length ? `<span class="badge lim">대기 ${g.waiting.length}</span>` : ''}</div>
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico gpu">${ICO.gpu}</span>GPU 사용률</span></div>
       <div class="h-stat-val"${gpuColor}>${g0 ? `${g0.util || 0}%` : '—'}</div>
-      <div class="h-stat-bar"><i class="${gpuTone}" style="width:${g0 ? Math.max(4, Math.min(100, g0Mem)) : 0}%"></i></div>
-      <div class="h-stat-sub">${g0 ? `VRAM ${fmtMB(g0.usedMB)} / ${fmtMB(g0.totalMB)} (${g0Mem}%)` : !g ? '확인 중…' : '활성 GPU 없음'}</div>
+      <div class="h-stat-sub">${g?.waiting?.length ? `대기 ${g.waiting.length}` : g0 ? `VRAM ${fmtMB(g0.usedMB)} / ${fmtMB(g0.totalMB)}` : !g ? '확인 중…' : '활성 GPU 없음'}</div>
     </button>`;
 }
 
@@ -86,20 +103,18 @@ function homeListsHTML() {
       const meta = termStatusMeta(t);
       const kind = t.operator ? 'operator' : t.agent || 'shell';
       const pj = projectOfTerm(t);
-      const cwdBase = base(t.cwd);
-      const showCwd = cwdBase && cwdBase !== pj?.name ? ` · ${esc(cwdBase)}` : '';
       return `<div class="m-row" data-open-term="${esc(t.id)}">
         ${agentIcon(kind, meta.dot)}
-        <div class="m-row-main"><div class="m-row-t">${esc(termLabel(t))}</div><div class="m-row-s">${esc(termKindLabel(t))}${showCwd}</div></div>
-        <div class="m-row-end">${folderBadge(folderTarget(t, true))}${branchTagHTML(t.branch)}${pj ? `<span class="badge tag">${esc(pj.name)}</span>` : ''}<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span></div>
+        <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(pj?.name || termKindLabel(t))}</div></div>
+        <div class="m-row-end">${folderBadge(folderTarget(t, true))}<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span></div>
       </div>`;
     }
     const c = entry.item;
     const st = consoleStateOf(c);
     return `<div class="m-row" data-open-con="${esc(c.id)}">
       ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
-      <div class="m-row-main"><div class="m-row-t">${esc(consoleLabel(c))}</div><div class="m-row-s">외부 콘솔</div></div>
-      <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge agy">콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
+      <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
     </div>`;
   }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">열린 터미널이 없습니다. 위에서 바로 시작해 보세요.</div>';
 
@@ -110,8 +125,8 @@ function homeListsHTML() {
     const ag = r.agent || 'claude';
     return `<div class="m-row" data-hrecent="${esc(r.sessionId)}">
       ${agentIcon(ag)}
-      <div class="m-row-main"><div class="m-row-t">${esc(sessionLabel(r))}</div><div class="m-row-s">${esc([r.branch?.isBranch && r.branch?.parentTitle ? `원본: ${r.branch.parentTitle}` : '', base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · '))}</div></div>
-      <div class="m-row-end">${folderBadge(folderTarget(r))}${branchTagHTML(r.branch)}<button class="btn-sm" data-hresume="${esc(r.sessionId)}">이어하기</button></div>
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${esc(ago(r.mtime))}</div></div>
+      <div class="m-row-end"><button class="btn-sm" data-hresume="${esc(r.sessionId)}">이어하기</button></div>
     </div>`;
   }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">최근 대화 기록이 없습니다.</div>';
 
@@ -121,23 +136,23 @@ function homeListsHTML() {
     const bCls = st === 'running' ? 'warn' : st === 'error' ? 'lim' : st === 'ok' ? 'ok' : '';
     const bTxt = st === 'running' ? '실행 중' : st === 'error' ? '오류' : st === 'ok' ? '완료' : '대기';
     return `<div class="m-row" data-open-app="${esc(a.id)}">
-      <div class="m-row-main"><div class="m-row-t">${esc(a.name)}</div><div class="m-row-s">${esc(a.description || a.type || '')}</div></div>
-      <div class="m-row-end"><span class="badge">${esc(a.type || 'app')}</span><span class="badge ${bCls}">${bTxt}</span></div>
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(a.name)}</button><div class="m-row-s">${esc(a.description || a.type || '')}</div></div>
+      <div class="m-row-end"><span class="badge ${bCls}">${bTxt}</span></div>
     </div>`;
-  }).join('') || `<div class="empty" style="padding:20px 16px;text-align:center">${state.homeApps ? '등록된 앱이 없습니다.' : '불러오는 중…'}</div>`;
+  }).join('') || `<div class="empty">${state.homeAppsError ? '앱을 불러오지 못했습니다.' : state.homeApps ? '등록된 앱이 없습니다.' : '불러오는 중…'}</div>`;
 
   const schedList = (state.homeSchedules || []).slice(0, 4);
   const schedRows = schedList.map((s) => {
     const active = s.state === 'active';
-    const trig = s.trigger?.kind === 'interval' ? `${s.trigger.everyMinutes}분마다` : (s.trigger?.expression || '');
+    const trig = s.trigger ? formatScheduleCadence(s.trigger) : '';
     const tgt = s.target?.projectId
       ? ((state.projects || []).find((p) => p.id === s.target.projectId)?.name || s.target.projectId)
       : base(s.target?.cwd || '');
     return `<div class="m-row" data-hnav="schedules">
-      <div class="m-row-main"><div class="m-row-t">${esc(s.name)}</div><div class="m-row-s">${esc([tgt, s.target?.cli, trig].filter(Boolean).join(' · '))}</div></div>
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(s.name)}</button><div class="m-row-s">${esc([tgt, s.target?.cli, trig].filter(Boolean).join(' · '))}</div></div>
       <div class="m-row-end"><span class="badge ${active ? 'ok' : ''}">${active ? '활성' : '일시정지됨'}</span></div>
     </div>`;
-  }).join('') || `<div class="empty" style="padding:20px 16px;text-align:center">${state.homeSchedules ? '등록된 스케줄이 없습니다.' : '불러오는 중…'}</div>`;
+  }).join('') || `<div class="empty">${state.homeSchedulesError ? '스케줄을 불러오지 못했습니다.' : state.homeSchedules ? '등록된 스케줄이 없습니다.' : '불러오는 중…'}</div>`;
 
   return `
     <section class="sheet">
@@ -164,20 +179,20 @@ function loadHomeExtras(force = false) {
   if (!force && now - homeExtrasAt < 10_000) return;
   homeExtrasAt = now;
   Promise.all([
-    api('/api/apps').then((r) => { state.homeApps = r?.apps || []; }).catch(() => { state.homeApps ||= []; }),
-    api('/api/schedules').then((r) => { state.homeSchedules = r?.items || []; }).catch(() => { state.homeSchedules ||= []; }),
+    api('/api/apps', { requireOk: true }).then((r) => { state.homeApps = r?.apps || []; state.homeAppsError = false; }).catch(() => { state.homeAppsError = true; }),
+    api('/api/schedules', { requireOk: true }).then((r) => { state.homeSchedules = r?.items || []; state.homeSchedulesError = false; }).catch(() => { state.homeSchedulesError = true; }),
   ]).then(() => {
     if (state.sel.kind === 'home') {
-      const l = $('#homeLists');
-      if (l) l.innerHTML = homeListsHTML();
+      updateHomeWidget('homeLists', homeListsHTML());
     }
   });
 }
 
 function refreshHomeWidgets() {
   if (state.sel.kind !== 'home') return;
-  const s = $('#homeStats'); if (s) s.innerHTML = homeStatsHTML();
-  const l = $('#homeLists'); if (l) l.innerHTML = homeListsHTML();
+  updateHomeWidget('homeAttention', homeAttentionHTML());
+  updateHomeWidget('homeStats', homeStatsHTML());
+  updateHomeWidget('homeLists', homeListsHTML());
   loadHomeExtras(false);
 }
 
@@ -257,16 +272,28 @@ function viewHome() {
     <header class="h-hero">
       <div class="h-hero-txt">
         <h1>홈</h1>
-        <p class="h-hero-sub">실시간 에이전트 세션 · AI 한도 · GPU 워크스페이스 요약</p>
       </div>
       <button class="primary" data-hopen-new="1">${ICO.plus} 새 터미널</button>
     </header>
+    <div id="homeAttention">${homeAttentionHTML()}</div>
     <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
     <div class="h-two" id="homeLists">${homeListsHTML()}</div>
   </div>`;
   loadHomeExtras(true);
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
+    const attention = e.target.closest('[data-home-attention]');
+    if (attention) {
+      const target = JSON.parse(attention.dataset.homeAttention);
+      window.acknowledgeAttention?.(target);
+      renderSide?.();
+      return select(target, target.kind === 'term' ? 'split' : target.kind === 'recent' ? 'chat' : undefined);
+    }
+    if (e.target.closest('[data-home-attention-more]')) {
+      if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(true);
+      else setSideCollapsed(false);
+      return $('.side-attention [data-side-attention]')?.focus();
+    }
     const resBtn = e.target.closest('[data-hresume]');
     if (resBtn) { e.stopPropagation(); return resumeRecentSession(resBtn.dataset.hresume, resBtn); }
     const openApp = e.target.closest('[data-open-app]');
@@ -293,22 +320,38 @@ function viewHome() {
 }
 
 // ---------- Unified Terminals & Sessions Workspace (Active | Recent | Favorites) ----------
+const recentPageSize = 20;
+let recentVisibleCount = recentPageSize;
+
+async function setListedFavorite(key, keys, on, trigger) {
+  try {
+    const r = await api('/api/favorites', { method: 'POST', body: on ? { key, on: true } : { key, keys, on: false } });
+    if (!r.favs) return;
+    state.favs = new Set(r.favs);
+    const shouldRestore = document.activeElement === trigger;
+    renderSide();
+    if (state.sel.kind === 'terms') {
+      viewTerms();
+      if (shouldRestore) {
+        const attr = trigger.hasAttribute('data-recent-actions') ? 'data-recent-actions' : 'data-fav';
+        const replacement = $(`#termsBody [${attr}="${CSS.escape(trigger.getAttribute(attr))}"]`);
+        (replacement || $('[data-terms-tab][aria-selected="true"]'))?.focus({ preventScroll: true });
+      }
+    }
+  } catch (error) { toast(error.message, 5000, 'danger'); }
+}
+
 function recentRowHTML(r) {
   const ag = r.agent || 'claude';
-  const fk = `sid:${r.sessionId}`, on = (state.favs || new Set()).has(fk);
-  const acc = ag === 'agy' && state.agyQuota?.account ? state.agyQuota.account.replace(/@.*/, '') : '';
-  const parentNote = r.branch?.isBranch && r.branch?.parentTitle ? `원본: ${r.branch.parentTitle}` : '';
-  const sub = [parentNote, base(r.cwd), acc, ago(r.mtime)].filter(Boolean).join(' · ') || providerName(ag);
-  const delRecTitle = '기록 삭제';
-  const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
+  const on = state.favs.has(`sid:${r.sessionId}`);
+  const sub = [base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · ') || providerName(ag);
   return `<div class="m-row" data-key="recent:${esc(r.sessionId)}">
     ${agentIcon(ag)}
-    <div class="m-row-main"><div class="m-row-t">${esc(sessionLabel(r))}</div><div class="m-row-s">${esc(sub)}</div></div>
+    <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${on ? '<span class="recent-favorite" role="img" aria-label="즐겨찾기">★</span> ' : ''}${esc(sub)}</div></div>
     <div class="m-row-end">
       ${branchTagHTML(r.branch)}
-      <span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${on ? '즐겨찾기 해제' : '즐겨찾기'}">${on ? ICO.starFill : ICO.star}</span>
-      <button class="record-delete danger ghost icon-btn btn-sm" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>
       <button class="btn-sm" data-hresume="${esc(r.sessionId)}">이어하기</button>
+      <button type="button" class="ghost icon-btn btn-sm" data-recent-actions="${esc(r.sessionId)}" aria-label="${esc(`대화 메뉴: ${sessionLabel(r)}`)}" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
     </div>
   </div>`;
 }
@@ -368,7 +411,7 @@ function paintTermsBody() {
           const fk = favKeyOf(`term:${t.id}`), on = !!fk && (state.favs || new Set()).has(fk);
           return `<div class="m-row" data-open-term="${esc(t.id)}">
             ${agentIcon(kind, meta.dot)}
-            <div class="m-row-main"><div class="m-row-t">${esc(termLabel(t))}</div><div class="m-row-s">${esc(termKindLabel(t))}${base(t.cwd) ? ` · ${esc(base(t.cwd))}` : ''}</div></div>
+            <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(termKindLabel(t))}${base(t.cwd) ? ` · ${esc(base(t.cwd))}` : ''}</div></div>
             <div class="m-row-end">
               ${branchTagHTML(t.branch)}
               ${fk ? `<span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0">${on ? ICO.starFill : ICO.star}</span>` : ''}
@@ -382,7 +425,7 @@ function paintTermsBody() {
         const st = consoleStateOf(c);
         return `<div class="m-row" data-open-con="${esc(c.id)}">
           ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
-          <div class="m-row-main"><div class="m-row-t">${esc(consoleLabel(c))}</div><div class="m-row-s">외부 콘솔</div></div>
+          <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
           <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
         </div>`;
       }).join('');
@@ -401,7 +444,7 @@ function paintTermsBody() {
     const restoreFocus = previousFilter && document.activeElement === previousFilter;
     const rf = state.recentFilter || '';
     const qTerms = termsOf(state.recentQuery);
-    const fbtn = (val, label) => `<button data-rfilt="${val}" class="${rf === val ? 'on' : ''}">${label}</button>`;
+    const fbtn = (val, label) => `<button data-rfilt="${val}" aria-pressed="${rf === val}" class="${rf === val ? 'on' : ''}">${label}</button>`;
     const list = (state.recentByAgent?.[rf] || state.recent)
       .filter((r) => (!rf || (r.agent || 'claude') === rf))
       .filter((r) => !qTerms.length || qTerms.every((q) => `${sessionLabel(r)} ${r.cwd || ''}`.toLowerCase().includes(q)))
@@ -416,7 +459,7 @@ function paintTermsBody() {
       return '이전';
     };
     const grouped = [];
-    for (const r of list) {
+    for (const r of list.slice(0, recentVisibleCount)) {
       const b = bucketOf(r.mtime);
       if (!grouped.length || grouped[grouped.length - 1][0] !== b) grouped.push([b, []]);
       grouped[grouped.length - 1][1].push(r);
@@ -424,13 +467,14 @@ function paintTermsBody() {
     const groupsHTML = grouped.map(([b, xs]) => `<div><div class="dayhdr">${b}</div><div class="sheet">${xs.map(recentRowHTML).join('')}</div></div>`).join('')
       || '<div class="h-empty-card"><b>일치하는 최근 대화 기록이 없습니다</b></div>';
     host.innerHTML = `<div class="row" style="justify-content:space-between;gap:10px">
-        <div class="seg" role="tablist" aria-label="에이전트 필터">${fbtn('', '전체')}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div>
+        <div class="seg" role="group" aria-label="에이전트 필터">${fbtn('', '전체')}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div>
         <div class="row" style="gap:6px">
           <input id="recFilter" class="btn-sm" type="search" value="${esc(state.recentQuery || '')}" placeholder="목록 필터…" style="width:190px">
           <button class="ghost icon-btn btn-sm" data-rrefresh="1" aria-label="새로고침" title="세션 기록 새로고침">${ICO.refresh}</button>
         </div>
       </div>
-      ${groupsHTML}`;
+      ${groupsHTML}
+      ${list.length > recentVisibleCount ? '<button type="button" class="btn-sm recent-more" data-recent-more>이전 대화 더 보기</button>' : ''}`;
     const inp = $('#recFilter', host);
     if (inp) {
       if (restoreFocus) {
@@ -442,6 +486,7 @@ function paintTermsBody() {
         if (e.type === 'compositionend') delete inp.dataset.composing;
         if (e.isComposing || inp.dataset.composing || state.recentQuery === inp.value) return;
         state.recentQuery = inp.value;
+        recentVisibleCount = recentPageSize;
         paintTermsBody();
       };
     }
@@ -454,18 +499,18 @@ function paintTermsBody() {
     if (entry.kind === 'proj') {
       const p = entry.item;
       const done = (p.tasks || []).filter((t) => t.stage === 'done').length;
-      return `<div class="m-row" data-open-proj="${esc(p.id)}"><span class="pj-dot" style="margin:0 6px"></span><div class="m-row-main"><div class="m-row-t">${esc(p.name)}</div><div class="m-row-s">Project · ${done}/${(p.tasks || []).length} 완료</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge c">Project</span></div></div>`;
+      return `<div class="m-row" data-open-proj="${esc(p.id)}"><span class="pj-dot" style="margin:0 6px"></span><div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(p.name)}</button><div class="m-row-s">Project · ${done}/${(p.tasks || []).length} 완료</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge c">Project</span></div></div>`;
     }
     if (entry.kind === 'term') {
       const t = entry.item;
       const meta = termStatusMeta(t);
-      return `<div class="m-row" data-open-term="${esc(t.id)}">${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}<div class="m-row-main"><div class="m-row-t">${esc(termLabel(t))}</div><div class="m-row-s">${esc(base(t.cwd))}</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" data-fav-keys="${esc((entry.allKeys || [f]).join(','))}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span></div></div>`;
+      return `<div class="m-row" data-open-term="${esc(t.id)}">${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}<div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(base(t.cwd))}</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" data-fav-keys="${esc((entry.allKeys || [f]).join(','))}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span></div></div>`;
     }
     if (entry.kind === 'sid') {
       const sid = entry.sid;
       const r = entry.item;
       if (r) return recentRowHTML(r);
-      return `<div class="m-row" data-key="recent:${esc(sid)}"><span class="dot dead"></span><div class="m-row-main"><div class="m-row-t">${esc(sid.slice(0, 8))}</div><div class="m-row-s">세션 기록</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span></div></div>`;
+      return `<div class="m-row" data-key="recent:${esc(sid)}"><span class="dot dead"></span><div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sid.slice(0, 8))}</button><div class="m-row-s">세션 기록</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span></div></div>`;
     }
     return '';
   }).filter(Boolean).join('');
@@ -481,13 +526,13 @@ function viewTerms() {
   const activeN = state.terms.length + cons.length;
   const favN = resolvedFavs().length;
   const tab = state.termsTab || 'active';
-  const tbtn = (id, label, cnt = 0) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" class="${tab === id ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+  const tbtn = (id, label, cnt = 0) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
 
   $('#view').innerHTML = `<div class="page-wrap">
     <header class="page-hd">
       <div class="page-hd-left">
         <h1>터미널</h1>
-        <div class="seg" role="tablist" aria-label="터미널 영역">
+        <div class="seg" role="tablist" data-keyboard-tabs aria-label="터미널 영역">
           ${tbtn('active', '터미널', activeN)}
           ${tbtn('recent', '최근 대화')}
           ${tbtn('favs', '즐겨찾기', favN)}
@@ -504,11 +549,23 @@ function viewTerms() {
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
     const tabBtn = e.target.closest('[data-terms-tab]');
-    if (tabBtn) { state.termsTab = tabBtn.dataset.termsTab; return viewTerms(); }
+    if (tabBtn) {
+      state.termsTab = tabBtn.dataset.termsTab;
+      viewTerms();
+      return $(`[data-terms-tab="${state.termsTab}"]`)?.focus({ preventScroll: true });
+    }
     const fbtn = e.target.closest('[data-tview-filt]');
-    if (fbtn) { state.termFilter = fbtn.dataset.tviewFilt; return paintTermsBody(); }
+    if (fbtn) {
+      state.termFilter = fbtn.dataset.tviewFilt;
+      paintTermsBody();
+      return $(`[data-tview-filt="${state.termFilter}"]`)?.focus({ preventScroll: true });
+    }
     const mbtn = e.target.closest('[data-tview-mode]');
-    if (mbtn) { state.termsView = mbtn.dataset.tviewMode; return paintTermsBody(); }
+    if (mbtn) {
+      state.termsView = mbtn.dataset.tviewMode;
+      paintTermsBody();
+      return $(`[data-tview-mode="${state.termsView}"]`)?.focus({ preventScroll: true });
+    }
     if (e.target.closest('#btnCleanExited')) {
       const exitedIds = state.terms.filter((t) => t.exited !== null).map((t) => t.id);
       if (!exitedIds.length) return;
@@ -527,21 +584,37 @@ function viewTerms() {
     const rrBtn = e.target.closest('[data-rrefresh]');
     if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; paintTermsBody(); }); return; }
     const rfBtn = e.target.closest('[data-rfilt]');
-    if (rfBtn) { e.stopPropagation(); state.recentFilter = rfBtn.dataset.rfilt; paintTermsBody(); refreshRecent(); return; }
+    if (rfBtn) {
+      state.recentFilter = rfBtn.dataset.rfilt;
+      recentVisibleCount = recentPageSize;
+      paintTermsBody();
+      $(`[data-rfilt="${state.recentFilter}"]`)?.focus({ preventScroll: true });
+      refreshRecent();
+      return;
+    }
+    if (e.target.closest('[data-recent-more]')) {
+      const firstNew = recentVisibleCount;
+      recentVisibleCount += recentPageSize;
+      paintTermsBody();
+      return $('#termsBody').querySelectorAll('.m-row-t')[firstNew]?.focus();
+    }
+    const recentActions = e.target.closest('[data-recent-actions]');
+    if (recentActions) {
+      const id = recentActions.dataset.recentActions;
+      const key = `sid:${id}`;
+      const on = state.favs.has(key);
+      return openMoreMenu(recentActions, [
+        { label: on ? '즐겨찾기 해제' : '즐겨찾기', icon: on ? ICO.starFill : ICO.star, onClick: () => setListedFavorite(key, [key], !on, recentActions) },
+        { label: '기록 삭제', icon: ICO.trash, tone: 'danger', onClick: () => hideRecentRecord(id, recentActions) },
+      ]);
+    }
     const star = e.target.closest('[data-fav]');
     if (star) {
       e.stopPropagation();
       const key = star.dataset.fav;
       const keys = star.dataset.favKeys ? star.dataset.favKeys.split(',').filter(Boolean) : [key];
       const on = !keys.some((k) => (state.favs || new Set()).has(k));
-      api('/api/favorites', { method: 'POST', body: on ? { key, on: true } : { key, keys, on: false } }).then((r) => {
-        if (r.favs) {
-          state.favs = new Set(r.favs);
-          renderSide();
-          if (state.sel.kind === 'terms') viewTerms();
-        }
-      }).catch((er) => toast(er.message, 5000, 'danger'));
-      return;
+      return setListedFavorite(key, keys, on, star);
     }
     const remove = e.target.closest('[data-hide-record]');
     if (remove) { e.stopPropagation(); return hideRecentRecord(remove.dataset.hideRecord, remove); }

@@ -400,11 +400,25 @@ function sideLiveStateTag(st, dormant = false) {
   return '<span class="srow-tag srow-status waiting">대기</span>';
 }
 
+const ACK_ATTENTION_KEY = 'ach.ackAttention.v1';
+function loadAckAttention() {
+  try { return new Set(JSON.parse(localStorage.getItem(ACK_ATTENTION_KEY) || '[]')); } catch { return new Set(); }
+}
+const attentionAckKey = (item) => `${item.kind || ''}:${item.id || ''}|${item.event || item.task || ''}|${item.at || ''}`;
+window.isAttentionAcked = (item) => loadAckAttention().has(attentionAckKey(item));
+window.acknowledgeAttention = (item) => {
+  if (!item || item.kind === 'term') return;
+  const set = loadAckAttention();
+  set.add(attentionAckKey(item));
+  const arr = [...set].slice(-200);
+  try { localStorage.setItem(ACK_ATTENTION_KEY, JSON.stringify(arr)); } catch {}
+};
+
 function sideAttentionReason(term) {
   if (term.exited !== null) return '';
+  if (term.responseKind === 'approval') return '승인 필요';
+  if (term.responseKind === 'selection') return '선택 필요';
   if (term.startupBlock === 'login') return '로그인 필요';
-  if (['folder-trust', 'permission', 'confirmation'].includes(term.startupBlock)) return '승인 또는 확인 필요';
-  if (term.needsInput) return '입력 필요';
   return '';
 }
 
@@ -539,10 +553,13 @@ function renderSide() {
       </span>
     </div>`;
   }).join('') || `<div class="srow-empty">${fTerms.length ? '필터 일치 항목 없음' : 'Project 없음'}</div>`);
-  const attention = (state.terms || []).filter(term => !isEphemeralTerm(term)).flatMap(term => {
+  const replies = [], attention = [];
+  for (const term of state.terms || []) {
+    if (isEphemeralTerm(term) && !term.projectTask) continue;
     const reason = sideAttentionReason(term);
-    return reason ? [{ key: `term:${term.id}`, title: termLabel(term), reason, tab: 'split' }] : [];
-  });
+    if (!reason) continue;
+    (term.responseKind ? replies : attention).push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: 'screen' });
+  }
   for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
     if (!record.error || key === 'console:null') continue;
     const term = (state.terms || []).find(t => `term:${t.id}` === key);
@@ -554,14 +571,15 @@ function renderSide() {
       reason: record.uncertain ? '전달 여부 확인 필요' : '전송 실패', tab: 'chat' });
   }
   for (const item of state.attention || []) {
+    if (window.isAttentionAcked(item)) continue;
     attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
-      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version }) });
+      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event }) });
   }
-  const needsAttention = attention.length ? `<section class="ssec side-attention"><div class="ssec-hd">
-    <span class="ssec-title">확인 필요 <span class="badge lim">${attention.length}</span></span></div>
-    <div class="side-attention-list">${attention.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
+  const attentionSection = (label, items) => items.length ? `<section class="ssec side-attention"><div class="ssec-hd">
+    <span class="ssec-title">${label} <span class="badge lim">${items.length}</span></span></div>
+    <div class="side-attention-list">${items.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
       <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>`).join('')}</div></section>` : '';
-  let h = `${navigation}${needsAttention}<div class="ssec">
+  let h = `${navigation}${attentionSection('내 응답 필요', replies)}${attentionSection('확인 필요', attention)}<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('projects', pjFolded, 'Project')}
       <span class="ssec-title" data-key="projects">Project <span class="srow-meta">${projects.length || ''}</span>${pjFolded && pjBusyN ? `<span class="srow-tag busy">실행 ${pjBusyN}</span>` : ''}</span>
@@ -1028,7 +1046,12 @@ $('#side')?.addEventListener('click', async (e) => {
   const it = e.target.closest('[data-key]');
   const attentionItem = e.target.closest('[data-side-attention]');
   if (attentionItem) {
-    if (attentionItem.dataset.attentionTarget) return select(JSON.parse(attentionItem.dataset.attentionTarget), attentionItem.dataset.attentionTab);
+    if (attentionItem.dataset.attentionTarget) {
+      const target = JSON.parse(attentionItem.dataset.attentionTarget);
+      window.acknowledgeAttention(target);
+      renderSide();
+      return select(target, attentionItem.dataset.attentionTab);
+    }
     const key = attentionItem.dataset.sideAttention;
     const split = key.indexOf(':');
     return select({ kind: key.slice(0, split), id: key.slice(split + 1) }, attentionItem.dataset.attentionTab);

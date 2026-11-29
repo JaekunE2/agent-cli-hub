@@ -508,8 +508,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       lastPreviewText = freshPreview;
       lastPreviewAt = Date.now();
     }
-    // During momentary ConPTY clear/redraw gaps, keep last preview up to 2.5s so height stays rock steady
-    const preview = freshPreview || ((Date.now() - lastPreviewAt < 2500) ? lastPreviewText : '');
+    // Keep last preview steady throughout the active turn so live bubble height never collapses & jumps
+    const preview = freshPreview || lastPreviewText;
 
     const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const lastUser = [...(messages || [])].reverse().find((m) => m.role === 'user');
@@ -744,6 +744,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       lastSig = sig;
       lastMessages = d.messages || [];
       const v = container;
+      const prevScrollTop = v.scrollTop;
       const atBottom = v.scrollHeight - v.scrollTop - v.clientHeight < 80 || !box.dataset.painted;
       const b = d.base || 0;
       const childBranches = d.lineage?.children || [];
@@ -847,7 +848,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
               verification: persistentVerification ? { at: gi, stamp: m.ts, runs } : null });
           }
           const work = chatWorkCardHTML(workResult, openWorkIds.has(workResult?.id));
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${work}${usage}${branchChipsHTML(gi)}</div></div>`);
+          const details = work || usage ? `<div class="msg-details-strip">${work}${usage}</div>` : '';
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${branchChipsHTML(gi)}</div></div>`);
         }
       });
       flushTools();
@@ -1026,6 +1028,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       else if (atBottom) {
         v.scrollTop = v.scrollHeight;
         requestAnimationFrame(() => { if (v.isConnected) v.scrollTop = v.scrollHeight; });
+      } else {
+        v.scrollTop = prevScrollTop;
       }
 
       const hasMore = jump && b + d.messages.length < (d.total || 0);
