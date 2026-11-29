@@ -229,6 +229,7 @@ window.HUB_DIRECT_CLI = (() => {
     try { if (typeof paintActiveTermStatus === 'function') paintActiveTermStatus(); } catch {}
     try { if (typeof renderSide === 'function') renderSide(); } catch {}
     try { if (typeof updateDocTitle === 'function') updateDocTitle(); } catch {}
+    try { window.HUB_UX?.syncFloatingDirectPill?.(); } catch {}
   }
   function hasRunning(sessionId = '', termId = '') {
     if (!activeControllers.size) return false;
@@ -400,6 +401,8 @@ function setSessionBar(identity, views, actions, subagents, folders) {
     ]);
   };
   if (subagents) mountSubagents($('#bar .session-views'), subagents);
+  window.HUB_UX?.syncFloatingDirectPill?.();
+  window.HUB_UX?.syncGpuChip?.();
 }
 
 function sessionOriginButton(branch) {
@@ -767,6 +770,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <label class="chat-me-field chat-me-model"><span>모델</span><select data-direct-model aria-label="외부 CLI 모델"></select></label>
       <label class="chat-me-field"><span>추론력</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
     </div>
+    <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
+    <div class="chat-smart-bar" data-chat-paste-hint hidden></div>
+    <div class="chat-smart-bar" data-chat-busy-bar hidden><button type="button" class="chat-busy-toggle" data-busy-mode-btn aria-pressed="false" title="클릭하여 즉시 끼어들기 전송 전환">작업 중 · 대기 전송</button></div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
@@ -774,7 +780,21 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     </div>
   </div>`;
 
+  const connBarEl = $('.chat-conn-bar', barHost);
   const connEl = $('[data-chat-conn]', barHost);
+  const smartChipsEl = $('[data-chat-smart-chips]', barHost);
+  const pasteHintEl = $('[data-chat-paste-hint]', barHost);
+  const busyBarEl = $('[data-chat-busy-bar]', barHost);
+  const busyModeBtn = $('[data-busy-mode-btn]', barHost);
+  let immediateSendMode = false;
+  if (busyModeBtn) {
+    busyModeBtn.onclick = () => {
+      immediateSendMode = !immediateSendMode;
+      busyModeBtn.classList.toggle('immediate', immediateSendMode);
+      busyModeBtn.setAttribute('aria-pressed', String(immediateSendMode));
+      busyModeBtn.textContent = immediateSendMode ? '⚡ 중단(Esc) 후 즉시 전송' : '작업 중 · 대기 전송';
+    };
+  }
   const accSel = $('[data-chat-acc]', barHost);
   const applyBtn = $('[data-chat-apply]', barHost);
   const repIn = $('textarea', barHost);
@@ -957,6 +977,36 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (!lt && !activeConsolePid && !directRunning) connEl.title = connEl.textContent.trim();
     connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid && !directRunning);
     syncApplyBtn();
+    const isBusyNow = !!(lt && termStateOf(lt) === 'busy') || !!directRunning;
+    const curCwd = lt?.cwd || cwd || '';
+    const hasTyped = !!(repIn && repIn.value.trim());
+    const directMode = /^@(claude|codex|agy)(?:\s|$)/i.test((repIn?.value || '').trimStart());
+    if (busyBarEl) busyBarEl.hidden = !(isBusyNow && hasTyped && !directMode);
+    window.HUB_UX?.syncSmartFollowups?.(smartChipsEl, {
+      cwd: curCwd,
+      chatHost,
+      isBusy: isBusyNow,
+      hasText: hasTyped,
+      onOpenGit: showGitChanges,
+      onRunPrompt: (txt, autoSend) => {
+        if (!repIn) return;
+        repIn.value = txt;
+        fitRep();
+        if (autoSend) sendReply();
+        else repIn.focus();
+      },
+    });
+    window.HUB_UX?.syncTopIconBadges?.({ term: lt, cwd: curCwd, sid });
+    window.HUB_UX?.syncQuotaChip?.(connBarEl, {
+      agent: lt?.agent || getSelectedAgent(),
+      accountId: lt?.account?.id || accSel?.value || '',
+      msgTotal: chatHost?._chatMsgTotal || 0,
+      term: lt,
+      sid,
+      cwd: curCwd,
+    });
+    window.HUB_UX?.syncGpuChip?.();
+    window.HUB_UX?.syncFloatingDirectPill?.();
   };
   const showGitChanges = async () => {
     const targetCwd = findLiveTerm()?.cwd || cwd;
@@ -1130,14 +1180,61 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   }, true);
   repIn.addEventListener('blur', () => setTimeout(closeMention, 140));
 
+  const draftKey = sid || (activeTermId ? `term:${activeTermId}` : recoveryKey);
+  let draftSaveTimer = null;
+  let pasteHintTimer = null;
+  const syncInputIntent = () => {
+    const lt = findLiveTerm();
+    const isBusyNow = !!(lt && termStateOf(lt) === 'busy');
+    const intent = window.HUB_UX?.detectComposerIntent?.(repIn.value, isBusyNow);
+    if (replyRow) {
+      replyRow.classList.remove('intent-claude', 'intent-codex', 'intent-agy', 'intent-slash', 'intent-busy');
+      if (intent?.cls) replyRow.classList.add(intent.cls);
+    }
+    if (busyBarEl) busyBarEl.hidden = !(isBusyNow && repIn.value.trim() && intent?.mode !== 'direct');
+    if (smartChipsEl && repIn.value.trim()) smartChipsEl.hidden = true;
+    if (pasteHintEl && !repIn.value.trim()) pasteHintEl.hidden = true;
+  };
   const fitRep = () => {
     repIn.style.height = 'auto';
     repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
     updateSendAvailability();
     syncDirectCliBar();
     syncMentionPicker();
+    syncInputIntent();
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(() => {
+      const had = window.HUB_UX?.drafts?.has?.(sid, activeTermId);
+      window.HUB_UX?.drafts?.set?.(draftKey, repIn.value);
+      const hasNow = window.HUB_UX?.drafts?.has?.(sid, activeTermId);
+      if (had !== hasNow && typeof renderSide === 'function') renderSide();
+    }, 200);
   };
   repIn.addEventListener('input', fitRep);
+  repIn.addEventListener('paste', (ev) => {
+    const pasted = ev.clipboardData?.getData?.('text/plain') || '';
+    const hint = window.HUB_UX?.detectPasteIntent?.(pasted);
+    if (!hint || !pasteHintEl) return;
+    pasteHintEl.innerHTML = `<button type="button" class="smart-chip" data-paste-apply>${esc(hint.label)} 적용</button><button type="button" class="ghost icon-btn btn-sm" data-paste-close aria-label="닫기">${ICO.close}</button>`;
+    pasteHintEl.hidden = false;
+    pasteHintEl.querySelector('[data-paste-apply]').onclick = () => {
+      if (!repIn.value.startsWith(hint.prefix)) repIn.value = `${hint.prefix}${repIn.value}`;
+      pasteHintEl.hidden = true;
+      fitRep();
+      repIn.focus();
+    };
+    pasteHintEl.querySelector('[data-paste-close]').onclick = () => { pasteHintEl.hidden = true; };
+    clearTimeout(pasteHintTimer);
+    pasteHintTimer = setTimeout(() => { if (pasteHintEl.isConnected) pasteHintEl.hidden = true; }, 8500);
+  });
+  // Restore unsent draft for this session (#8)
+  if (!repIn.value && !chatSendRecovery.get(recoveryKey)?.typed) {
+    const savedDraft = window.HUB_UX?.drafts?.get?.(draftKey);
+    if (savedDraft) {
+      repIn.value = savedDraft;
+      requestAnimationFrame(fitRep);
+    }
+  }
 
   const notifySent = (targetTermId, text, submittedText = text) => {
     if (!chatHost) return;
@@ -1151,8 +1248,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     };
     chatHost._triggerPoll?.();
   };
-  const sendToTerm = async (id, text, waitForReady = false, resendIfMissing = false, nativeCommand = null) => {
-    const result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady, resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand } });
+  const sendToTerm = async (id, text, waitForReady = false, resendIfMissing = false, nativeCommand = null, immediate = false) => {
+    const result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady, resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand, ...(immediate ? { immediate: true } : {}) } });
     if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: result.delivery });
     if (!nativeCommand) notifySent(id, text, result.submittedText);
     if (nativeCommand?.tui && barHost.isConnected) {
@@ -1408,6 +1505,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const chosenEff = (directAgentShown === targetAg && directEffSel) ? directEffSel.value : pref.effort;
       window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
       if (quotedMsg) setQuotedMsg(null);
+      window.HUB_UX?.drafts?.clear?.(draftKey);
       repIn.value = ''; fitRep();
 
       const curTerm = findLiveTerm();
@@ -1567,7 +1665,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           return;
         }
         try {
-          await sendToTerm(existing.id, text, false, retry, nativeCommand);
+          const useImm = immediateSendMode;
+          immediateSendMode = false;
+          if (busyModeBtn) {
+            busyModeBtn.classList.remove('immediate');
+            busyModeBtn.setAttribute('aria-pressed', 'false');
+            busyModeBtn.textContent = '작업 중 · 대기 전송';
+          }
+          await sendToTerm(existing.id, text, false, retry, nativeCommand, useImm);
           syncConn();
           return;
         } catch (sendErr) {
@@ -1607,6 +1712,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (record.error && !barHost.isConnected) $('.chat-comp-host', $('#view'))?._restoreFailedSend?.(recoveryKey, record);
       if (!record.error) {
         chatSendRecovery.delete(recoveryKey);
+        window.HUB_UX?.drafts?.clear?.(draftKey);
+        if (pasteHintEl) pasteHintEl.hidden = true;
         if (!areaReview) {
           repHist?.sent(typed);
           if (repIn.value.trim() === typed) repIn.value = '';

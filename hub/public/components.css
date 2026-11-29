@@ -964,3 +964,112 @@ body.remote .desk { display: none; }
 @media (max-width: 760px) {
   .cw-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px minmax(0, 1fr); height: calc(100dvh - 100px); }
 }
+
+/* ---------- Context-Aware Interactive UX Cues (#1-#18) ---------- */
+/* #1 Dynamic floating bottom chip */
+.chat-bottom-float .scroll-bottom-btn.state-working {
+  background: color-mix(in srgb, var(--warn) 16%, var(--panel));
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--line-strong));
+  color: var(--text);
+}
+.chat-bottom-float .scroll-bottom-btn.state-arrived {
+  background: color-mix(in srgb, var(--ok) 18%, var(--panel));
+  border-color: color-mix(in srgb, var(--ok) 52%, var(--line-strong));
+  color: var(--text);
+}
+
+/* #2 Live working action pill & stop button */
+.chat-live-action { font-size: 11.5px; color: var(--muted); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-live-elapsed { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* #3 Tool group mini badges & file jump chips */
+details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tg-badges, .tg-files { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.tg-mini { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
+.tg-mini.edit { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.tg-mini.run { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+.tg-file-chip { min-height: 20px; height: 20px; padding: 0 6px; font-size: 11px; font-family: var(--mono); border-radius: var(--radius-xs); background: var(--panel); border: 1px solid var(--line-strong); color: var(--text); }
+.tg-file-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+/* #4 & #16 Turn completion summary footer + checkpoints */
+.turn-ux-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 6px; padding-top: 4px; font-size: 11.5px; color: var(--muted); }
+.turn-ux-meta { font-variant-numeric: tabular-nums; }
+.turn-ux-acts { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.turn-ux-btn { min-height: 22px; height: 22px; padding: 0 7px; font-size: 11px; }
+
+/* #5 Unread divider & floating question anchor rail */
+.chat-unread-divider { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: var(--accent); font-size: 11.5px; font-weight: 650; }
+.chat-unread-divider::before, .chat-unread-divider::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.chat-shell { position: relative; }
+.chat-q-rail { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); z-index: 12; display: flex; flex-direction: column; gap: 6px; padding: 6px 4px; border-radius: 999px; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); box-shadow: var(--shadow-low); opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+.chat-q-rail.visible, .chat-q-rail:hover, .chat-q-rail:focus-within { opacity: 1; pointer-events: auto; }
+.chat-q-dot { width: 8px; height: 8px; min-width: 8px; min-height: 8px; padding: 0; border-radius: 999px; border: 0; background: var(--line-strong); box-shadow: none; }
+.chat-q-dot:hover, .chat-q-dot.on { background: var(--accent); transform: scale(1.25); }
+
+/* #6 Smart follow-up chips & #9 paste hint */
+.chat-smart-bar { width: 100%; max-width: 880px; margin: 0 auto 6px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chat-reply-bar.compact .chat-smart-bar { max-width: 100%; }
+.chat-smart-bar[hidden] { display: none; }
+.smart-chip { min-height: 26px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 550; background: var(--panel2); border: 1px solid var(--line-strong); color: var(--text); box-shadow: none; }
+.smart-chip:hover { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.chat-busy-toggle { min-height: 24px; height: 24px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line)); color: var(--text); }
+.chat-busy-toggle.immediate { background: color-mix(in srgb, var(--danger) 16%, var(--panel)); border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
+
+/* #7 Composer intent tint */
+.chat-reply-in.intent-claude { border-color: #d97757; }
+.chat-reply-in.intent-claude .chat-send-btn { background: #d97757; border-color: #d97757; }
+.chat-reply-in.intent-codex { border-color: #10a37f; }
+.chat-reply-in.intent-codex .chat-send-btn { background: #10a37f; border-color: #10a37f; }
+.chat-reply-in.intent-agy { border-color: #4f86f7; }
+.chat-reply-in.intent-agy .chat-send-btn { background: #4f86f7; border-color: #4f86f7; }
+.chat-reply-in.intent-slash { border-color: var(--accent); }
+
+/* #8 Sidebar draft badge */
+.srow-tag.draft { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+
+/* #10 Background floating direct-call pill */
+.hub-direct-float { position: fixed; right: 16px; bottom: 72px; z-index: 65; display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--line-strong)); color: var(--text); font-size: 12px; font-weight: 600; box-shadow: var(--shadow-med); }
+.hub-direct-float.is-done { border-color: color-mix(in srgb, var(--ok) 55%, var(--line-strong)); background: color-mix(in srgb, var(--ok) 14%, var(--panel)); }
+
+/* #11 Top icon bar micro status dots */
+.session-views .seg button, .session-views .session-mobile-views { position: relative; }
+.bar-ico-dot { position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); pointer-events: none; }
+.bar-ico-dot.warn { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 28%, transparent); }
+
+/* #12 Background session done banner */
+.hub-done-banner { position: fixed; top: 12px; left: 50%; transform: translate(-50%, -18px); opacity: 0; pointer-events: none; z-index: 75; display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border-radius: 999px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--ok) 48%, var(--line-strong)); box-shadow: var(--shadow-med); font-size: 12.5px; max-width: min(520px, calc(100vw - 24px)); transition: opacity .18s ease, transform .18s ease; }
+.hub-done-banner.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.hub-done-ico { color: var(--ok); font-weight: 800; }
+.hub-done-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #13 Swipe visual cue on touch */
+.msg[data-swipe-dir="quote"] { box-shadow: -3px 0 0 var(--accent); }
+.msg[data-swipe-dir="copy"] { box-shadow: 3px 0 0 var(--ok); }
+
+/* #14 Quota / context threshold chip & #18 GPU chip */
+.ux-quota-chip { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; font-weight: 600; border-radius: 999px; color: var(--accent); }
+.ux-quota-chip.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.ux-gpu-chip { min-height: 26px; height: 26px; padding: 0 8px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; }
+.ux-gpu-chip.hot { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* #15 File link hover/long-press code peek popover */
+.ux-code-peek { position: fixed; z-index: 80; border-radius: var(--radius-md); background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-high, var(--shadow-med)); overflow: hidden; max-height: 290px; display: flex; flex-direction: column; }
+.ux-code-peek[hidden] { display: none; }
+.ux-code-peek .peek-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: var(--panel2); border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 650; }
+.ux-code-peek .peek-body { overflow: auto; padding: 6px 0; font: 11.5px/1.5 var(--mono); background: var(--bg); }
+.ux-code-peek .peek-ln { display: flex; gap: 8px; padding: 0 10px; white-space: pre; }
+.ux-code-peek .peek-ln.hi { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.ux-code-peek .peek-num { min-width: 32px; text-align: right; color: var(--muted); user-select: none; flex: none; }
+
+/* #17 Mobile LTE reconnect micro bar */
+.hub-net-bar { position: fixed; top: 8px; left: 50%; transform: translate(-50%, -20px); opacity: 0; pointer-events: none; z-index: 85; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-med); transition: opacity .18s ease, transform .18s ease; }
+.hub-net-bar.show { opacity: 1; transform: translate(-50%, 0); }
+.hub-net-bar.down { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.hub-net-bar.ok { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); color: var(--ok); }
+
+@media (max-width: 760px) {
+  .chat-q-rail { right: 4px; }
+  .chat-live-action { max-width: 140px; }
+  .hub-direct-float { bottom: 88px; right: 10px; }
+  .ux-gpu-chip { display: none; }
+}

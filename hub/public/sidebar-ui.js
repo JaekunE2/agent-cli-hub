@@ -682,9 +682,11 @@ function renderSide() {
         ? '<span class="srow-tag">관제</span>'
         : (!t.agent ? '<span class="srow-tag">셸</span>' : '');
       const brTip = branchTooltip(t.branch);
+      const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
         sideAttentionReason(t) ? `<span class="srow-tag busy">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(st, meta.dormant),
         unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
+        hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
         branchTagHTML(t.branch, true),
         subKindTag,
       ].filter(Boolean).join('');
@@ -717,8 +719,10 @@ function renderSide() {
     const liveDot = directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null);
     const delRecTitle = '기록 삭제';
     const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
+    const hasDraft = !!window.HUB_UX?.drafts?.has?.(r.sessionId, '');
     const subHTML = [
       liveDot ? sideLiveStateTag(liveDot) : '',
+      hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
       r.ideOnly ? '<span class="badge" title="Antigravity IDE 전용 세션 (입력 시 새 CLI 세션으로 자동 인계)">IDE</span>' : '',
       branchTagHTML(r.branch, true),
       `<span>${esc(ago(r.mtime))}</span>`,

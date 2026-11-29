@@ -498,7 +498,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let msgLimit = 120;
   let wasWorking = false;
   let workingStartTailTs = 0;
+  let workingStartedAt = 0;
+  let lastLiveAction = '';
   let idleStreak = 0;
+  const initialSeenGi = curSid && window.HUB_UX?.seen ? window.HUB_UX.seen.get(curSid) : -1;
   let lastPreviewText = '';
   let lastPreviewAt = 0;
   let showLiveScreen = true;
@@ -544,7 +547,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
 
     let hint = container._liveChatHint;
     if (rawBusy) {
-      if (!wasWorking) workingStartTailTs = tailTs || 0;
+      if (!wasWorking) {
+        workingStartTailTs = tailTs || 0;
+        workingStartedAt = Date.now();
+      }
       idleStreak = 0;
       wasWorking = true;
     } else if (tail?.role === 'assistant' && tailTs > workingStartTailTs && (!hint || tailTs >= hint.sentAt - 1000)) {
@@ -552,6 +558,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       idleStreak = 99;
       wasWorking = false;
       workingStartTailTs = 0;
+      workingStartedAt = 0;
       if (hint) { container._liveChatHint = null; hint = null; }
     } else if (wasWorking) {
       idleStreak++;
@@ -559,6 +566,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (idleStreak >= 3) {
         wasWorking = false;
         workingStartTailTs = 0;
+        workingStartedAt = 0;
       }
     }
 
@@ -585,8 +593,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       lastLiveMode = '';
       lastPreviewText = '';
       lastPreviewAt = 0;
+      lastLiveAction = '';
+      window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: false, deferred: deferredRender, hasMore: false });
       return false;
     }
+    if (!workingStartedAt) workingStartedAt = hint?.sentAt || Date.now();
 
     const freshPreview = termRead?.ok ? formatLiveTermPreview(termRead.lines, 14) : conPreview;
     if (freshPreview) {
@@ -604,20 +615,29 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const canImmediate = !!(showPendingUser && (lt || conPid));
     const hasScreen = !!(showLiveScreen && preview);
     const hasToggle = !!preview;
+    const liveAction = window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
+    lastLiveAction = liveAction;
+    const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
+    window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: true, deferred: deferredRender, actionText: liveAction });
     const modeKey = `${showPendingUser ? hint.pendingText : ''}|${canImmediate ? 'imm1' : 'imm0'}|${hasScreen ? 'pre' : 'dots'}|${hasToggle ? '1' : '0'}|${interactive?.key || ''}`;
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
 
-    if (modeKey === lastLiveMode && hasScreen) {
-      // Update text in-place so typing animation and scroll position stay silky smooth
-      const preEl = $('.chat-live-pre', liveHost);
-      if (preEl && preEl.textContent !== preview) {
-        preEl.textContent = preview;
-        preEl.scrollTop = preEl.scrollHeight;
-        if (wasNearBottom) container.scrollTop = container.scrollHeight;
+    if (modeKey === lastLiveMode) {
+      const actEl = $('[data-live-action]', liveHost);
+      if (actEl && actEl.textContent !== liveAction) actEl.textContent = liveAction;
+      const elEl = $('[data-live-elapsed]', liveHost);
+      if (elEl) elEl.textContent = elapsedTxt;
+      if (hasScreen) {
+        // Update text in-place so typing animation and scroll position stay silky smooth
+        const preEl = $('.chat-live-pre', liveHost);
+        if (preEl && preEl.textContent !== preview) {
+          preEl.textContent = preview;
+          preEl.scrollTop = preEl.scrollHeight;
+          if (wasNearBottom) container.scrollTop = container.scrollHeight;
+        }
       }
       return true;
     }
-    if (modeKey === lastLiveMode) return true;
     if (liveHost.contains(document.activeElement) && document.activeElement?.matches?.('input, textarea')) return true;
     lastLiveMode = modeKey;
 
@@ -626,6 +646,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       : '';
     const toggleBtn = hasToggle
       ? `<button type="button" class="ghost btn-sm" data-live-toggle style="min-height:22px;height:22px;font-size:11px;padding:0 7px">${showLiveScreen ? '터미널 출력 숨기기' : '터미널 출력 보기'}</button>`
+      : '';
+    const stopBtn = (lt || conPid) && !interactive
+      ? `<button type="button" class="ghost btn-sm danger" data-live-stop style="min-height:22px;height:22px;font-size:11px;padding:0 7px" title="현재 작업 중단 (Esc)">중단</button>`
       : '';
     const bodyHtml = hasScreen
       ? `<pre class="chat-live-pre">${esc(preview)}</pre>`
@@ -652,8 +675,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         <div class="msg-hd">
           <span class="w-role">${esc(who)}</span>
           <span class="chat-working-pill">${interactive ? '선택 대기 중' : '작업 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>'}</span>
+          ${liveAction ? `<span class="chat-live-action" data-live-action title="${esc(liveAction)}">${esc(liveAction)}</span>` : ''}
+          <span class="chat-live-elapsed" data-live-elapsed>${esc(elapsedTxt)}</span>
           <span style="flex:1"></span>
-          ${toggleBtn}
+          ${toggleBtn}${stopBtn}
         </div>
         <div class="msg-bubble">${promptHtml || bodyHtml}</div>
       </div>
@@ -718,6 +743,24 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         try { localStorage.setItem('ach.chatLiveScreen', showLiveScreen ? '1' : '0'); } catch {}
         lastLiveMode = '';
         updateLiveBubble(lastMessages);
+      };
+    }
+    const stopBtnEl = $('[data-live-stop]', liveHost);
+    if (stopBtnEl) {
+      stopBtnEl.onclick = async () => {
+        const target = resolveLiveTarget();
+        if (!target.lt && !target.conPid) return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
+        stopBtnEl.disabled = true;
+        try {
+          const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
+          const baseBody = target.lt ? { id: target.lt.id } : { pid: target.conPid };
+          await api(endpoint, { method: 'POST', body: { ...baseBody, keys: ['esc'] } });
+          toast('작업 중단(Esc)을 요청했습니다');
+          container._triggerPoll?.();
+        } catch (er) {
+          toast(er.message || '중단 요청 실패', 4000, 'danger');
+          if (stopBtnEl.isConnected) stopBtnEl.disabled = false;
+        }
       };
     }
     const immBtn = $('[data-pending-send-now]', liveHost);
@@ -834,7 +877,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (!force && !atBottom && box.dataset.painted) {
         deferredRender = true;
         lastMessages = d.messages || [];
-        if (floatWrap.isConnected) floatWrap.hidden = false;
+        if (floatWrap.isConnected) {
+          floatWrap.hidden = false;
+          window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: true, actionText: lastLiveAction });
+        }
       } else {
       deferredRender = false;
       lastSig = sig;
@@ -881,6 +927,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const openWorkIds = new Set([...msgsHost.querySelectorAll('.chat-work-card[open]')].map(el => el.dataset.workResult));
       const parts = [];
       let toolBuf = [];
+      let turnToolCount = 0;
+      let turnHasEdits = false;
+      let lastUserTs = 0;
+      let unreadInserted = false;
       const branchChipsHTML = (gi) => {
         const list = branchesByIdx.get(gi);
         if (!list?.length) return '';
@@ -888,6 +938,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       };
       const flushTools = () => {
         if (!toolBuf.length) return;
+        turnToolCount += toolBuf.length;
+        if (toolBuf.some((x) => /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || '')))) turnHasEdits = true;
         const tgKey = String(toolBuf[0].gi);
         const isOpen = openToolIds.has(tgKey);
         const toolBranches = toolBuf.map((x) => branchChipsHTML(x.gi)).filter(Boolean).join('');
@@ -899,7 +951,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
         const summaryHint = [...counts.entries()].slice(0, 3).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(', ');
         const summaryMore = counts.size > 3 ? ` 외 ${counts.size - 3}종` : '';
-        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary>도구 실행 ${toolBuf.length}건${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</summary><div class="toolgrp-body">${toolBuf.map((x) => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('')}</div></details>${toolBranches}`);
+        const miniBadges = window.HUB_UX?.buildToolGroupSummaryHTML ? window.HUB_UX.buildToolGroupSummaryHTML(toolBuf) : '';
+        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary><span>도구 실행 ${toolBuf.length}건${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span>${miniBadges}</summary><div class="toolgrp-body">${toolBuf.map((x) => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('')}</div></details>${toolBranches}`);
         toolBuf = [];
       };
       let lastDay = '';
@@ -949,9 +1002,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}">${linkPaths(hl(rawTxt, terms))}</div>${branchChipsHTML(gi)}`);
         } else if (m.role === 'user') {
           resultRequest = rawTxt;
+          turnToolCount = 0;
+          turnHasEdits = false;
+          lastUserTs = dt && !Number.isNaN(dt.getTime()) ? dt.getTime() : 0;
           const bodyHtml = linkUrls(linkPaths(hl(rawTxt, terms)));
           parts.push(`<div class="msg user${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
         } else {
+          if (!unreadInserted && initialSeenGi >= 0 && gi > initialSeenGi) {
+            unreadInserted = true;
+            parts.push('<div class="chat-unread-divider"><span>여기부터 새 응답</span></div>');
+          }
           const bodyHtml = !terms.length ? md(rawTxt) : `<div class="msg-body" style="white-space:pre-wrap">${linkUrls(linkPaths(hl(rawTxt, terms)))}</div>`;
           const turn = m.codexTurnId || String(gi);
           const usage = m.codexUsage?.length ? codexAnswerTokensHTML(m.codexUsage, turn, openTokenIds.has(turn)) : '';
@@ -968,7 +1028,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           }
           const work = chatWorkCardHTML(workResult, openWorkIds.has(workResult?.id));
           const details = work || usage ? `<div class="msg-details-strip">${work}${usage}</div>` : '';
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${branchChipsHTML(gi)}</div></div>`);
+          const elapsedMs = lastUserTs && dt && !Number.isNaN(dt.getTime()) ? Math.max(0, dt.getTime() - lastUserTs) : 0;
+          const turnFoot = window.HUB_UX?.buildTurnFooterHTML
+            ? window.HUB_UX.buildTurnFooterHTML({ elapsedMs, toolCount: turnToolCount, hasEdits: turnHasEdits, gi, ts: m.ts || '' })
+            : '';
+          turnToolCount = 0;
+          turnHasEdits = false;
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
         }
         emitDirectAfter(gi);
       });
@@ -1193,11 +1259,26 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         v.scrollTop = prevScrollTop;
       }
 
+      for (const button of msgsHost.querySelectorAll('[data-tool-jump-path]')) {
+        button.onclick = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const p = button.dataset.toolJumpPath;
+          if (p && window.HUB_CODE?.open) window.HUB_CODE.open({ cwd: d.cwd || tCur?.cwd || '', path: p, mode: 'files' });
+        };
+      }
+      container._chatMsgTotal = d.total || d.messages.length;
+      if (curSid && atBottom && d.messages.length) window.HUB_UX?.seen?.set(curSid, b + d.messages.length - 1);
+      window.HUB_UX?.syncQuestionRail?.(v, msgsHost);
+      window.HUB_UX?.bindMessageSwipe?.(msgsHost);
+      void window.HUB_UX?.hydrateTurnCheckpoints?.(msgsHost, d.cwd || tCur?.cwd || '');
+
       const hasMore = jump && b + d.messages.length < (d.total || 0);
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
         floatWrap.hidden = !(dist > 48 || hasMore || deferredRender);
+        window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, hasMore, actionText: lastLiveAction });
         if (deferredRender && dist < 64) {
           deferredRender = false;
           clearTimeout(chatPollTimer);

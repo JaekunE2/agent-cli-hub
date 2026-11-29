@@ -1,0 +1,796 @@
+// Context-aware interactive UX cues & micro-feedback (Items #1-#18)
+'use strict';
+
+window.HUB_UX = (() => {
+  const DRAFT_KEY = 'ach.chatDrafts.v1';
+  const SEEN_KEY = 'ach.lastSeenGi.v1';
+  const gitCache = new Map(); // cwd -> { at, data }
+  const codeCache = new Map(); // key -> { at, data }
+  let gpuCache = { at: 0, data: null };
+  let lastNetDown = false;
+  let netHideTimer = null;
+  let doneBannerTimer = null;
+  let directFloatTimer = null;
+
+  const safeEsc = (s) => (typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+
+  // ---------- #8 Session Draft Persistence ----------
+  function loadMap(key) {
+    try {
+      const o = JSON.parse(localStorage.getItem(key) || '{}');
+      return o && typeof o === 'object' ? o : {};
+    } catch { return {}; }
+  }
+  function saveMap(key, obj) {
+    try { localStorage.setItem(key, JSON.stringify(obj)); } catch {}
+  }
+  const drafts = {
+    get(k) { return k ? String(loadMap(DRAFT_KEY)[String(k)] || '') : ''; },
+    set(k, val) {
+      if (!k) return;
+      const all = loadMap(DRAFT_KEY);
+      const txt = String(val || '');
+      if (txt.trim()) all[String(k)] = txt.slice(0, 8000);
+      else delete all[String(k)];
+      // Keep most recent 40 drafts
+      const keys = Object.keys(all);
+      if (keys.length > 40) delete all[keys[0]];
+      saveMap(DRAFT_KEY, all);
+    },
+    clear(k) { this.set(k, ''); },
+    has(sid, termId) {
+      const all = loadMap(DRAFT_KEY);
+      if (sid && all[String(sid)]?.trim()) return true;
+      if (termId && all[`term:${termId}`]?.trim()) return true;
+      return false;
+    },
+  };
+
+  // ---------- #5 Last-Seen Message Index (Unread Divider) ----------
+  const seen = {
+    get(sid) {
+      if (!sid) return -1;
+      const v = loadMap(SEEN_KEY)[String(sid)];
+      return typeof v === 'number' ? v : -1;
+    },
+    set(sid, gi) {
+      if (!sid || typeof gi !== 'number' || gi < 0) return;
+      const all = loadMap(SEEN_KEY);
+      if ((all[String(sid)] ?? -1) >= gi) return;
+      all[String(sid)] = gi;
+      const keys = Object.keys(all);
+      if (keys.length > 120) delete all[keys[0]];
+      saveMap(SEEN_KEY, all);
+    },
+  };
+
+  // ---------- #1 Situation-Aware Floating Bottom Chip ----------
+  function updateFloatingChip(floatWrap, { working = false, deferred = false, hasMore = false, actionText = '' } = {}) {
+    if (!floatWrap || !floatWrap.isConnected) return;
+    const btn = floatWrap.querySelector('.scroll-bottom-btn');
+    if (!btn) return;
+    btn.classList.toggle('state-working', !!working);
+    btn.classList.toggle('state-arrived', !working && !!deferred);
+    const icoDown = (window.UI_ICO || {}).chevDown || '↓';
+    let html;
+    let label;
+    if (working) {
+      const shortAct = actionText ? ` · ${actionText}` : '';
+      html = `<span class="dot busy" style="width:6px;height:6px"></span><span>작업 중${safeEsc(shortAct)} · 보기</span>${icoDown}`;
+      label = '작업 중 · 최신 진행 보기';
+    } else if (deferred) {
+      html = `<span>✓ 새 응답 도착</span>${icoDown}`;
+      label = '새 응답 도착 · 맨 아래로 이동';
+    } else if (hasMore) {
+      html = `${icoDown}<span>최신 대화</span>`;
+      label = '최신 대화로 이동';
+    } else {
+      html = `${icoDown}<span>최하단</span>`;
+      label = '대화 최하단으로 이동';
+    }
+    if (btn.dataset.chipSig !== html) {
+      btn.dataset.chipSig = html;
+      btn.innerHTML = html;
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
+  }
+
+  // ---------- #2 Live Working Action 1-Line Summary ----------
+  function summarizeLiveAction(previewText = '', messages = []) {
+    const raw = String(previewText || '').trim();
+    const lines = raw ? raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+    const tail = lines.slice(-6).join('\n');
+    const lastTool = [...(messages || [])].reverse().find((m) => m.role === 'assistant' && String(m.text || '').startsWith('⚙'));
+    const probe = `${tail}\n${lastTool?.text || ''}`;
+    const fileM = probe.match(/([\w.-]+\.(?:js|ts|tsx|jsx|css|html|json|py|md|sh|ps1|yaml|yml))\b/i);
+    const fname = fileM ? fileM[1] : '';
+
+    if (/\b(?:edit_file|write_file|Edit|Write|NotebookEdit|replace_file)\b|수정 중|편집 중/i.test(probe)) {
+      return fname ? `파일 수정 중 (${fname})` : '파일 수정 중';
+    }
+    if (/\b(?:npm\s+test|node\s+--test|pytest|jest|vitest|playwright)\b|테스트/i.test(probe)) {
+      return '테스트 실행 중';
+    }
+    if (/\b(?:git\s+(?:status|diff|commit|push|log))\b/i.test(probe)) {
+      return 'Git 확인 중';
+    }
+    if (/\b(?:run_command|Bash|shell|PowerShell)\b/i.test(probe)) {
+      return '명령 실행 중';
+    }
+    if (/\b(?:search_web|WebSearch|WebFetch|fetch)\b/i.test(probe)) {
+      return '웹 정보 조회 중';
+    }
+    if (/\b(?:grep|ripgrep|Select-String|Glob|find_by_name)\b|검색/i.test(probe)) {
+      return '코드 검색 중';
+    }
+    if (/\b(?:read_file|Read|view_file)\b/i.test(probe)) {
+      return fname ? `파일 읽는 중 (${fname})` : '파일 읽는 중';
+    }
+    return fname ? `작업 중 (${fname})` : '응답 생성 중';
+  }
+
+  // ---------- #3 Tool Group Mini Result Badges + File Jump Chips ----------
+  function buildToolGroupSummaryHTML(toolBuf) {
+    if (!Array.isArray(toolBuf) || !toolBuf.length) return '';
+    let edits = 0, reads = 0, runs = 0, searches = 0;
+    const files = [];
+    const seenFiles = new Set();
+    for (const x of toolBuf) {
+      const txt = String(x?.m?.text || '');
+      if (/\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(txt)) edits++;
+      else if (/\b(?:read_file|Read|view_file)\b/i.test(txt)) reads++;
+      else if (/\b(?:run_command|Bash|cmd|powershell|exec)\b/i.test(txt)) runs++;
+      else if (/\b(?:grep|glob|search|find)\b/i.test(txt)) searches++;
+      const fm = txt.match(/([A-Za-z]:[\\/][^\s"'`<>|]+?\.(?:js|ts|tsx|jsx|css|html|json|py|md|yml|yaml|txt)|[\w./\\-]+?\.(?:js|ts|tsx|jsx|css|html|json|py|md))\b/i);
+      if (fm && files.length < 2) {
+        const rawPath = fm[1];
+        const baseName = rawPath.split(/[\\/]/).pop();
+        if (baseName && !seenFiles.has(baseName.toLowerCase())) {
+          seenFiles.add(baseName.toLowerCase());
+          files.push({ rawPath, baseName });
+        }
+      }
+    }
+    const badges = [];
+    if (edits) badges.push(`<span class="tg-mini edit">수정 ${edits}</span>`);
+    if (reads) badges.push(`<span class="tg-mini read">읽기 ${reads}</span>`);
+    if (runs) badges.push(`<span class="tg-mini run">실행 ${runs}</span>`);
+    if (searches) badges.push(`<span class="tg-mini search">검색 ${searches}</span>`);
+    const fileChips = files.map((f) => {
+      const tip = `${f.rawPath} 열기`;
+      return `<button type="button" class="tg-file-chip" data-tool-jump-path="${safeEsc(f.rawPath)}" title="${safeEsc(tip)}">${safeEsc(f.baseName)}</button>`;
+    }).join('');
+    return `${badges.length ? `<span class="tg-badges">${badges.join('')}</span>` : ''}${fileChips ? `<span class="tg-files">${fileChips}</span>` : ''}`;
+  }
+
+  // ---------- #4 & #16 Turn Completion Summary Footer + Checkpoint Actions ----------
+  function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, hasEdits = false, gi = -1, ts = '' }) {
+    if (!toolCount && elapsedMs < 3000) return '';
+    const bits = [];
+    if (elapsedMs >= 1000 && elapsedMs < 3600_000) {
+      bits.push(`${(elapsedMs / 1000).toFixed(1)}초`);
+    }
+    if (toolCount > 0) bits.push(`도구 ${toolCount}건`);
+    if (!bits.length) return '';
+    return `<div class="turn-ux-foot" data-turn-gi="${gi}" data-turn-ts="${safeEsc(ts)}" data-turn-edits="${hasEdits ? '1' : '0'}">
+      <span class="turn-ux-meta">✓ 완료 · ${safeEsc(bits.join(' · '))}</span>
+      <span class="turn-ux-acts" data-turn-ck-host></span>
+    </div>`;
+  }
+
+  async function getGitReviewCached(cwd, force = false) {
+    if (!cwd || typeof api !== 'function') return null;
+    const key = String(cwd).toLowerCase();
+    const hit = gitCache.get(key);
+    if (!force && hit && Date.now() - hit.at < 15_000) return hit.data;
+    try {
+      const data = await api(`/api/git/review?cwd=${encodeURIComponent(cwd)}`);
+      gitCache.set(key, { at: Date.now(), data });
+      return data;
+    } catch { return hit?.data || null; }
+  }
+
+  async function hydrateTurnCheckpoints(msgsHost, cwd) {
+    if (!msgsHost || !cwd) return;
+    const footers = [...msgsHost.querySelectorAll('.turn-ux-foot')];
+    if (!footers.length) return;
+    const git = await getGitReviewCached(cwd);
+    if (!msgsHost.isConnected || !git?.ok) return;
+    const checkpoints = Array.isArray(git.checkpoints) ? git.checkpoints : [];
+    const dirtyCount = Array.isArray(git.files) ? git.files.length : 0;
+    const lastFooter = footers[footers.length - 1];
+
+    for (const ft of footers) {
+      const host = ft.querySelector('[data-turn-ck-host]');
+      if (!host) continue;
+      const tsMs = ft.dataset.turnTs ? new Date(ft.dataset.turnTs).getTime() : 0;
+      const isLast = ft === lastFooter;
+      let matchedCk = null;
+      if (tsMs && checkpoints.length) {
+        matchedCk = checkpoints.find((c) => {
+          const ct = new Date(c.createdAt || c.ts || 0).getTime();
+          return ct && Math.abs(ct - tsMs) < 120_000;
+        }) || (isLast && ft.dataset.turnEdits === '1' ? checkpoints[0] : null);
+      }
+      const btns = [];
+      if (isLast && dirtyCount > 0 && ft.dataset.turnEdits === '1') {
+        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1">± 변경점 (${dirtyCount})</button>`);
+      }
+      if (matchedCk?.id) {
+        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-restore-ck="${safeEsc(matchedCk.id)}" title="${safeEsc(matchedCk.label || '체크포인트 복구')}">↺ 이 시점으로 복구</button>`);
+      }
+      if (btns.length) {
+        host.innerHTML = btns.join('');
+        host.querySelector('[data-ux-open-diff]')?.addEventListener('click', () => {
+          if (typeof window.mountGitReviewPanel === 'function' && typeof openDrawer === 'function') {
+            const drw = openDrawer({ title: `Git 변경 검토 (${base(cwd)})`, width: 760, bodyHTML: '<div id="uxGitReviewHost"></div>' });
+            const h = drw?.querySelector?.('#uxGitReviewHost') || document.getElementById('uxGitReviewHost');
+            if (h) window.mountGitReviewPanel(h, { cwd, compact: true });
+          }
+        });
+        host.querySelector('[data-ux-restore-ck]')?.addEventListener('click', async (ev) => {
+          const cid = ev.currentTarget.dataset.uxRestoreCk;
+          if (!cid || !confirm('작업 폴더를 이 체크포인트 시점으로 되돌릴까요?')) return;
+          try {
+            const r = await api('/api/git/checkpoint/restore', { method: 'POST', body: { cwd, checkpointId: cid } });
+            if (!r?.ok) throw new Error(r?.error || '복구에 실패했습니다.');
+            gitCache.delete(String(cwd).toLowerCase());
+            toast('체크포인트 시점으로 복구했습니다');
+          } catch (e) { toast(e.message || '복구 실패', 5000, 'danger'); }
+        });
+      }
+    }
+  }
+
+  // ---------- #5 Question Anchor Mini-Rail (Visible While Scrolling Long Chats) ----------
+  function syncQuestionRail(container, msgsHost) {
+    if (!container || !msgsHost) return;
+    const shell = container.closest('.chat-shell');
+    if (!shell) return;
+    let rail = shell.querySelector('.chat-q-rail');
+    const userMsgs = [...msgsHost.querySelectorAll('.msg.user[data-gi]')];
+    if (userMsgs.length < 4) {
+      if (rail) rail.remove();
+      return;
+    }
+    if (!rail) {
+      rail = document.createElement('nav');
+      rail.className = 'chat-q-rail';
+      rail.setAttribute('aria-label', '질문 빠른 이동');
+      shell.append(rail);
+    }
+    const sample = userMsgs.slice(-14);
+    const sig = sample.map((m) => m.dataset.gi).join(',');
+    if (rail.dataset.sig !== sig) {
+      rail.dataset.sig = sig;
+      rail.innerHTML = sample.map((m, idx) => {
+        const preview = (m.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+        const qTitle = `Q${idx + 1} · ${preview}`;
+        const qAria = `질문 ${idx + 1}로 이동`;
+        return `<button type="button" class="chat-q-dot" data-q-gi="${safeEsc(m.dataset.gi)}" title="${safeEsc(qTitle)}" aria-label="${safeEsc(qAria)}"></button>`;
+      }).join('');
+      rail.querySelectorAll('.chat-q-dot').forEach((btn) => {
+        btn.onclick = () => {
+          const target = msgsHost.querySelector(`.msg.user[data-gi="${btn.dataset.qGi}"]`);
+          if (target) target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+        };
+      });
+    }
+    if (!container._uxRailBound) {
+      container._uxRailBound = true;
+      let hideT = null;
+      container.addEventListener('scroll', () => {
+        const rEl = shell.querySelector('.chat-q-rail');
+        if (!rEl) return;
+        rEl.classList.add('visible');
+        clearTimeout(hideT);
+        hideT = setTimeout(() => rEl.classList.remove('visible'), 1800);
+        // Highlight closest active question dot
+        const cTop = container.getBoundingClientRect().top + 40;
+        let activeGi = '';
+        for (const m of msgsHost.querySelectorAll('.msg.user[data-gi]')) {
+          if (m.getBoundingClientRect().top <= cTop) activeGi = m.dataset.gi;
+        }
+        rEl.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d.dataset.qGi === activeGi));
+      }, { passive: true });
+    }
+  }
+
+  // ---------- #6 Contextual One-Tap Follow-Up Chips ----------
+  async function syncSmartFollowups(hostEl, { cwd = '', chatHost = null, isBusy = false, hasText = false, onRunPrompt, onOpenGit } = {}) {
+    if (!hostEl || !hostEl.isConnected) return;
+    if (isBusy || hasText) {
+      hostEl.hidden = true;
+      return;
+    }
+    const msgs = chatHost ? [...chatHost.querySelectorAll('.msg.assistant[data-mi]')] : [];
+    const lastA = msgs[msgs.length - 1];
+    const lastText = lastA?.querySelector('.msg-bubble')?.textContent?.trim() || '';
+    const git = cwd ? await getGitReviewCached(cwd) : null;
+    if (!hostEl.isConnected) return;
+    const dirtyCount = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
+
+    const chips = [];
+    if (dirtyCount > 0) {
+      chips.push({ id: 'git-review', label: `변경 검토 (${dirtyCount})`, kind: 'git' });
+      chips.push({ id: 'commit-push', label: '커밋 · 푸시', prompt: '변경된 파일 확인하고 커밋 후 푸시 진행해줘' });
+    }
+    if (/(?:오류|실패|Error|Exception|FAIL|Traceback|EPERM)/i.test(lastText)) {
+      chips.push({ id: 'fix-err', label: '원인 분석 후 수정', prompt: '방금 발생한 오류의 원인을 분석해서 바로 수정해줘' });
+      chips.push({ id: 'codex-check', label: '@codex 교차 검증', fill: '@codex 방금 오류 원인과 해결 방향을 검증해줘' });
+    } else if (lastText.length > 480 && chips.length < 3) {
+      if (/(?:제안|추천|방안|계획|진행할까요|해 드릴까요|적용해 드릴까요)/i.test(lastText)) {
+        chips.push({ id: 'proceed', label: '이대로 진행', prompt: '제안한 대로 바로 진행해줘' });
+      }
+      chips.push({ id: 'summarize', label: '핵심만 요약', prompt: '위 내용을 핵심 3줄로 요약해줘' });
+    }
+    const finalChips = chips.slice(0, 3);
+    if (!finalChips.length) {
+      hostEl.hidden = true;
+      return;
+    }
+    const sig = finalChips.map((c) => `${c.id}:${c.label}`).join('|');
+    if (hostEl.dataset.sig !== sig) {
+      hostEl.dataset.sig = sig;
+      hostEl.innerHTML = finalChips.map((c, idx) => `<button type="button" class="smart-chip" data-sc-idx="${idx}">${safeEsc(c.label)}</button>`).join('');
+      hostEl.querySelectorAll('.smart-chip').forEach((btn) => {
+        btn.onclick = () => {
+          const item = finalChips[Number(btn.dataset.scIdx)];
+          if (!item) return;
+          if (item.kind === 'git') onOpenGit?.();
+          else if (item.fill) onRunPrompt?.(item.fill, false);
+          else if (item.prompt) onRunPrompt?.(item.prompt, true);
+        };
+      });
+    }
+    hostEl.hidden = false;
+  }
+
+  // ---------- #7 Composer Input Intent Detection ----------
+  function detectComposerIntent(text, isBusy) {
+    const trimmed = String(text || '').trimStart();
+    const m = /^@(claude|codex|agy)(?:\s|$)/i.exec(trimmed);
+    if (m) return { mode: 'direct', agent: m[1].toLowerCase(), cls: `intent-${m[1].toLowerCase()}` };
+    if (/^\/[^\s]*/.test(trimmed)) return { mode: 'slash', agent: '', cls: 'intent-slash' };
+    if (isBusy && trimmed) return { mode: 'busy', agent: '', cls: 'intent-busy' };
+    return { mode: 'normal', agent: '', cls: '' };
+  }
+
+  // ---------- #9 Paste Context Auto-Detect ----------
+  function detectPasteIntent(text) {
+    const s = String(text || '').trim();
+    if (!s || s.length < 16) return null;
+    if (/^https?:\/\/\S+$/i.test(s)) {
+      return { label: '이 링크 분석', prefix: '이 링크 내용을 분석해서 핵심 정리해줘:\n' };
+    }
+    if (/(?:Error:|Exception:|Traceback|at\s+\S+:\d+:\d+|ERR_|EPERM|ENOENT|SyntaxError|TypeError)/i.test(s)) {
+      return { label: '에러 원인 분석', prefix: '아래 에러의 원인을 찾고 해결 방법을 알려줘:\n' };
+    }
+    const lines = s.split(/\r?\n/);
+    if (lines.length >= 6 && /[{};()=>]|function\s|const\s|def\s|class\s|import\s/.test(s)) {
+      return { label: '코드 리뷰', prefix: '아래 코드를 리뷰하고 문제점과 개선안을 알려줘:\n' };
+    }
+    return null;
+  }
+
+  // ---------- #10 Floating Background Direct-Call Pill ----------
+  function syncFloatingDirectPill() {
+    if (!window.HUB_DIRECT_CLI) return;
+    let all = {};
+    try { all = JSON.parse(localStorage.getItem('ach.directCalls.v1') || '{}') || {}; } catch {}
+    const curSid = typeof currentSessionId === 'function' ? currentSessionId() : '';
+    const curTermKey = state?.sel?.kind === 'term' ? `term:${state.sel.id}` : '';
+    const now = Date.now();
+    let hit = null;
+    for (const [k, arr] of Object.entries(all)) {
+      if (!Array.isArray(arr)) continue;
+      for (let i = arr.length - 1; i >= 0; i--) {
+        const c = arr[i];
+        if (!c) continue;
+        const isCurrent = (curSid && (k === curSid || c.sessionId === curSid)) || (curTermKey && (k === curTermKey || `term:${c.termId}` === curTermKey));
+        if (isCurrent) continue;
+        const running = c.status === 'running' && window.HUB_DIRECT_CLI.hasRunning(c.sessionId || k, c.termId || '');
+        const justDone = (c.status === 'done' || c.status === 'error') && c.startedAt && (now - (c.startedAt + (c.ms || 0))) < 15_000;
+        if (running || justDone) {
+          hit = { key: k, entry: c, running };
+          break;
+        }
+      }
+      if (hit) break;
+    }
+
+    let pill = document.getElementById('hubDirectFloat');
+    if (!hit) {
+      if (pill) pill.remove();
+      if (directFloatTimer) { clearInterval(directFloatTimer); directFloatTimer = null; }
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement('button');
+      pill.id = 'hubDirectFloat';
+      pill.type = 'button';
+      pill.className = 'hub-direct-float';
+      document.body.append(pill);
+    }
+    const ag = typeof providerName === 'function' ? providerName(hit.entry.agent || 'claude') : (hit.entry.agent || 'CLI');
+    const sec = hit.running
+      ? `${((Date.now() - (hit.entry.startedAt || hit.entry.ts || Date.now())) / 1000).toFixed(0)}초`
+      : `${((hit.entry.ms || 0) / 1000).toFixed(1)}초`;
+    pill.classList.toggle('is-done', !hit.running);
+    pill.innerHTML = hit.running
+      ? `<span class="dot busy" style="width:7px;height:7px"></span><span>@${safeEsc(ag)} 실행 중 · ${safeEsc(sec)}</span><span>↗</span>`
+      : `<span>✓ @${safeEsc(ag)} 완료 (${safeEsc(sec)}) · 보기</span><span>↗</span>`;
+    pill.onclick = () => {
+      if (hit.entry.termId && (state?.terms || []).some((t) => String(t.id) === String(hit.entry.termId))) {
+        select({ kind: 'term', id: String(hit.entry.termId) }, 'dock', true);
+      } else if (hit.entry.sessionId) {
+        select({ kind: 'recent', id: hit.entry.sessionId }, 'dock', true);
+      }
+    };
+    if (hit.running && !directFloatTimer) {
+      directFloatTimer = setInterval(syncFloatingDirectPill, 1000);
+    } else if (!hit.running && directFloatTimer) {
+      clearInterval(directFloatTimer);
+      directFloatTimer = null;
+      setTimeout(syncFloatingDirectPill, 15_500);
+    }
+  }
+
+  // ---------- #11 Top Icon Bar Micro Status Dots / Badges ----------
+  async function syncTopIconBadges({ term = null, cwd = '', sid = '' } = {}) {
+    const bar = document.getElementById('bar');
+    if (!bar) return;
+    const termBtn = bar.querySelector('[data-dock-toggle="term"]');
+    const filesBtn = bar.querySelector('[data-tab="files"]');
+    const moreBtn = bar.querySelector('[data-session-views]');
+
+    const setDot = (btn, show, tone = '') => {
+      if (!btn) return;
+      let dot = btn.querySelector('.bar-ico-dot');
+      if (!show) { if (dot) dot.remove(); return; }
+      if (!dot) { dot = document.createElement('span'); dot.className = 'bar-ico-dot'; btn.append(dot); }
+      dot.className = `bar-ico-dot${tone ? ` ${tone}` : ''}`;
+    };
+
+    const needsAttention = !!(term && (['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu'].includes(term.startupBlock) || term.needsInput));
+    setDot(termBtn, needsAttention, 'warn');
+
+    const git = cwd ? await getGitReviewCached(cwd) : null;
+    if (!bar.isConnected) return;
+    const dirtyN = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
+
+    if (filesBtn) {
+      let cnt = filesBtn.querySelector('[data-bar-art-cnt]');
+      if (dirtyN > 0) {
+        if (!cnt) { cnt = document.createElement('span'); cnt.className = 'seg-cnt'; cnt.dataset.barArtCnt = '1'; filesBtn.append(cnt); }
+        cnt.textContent = String(dirtyN > 99 ? '99+' : dirtyN);
+      } else if (cnt) {
+        cnt.textContent = '';
+      }
+    }
+    const subBusy = !!bar.querySelector('[data-ts-subagents].busy');
+    setDot(moreBtn, subBusy || dirtyN > 0, subBusy ? 'warn' : 'info');
+  }
+
+  // ---------- #12 Background Session Completion Interactive Banner ----------
+  function showSessionDoneBanner({ termId, title, nextState = 'idle' }) {
+    if (!termId) return;
+    let el = document.getElementById('hubDoneBanner');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'hubDoneBanner';
+      el.className = 'hub-done-banner';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      document.body.append(el);
+    }
+    const statusTxt = nextState === 'exited' ? '세션 종료됨' : '작업 완료';
+    el.innerHTML = `<span class="hub-done-ico">✓</span>
+      <span class="hub-done-txt"><b>${safeEsc(title || `t:${termId}`)}</b> · ${safeEsc(statusTxt)}</span>
+      <button type="button" class="btn-sm primary" data-done-go>바로 보기</button>
+      <button type="button" class="ghost icon-btn btn-sm" data-done-close aria-label="닫기">${(window.UI_ICO || {}).close || '✕'}</button>`;
+    el.classList.add('show');
+    el.querySelector('[data-done-go]').onclick = () => {
+      el.classList.remove('show');
+      select({ kind: 'term', id: String(termId) }, 'dock', true);
+    };
+    el.querySelector('[data-done-close]').onclick = () => el.classList.remove('show');
+    clearTimeout(doneBannerTimer);
+    doneBannerTimer = setTimeout(() => el.classList.remove('show'), 5200);
+  }
+
+  // ---------- #13 Mobile Touch Swipe on Messages (Right=Quote, Left=Copy) ----------
+  function bindMessageSwipe(msgsHost) {
+    if (!msgsHost || msgsHost._uxSwipeBound) return;
+    msgsHost._uxSwipeBound = true;
+    let startX = 0, startY = 0, activeMsg = null, locked = null, dx = 0;
+
+    msgsHost.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      const msg = e.target.closest('.msg[data-mi]');
+      if (!msg || e.target.closest('pre, code, table, button, a, input, textarea')) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      activeMsg = msg;
+      locked = null;
+      dx = 0;
+    }, { passive: true });
+
+    msgsHost.addEventListener('touchmove', (e) => {
+      if (!activeMsg || e.touches.length !== 1) return;
+      const curX = e.touches[0].clientX - startX;
+      const curY = e.touches[0].clientY - startY;
+      if (locked === null) {
+        if (Math.abs(curX) < 10 && Math.abs(curY) < 10) return;
+        locked = Math.abs(curX) > Math.abs(curY) * 1.4 ? 'h' : 'v';
+      }
+      if (locked !== 'h') return;
+      dx = Math.max(-88, Math.min(88, curX));
+      activeMsg.style.transition = 'none';
+      activeMsg.style.transform = `translateX(${dx * 0.65}px)`;
+      activeMsg.dataset.swipeDir = dx > 42 ? 'quote' : dx < -42 ? 'copy' : '';
+    }, { passive: true });
+
+    const endSwipe = () => {
+      if (!activeMsg) return;
+      const msg = activeMsg;
+      const finalDx = dx;
+      activeMsg = null;
+      locked = null;
+      dx = 0;
+      msg.style.transition = 'transform .18s ease';
+      msg.style.transform = '';
+      delete msg.dataset.swipeDir;
+      if (finalDx > 52) {
+        msg.querySelector('[data-quote-mi]')?.click();
+      } else if (finalDx < -52) {
+        msg.querySelector('[data-copy-mi]')?.click();
+      }
+    };
+    msgsHost.addEventListener('touchend', endSwipe, { passive: true });
+    msgsHost.addEventListener('touchcancel', endSwipe, { passive: true });
+  }
+
+  // ---------- #14 Account Quota & Context Threshold Chip ----------
+  function syncQuotaChip(connBar, { agent = '', accountId = '', msgTotal = 0, term = null, sid = '', cwd = '' } = {}) {
+    if (!connBar || !connBar.isConnected) return;
+    let chip = connBar.querySelector('[data-ux-quota-chip]');
+    const cands = window.HUB_DIRECT_CLI ? null : null; // use async cached candidates below
+    const apply = (list) => {
+      if (!connBar.isConnected) return;
+      const cur = (list || []).find((c) => c.agent === agent && (accountId ? c.id === accountId : c.current)) || null;
+      const fiveH = typeof cur?.fiveH === 'number' ? Math.round(cur.fiveH) : 0;
+      const weekly = typeof cur?.weekly === 'number' ? Math.round(cur.weekly) : 0;
+      let label = '';
+      let mode = '';
+      if (fiveH >= 85) { label = `⚠ 5h ${fiveH}% · 계정 전환`; mode = 'switch'; }
+      else if (weekly >= 85) { label = `⚠ 주간 ${weekly}% · 계정 전환`; mode = 'switch'; }
+      else if (msgTotal >= 260) { label = `대화 ${msgTotal}건 · 세션 인계`; mode = 'handoff'; }
+
+      if (!label) {
+        if (chip) chip.remove();
+        return;
+      }
+      if (!chip) {
+        chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'ghost btn-sm ux-quota-chip';
+        chip.dataset.uxQuotaChip = '1';
+        connBar.insertBefore(chip, connBar.querySelector('[data-chat-tools]') || null);
+      }
+      chip.textContent = label;
+      chip.classList.toggle('warn', mode === 'switch');
+      chip.onclick = () => {
+        if (mode === 'switch' && typeof switchRecommended === 'function') {
+          switchRecommended(sid || term?.sessionId || '', term?.id || '', chip);
+        } else if (window.HUB_OPS?.triggerContextHandoff) {
+          window.HUB_OPS.triggerContextHandoff({ term, sid, cwd });
+        }
+      };
+    };
+    if (window.HUB_DIRECT_CLI?.getCandidates) {
+      window.HUB_DIRECT_CLI.getCandidates().then(apply).catch(() => {});
+    }
+  }
+
+  // ---------- #15 File Link (path:line) Hover / Long-Press Code Peek ----------
+  let peekPop = null;
+  let peekShowTimer = null;
+  let peekHideTimer = null;
+
+  function hidePeek() {
+    clearTimeout(peekShowTimer);
+    if (peekPop) peekPop.hidden = true;
+  }
+
+  async function showFilePeek(el, rawPath, lineNum, cwd) {
+    if (!el || !el.isConnected || !rawPath || typeof api !== 'function') return;
+    const key = `${cwd || ''}|${rawPath}`;
+    let data = codeCache.get(key);
+    if (!data || Date.now() - data.at > 30_000) {
+      try {
+        const q = new URLSearchParams({ path: rawPath });
+        if (cwd) q.set('cwd', cwd);
+        const r = await api(`/api/code/file?${q.toString()}`);
+        if (!r?.ok || typeof r.content !== 'string') return;
+        data = { at: Date.now(), content: r.content, path: r.path || rawPath };
+        codeCache.set(key, data);
+      } catch { return; }
+    }
+    if (!el.isConnected) return;
+    const lines = data.content.split(/\r?\n/);
+    const targetLine = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
+    const start = Math.max(1, targetLine - 5);
+    const end = Math.min(lines.length, targetLine + 6);
+    const codeHtml = lines.slice(start - 1, end).map((ln, idx) => {
+      const n = start + idx;
+      const hi = n === targetLine && lineNum ? ' hi' : '';
+      return `<div class="peek-ln${hi}"><span class="peek-num">${n}</span><code>${safeEsc(ln)}</code></div>`;
+    }).join('');
+
+    if (!peekPop) {
+      peekPop = document.createElement('div');
+      peekPop.className = 'ux-code-peek';
+      peekPop.setAttribute('role', 'tooltip');
+      peekPop.hidden = true;
+      peekPop.addEventListener('mouseenter', () => clearTimeout(peekHideTimer));
+      peekPop.addEventListener('mouseleave', () => { peekHideTimer = setTimeout(hidePeek, 180); });
+      document.body.append(peekPop);
+    }
+    const shortName = String(data.path || rawPath).split(/[\\/]/).pop();
+    peekPop.innerHTML = `<div class="peek-hd">
+        <span class="peek-title">${safeEsc(shortName)}${lineNum ? `:${lineNum}` : ''}</span>
+        <button type="button" class="ghost btn-sm" data-peek-open>워크스페이스 열기</button>
+      </div>
+      <div class="peek-body">${codeHtml}</div>`;
+    peekPop.querySelector('[data-peek-open]').onclick = () => {
+      hidePeek();
+      window.HUB_CODE?.open({ cwd: cwd || '', path: rawPath, line: Number(lineNum) || 0, mode: 'files' });
+    };
+    peekPop.hidden = false;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 800;
+    const pw = Math.min(480, vw - 24);
+    peekPop.style.width = `${pw}px`;
+    const ph = peekPop.offsetHeight || 200;
+    const left = Math.max(12, Math.min(r.left, vw - pw - 12));
+    const top = (r.bottom + ph + 12 < vh) ? (r.bottom + 6) : Math.max(12, r.top - ph - 6);
+    peekPop.style.left = `${left}px`;
+    peekPop.style.top = `${top}px`;
+  }
+
+  function bindGlobalFilePeek() {
+    if (window._uxFilePeekBound) return;
+    window._uxFilePeekBound = true;
+    const resolveLink = (target) => target?.closest?.('.filechip[data-apath], .artlink[data-apath]');
+    const getCwd = () => {
+      const curTerm = state?.sel?.kind === 'term' ? (state.terms || []).find((t) => String(t.id) === String(state.sel.id)) : null;
+      return curTerm?.cwd || '';
+    };
+    document.addEventListener('mouseover', (e) => {
+      const chip = resolveLink(e.target);
+      if (!chip) return;
+      clearTimeout(peekHideTimer);
+      clearTimeout(peekShowTimer);
+      peekShowTimer = setTimeout(() => showFilePeek(chip, chip.dataset.apath, chip.dataset.aline, getCwd()), 360);
+    });
+    document.addEventListener('mouseout', (e) => {
+      if (!resolveLink(e.target)) return;
+      clearTimeout(peekShowTimer);
+      peekHideTimer = setTimeout(hidePeek, 220);
+    });
+    // Touch long-press support
+    let lpTimer = null;
+    document.addEventListener('touchstart', (e) => {
+      const chip = resolveLink(e.target);
+      if (!chip) { if (peekPop && !peekPop.contains(e.target)) hidePeek(); return; }
+      clearTimeout(lpTimer);
+      lpTimer = setTimeout(() => showFilePeek(chip, chip.dataset.apath, chip.dataset.aline, getCwd()), 480);
+    }, { passive: true });
+    document.addEventListener('touchend', () => clearTimeout(lpTimer), { passive: true });
+    document.addEventListener('touchmove', () => clearTimeout(lpTimer), { passive: true });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePeek(); });
+  }
+
+  // ---------- #17 Mobile LTE / Hub Reconnect Micro-Bar ----------
+  function syncNetStatus(isDown) {
+    const down = !!isDown || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    let bar = document.getElementById('hubNetBar');
+    if (down) {
+      lastNetDown = true;
+      clearTimeout(netHideTimer);
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'hubNetBar';
+        bar.className = 'hub-net-bar';
+        bar.setAttribute('role', 'status');
+        document.body.append(bar);
+      }
+      bar.className = 'hub-net-bar show down';
+      bar.innerHTML = '<span class="dot busy" style="width:6px;height:6px"></span><span>연결이 불안정합니다 · 재연결 중…</span>';
+      return;
+    }
+    if (lastNetDown) {
+      lastNetDown = false;
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'hubNetBar';
+        bar.className = 'hub-net-bar';
+        bar.setAttribute('role', 'status');
+        document.body.append(bar);
+      }
+      bar.className = 'hub-net-bar show ok';
+      bar.innerHTML = '<span>✓ 연결 복구 · 최신 상태 동기화됨</span>';
+      clearTimeout(netHideTimer);
+      netHideTimer = setTimeout(() => { bar?.classList.remove('show'); }, 2600);
+    }
+  }
+
+  // ---------- #18 GPU Live Mini Gauge in Session Header ----------
+  async function syncGpuChip() {
+    const actions = document.querySelector('#bar .session-actions');
+    if (!actions || typeof api !== 'function') return;
+    let data = gpuCache.data;
+    if (!data || Date.now() - gpuCache.at > 15_000) {
+      try {
+        data = await api('/api/gpu');
+        gpuCache = { at: Date.now(), data };
+      } catch { return; }
+    }
+    if (!actions.isConnected || !data) return;
+    const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+    const active = gpus.find((g) => Number(g.util ?? g.utilization ?? 0) >= 10) || null;
+    const qBusy = Array.isArray(data.queue) && data.queue.some((q) => q.status === 'granted' || q.status === 'waiting');
+    let chip = actions.querySelector('[data-ux-gpu-chip]');
+    if (!active && !qBusy) {
+      if (chip) chip.remove();
+      return;
+    }
+    const g = active || gpus[0];
+    if (!g) return;
+    const util = Math.round(Number(g.util ?? g.utilization ?? 0));
+    const temp = g.temp != null ? ` · ${Math.round(Number(g.temp))}°C` : '';
+    const idx = g.index ?? 0;
+    if (!chip) {
+      chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'ghost btn-sm ux-gpu-chip';
+      chip.dataset.uxGpuChip = '1';
+      chip.title = 'GPU 실시간 상태 · 클릭하여 열기';
+      chip.onclick = () => { if (typeof select === 'function') select({ kind: 'gpu' }); };
+      actions.prepend(chip);
+    }
+    chip.classList.toggle('hot', Number(g.temp || 0) >= 80);
+    chip.innerHTML = `<span class="dot ${util >= 10 ? 'busy' : 'idle'}" style="width:6px;height:6px"></span><span>GPU${idx} ${util}%${temp}</span>`;
+  }
+
+  // Global listeners
+  bindGlobalFilePeek();
+  window.addEventListener('offline', () => syncNetStatus(true));
+  window.addEventListener('online', () => syncNetStatus(false));
+
+  return {
+    drafts,
+    seen,
+    updateFloatingChip,
+    summarizeLiveAction,
+    buildToolGroupSummaryHTML,
+    buildTurnFooterHTML,
+    hydrateTurnCheckpoints,
+    syncQuestionRail,
+    syncSmartFollowups,
+    detectComposerIntent,
+    detectPasteIntent,
+    syncFloatingDirectPill,
+    syncTopIconBadges,
+    showSessionDoneBanner,
+    bindMessageSwipe,
+    syncQuotaChip,
+    showFilePeek,
+    hidePeek,
+    syncNetStatus,
+    syncGpuChip,
+  };
+})();

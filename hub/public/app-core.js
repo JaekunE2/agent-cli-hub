@@ -288,6 +288,7 @@ function fireTermDoneNotice(t, nextState) {
     state.unreadTerms.add(id);
     termDoneMotion.add(`term:${id}`);
     updateDocTitle();
+    window.HUB_UX?.showSessionDoneBanner?.({ termId: id, title: label, nextState });
   }
 
   const msg = nextState === 'exited' ? `터미널 종료됨: ${label}` : `✓ 작업 완료: ${label}`;
@@ -483,6 +484,8 @@ async function refreshOverview() {
   paintActiveTermStatus();
   renderSide();
   updateFolderBadges();
+  window.HUB_UX?.syncNetStatus?.(state.hubDown);
+  window.HUB_UX?.syncFloatingDirectPill?.();
   if (booted && state.sel.kind === 'projects' && !$('.pj-dialog[open]')) {
     const project = state.projects.find((p) => p.id === state.sel.id);
     const revision = projectRevisions?.[project?.id];
