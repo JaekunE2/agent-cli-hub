@@ -27,7 +27,15 @@ function safeHTML(where, fn) {
 const safeMap = (where, list, fn) => (list || []).map((x) => { try { return fn(x); } catch (e) { uiErr(where, e); return ''; } });
 window.uiErr = uiErr; window.safeHTML = safeHTML; window.safeMap = safeMap;
 window.addEventListener('error', (ev) => { if (ev.error || ev.message) uiErr('화면', ev.error || ev.message); });
-window.addEventListener('unhandledrejection', (ev) => uiErr('요청', ev.reason));
+window.addEventListener('unhandledrejection', (ev) => {
+  const r = ev.reason;
+  const msg = String((r && r.message) || r || '');
+  if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+    if (!pageUnloading) console.warn('[ui] transient fetch rejection:', r);
+    return;
+  }
+  uiErr('요청', r);
+});
 
 // ---------- registry ----------
 const HubPlugins = (() => {
