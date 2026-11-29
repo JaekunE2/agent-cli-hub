@@ -413,6 +413,7 @@ async function refreshOverview() {
     }
     previousTerms = state.terms;
     state.attention = o.attention || [];
+    state.directBusy = o.directBusy || { sessions: [], terms: [] };
     Object.assign(state, { live: o.live || [], consoles: o.consoles || [], terms: o.terms || [], err: o.consoleError || null, services: o.services || state.services, hubDown: false });
     if (o.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(o.accountPrefs);
     if (Array.isArray(o.favs)) state.favs = new Set(o.favs);
@@ -623,14 +624,24 @@ const ICO = window.UI_ICO || {};
 window.ICO = ICO;
 
 // Canonical terminal & console state for status filter tabs: 'busy' (실행 중) | 'idle' (대기) | 'exited' (종료됨)
+function isDirectCallRunning(sessionId = '', termId = '') {
+  if (window.HUB_DIRECT_CLI?.hasRunning?.(sessionId, termId)) return true;
+  const db = state.directBusy;
+  if (!db) return false;
+  if (termId && Array.isArray(db.terms) && db.terms.includes(String(termId))) return true;
+  if (sessionId && Array.isArray(db.sessions) && db.sessions.includes(String(sessionId))) return true;
+  return false;
+}
 function termStateOf(t) {
   if (!t || t.exited !== null || t.status === 'exited') return 'exited';
+  if (t.directBusy || isDirectCallRunning(t.sessionId, t.id)) return 'busy';
   const s = t.pid && state.live.find((x) => consoleOf(x.pid)?.pids.includes(t.pid));
   const st = s ? s.status : t.status;
   return st === 'busy' ? 'busy' : 'idle';
 }
 function consoleStateOf(c) {
   const s = sessionOfConsole(c);
+  if (s?.sessionId && isDirectCallRunning(s.sessionId)) return 'busy';
   return s?.status === 'busy' ? 'busy' : 'idle';
 }
 const TERM_DORMANT_MS = 60 * 60 * 1000;

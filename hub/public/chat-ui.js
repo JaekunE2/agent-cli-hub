@@ -534,7 +534,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
     const procBusy = liveProc?.status === 'busy';
     const hasFreshTermStatus = !!(termRead?.ok && termRead?.status);
-    const termBusy = hasFreshTermStatus ? (termRead.status === 'busy') : !!(lt && termStateOf(lt) === 'busy');
+    const termBusy = hasFreshTermStatus ? (termRead.status === 'busy') : !!(lt && lt.status === 'busy');
     const rawBusy = hasFreshTermStatus ? termBusy : !!(termBusy || procBusy);
     const nonTool = (messages || []).filter((m) => !(m.role === 'assistant' && String(m.text || '').startsWith('⚙')));
     const tail = nonTool[nonTool.length - 1];

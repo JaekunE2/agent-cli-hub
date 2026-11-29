@@ -311,6 +311,16 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       managed: [...hub.terms.values()].some((t) => c.pids.includes(t.pid)),
       lastInputAt: Math.max(...c.pids.map((x) => hub.consoleInputAt.get(x) || 0), 0),
     }));
+    const directBusySessions = new Set();
+    const directBusyTerms = new Set();
+    if (hub._sidechatJobs) {
+      const nowMs = Date.now();
+      for (const j of hub._sidechatJobs.values()) {
+        if (j?.status !== 'running' || (nowMs - (j.startedAt || 0)) > 360_000) continue;
+        if (j.sessionId) directBusySessions.add(String(j.sessionId));
+        if (j.termId) directBusyTerms.add(String(j.termId));
+      }
+    }
     conversationBranches.resolveLinks(hub.terms, hub.termSessionId);
     const termsOut = [...hub.terms.values()].map((t) => {
       const info = hub.termInfo(t);
@@ -342,6 +352,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       const br = conversationBranches.branchMetaFor({ sessionId: info.sessionId || null, termId: t.id, lookupTitleFn: (id) => sessionDisplayTitle(id, index.get(id)) });
       if (br) info.branch = br;
+      if ((info.id != null && directBusyTerms.has(String(info.id))) || (info.sessionId && directBusySessions.has(String(info.sessionId)))) {
+        info.directBusy = true;
+      }
       return info;
     });
     const owners = projects.sessionOwners();
@@ -375,7 +388,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }),
     ].slice(0, 60);
     const pluginState = hub.plugins?.overview() || {};
-    return { pluginState, attention, features: { agy: !!hub.agyEnabled, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups: hub.loadSessionGroups ? hub.loadSessionGroups() : { version: 1, groups: [], assignments: {} }, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
+    const directBusy = { sessions: [...directBusySessions], terms: [...directBusyTerms] };
+    return { pluginState, attention, features: { agy: !!hub.agyEnabled, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups: hub.loadSessionGroups ? hub.loadSessionGroups() : { version: 1, groups: [], assignments: {} }, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
   function overviewSnapshot() {
@@ -1706,6 +1720,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (job && job.status === 'running') {
         job.cancelled = true;
         try { job.ac?.abort(); } catch {}
+        overviewStale();
       }
       send(res, 200, { ok: true });
       return true;
@@ -1768,8 +1783,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
       const ac = new AbortController();
       const jobId = crypto.randomUUID();
+      const termId = String(b.termId || '').trim();
+      const cliTimeoutMs = effectiveEffort === 'low' ? 120_000 : 300_000;
+      const safeRm = (file) => {
+        if (!file) return;
+        try { fs.rmSync(file, { force: true }); } catch {
+          const t = setTimeout(() => { try { fs.rmSync(file, { force: true }); } catch {} }, 1500);
+          if (typeof t.unref === 'function') t.unref();
+        }
+      };
       const job = {
         id: jobId,
+        sessionId: id,
+        termId,
         status: 'running',
         startedAt: t0,
         ac,
@@ -1785,6 +1811,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         native: false,
       };
       hub._sidechatJobs.set(jobId, job);
+      overviewStale();
       // Prune jobs older than 15 minutes
       for (const [k, v] of hub._sidechatJobs) {
         if (Date.now() - v.startedAt > 15 * 60_000) hub._sidechatJobs.delete(k);
@@ -1821,15 +1848,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           const outFile = path.join(os.tmpdir(), `sidechat-${crypto.randomUUID()}.txt`);
           try {
             const { args, cmd } = hub.codexLaunch(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', ...meArgs, '-o', outFile, '-']);
-            const { stdout } = await spawnCli(cmd, args, { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal });
-            reply = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8').trim() : stripAnsi(stdout).trim();
-          } finally { fs.rmSync(outFile, { force: true }); }
+            const { stdout } = await spawnCli(cmd, args, { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, stdinText: prompt, signal: ac.signal });
+            let fileReply = '';
+            try { if (fs.existsSync(outFile)) fileReply = fs.readFileSync(outFile, 'utf8').trim(); } catch {}
+            reply = fileReply || stripAnsi(stdout).trim();
+          } finally { safeRm(outFile); }
         } else if (agent === 'agy') {
           const logFile = path.join(os.tmpdir(), `sidechat-agy-${crypto.randomUUID()}.log`);
           let convId = '';
           try {
             const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
-            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: 120_000, signal: ac.signal });
+            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal });
             try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
               convId = parsed.conversation_id || '';
@@ -1839,7 +1868,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
               try { convId = hub.readAgySession(logFile) || ''; } catch {}
             }
           } finally {
-            fs.rmSync(logFile, { force: true });
+            safeRm(logFile);
             if (convId && hub.deleteCliRecord) {
               try { await hub.deleteCliRecord({ id: convId, agent: 'agy' }, { agyRoots: index.agyRoot }); } catch {}
               try { index.docs?.delete?.(convId); } catch {}
@@ -1859,13 +1888,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             : ['--tools', ''];
           if (canNativeClaude) {
             try {
-              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
+              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
               reply = stripAnsi(stdout).trim();
               native = !!reply;
             } catch {}
           }
           if (!reply) {
-            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal, onStdout });
+            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', ...claudeToolArgs, ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, stdinText: prompt, signal: ac.signal, onStdout });
             reply = stripAnsi(stdout).trim();
           }
         }
@@ -1873,6 +1902,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.reply = reply || '(응답 없음)';
         job.native = native;
         job.ms = Date.now() - t0;
+        overviewStale();
         const resultPayload = {
           ok: true,
           jobId,
@@ -1898,11 +1928,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.status = 'error';
         job.error = msg;
         job.ms = Date.now() - t0;
+        overviewStale();
         if (wantStream) {
-          sendSse('error', { ok: false, error: msg });
+          sendSse('error', { ok: false, error: msg, ms: job.ms });
           if (!res.writableEnded) res.end();
         } else {
-          send(res, 502, { ok: false, error: msg });
+          send(res, 502, { ok: false, error: msg, ms: job.ms });
         }
       }
       return true;

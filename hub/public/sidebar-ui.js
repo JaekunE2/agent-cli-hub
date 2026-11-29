@@ -495,7 +495,8 @@ function renderSide() {
         const isSel = curKind === 'recent' && state.sel.id === sid;
         const isBr = !!r?.branch?.isBranch;
         const live = liveBySid.get(sid);
-        const dot = live ? (live.status === 'busy' ? 'busy' : 'idle') : null;
+        const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(sid);
+        const dot = directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null);
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
           ${agentIcon(r?.agent || 'claude', dot)}
           <div class="srow-main"><div class="srow-t">${esc(lbl)}</div><div class="srow-s">${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</div></div>
@@ -712,11 +713,12 @@ function renderSide() {
     const isSel = curKind === 'recent' && state.sel.id === r.sessionId;
     const brTip = branchTooltip(r.branch);
     const liveProc = liveBySid.get(r.sessionId);
-    const liveDot = liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null;
+    const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
+    const liveDot = directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null);
     const delRecTitle = '기록 삭제';
     const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
     const subHTML = [
-      liveProc ? sideLiveStateTag(liveDot) : '',
+      liveDot ? sideLiveStateTag(liveDot) : '',
       r.ideOnly ? '<span class="badge" title="Antigravity IDE 전용 세션 (입력 시 새 CLI 세션으로 자동 인계)">IDE</span>' : '',
       branchTagHTML(r.branch, true),
       `<span>${esc(ago(r.mtime))}</span>`,
@@ -737,7 +739,7 @@ function renderSide() {
   const entryBusy = (entry) => (
     entry.kind === 'term' ? termStateOf(entry.item) === 'busy'
       : entry.kind === 'console' ? consoleStateOf(entry.item) === 'busy'
-        : liveBySid.get(entry.item?.sessionId)?.status === 'busy'
+        : (liveBySid.get(entry.item?.sessionId)?.status === 'busy' || (typeof isDirectCallRunning === 'function' && isDirectCallRunning(entry.item?.sessionId)))
   );
   const SGRP_HIDE_ICO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
   const renderCustomGroupBlock = (g, items) => {

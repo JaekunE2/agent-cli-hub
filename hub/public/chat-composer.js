@@ -112,7 +112,7 @@ window.HUB_DIRECT_CLI = (() => {
 
     const pollJob = async () => {
       let lastReply = '';
-      for (let i = 0; i < 120; i++) {
+      for (let i = 0; i < 280; i++) {
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
         await new Promise((r) => setTimeout(r, 1200));
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
@@ -123,7 +123,7 @@ window.HUB_DIRECT_CLI = (() => {
             lastReply = st.reply;
           }
           if (st?.status === 'done') return st;
-          if (st?.status === 'error') throw new Error(st.error || '외부 CLI 호출 실패');
+          if (st?.status === 'error') throw Object.assign(new Error(st.error || '외부 CLI 호출 실패'), { ms: st.ms || 0 });
         } catch (err) {
           if (err?.message && !/Failed to fetch|network/i.test(err.message)) throw err;
         }
@@ -170,7 +170,7 @@ window.HUB_DIRECT_CLI = (() => {
             onMeta?.(parsed);
           } else if (ev === 'delta') onDelta?.(parsed.text || '');
           else if (ev === 'done') finalRes = parsed;
-          else if (ev === 'error') throw new Error(parsed.error || '외부 CLI 호출 실패');
+          else if (ev === 'error') throw Object.assign(new Error(parsed.error || '외부 CLI 호출 실패'), { ms: parsed.ms || 0 });
         }
       }
       if (finalRes) return finalRes;
@@ -224,6 +224,28 @@ window.HUB_DIRECT_CLI = (() => {
     if (updated) saveAllCalls(all);
     return updated;
   }
+  function notifyStatusChange() {
+    try { if (typeof paintActiveTermStatus === 'function') paintActiveTermStatus(); } catch {}
+    try { if (typeof renderSide === 'function') renderSide(); } catch {}
+    try { if (typeof updateDocTitle === 'function') updateDocTitle(); } catch {}
+  }
+  function hasRunning(sessionId = '', termId = '') {
+    if (!activeControllers.size) return false;
+    const all = loadAllCalls();
+    const sidStr = sessionId ? String(sessionId) : '';
+    const tidStr = termId ? String(termId) : '';
+    for (const [k, arr] of Object.entries(all)) {
+      if (!Array.isArray(arr)) continue;
+      const keyMatch = (sidStr && k === sidStr) || (tidStr && k === `term:${tidStr}`);
+      for (const c of arr) {
+        if (!c || c.status !== 'running' || !activeControllers.has(c.id)) continue;
+        if (keyMatch) return true;
+        if (tidStr && String(c.termId || '') === tidStr) return true;
+        if (sidStr && String(c.sessionId || '') === sidStr) return true;
+      }
+    }
+    return false;
+  }
   function removeCall(sessionKey, id) {
     const ac = activeControllers.get(id);
     if (ac) { try { ac.abort(); } catch {} activeControllers.delete(id); }
@@ -234,10 +256,33 @@ window.HUB_DIRECT_CLI = (() => {
     all[k] = all[k].filter((c) => c.id !== id);
     if (!all[k].length) delete all[k];
     saveAllCalls(all);
+    notifyStatusChange();
   }
   function cancelCall(id) {
     const ac = activeControllers.get(id);
-    if (ac) { try { ac.abort(); } catch {} activeControllers.delete(id); }
+    if (ac) {
+      try { ac.abort(); } catch {}
+      activeControllers.delete(id);
+      notifyStatusChange();
+      return;
+    }
+    // Clean up orphaned running entry (e.g. after a page reload)
+    const all = loadAllCalls();
+    let changed = false;
+    for (const [k, arr] of Object.entries(all)) {
+      if (!Array.isArray(arr)) continue;
+      all[k] = arr.map((c) => {
+        if (c && c.id === id && c.status === 'running') {
+          changed = true;
+          return { ...c, status: 'error', error: '요청이 중단되었습니다.', ms: Date.now() - (c.startedAt || c.ts || Date.now()) };
+        }
+        return c;
+      });
+    }
+    if (changed) {
+      saveAllCalls(all);
+      notifyStatusChange();
+    }
   }
   function callsSig(sessionKey) {
     const list = listCalls(sessionKey);
@@ -253,7 +298,7 @@ window.HUB_DIRECT_CLI = (() => {
     const bodyContent = entry.status === 'error'
       ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
       : entry.status === 'running'
-        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `${esc(agLabel)}에게 빠르게 요청하는 중…`}</div>`
+        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${esc(agLabel)}에게 빠르게 요청하는 중…</span></span>`}</div>`
         : (typeof md === 'function' ? md(entry.reply || '') : `<div class="msg-body" style="white-space:pre-wrap">${esc(entry.reply || '')}</div>`);
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
@@ -267,6 +312,7 @@ window.HUB_DIRECT_CLI = (() => {
       <div class="msg-col">
         <div class="msg-hd">
           <span class="w-role">${esc(agLabel)} 직접 호출</span>
+          ${entry.status === 'running' ? '<span class="chat-working-pill">실행 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}
           ${entry.accountLabel ? `<span class="badge" data-direct-acc-lbl="${esc(entry.id)}">${esc(entry.accountLabel)}</span>` : ''}
           ${entry.model ? `<span class="badge">${esc(entry.model)}</span>` : ''}
           ${entry.effort ? `<span class="badge">${esc(effortLabel(entry.effort))}</span>` : ''}
@@ -283,6 +329,7 @@ window.HUB_DIRECT_CLI = (() => {
     getPref, setPref, getCandidates, getCliOptions,
     buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel,
     streamSidechat, listCalls, addCall, updateCall, removeCall, cancelCall, callsSig, renderCallHTML,
+    hasRunning, notifyStatusChange,
     registerController: (id, ac) => activeControllers.set(id, ac),
     clearController: (id) => activeControllers.delete(id),
   };
@@ -865,6 +912,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const syncConn = () => {
     if (!barHost.isConnected) return;
     const lt = findLiveTerm();
+    const directRunning = typeof isDirectCallRunning === 'function' && isDirectCallRunning(resolveTermSessionId(lt) || sid || '', lt?.id || activeTermId || '');
     if (lt) {
       activeTermId = String(lt.id);
       const curSig = termSigOf(lt);
@@ -890,6 +938,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const meBadge = [lt.model, lt.effort].filter(Boolean).join('/');
       connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}</span>`;
       connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${meBadge ? ` · ${meBadge}` : ''}`;
+    } else if (directRunning) {
+      connEl.innerHTML = '<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>';
+      connEl.title = '직접 호출 · 실행 중';
     } else if (activeConsolePid) {
       connEl.innerHTML = '<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 연결됨</span>';
       connEl.title = `콘솔 pid:${activeConsolePid} 연결됨`;
@@ -898,8 +949,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     } else {
       connEl.innerHTML = `<span class="ums" style="margin:0">연결된 터미널 없음 · 입력 시 세션을 이어 열어 전송합니다</span>`;
     }
-    if (!lt && !activeConsolePid) connEl.title = connEl.textContent.trim();
-    connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid);
+    if (!lt && !activeConsolePid && !directRunning) connEl.title = connEl.textContent.trim();
+    connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid && !directRunning);
     syncApplyBtn();
   };
   const showGitChanges = async () => {
@@ -1355,8 +1406,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       repIn.value = ''; fitRep();
 
       const curTerm = findLiveTerm();
+      const curTermId = curTerm?.id ? String(curTerm.id) : '';
       const callSid = resolveTermSessionId(curTerm) || sid || '';
-      const sessionKey = callSid || (curTerm?.id ? `term:${curTerm.id}` : recoveryKey);
+      const sessionKey = callSid || (curTermId ? `term:${curTermId}` : recoveryKey);
       const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
       const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
@@ -1365,6 +1417,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const startedAt = Date.now();
       window.HUB_DIRECT_CLI.addCall(sessionKey, {
         id: callId,
+        sessionId: callSid,
+        termId: curTermId,
         afterIndex: lastGi,
         ts: startedAt,
         startedAt,
@@ -1378,6 +1432,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         error: '',
         ms: 0,
       });
+      syncConn();
+      window.HUB_DIRECT_CLI.notifyStatusChange();
       chatHost?._triggerPoll?.();
       const tickTimer = setInterval(() => {
         const el = chatHost?.querySelector?.(`[data-direct-time="${callId}"]`);
@@ -1387,6 +1443,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       try {
         const r = await window.HUB_DIRECT_CLI.streamSidechat({
           sessionId: callSid,
+          termId: curTermId,
           selectedText,
           question,
           agent: targetAg,
@@ -1421,6 +1478,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           accountLabel: r.accountLabel || undefined,
           ms: r.ms || (Date.now() - startedAt),
         });
+        syncConn();
+        window.HUB_DIRECT_CLI.notifyStatusChange();
         chatHost?._triggerPoll?.();
       } catch (err) {
         clearInterval(tickTimer);
@@ -1428,8 +1487,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
           status: 'error',
           error: err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'),
-          ms: Date.now() - startedAt,
+          ms: err?.ms || (Date.now() - startedAt),
         });
+        syncConn();
+        window.HUB_DIRECT_CLI.notifyStatusChange();
         chatHost?._triggerPoll?.();
       }
       return;

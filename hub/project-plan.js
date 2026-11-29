@@ -226,6 +226,18 @@ function enrichedCliEnv(env) {
   return baseEnv;
 }
 
+function killProcessTree(child) {
+  if (!child) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => { try { child.kill(); } catch {} });
+      return;
+    } catch {}
+  }
+  try { child.kill(); } catch {}
+}
+
 function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 * 1024, onProgress, onStdout, stdinText = null, signal = null } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('작업 흐름 생성이 취소되었습니다.'));
@@ -247,7 +259,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill(); } catch {}
+      killProcessTree(child);
       reject(new Error('작업 흐름 생성이 취소되었습니다.'));
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -258,7 +270,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const timer = setTimeout(() => {
       settled = true;
       if (signal) signal.removeEventListener('abort', onAbort);
-      try { child.kill(); } catch {}
+      killProcessTree(child);
       const error = new Error(`CLI 실행 제한 시간(${Math.ceil(timeoutMs / 1000)}초)을 초과했습니다.`);
       error.code = 'CLI_TIMEOUT';
       reject(error);
