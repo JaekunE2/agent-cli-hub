@@ -1478,9 +1478,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           onDelta: (txt) => {
             streamed += txt;
             window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { reply: streamed });
+            const nearBottom = chatHost && (chatHost.scrollHeight - chatHost.scrollTop - chatHost.clientHeight < 120);
             const el = chatHost?.querySelector?.(`[data-direct-body="${callId}"]`);
             if (el) el.textContent = streamed;
-            if (chatHost) chatHost.scrollTop = chatHost.scrollHeight;
+            if (nearBottom && chatHost) chatHost.scrollTop = chatHost.scrollHeight;
           },
         });
         clearInterval(tickTimer);

@@ -490,6 +490,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   if (sideChatState.open) renderSideChat();
 
   let lastSig = '';
+  let deferredRender = false;
   let previousResultReply = null;
   const shownResultFeedback = new Set();
   let lastLiveMode = '';
@@ -821,11 +822,31 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           </div>`;
       $('[data-retry-transcript]', msgsHost)?.addEventListener('click', () => { lastSig = ''; tick(true); });
     } else if (sig !== lastSig && (force || (!selectionIn(msgsHost) && !$('.msg-edit-box', msgsHost)))) { // keep active copy selection or inline editor unless forced
-      lastSig = sig;
-      lastMessages = d.messages || [];
       const v = container;
       const prevScrollTop = v.scrollTop;
       const atBottom = v.scrollHeight - v.scrollTop - v.clientHeight < 80 || !box.dataset.painted;
+      if (!force && !atBottom && box.dataset.painted) {
+        deferredRender = true;
+        lastMessages = d.messages || [];
+        if (floatWrap.isConnected) floatWrap.hidden = false;
+      } else {
+      deferredRender = false;
+      lastSig = sig;
+      lastMessages = d.messages || [];
+      let scrollAnchor = null;
+      if (!atBottom && box.dataset.painted) {
+        const vTop = v.getBoundingClientRect().top;
+        for (const node of msgsHost.querySelectorAll('[data-gi], [data-direct-id], details.toolgrp[data-tg-key]')) {
+          const r = node.getBoundingClientRect();
+          if (r.bottom >= vTop + 4) {
+            const sel = node.dataset.gi != null ? `[data-gi="${node.dataset.gi}"]`
+              : node.dataset.directId ? `[data-direct-id="${CSS.escape(node.dataset.directId)}"]`
+                : `details.toolgrp[data-tg-key="${CSS.escape(node.dataset.tgKey)}"]`;
+            scrollAnchor = { sel, offset: r.top - vTop };
+            break;
+          }
+        }
+      }
       const b = d.base || 0;
       const childBranches = d.lineage?.children || [];
       const branchesByIdx = new Map();
@@ -1154,6 +1175,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       else if (atBottom) {
         v.scrollTop = v.scrollHeight;
         requestAnimationFrame(() => { if (v.isConnected) v.scrollTop = v.scrollHeight; });
+      } else if (scrollAnchor) {
+        const matched = msgsHost.querySelector(scrollAnchor.sel);
+        if (matched) {
+          const vTop = v.getBoundingClientRect().top;
+          v.scrollTop += (matched.getBoundingClientRect().top - vTop) - scrollAnchor.offset;
+        } else {
+          v.scrollTop = prevScrollTop;
+        }
       } else {
         v.scrollTop = prevScrollTop;
       }
@@ -1162,17 +1191,27 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
-        floatWrap.hidden = !(dist > 48 || hasMore);
+        floatWrap.hidden = !(dist > 48 || hasMore || deferredRender);
+        if (deferredRender && dist < 64) {
+          deferredRender = false;
+          clearTimeout(chatPollTimer);
+          tick(true);
+        }
       };
       if (v._chatScrollFn) v.removeEventListener('scroll', v._chatScrollFn);
       v._chatScrollFn = syncChatBottom;
       v.addEventListener('scroll', syncChatBottom, { passive: true });
-      floatWrap.querySelector('button').onclick = () => {
+      floatWrap.querySelector('button').onclick = async () => {
         if (hasMore) return jumpLatest();
+        if (deferredRender) {
+          deferredRender = false;
+          await tick(true);
+        }
         v.scrollTo({ top: v.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
         setTimeout(syncChatBottom, 220);
       };
       requestAnimationFrame(syncChatBottom);
+      }
     }
     const working = pendingWork ?? await updateLiveBubble(lastMessages);
     if (!jump) chatPollTimer = setTimeout(tick, working ? 1100 : 3000);

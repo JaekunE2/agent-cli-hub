@@ -594,7 +594,15 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
       count.textContent = `+${visible.length - 2}`;
       group.append(count);
     }
-    (outcome || bubble).after(group);
+    const anchor = outcome || bubble;
+    const scrollerTop = scroller?.isConnected ? scroller.getBoundingClientRect().top : 0;
+    const aboveViewport = !stick && scroller?.isConnected && anchor.getBoundingClientRect().bottom <= scrollerTop + 2;
+    const hBefore = aboveViewport ? scroller.scrollHeight : 0;
+    anchor.after(group);
+    if (aboveViewport) {
+      const dh = scroller.scrollHeight - hBefore;
+      if (dh) scroller.scrollTop += dh;
+    }
     added = true;
   }
   if (added && stick) scroller.scrollTop = scroller.scrollHeight;
