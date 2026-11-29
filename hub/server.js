@@ -560,6 +560,7 @@ const STATIC = {
   '/code-editor-tools.js': 'public/code-editor-tools.js',
   '/hub-event-client.js': 'public/hub-event-client.js',
   '/styles.css': 'public/styles.css', '/components.css': 'public/components.css', '/app-store.css': 'public/app-store.css',
+  '/mobile-layout.css': 'public/mobile-layout.css', '/mobile-layout.js': 'public/mobile-layout.js',
   '/fonts/jetbrains-mono.woff2': 'public/fonts/jetbrains-mono.woff2',
   '/fonts/jetbrains-mono-italic.woff2': 'public/fonts/jetbrains-mono-italic.woff2',
   '/schedules.css': 'public/schedules.css', '/schedules-ui.js': 'public/schedules-ui.js',
