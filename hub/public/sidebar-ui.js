@@ -868,6 +868,7 @@ function renderSide() {
         : `프로젝트 작업 세션 ${hiddenProjCount}개 숨김 · 보기`;
       recentRows += `<button type="button" class="srow-empty" data-toggle-proj-terms="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">${lbl}</button>`;
     }
+    recentRows += `<button type="button" class="srow-empty" data-open-archive="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">보관된 대화 보기 · 정리</button>`;
   }
 
   const cleanExitedAria = '종료된 터미널 정리';
@@ -1038,6 +1039,7 @@ $('#side')?.addEventListener('click', async (e) => {
   }
   const remove = e.target.closest('[data-hide-record]');
   if (remove) { e.stopPropagation(); return hideRecentRecord(remove.dataset.hideRecord, remove); }
+  if (e.target.closest('[data-open-archive]')) { e.stopPropagation(); return window.openArchivedSessions?.(); }
   if (e.target.closest('[data-hopen-new]')) { e.stopPropagation(); return openNewTermDrawer(); }
   if (e.target.closest('[data-side-new-project]')) { e.stopPropagation(); return typeof projectForm === 'function' ? projectForm() : select({ kind: 'projects' }); }
   const tfBtn = e.target.closest('[data-tfilt]');

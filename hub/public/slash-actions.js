@@ -107,7 +107,7 @@ function openSlashNotice(text) {
   };
 }
 
-async function openSlashSnippetsDrawer(prefillName = '') {
+async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillPrompt = '') {
   const drawer = openDrawer({
     title: '사용자 / 프롬프트 스니펫',
     width: 520,
@@ -117,7 +117,7 @@ async function openSlashSnippetsDrawer(prefillName = '') {
         <input name="name" maxlength="40" placeholder="명령어 (예: 테스트커밋)" value="${esc(String(prefillName || '').replace(/^\/+/, ''))}" style="flex:1" required>
         <input name="title" maxlength="80" placeholder="짧은 설명 (선택)" style="flex:1">
       </div>
-      <textarea name="prompt" rows="3" maxlength="8000" placeholder="불러올 프롬프트 내용을 입력하세요" required></textarea>
+      <textarea name="prompt" rows="3" maxlength="8000" placeholder="불러올 프롬프트 내용을 입력하세요" required>${esc(prefillPrompt.slice(0, 8000))}</textarea>
       <div class="row" style="justify-content:flex-end">
         <button type="submit" class="primary btn-sm">스니펫 저장</button>
       </div>
@@ -126,7 +126,9 @@ async function openSlashSnippetsDrawer(prefillName = '') {
   });
   const form = $('[data-sn-form]', drawer);
   const listEl = $('[data-sn-list]', drawer);
+  let current = [];
   const renderList = (snippets = []) => {
+    current = snippets;
     if (!drawer.isConnected) return;
     if (!snippets.length) {
       listEl.innerHTML = '<div class="empty">저장된 스니펫이 없습니다. 위에서 자주 쓰는 프롬프트를 등록해 보세요.</div>';
@@ -137,6 +139,7 @@ async function openSlashSnippetsDrawer(prefillName = '') {
         <div><b>/${esc(s.name)}</b>${s.title ? ` <span class="ums">${esc(s.title)}</span>` : ''}</div>
         <div class="ums" style="margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere">${esc(s.prompt.slice(0, 180))}${s.prompt.length > 180 ? '…' : ''}</div>
       </div>
+      ${insert ? `<button type="button" class="btn-sm" data-sn-insert="${esc(s.name)}">입력창에 넣기</button>` : ''}
       <button type="button" class="danger ghost icon-btn btn-sm" data-sn-del="${esc(s.name)}" aria-label="삭제">${ICO.trash}</button>
     </div>`).join('');
   };
@@ -160,6 +163,13 @@ async function openSlashSnippetsDrawer(prefillName = '') {
     } catch (err) { toast(err.message, 5000, 'danger'); }
   };
   listEl.onclick = async (e) => {
+    const name = e.target.closest('[data-sn-insert]')?.dataset.snInsert;
+    const entry = name && current.find(item => item.name === name);
+    if (entry && insert) {
+      drawer.close();
+      insert(entry.prompt);
+      return;
+    }
     const del = e.target.closest('[data-sn-del]')?.dataset.snDel;
     if (!del) return;
     try {

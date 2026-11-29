@@ -118,7 +118,7 @@ async function openAgyUsage(btn) {
   }
 }
 // ---------- reusable right-side Drawer (Astryx Drawer surface) ----------
-function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus = false, parent = document.body, onClose } = {}) {
+function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus = false, parent = document.body, beforeClose, onClose } = {}) {
   const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const d = document.createElement('div');
   d.className = 'drw-backdrop';
@@ -128,11 +128,12 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
     ${footerHTML ? `<div class="drw-foot">${footerHTML}</div>` : ''}
   </div>`;
   const close = () => {
-    if (!d.isConnected) return;
+    if (!d.isConnected || beforeClose?.() === false) return false;
     document.removeEventListener('keydown', onKey);
     d.remove();
     onClose?.();
     if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+    return true;
   };
   const onKey = (e) => {
     if (e.defaultPrevented || (e.key !== 'Escape' && e.key !== 'Tab')) return;

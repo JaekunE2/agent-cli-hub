@@ -823,6 +823,28 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       chatPollTimer = setTimeout(tick, working ? 900 : 3000);
     }
   };
+  const bindDirectActions = (key) => {
+    for (const button of msgsHost.querySelectorAll('[data-direct-cancel], [data-direct-del], [data-direct-copy], [data-direct-quote]')) {
+      button.onclick = async () => {
+        const { directCancel, directDel, directCopy, directQuote } = button.dataset;
+        if (directCancel) return window.HUB_DIRECT_CLI?.cancelCall(directCancel);
+        if (directDel) {
+          await window.HUB_DIRECT_CLI?.removeCall(key, directDel);
+          lastSig = '';
+          return tick(true);
+        }
+        const item = window.HUB_DIRECT_CLI?.listCalls(key).find(c => c.id === (directCopy || directQuote));
+        if (!item?.reply) return;
+        if (directCopy) return window.copyText?.(item.reply);
+        const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
+        if (!ta || ta.disabled) return;
+        const snippet = `[${providerName(item.agent || 'claude')} 의견]\n${item.reply.trim()}`;
+        ta.value = [ta.value, snippet].filter(Boolean).join('\n\n');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.focus();
+      };
+    }
+  };
 
   const pollChat = async (force) => {
     if (gen !== viewGen) return;
@@ -839,6 +861,26 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const box = $('.chat', container);
     if (!box) return;
     if (!curSid) {
+      const tid = state.sel.kind === 'term' ? state.sel.id : '';
+      if (tid && window.HUB_DIRECT_CLI) {
+        const key = `term:${tid}`;
+        const qs = new URLSearchParams({ termId: tid, directRev: window.HUB_DIRECT_CLI.remoteRevision(key) });
+        const r = await api(`/api/transcript/direct-calls?${qs}`).catch(() => ({}));
+        if (gen !== viewGen || !container.isConnected) return;
+        window.HUB_DIRECT_CLI.setRemoteCalls(key, r.directCalls, r.directRev);
+        const calls = window.HUB_DIRECT_CLI.listCalls(key);
+        if (calls.length) {
+          const current = window.HUB_DIRECT_CLI.callsSig(key);
+          if (current !== lastSig) {
+            lastSig = current;
+            msgsHost.innerHTML = window.HUB_DIRECT_CLI.renderGroups(calls);
+            bindDirectActions(key);
+          }
+          const working = await updateLiveBubble([]);
+          schedulePoll(working || calls.some(call => call.status === 'running'));
+          return;
+        }
+      }
       if (tCur?.agy) {
         msgsHost.innerHTML = '<div class="empty">AGY 대화 기록을 기다리는 중입니다. 이 터미널에 기록이 생기면 자동으로 표시됩니다.</div>';
         const working = await updateLiveBubble([]);
@@ -855,7 +897,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       schedulePoll(working);
       return;
     }
-    const d = await api(`/api/transcript?id=${encodeURIComponent(curSid)}${jump ? '&at=' + at : `&limit=${msgLimit}`}`).catch((e) => ({ error: e.message }));
+    const qs = new URLSearchParams({ id: curSid, ...(jump ? { at } : { limit: msgLimit }) });
+    const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
+    if (directRev) qs.set('directRev', directRev);
+    if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
+    const d = await api(`/api/transcript?${qs}`).catch((e) => ({ error: e.message }));
     if (gen !== viewGen) return;
     if (d.hidden) { msgsHost.textContent = d.error; return; }
     const parentSig = d.lineage?.parent ? `${d.lineage.parent.parentSessionId}:${d.lineage.parent.atIndex}` : '';
@@ -871,6 +917,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       ? (d.messages || []).map((m, i) => observedRegionCheck(curSid, m, (d.base || 0) + i)).join(',') : '';
     const verification = (d.verificationRuns || []).filter(run => d.messages?.[run.at - (d.base || 0)]?.ts === run.stamp);
     const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
+    window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
     const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
     const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
     if (d.error && !d.messages?.length) {
@@ -995,12 +1042,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       let resultRequest = '';
       const directCalls = window.HUB_DIRECT_CLI?.listCalls ? window.HUB_DIRECT_CLI.listCalls(directSessionKey) : [];
       const emittedDirect = new Set();
+      const emitDirect = (entry) => {
+        const group = entry.compareId ? directCalls.filter(item => item.compareId === entry.compareId) : [entry];
+        for (const item of group) emittedDirect.add(item.id);
+        parts.push(window.HUB_DIRECT_CLI.renderGroup(group));
+      };
       const emitDirectAfter = (idx) => {
         for (const dc of directCalls) {
           if (emittedDirect.has(dc.id)) continue;
           if (Number(dc.afterIndex ?? -1) <= idx) {
-            emittedDirect.add(dc.id);
-            parts.push(window.HUB_DIRECT_CLI.renderCallHTML(dc));
+            emitDirect(dc);
           }
         }
       };
@@ -1075,8 +1126,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       flushTools();
       for (const dc of directCalls) {
         if (!emittedDirect.has(dc.id)) {
-          emittedDirect.add(dc.id);
-          parts.push(window.HUB_DIRECT_CLI.renderCallHTML(dc));
+          emitDirect(dc);
         }
       }
       const prevHeight = v.scrollHeight;
@@ -1100,33 +1150,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         previousResultReply = -1;
         shownResultFeedback.clear();
       }
-      for (const button of msgsHost.querySelectorAll('[data-direct-cancel]')) {
-        button.onclick = () => window.HUB_DIRECT_CLI?.cancelCall(button.dataset.directCancel);
-      }
-      for (const button of msgsHost.querySelectorAll('[data-direct-del]')) {
-        button.onclick = () => {
-          window.HUB_DIRECT_CLI?.removeCall(directSessionKey, button.dataset.directDel);
-          lastSig = '';
-          tick(true);
-        };
-      }
-      for (const button of msgsHost.querySelectorAll('[data-direct-copy]')) {
-        button.onclick = () => {
-          const item = directCalls.find((c) => c.id === button.dataset.directCopy);
-          if (item?.reply) window.copyText?.(item.reply);
-        };
-      }
-      for (const button of msgsHost.querySelectorAll('[data-direct-quote]')) {
-        button.onclick = () => {
-          const item = directCalls.find((c) => c.id === button.dataset.directQuote);
-          const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
-          if (!item?.reply || !ta) return;
-          const snippet = `[${providerName(item.agent || 'claude')} 의견]\n${String(item.reply).trim()}`;
-          ta.value = ta.value ? `${ta.value}\n\n${snippet}` : snippet;
-          ta.dispatchEvent(new Event('input', { bubbles: true }));
-          ta.focus();
-        };
-      }
+      bindDirectActions(directSessionKey);
       for (const button of msgsHost.querySelectorAll('[data-work-file]')) {
         button.onclick = () => openChatWorkDiff(curSid, button.closest('[data-work-result]').dataset.workResult, button.dataset.workFile);
       }

@@ -50,3 +50,4 @@ hub/telegram-bridge.pid
 hub/llm-rules.md
 __pycache__/
 hub/terms-state*.json.tmp
+/vault/slash-snippets.json

@@ -5,7 +5,7 @@
   const SIZES_KEY = 'ach.dockSizes.v1';
   const OPEN_TERM_KEY = 'ach.dockOpen.term.v1';
   const OPEN_RECENT_KEY = 'ach.dockOpen.recent.v1';
-  const ALL_PANES = ['term', 'chat', 'windows'];
+  const ALL_PANES = ['term', 'chat', 'code', 'windows'];
 
   function loadJson(key, fallback) {
     try {
@@ -37,6 +37,7 @@
     return {
       term: Number(raw?.term) > 0.2 ? Number(raw.term) : 1,
       chat: Number(raw?.chat) > 0.2 ? Number(raw.chat) : 1.0,
+      code: Number(raw?.code) > 0.2 ? Number(raw.code) : 1.15,
       windows: Number(raw?.windows) > 0.2 ? Number(raw.windows) : 0.9,
     };
   }

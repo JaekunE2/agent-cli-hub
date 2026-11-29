@@ -42,6 +42,15 @@
     "home": "<session id prefix that plain messages go to>",
     "secretFile": "C:\\path\\to\\secrets\\ccd-telegram.json"
   },
+  "webhooks": {
+    "_comment": "Optional outgoing status alerts. Set hubUrl to the mobile-accessible Hub origin. Fill only the providers you use in the private config.json.",
+    "hubUrl": "",
+    "slack": "",
+    "dooray": "",
+    "discord": "",
+    "telegram": "",
+    "telegramChatId": ""
+  },
   "llm": {
     "_comment": "ccd llm / ccd llm agent: an Ollama (or OpenAI-compatible /v1) server, e.g. through a tunnel",
     "url": "http://127.0.0.1:11434",

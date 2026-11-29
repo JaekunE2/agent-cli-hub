@@ -34,7 +34,10 @@ function createProjectRoutes(hub) {
   const VERSION_DIR = path.resolve(config.versionStorageDir || path.join(baseDir, '..', '..', 'agent-cli-hub-versions'));
   hub.fileRuns = createFileRuns(hub, VERSION_DIR);
   const gitCheckpoints = createGitCheckpoints({ dataDir: path.join(baseDir, 'data') });
+  const codeOperations = require('./code-workspace-operations').createCodeOperations(path.join(baseDir, 'data'));
+  const { findFiles } = require('./code-workspace-file-search');
   hub.gitCheckpoints = gitCheckpoints;
+  hub.snapshotCodeTurn = (cwd) => require('./non-git-turn-snapshot').snapshotTurn(cwd, codeOperations.backup);
   const copyingVersions = new Set();
   const planningLocks = new Map(); // lockKey -> startedAt
   const activePlanRuns = new Map(); // lockKey -> { sig, promise, controller }
@@ -1021,6 +1024,7 @@ function createProjectRoutes(hub) {
           const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
           const git = await inspectGit(cwd);
           if (!git.ok) { send(res, 200, git); return true; }
+          hub.watchEventGit?.(cwd);
           const [ck, wt] = await Promise.all([
             gitCheckpoints.listCheckpoints(git.root).catch(() => ({ checkpoints: [] })),
             gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
@@ -1080,6 +1084,28 @@ function createProjectRoutes(hub) {
           send(res, 200, codeWorkspace.listTree(cwd, url.searchParams.get('dir') || ''));
           return true;
         }
+        if (p === '/api/code/find' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          try {
+            const files = await findFiles(cwd, url.searchParams.get('q') || '', controller.signal);
+            if (!controller.signal.aborted) send(res, 200, { ok: true, files });
+          } catch (error) {
+            if (!controller.signal.aborted) throw error;
+          }
+          return true;
+        }
+        if (p === '/api/code/history' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          send(res, 200, codeOperations.history(cwd, url.searchParams.get('path'), url.searchParams.get('version')));
+          return true;
+        }
+        if (p === '/api/code/operation' && req.method === 'POST') {
+          const b = await body(req);
+          send(res, 200, codeOperations.mutate(resolveCwd(b.id, b.cwd), b));
+          return true;
+        }
         if (p === '/api/code/file' && req.method === 'GET') {
           const filePath = url.searchParams.get('path') || '';
           const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'), filePath);
@@ -1093,12 +1119,13 @@ function createProjectRoutes(hub) {
             expectedHash: b.expectedHash || '',
             expectedMtimeMs: b.expectedMtimeMs,
             force: !!b.force,
-            beforeWrite: async () => {
+            beforeWrite: async (item) => {
               await gitCheckpoints.createCheckpoint(cwd, {
                 label: `편집 저장 전 백업 (${path.basename(b.path || '')})`,
                 source: 'backup',
                 dedupe: false,
               }).catch(() => {});
+              codeOperations.backup(item.root, item.rel, item.full);
             },
           });
           send(res, 200, saved);

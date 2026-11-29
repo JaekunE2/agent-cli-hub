@@ -1009,8 +1009,8 @@ window.HUB_UX = (() => {
   async function syncGpuChip() {
     const actions = document.querySelector('#bar .session-actions');
     if (!actions || typeof api !== 'function') return;
-    let data = gpuCache.data;
-    if (!data || Date.now() - gpuCache.at > 15_000) {
+    let data = typeof state !== 'undefined' && state.gpu || gpuCache.data;
+    if (!data || (!state.gpu && Date.now() - gpuCache.at > 15_000)) {
       try {
         data = await api('/api/gpu');
         gpuCache = { at: Date.now(), data };
@@ -1019,7 +1019,7 @@ window.HUB_UX = (() => {
     if (!actions.isConnected || !data) return;
     const gpus = Array.isArray(data.gpus) ? data.gpus : [];
     const active = gpus.find((g) => Number(g.util ?? g.utilization ?? 0) >= 10) || null;
-    const qBusy = Array.isArray(data.queue) && data.queue.some((q) => q.status === 'granted' || q.status === 'waiting');
+    const qBusy = Boolean(data.active?.length || data.waiting?.length);
     let chip = actions.querySelector('[data-ux-gpu-chip]');
     if (!active && !qBusy) {
       if (chip) chip.remove();
@@ -1056,6 +1056,7 @@ window.HUB_UX = (() => {
     buildToolGroupSummaryHTML,
     buildTurnFooterHTML,
     hydrateTurnCheckpoints,
+    invalidateGit: (cwd) => gitCache.delete(String(cwd).toLowerCase()),
     syncQuestionRail,
     toggleQuestionToc,
     closeQuestionToc,

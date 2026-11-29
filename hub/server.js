@@ -152,6 +152,7 @@ const watchAutopilot = () => checkAutopilotCompletions(hub).catch((e) => console
 
 let consoleTitleCache = new Map();
 const hub = {
+  getVaultDir: () => unifiedVault.getVaultDir(),
   baseDir: __dirname, port: PORT, token: TOKEN, hookToken: HOOK_TOKEN, config: CONFIG, instance: INSTANCE, agyEnabled: AGY_ON, buildId: SERVER_BUILD_ID, claudeDir: CLAUDE_DIR, I18N,
   index, projects, accountPrefs, projectHarness, projectRefs, unifiedVault, conversationBranches, termEvents, sessionDisplayTitle, branchBackupDir: BRANCH_BACKUP_DIR,
   CA, codexRecoveryArgs, cliModelEffortArgs, buildRecoveryLaunchArgs, cleanModelEffort,
@@ -529,6 +530,8 @@ Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, ensure
 // ---------- HTTP & WebSocket ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const STATIC = {
+  '/code-editor-tools.js': 'public/code-editor-tools.js',
+  '/hub-event-client.js': 'public/hub-event-client.js',
   '/styles.css': 'public/styles.css', '/components.css': 'public/components.css', '/app-store.css': 'public/app-store.css',
   '/fonts/jetbrains-mono.woff2': 'public/fonts/jetbrains-mono.woff2',
   '/fonts/jetbrains-mono-italic.woff2': 'public/fonts/jetbrains-mono-italic.woff2',
@@ -583,6 +586,23 @@ function authed(req, url) {
   return url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN;
 }
 
+const hubEvents = require('./hub-events').createHubEvents();
+hub.publishEvent = hubEvents.publish;
+const webhookNotifier = require('./hub-webhooks').makeWebhookNotifier(
+  PORT === DEFAULT_PORT ? CONFIG.webhooks : {},
+  fetch,
+  { storePath: PORT === DEFAULT_PORT ? path.join(__dirname, 'data', 'webhooks.json') : '' },
+);
+hub.notifyWebhook = webhookNotifier.send;
+hub.webhookNotifier = webhookNotifier;
+hub.watchEventGit = require('./hub-event-sampling').watchHubEvents({
+  events: hubEvents,
+  overview: sessionRoutes.overviewSnapshot,
+  gpu: () => gpuQ.snapshot(),
+  recent: () => index.recent(100, false, '', projects.hidden(), projects.sessionOwners()),
+  notify: webhookNotifier,
+});
+
 hub.writeInteractiveTerm = async (t, data) => {
   if (!t || t.exited !== null || typeof data !== 'string' || !data || data.length > 400_000) return false;
   // xterm replies to CLI status queries during redraws and when the view is attached.
@@ -632,6 +652,7 @@ const server = http.createServer(async (req, res) => {
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (p === '/api/events' && req.method === 'GET') return hubEvents.connect(req, res);
   if (req.method === 'POST') hub.overviewStale();
 
   try {

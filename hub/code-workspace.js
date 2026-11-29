@@ -11,7 +11,7 @@ const sha256 = (bufOrStr) => crypto.createHash('sha256').update(bufOrStr).digest
 
 const MAX_FILE_BYTES = 1024 * 1024; // 1 MB text editor cap
 const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.hub-worktrees', 'target', 'dist', 'build',
+  '.git', 'node_modules', '.hub-worktrees', '.hub-trash', 'target', 'dist', 'build',
   '.next', '__pycache__', '.venv', 'venv', '.idea', '.vscode', 'coverage',
 ]);
 
@@ -20,7 +20,7 @@ function normalizeRoot(cwd) {
   if (!raw || !fs.existsSync(raw)) throw new Error('작업 폴더를 찾을 수 없습니다.');
   const st = fs.statSync(raw);
   if (!st.isDirectory()) throw new Error('작업 경로가 폴더가 아닙니다.');
-  return path.resolve(raw);
+  return fs.realpathSync(raw);
 }
 
 function assertInsideRoot(root, relPath = '') {
@@ -28,12 +28,20 @@ function assertInsideRoot(root, relPath = '') {
   const resolvedRoot = path.resolve(root);
   if (!clean) return { rel: '', full: resolvedRoot };
   const full = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(resolvedRoot, clean);
-  const rootLower = resolvedRoot.toLowerCase();
-  const fullLower = full.toLowerCase();
-  if (fullLower !== rootLower && !fullLower.startsWith(rootLower + path.sep)) {
+  const relative = path.relative(resolvedRoot, full);
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     throw new Error('작업 폴더 밖의 파일에는 접근할 수 없습니다.');
   }
   const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
+  let part = resolvedRoot;
+  for (const name of rel.split('/').filter(Boolean)) {
+    if (name.toLowerCase() === '.hub-trash' || name.includes(':') || (process.platform === 'win32' && (
+      /[ .]$/.test(name) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
+    ))) throw new Error('Invalid workspace path');
+    part = path.join(part, name);
+    const st = fs.lstatSync(part, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) throw new Error('Workspace links are not supported');
+  }
   return { rel, full };
 }
 
@@ -130,6 +138,10 @@ async function writeWorkspaceFile(cwd, filePath, content, { expectedHash = '', e
   }
   if (typeof beforeWrite === 'function') {
     await beforeWrite({ root, rel, full });
+  }
+  assertInsideRoot(root, rel);
+  if (!force && expectedHash && (!fs.existsSync(full) || sha256(fs.readFileSync(full)) !== expectedHash)) {
+    throw Object.assign(new Error('파일이 저장 중 변경되었습니다.'), { conflict: true });
   }
   fs.mkdirSync(path.dirname(full), { recursive: true });
   const tmp = `${full}.${process.pid}.${Date.now()}.tmp`;
@@ -252,6 +264,8 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
 }
 
 module.exports = {
+  normalizeRoot,
+  SKIP_DIRS,
   listTree,
   readWorkspaceFile,
   writeWorkspaceFile,

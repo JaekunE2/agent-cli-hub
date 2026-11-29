@@ -140,7 +140,10 @@
             <button type="button" role="tab" class="${filter === 'error' ? 'on' : ''}" data-ib-f="error">실패·확인 <span class="seg-cnt">${all.filter((e) => e.cat === 'error').length}</span></button>
             <button type="button" role="tab" class="${filter === 'quota' ? 'on' : ''}" data-ib-f="quota">한도 경고 <span class="seg-cnt">${all.filter((e) => e.cat === 'quota').length}</span></button>
           </div>
-          <button type="button" class="btn-sm" data-ib-ack-all ${dismissible.length ? '' : 'disabled'}>모두 확인 처리</button>
+          <div class="row" style="gap:6px">
+            <button type="button" class="ghost btn-sm" data-ib-webhooks>웹훅 설정</button>
+            <button type="button" class="btn-sm" data-ib-ack-all ${dismissible.length ? '' : 'disabled'}>모두 확인 처리</button>
+          </div>
         </div>
         <div class="ops-list">
           ${shown.length ? shown.map((ev, i) => `<div class="ops-row">
@@ -154,6 +157,7 @@
       </div>`;
 
       host.onclick = (e) => {
+        if (e.target.closest('[data-ib-webhooks]')) { drw?.close?.(); return openWebhookSettings(); }
         const fBtn = e.target.closest('[data-ib-f]');
         if (fBtn) { filter = fBtn.dataset.ibF; return render(); }
         if (e.target.closest('[data-ib-ack-all]')) {
@@ -394,12 +398,102 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireOpsButtons);
   else wireOpsButtons();
 
+  function openWebhookSettings() {
+    const drw = openDrawer({
+      title: '외부 알림 (Webhook) 설정',
+      width: 560,
+      focus: true,
+      bodyHTML: `<div class="ops-stack" id="hubWebhookHost"><div class="empty">불러오는 중…</div></div>`,
+    });
+    const host = drw?.querySelector?.('#hubWebhookHost') || document.getElementById('hubWebhookHost');
+    if (!host) return;
+    const render = (cfg) => {
+      const c = cfg?.configured || {};
+      const field = (key, label, placeholder) => {
+        const badge = c[key] ? '<span class="badge ok">연결됨</span>' : '<span class="badge">미설정</span>';
+        const clr = c[key] ? `<button type="button" class="ghost btn-sm" data-wh-clear="${key}">해제</button>` : '';
+        return `<div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
+          <div class="row" style="justify-content:space-between;align-items:center">
+            <strong>${esc(label)}</strong>
+            <div class="row" style="gap:6px;align-items:center">${badge}${clr}</div>
+          </div>
+          <input type="url" data-wh-in="${key}" placeholder="${esc(placeholder)}" autocomplete="off">
+        </div>`;
+      };
+      host.innerHTML = `<p class="srow-meta" style="margin:0">작업 완료 · 승인 대기 · 오류 · GPU 이상 발생 시 외부 메신저로 알림과 허브 링크를 보냅니다. 기존 저장된 URL은 보안상 다시 표시되지 않으며, 새 URL을 입력하면 덮어씁니다.</p>
+        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
+          <strong>허브 링크 기준 URL</strong>
+          <input type="url" data-wh-in="hubUrl" value="${esc(cfg?.hubUrl || location.origin)}" placeholder="https://your-tailscale-host:7777" autocomplete="off">
+        </div>
+        ${field('telegram', 'Telegram Bot API', 'https://api.telegram.org/bot<TOKEN>/sendMessage')}
+        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
+          <strong>Telegram Chat ID</strong>
+          <input type="text" data-wh-in="telegramChatId" value="${esc(cfg?.telegramChatId || '')}" placeholder="예: 123456789" autocomplete="off">
+        </div>
+        ${field('dooray', 'Dooray Hook', 'https://hook.dooray.com/services/...')}
+        ${field('slack', 'Slack Incoming Webhook', 'https://hooks.slack.com/services/...')}
+        ${field('discord', 'Discord Webhook', 'https://discord.com/api/webhooks/...')}
+        ${field('generic', '일반 HTTPS Webhook', 'https://example.com/webhook')}
+        <div class="row" style="gap:8px;justify-content:flex-end;margin-top:4px">
+          <button type="button" class="ghost" data-wh-test ${cfg?.enabled ? '' : 'disabled'}>테스트 발송</button>
+          <button type="button" class="primary" data-wh-save>저장</button>
+        </div>`;
+    };
+    const load = async () => {
+      try {
+        const r = await api('/api/webhooks', { requireOk: true });
+        render(r.webhooks);
+      } catch (e) {
+        host.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      }
+    };
+    host.onclick = async (e) => {
+      const clr = e.target.closest('[data-wh-clear]');
+      if (clr) {
+        clr.disabled = true;
+        try {
+          const r = await api('/api/webhooks', { method: 'POST', requireOk: true, body: { [`clear_${clr.dataset.whClear}`]: true } });
+          toast('웹훅 연결을 해제했습니다.');
+          render(r.webhooks);
+        } catch (err) { clr.disabled = false; toast(err.message, 4000, 'danger'); }
+        return;
+      }
+      const saveBtn = e.target.closest('[data-wh-save]');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        const body = {};
+        host.querySelectorAll('[data-wh-in]').forEach((el) => {
+          const k = el.dataset.whIn;
+          if (k === 'hubUrl' || k === 'telegramChatId' || el.value.trim()) body[k] = el.value.trim();
+        });
+        try {
+          const r = await api('/api/webhooks', { method: 'POST', requireOk: true, body });
+          toast('웹훅 설정을 저장했습니다.');
+          render(r.webhooks);
+        } catch (err) { saveBtn.disabled = false; toast(err.message, 4000, 'danger'); }
+        return;
+      }
+      const testBtn = e.target.closest('[data-wh-test]');
+      if (testBtn) {
+        testBtn.disabled = true;
+        try {
+          const r = await api('/api/webhooks/test', { method: 'POST', requireOk: false });
+          if (r?.ok) toast('테스트 알림을 발송했습니다.');
+          else toast(r?.error || '테스트 알림 발송에 실패했습니다.', 4000, 'danger');
+        } catch (err) { toast(err.message, 4000, 'danger'); }
+        finally { testBtn.disabled = false; }
+      }
+    };
+    void load();
+  }
+
   window.HUB_OPS = {
     PRESETS,
     applyLayoutPreset,
     openEventInbox,
     openMultiMonitor,
     openShortcutsModal,
+    openWebhookSettings,
     syncInboxBadge,
   };
 })();

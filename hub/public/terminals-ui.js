@@ -263,6 +263,7 @@ function viewConsole() {
   let winCtl = null;
   let termCtl = null;
   let chatMounted = false;
+  let codeMounted = false;
   let chatScrollEl = null;
   const ensureChatMounted = () => {
     if (chatMounted || !sid || !dock) return;
@@ -274,6 +275,11 @@ function viewConsole() {
     });
     chatScrollEl = mounted?.scrollEl || null;
   };
+  const ensureCodeMounted = () => {
+    if (codeMounted || !dock) return;
+    codeMounted = true;
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: s?.cwd || '' });
+  };
 
   dock = window.ACH_DOCK.createDockWorkspace({
     hostEl: $('#view'),
@@ -282,16 +288,19 @@ function viewConsole() {
     panelsMeta: {
       term: { title: '터미널', icon: ICO.terminal },
       ...(sid ? { chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted } } : {}),
+      code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
       windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
     },
     onOpenChange: (openList) => {
       syncBarDockButtons(openList);
       if (openList.includes('chat')) ensureChatMounted();
+      if (openList.includes('code')) ensureCodeMounted();
       termCtl?.syncChatPane(openList.includes('chat') ? chatScrollEl : null);
     },
   });
 
   if (sid && dock.isOpen('chat')) ensureChatMounted();
+  if (dock.isOpen('code')) ensureCodeMounted();
   termCtl = mountConsoleScreen(dock.getBody('term'), { pid, gen, s, chatHost: chatScrollEl });
   winCtl = window.ACH_DOCK.mountWindowsPane({
     rootEl: dock.getBody('windows'),
@@ -903,6 +912,7 @@ function viewTerm() {
   let termCtl = null;
   let winCtl = null;
   let chatMounted = false;
+  let codeMounted = false;
   let chatScrollEl = null;
 
   const ensureChatMounted = () => {
@@ -915,6 +925,11 @@ function viewTerm() {
     });
     chatScrollEl = mounted?.scrollEl || null;
   };
+  const ensureCodeMounted = () => {
+    if (codeMounted || !dock) return;
+    codeMounted = true;
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: t?.cwd || pj?.cwd || '' });
+  };
 
   dock = window.ACH_DOCK.createDockWorkspace({
     hostEl: $('#view'),
@@ -923,16 +938,19 @@ function viewTerm() {
     panelsMeta: {
       term: { title: '터미널', icon: ICO.terminal, onShow: () => setTimeout(() => termCtl?.resize(), 30) },
       chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted },
+      code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
       windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
     },
     onOpenChange: (openList) => {
       syncBarDockButtons(openList);
       if (openList.includes('chat')) ensureChatMounted();
+      if (openList.includes('code')) ensureCodeMounted();
       termCtl?.syncChatPane(openList.includes('chat') ? chatScrollEl : null);
     },
   });
 
   if (dock.isOpen('chat')) ensureChatMounted();
+  if (dock.isOpen('code')) ensureCodeMounted();
   termCtl = mountManagedTermScreen(dock.getBody('term'), {
     t,
     gen,

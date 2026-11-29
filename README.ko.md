@@ -181,6 +181,8 @@ npm test
 - 종료: `stop.bat` / 제거: `uninstall.ps1`
 
 ## 설정: `hub\config.json` (선택, 예시는 `hub\config.example.json`)
+
+`webhooks` 설정을 채우면 Hub 화면이 닫혀 있어도 터미널 완료·승인 대기·실패, 직접 호출 완료·실패, GPU 오류를 받을 수 있습니다. `slack`, `dooray`, `discord`에는 해당 서비스의 수신 URL을, `telegram`에는 Bot API의 `sendMessage` URL을 넣고 `telegramChatId`를 지정하세요. `hubUrl`에는 휴대폰이 접속하는 Hub 주소를 넣으면 알림에서 세션을 열 수 있습니다. 알림에는 이벤트 종류와 이동 링크만 포함됩니다. 실제 URL과 봇 토큰은 비공개 `config.json`에 보관하세요.
 | 키 | 의미 |
 |---|---|
 | `lang` | `"ko"` 또는 `"en"` (기본: Windows 표시 언어) |

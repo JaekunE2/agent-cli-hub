@@ -16,6 +16,7 @@ const { claudeCommandNote, claudeToolResultNote } = require('./searchindex');
 const { spawnCli } = require('./project-plan');
 const { listSubagents, readSubagentDetail } = require('./subagent-monitor');
 const { parentSession, transcriptFile } = require('./subagent-files');
+const { isGitWorkspace } = require('./non-git-turn-snapshot');
 const { sessionStartupBlock, waitForTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
 const { hasAgyCliConversation } = require('./agy-session');
 const { collectSessionTraces } = require('./session-traces');
@@ -967,20 +968,28 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return { id: t.id };
   };
 
-  const SLASH_SNIPPETS_FILE = path.join(baseDir || __dirname, 'data', 'slash-snippets.json');
+  const LEGACY_SLASH_SNIPPETS_FILE = path.join(baseDir || __dirname, 'data', 'slash-snippets.json');
+  const slashSnippetsFile = () => path.join(hub.getVaultDir?.() || path.resolve(baseDir || __dirname, '..', 'vault'), 'slash-snippets.json');
+  const archiveFile = path.join(baseDir || __dirname, 'data', 'session-archive.json');
+  const { readJsonSafe, writeJsonAtomic } = require('./vault-formats');
+  const archived = new Set(readJsonSafe(archiveFile, []));
+  const archiveAge = 14 * 24 * 60 * 60 * 1000;
+  const directHistory = require('./direct-call-history').createDirectCallHistory(baseDir || __dirname, () => hub._sidechatJobs || new Map());
+  const directKeys = (sid, termId) => [
+    validSessionId(sid) ? sid : '',
+    /^\d+$/.test(String(termId || '')) ? `term:${termId}` : '',
+  ].filter(Boolean);
   function readSlashSnippets() {
     try {
-      const raw = JSON.parse(fs.readFileSync(SLASH_SNIPPETS_FILE, 'utf8'));
+      const file = slashSnippetsFile();
+      const raw = JSON.parse(fs.readFileSync(fs.existsSync(file) ? file : LEGACY_SLASH_SNIPPETS_FILE, 'utf8'));
       return Array.isArray(raw) ? raw.filter((s) => s && typeof s.name === 'string' && typeof s.prompt === 'string') : [];
     } catch {
       return [];
     }
   }
   function writeSlashSnippets(list) {
-    fs.mkdirSync(path.dirname(SLASH_SNIPPETS_FILE), { recursive: true });
-    const tmp = `${SLASH_SNIPPETS_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
-    fs.renameSync(tmp, SLASH_SNIPPETS_FILE);
+    writeJsonAtomic(slashSnippetsFile(), list);
   }
 
   function readSessionGitSummary(cwd, wantDiff = false) {
@@ -1512,13 +1521,75 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 400, { error: '알 수 없는 세션 그룹 작업입니다' });
       return true;
     }
+    if (p === '/api/session/archive') {
+      const activeIds = new Set([
+        ...Array.from(hub.terms.values()).filter(term => term.exited === null).map(term => parentSession(hub, term)),
+        ...liveSessions().map(row => row.sessionId),
+        ...Array.from(hub._sidechatJobs?.values() || []).filter(job => job.status === 'running').map(job => job.sessionId),
+      ]);
+      const hidden = projects.hidden();
+      const eligible = (id) => {
+        const doc = index.get(id);
+        const last = doc?.msgs?.findLast(message => message.role === 'user' || message.role === 'assistant');
+        return !archived.has(id) && !activeIds.has(id) && !hidden.has(id) &&
+          last?.role === 'assistant' && !String(last.text).startsWith('⚙') && !doc.auto &&
+          doc.mtime > 0 && Date.now() - doc.mtime >= archiveAge;
+      };
+      if (req.method === 'POST') {
+        const { action, id } = await body(req);
+        const next = new Set(archived);
+        if (action === 'bulk') {
+          for (const key of index.docs.keys()) if (eligible(key)) next.add(key);
+        } else if (validSessionId(id) && action === 'restore') next.delete(id);
+        else if (validSessionId(id) && action === 'archive' && index.get(id) && !activeIds.has(id) && !hidden.has(id)) next.add(id);
+        else { send(res, 400, { error: '실행 중이거나 유효하지 않은 대화입니다.' }); return true; }
+        writeJsonAtomic(archiveFile, [...next]);
+        const count = Math.abs(archived.size - next.size);
+        archived.clear();
+        for (const key of next) archived.add(key);
+        hub.publishEvent?.('recent', {});
+        send(res, 200, { ok: true, count });
+        return true;
+      }
+      if (req.method === 'GET') {
+        const sessions = [...archived].filter(id => !hidden.has(id)).flatMap(id => {
+          const doc = index.get(id);
+          return doc ? [{ sessionId: id, title: sessionDisplayTitle(id, doc), agent: doc.agent, cwd: doc.cwd, mtime: doc.mtime }] : [];
+        }).sort((a, b) => b.mtime - a.mtime);
+        const eligibleCount = [...index.docs.keys()].filter(eligible).length;
+        send(res, 200, { ok: true, sessions, eligibleCount });
+        return true;
+      }
+    }
+    if (p === '/api/webhooks') {
+      const wn = hub.webhookNotifier;
+      if (!wn) { send(res, 503, { ok: false, error: '웹훅 알림이 초기화되지 않았습니다.' }); return true; }
+      if (req.method === 'GET') {
+        send(res, 200, { ok: true, webhooks: wn.getPublicConfig() });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const b = await body(req);
+        const saved = wn.updateConfig(b || {});
+        send(res, 200, { ok: true, webhooks: saved });
+        return true;
+      }
+    }
+    if (p === '/api/webhooks/test' && req.method === 'POST') {
+      const wn = hub.webhookNotifier;
+      if (!wn) { send(res, 503, { ok: false, error: '웹훅 알림이 초기화되지 않았습니다.' }); return true; }
+      if (!wn.enabled) { send(res, 400, { ok: false, error: '활성화된 웹훅 채널이 없습니다.' }); return true; }
+      const results = await wn.sendTest();
+      send(res, 200, { ok: results.some((r) => r.ok), results });
+      return true;
+    }
     if (p === '/api/recent') {
       const n = Number(url.searchParams.get('n') || 40), auto = url.searchParams.get('auto') === '1';
       const includeInternal = url.searchParams.get('includeInternal') === '1';
       if (url.searchParams.get('fresh') === '1' || Date.now() - hub.getLastIndexAt() > 5000) await hub.refreshIndex();
       conversationBranches.resolveLinks(hub.terms, hub.termSessionId);
       const agent = url.searchParams.get('agent') || '';
-      const hidden = projects.hidden();
+      const hidden = new Set([...projects.hidden(), ...archived]);
       const owners = projects.sessionOwners();
       const isInternalEphemeral = (s, titleText, hasCustomTitle) => {
         const txt = String(titleText || s.firstPrompt || s.title || '').trim();
@@ -1665,6 +1736,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       if (out && !out.lineage && id) out.lineage = conversationBranches.lineageFor(id, (sid) => sessionDisplayTitle(sid, index.get(sid)));
       if (out && !out.error && (d?.agent === 'agy' || out.agent === 'agy') && id && !hasAgyCliConversation(id)) out.ideOnly = true;
+      if (out && typeof out === 'object') Object.assign(out, directHistory.update(
+        directKeys(id, url.searchParams.get('termId')), url.searchParams.get('directRev'),
+      ));
       send(res, 200, out);
       return true;
     }
@@ -1719,6 +1793,46 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return true;
     }
     if (!hub._sidechatJobs) hub._sidechatJobs = new Map();
+    if (p === '/api/transcript/direct-calls') {
+      if (req.method === 'GET') {
+        const sid = url.searchParams.get('id');
+        if (sid && projects.hidden().has(sid)) { send(res, 404, { ok: false }); return true; }
+        send(res, 200, { ok: true, ...directHistory.update(
+          directKeys(sid, url.searchParams.get('termId')), url.searchParams.get('directRev'),
+        ) });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const b = await body(req);
+        if (b.action === 'import') {
+          const sid = String(b.sessionId || '');
+          const termId = String(b.termId || '');
+          const key = directKeys(sid, termId)[0];
+          if (!key || (sid && projects.hidden().has(sid)) || !Array.isArray(b.entries)) {
+            send(res, 400, { ok: false }); return true;
+          }
+          const entries = b.entries.slice(-30).filter(item =>
+            item && typeof item.id === 'string' && /^dc-[\w-]{1,80}$/.test(item.id) &&
+            ['done', 'error'].includes(item.status) && ['claude', 'codex', 'agy'].includes(item.agent)
+          ).map(item => ({
+            id: item.id, sessionId: sid, termId, agent: item.agent, status: item.status,
+            afterIndex: Number.isSafeInteger(item.afterIndex) ? item.afterIndex : -1,
+            ts: Number.isFinite(item.ts) ? item.ts : 0, ms: Number.isFinite(item.ms) ? item.ms : 0,
+            question: String(item.question || '').slice(0, 2000), reply: String(item.reply || '').slice(0, 150000),
+            error: String(item.error || '').slice(0, 2000), model: String(item.model || '').slice(0, 120),
+            effort: String(item.effort || '').slice(0, 30), accountLabel: String(item.accountLabel || '').slice(0, 120),
+          }));
+          directHistory.importLegacy(key, entries);
+          hub.publishEvent?.('direct', { sessionId: sid, termId });
+          send(res, 200, { ok: true });
+          return true;
+        }
+        directHistory.remove(directKeys(b.sessionId, b.termId), b.callId);
+        hub.publishEvent?.('direct', { sessionId: b.sessionId, termId: b.termId });
+        send(res, 200, { ok: true });
+        return true;
+      }
+    }
     if (p === '/api/transcript/sidechat/status' && req.method === 'GET') {
       const jobId = String(url.searchParams.get('jobId') || '').trim();
       const job = hub._sidechatJobs.get(jobId);
@@ -1753,6 +1867,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const t0 = Date.now();
       const b = await body(req);
       const id = String(b.sessionId || '').trim();
+      if (id && projects.hidden().has(id)) { send(res, 404, { ok: false, error: '허브에서 제거한 대화 기록입니다.' }); return true; }
       const selectedText = String(b.selectedText || '').trim().slice(0, 2400);
       const question = String(b.question || '').trim().slice(0, 2000);
       if (!question) { send(res, 400, { error: '질문을 입력하세요.' }); return true; }
@@ -1808,6 +1923,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const ac = new AbortController();
       const jobId = crypto.randomUUID();
       const termId = String(b.termId || '').trim();
+      const historyKey = directKeys(id, termId)[0];
+      const isDirect = historyKey && typeof b.callId === 'string' && /^dc-[\w-]{1,80}$/.test(b.callId);
       // No forced timeout on direct @CLI / sidechat calls: let long tasks finish naturally or be stopped via Cancel
       const cliTimeoutMs = 0;
       const safeRm = (file) => {
@@ -1819,6 +1936,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       };
       const job = {
         id: jobId,
+        historyKey: isDirect ? historyKey : '',
         sessionId: id,
         termId,
         status: 'running',
@@ -1835,7 +1953,25 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ms: 0,
         native: false,
       };
+      const persistCall = () => {
+        if (!isDirect) return;
+        directHistory.save(historyKey, {
+          id: b.callId, jobId, sessionId: id, termId, agent, question, accountLabel: job.accountLabel,
+          afterIndex: Number.isSafeInteger(b.afterIndex) ? b.afterIndex : -1,
+          compareId: typeof b.compareId === 'string' && /^cmp-[\w-]{1,80}$/.test(b.compareId) ? b.compareId : '',
+          model, effort: effectiveEffort, ts: t0, startedAt: t0, status: job.status,
+          reply: job.reply.slice(0, 150000), error: job.error, ms: job.ms,
+        });
+        hub.publishEvent?.('direct', { sessionId: id, termId });
+      };
       hub._sidechatJobs.set(jobId, job);
+      try { persistCall(); }
+      catch {
+        hub._sidechatJobs.delete(jobId);
+        send(res, 500, { ok: false, error: '직접 호출 기록을 저장할 수 없습니다.' });
+        return true;
+      }
+      const targetLink = validSessionId(id) ? `session:${id}` : `t:${termId}`;
       overviewStale();
       // Prune only finished jobs older than 15 minutes (never evict still-running jobs)
       for (const [k, v] of hub._sidechatJobs) {
@@ -1882,8 +2018,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           const logFile = path.join(os.tmpdir(), `sidechat-agy-${crypto.randomUUID()}.log`);
           let convId = '';
           try {
-            const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
-            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal });
+          const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
+            const permissionArgs = b.compareId ? [] : ['--dangerously-skip-permissions'];
+            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', ...permissionArgs, '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal });
             try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
               convId = parsed.conversation_id || '';
@@ -1907,6 +2044,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             if (!clean) return;
             job.reply += clean;
             sendSse('delta', { text: clean });
+            if (isDirect && Date.now() - (job.lastUpdate || 0) >= 1500) {
+              job.lastUpdate = Date.now();
+              hub.publishEvent?.('direct', { sessionId: id, termId });
+            }
           };
           const claudeToolArgs = allowReadTools
             ? ['--permission-mode', 'plan', '--allowedTools', 'Read,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git log:*)']
@@ -1927,6 +2068,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.reply = reply || '(응답 없음)';
         job.native = native;
         job.ms = Date.now() - t0;
+        try { persistCall(); } catch (err) { console.error('Direct call history save failed:', err.code || err.name); }
+        if (isDirect) void hub.notifyWebhook?.('직접 호출 완료', targetLink);
         overviewStale();
         const resultPayload = {
           ok: true,
@@ -1953,6 +2096,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.status = 'error';
         job.error = msg;
         job.ms = Date.now() - t0;
+        try { persistCall(); } catch (err) { console.error('Direct call history save failed:', err.code || err.name); }
+        if (isDirect && !job.cancelled) void hub.notifyWebhook?.('직접 호출 실패', targetLink);
         overviewStale();
         if (wantStream) {
           sendSse('error', { ok: false, error: msg, ms: job.ms });
@@ -2248,13 +2393,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
       }
       if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent) {
-        if (!nativeSlash && t.cwd && hub.gitCheckpoints) {
-          hub.gitCheckpoints.createCheckpoint(t.cwd, {
-            label: b.text.trim().replace(/\s+/g, ' ').slice(0, 80),
-            source: 'turn',
-            termId: t.id,
-            dedupe: true,
-          }).catch(() => {});
+        if (!nativeSlash && t.cwd) {
+          if (isGitWorkspace(t.cwd)) {
+            hub.gitCheckpoints?.createCheckpoint(t.cwd, {
+              label: b.text.trim().replace(/\s+/g, ' ').slice(0, 80),
+              source: 'turn',
+              termId: t.id,
+              dedupe: true,
+            }).catch(() => {});
+          } else {
+            try { await hub.snapshotCodeTurn?.(t.cwd); }
+            catch (failure) { console.warn('Hub workspace snapshot failed:', failure.code || failure.name); }
+          }
         }
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate, resend: b.resendIfMissing, clearDraft: !!b.clearDraft });

@@ -392,6 +392,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
 
   return {
     getState,
+    getVaultDir: () => currentVaultDir,
     inspectCli: ops.inspectCli,
     importFromCli: ops.importFromCli,
     gatherFromClis: ops.gatherFromClis,

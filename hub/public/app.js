@@ -197,6 +197,45 @@ function viewSearch() {
 }
 
 // ---------- Instant Command Palette ----------
+function openArchivedSessions() {
+  const drawer = openDrawer({ title: '보관된 대화', width: 600, focus: true,
+    bodyHTML: '<button type="button" data-archive-bulk disabled>14일 이상 지난 완료 대화 보관</button><div class="empty" data-archive-list>불러오는 중…</div>' });
+  const list = $('[data-archive-list]', drawer);
+  const bulk = $('[data-archive-bulk]', drawer);
+  let sessions = [];
+  const load = async () => {
+    try {
+      const result = await api('/api/session/archive', { requireOk: true });
+      sessions = result.sessions;
+      bulk.disabled = !result.eligibleCount;
+      bulk.textContent = `14일 이상 지난 완료 대화 보관 (${result.eligibleCount})`;
+      list.innerHTML = sessions.map(row => `<div class="cw-actions row">
+        <button type="button" data-archive-open="${esc(row.sessionId)}">${esc(row.title || base(row.cwd) || row.sessionId)}</button>
+        <button type="button" class="ghost" data-archive-restore="${esc(row.sessionId)}">복원</button>
+      </div>`).join('') || '<p>보관된 대화가 없습니다.</p>';
+    } catch (e) { list.textContent = e.message; }
+  };
+  const change = async (action, id, button) => {
+    button.disabled = true;
+    try {
+      await api('/api/session/archive', { method: 'POST', requireOk: true, body: { action, id } });
+      await Promise.all([load(), refreshRecent()]);
+    } catch (e) { button.disabled = false; toast(e.message, 5000, 'danger'); }
+  };
+  bulk.onclick = () => change('bulk', '', bulk);
+  list.onclick = (event) => {
+    const button = event.target.closest('button');
+    if (button?.dataset.archiveRestore) return change('restore', button.dataset.archiveRestore, button);
+    const row = button && sessions.find(item => item.sessionId === button.dataset.archiveOpen);
+    if (row) {
+      drawer.close();
+      select({ kind: 'recent', id: row.sessionId, archivedRecord: row }, 'chat');
+    }
+  };
+  void load();
+}
+window.openArchivedSessions = openArchivedSessions;
+
 function openCommandPalette(initialQuery = '') {
   if ($('.cmdk-backdrop')) return;
   const trigger = document.activeElement;
@@ -211,8 +250,12 @@ function openCommandPalette(initialQuery = '') {
   const inp = $('#cmdkIn', wrap), listEl = $('#cmdkList', wrap);
   inp.value = typeof initialQuery === 'string' ? initialQuery : '';
   let items = [], idx = 0;
+  let fileHits = [], fileError = '', fileRequest = null, fileMode = false;
+  let timer;
   const close = () => {
     document.removeEventListener('keydown', onKey, true);
+    clearTimeout(timer);
+    fileRequest?.abort();
     wrap.remove();
     trigger?.focus();
   };
@@ -227,6 +270,14 @@ function openCommandPalette(initialQuery = '') {
       out.push({ grp });
       for (const x of arr) out.push(x);
     };
+    const cwd = window.HUB_CODE?.activeWorkspaceCwd();
+    if (/^files?:\s*/i.test(q)) {
+      pushGrp('프로젝트 파일', fileHits.map(file => ({
+        icon: ICO.folder, title: base(file), sub: file,
+        run: () => window.HUB_CODE.open({ cwd, file }),
+      })));
+      return out;
+    }
 
     const matchingTerms = sortTermsByState(state.terms || [])
       .filter((t) => hit(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', '터미널'))
@@ -280,8 +331,11 @@ function openCommandPalette(initialQuery = '') {
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
       { icon: ICO.settings, title: '관제 세션', sub: '설정 · CLI/주기', keys: 'operator 관제 세션 cli claude codex agy 설정 settings', run: () => select({ kind: 'operator' }) },
       { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고 (Ctrl+Shift+I)', keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
+      { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
       { icon: ICO.grid, title: '멀티 세션 관제 & 병렬 비교', sub: '2~4개 세션 동시 감시 · 프롬프트 비교 전송 (Ctrl+Shift+M)', keys: 'monitor compare multi 멀티 세션 관제 비교 브로드캐스트', run: () => window.HUB_OPS?.openMultiMonitor() },
       { icon: ICO.folder, title: '코드 워크스페이스 (파일 트리 · 편집)', sub: '작업 폴더 파일 탐색 · 줄 번호 편집 (Ctrl+S)', keys: 'code editor files tree 코드 편집기 파일 트리', run: () => window.HUB_CODE?.open({ mode: 'files' }) },
+      { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일 (Ctrl+P)', keys: 'files quick open 파일 검색', run: () => openCommandPalette('file: ') },
+      { icon: ICO.folder, title: '보관된 대화', sub: '보관함 열기 · 복원', keys: 'archive 보관함 아카이브', run: () => openArchivedSessions() },
       { icon: ICO.search, title: '워크스페이스 코드 검색', sub: '프로젝트 전체 파일 텍스트 · 정규식 검색 (Ctrl+Shift+F)', keys: 'code search grep find 코드 검색 찾기', run: () => window.HUB_CODE?.open({ mode: 'search' }) },
       { icon: ICO.monitor, title: '단축키 & 레이아웃 프리셋', sub: '코딩 · 리뷰 · 터미널 집중 프리셋 (?)', keys: 'shortcuts presets layout 단축키 프리셋 레이아웃', run: () => window.HUB_OPS?.openShortcutsModal() },
       { icon: ICO.sun, title: '테마 전환 (시스템 · 라이트 · 다크)', sub: '화면 밝기 변경', keys: 'theme dark light 테마 다크 라이트', run: () => cycleTheme() },
@@ -296,7 +350,7 @@ function openCommandPalette(initialQuery = '') {
   };
 
   const render = () => {
-    const qTerms = termsOf(inp.value);
+    const qTerms = termsOf(inp.value.replace(/^files?:\s*/i, ''));
     const rawList = buildItems(inp.value);
     items = rawList.filter((x) => !x.grp);
     if (idx >= items.length) idx = Math.max(0, items.length - 1);
@@ -307,7 +361,7 @@ function openCommandPalette(initialQuery = '') {
       const tHtml = qTerms.length ? hl(x.title, qTerms) : esc(x.title);
       const sHtml = x.sub ? (qTerms.length ? hl(x.sub, qTerms) : esc(x.sub)) : '';
       return `<button type="button" role="option" aria-selected="${myI === idx}" class="cmdk-item${myI === idx ? ' on' : ''}" data-ci="${myI}">${x.icon || ''}<span class="cmdk-item-main"><span class="cmdk-item-t">${tHtml}</span>${sHtml ? `<span class="cmdk-item-s">${sHtml}</span>` : ''}</span></button>`;
-    }).join('') || '<div class="empty" style="padding:18px;text-align:center">일치하는 항목이 없습니다</div>';
+    }).join('') || `<div class="empty" role="status">${esc(fileError || '일치하는 항목이 없습니다')}</div>`;
     listEl.querySelector('.cmdk-item.on')?.scrollIntoView({ block: 'nearest' });
   };
 
@@ -324,17 +378,42 @@ function openCommandPalette(initialQuery = '') {
     const b = e.target.closest('[data-ci]');
     if (b) runIdx(Number(b.dataset.ci));
   };
-  inp.oninput = () => { idx = 0; render(); };
-  render();
+  inp.oninput = () => {
+    clearTimeout(timer);
+    fileRequest?.abort();
+    idx = 0;
+    fileHits = [];
+    fileMode = /^files?:/i.test(inp.value.trim());
+    fileError = fileMode ? '파일을 찾는 중…' : '';
+    render();
+    if (!fileMode) return;
+    const cwd = window.HUB_CODE?.activeWorkspaceCwd();
+    if (!cwd) { fileError = '작업 폴더가 있는 세션을 선택하세요.'; render(); return; }
+    const request = fileRequest = new AbortController();
+    const q = inp.value.trim().replace(/^files?:\s*/i, '');
+    timer = setTimeout(async () => {
+      try {
+        const result = await api(`/api/code/find?${new URLSearchParams({ cwd, q })}`, { requireOk: true, signal: request.signal });
+        if (request.signal.aborted) return;
+        fileHits = result.files;
+        fileError = '';
+      } catch (e) {
+        if (request.signal.aborted) return;
+        fileError = e.message;
+      }
+      render();
+    }, 180);
+  };
+  inp.oninput();
   inp.focus();
 }
 
 document.addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
   const k = e.key.toLowerCase();
-  if (k === 'k' && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg')) {
+  if ((k === 'k' || k === 'p') && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg')) {
     e.preventDefault();
-    openCommandPalette();
+    openCommandPalette(k === 'p' ? 'file: ' : '');
   } else if (k === 'b' && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg') && !e.target?.closest?.('input, textarea, [contenteditable]')) {
     e.preventDefault();
     setSideCollapsed(!document.body.classList.contains('side-collapsed'));
@@ -758,7 +837,6 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   booted = true;
   bootedAt = Date.now();
   setInterval(whenShown(refreshResearch), 10000);
-  setInterval(whenShown(refreshGpu), 5000);
   setInterval(whenShown(refreshUsage), 120000);
   const open = qs.get('open') || '';
   if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
@@ -784,6 +862,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       if (fromHash?.sel.kind === 'term' && previous?.sel?.kind === 'term' && previous.sel.id === fromHash.sel.id) {
         fromHash.sel = { ...previous.sel, ...fromHash.sel };
       }
+      if (fromHash?.sel.kind === 'recent' && previous?.sel?.archivedRecord?.sessionId === fromHash.sel.id) {
+        fromHash.sel.archivedRecord = previous.sel.archivedRecord;
+      }
       const saved = fromHash || previous;
       const s = saved?.sel;
       if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research'].includes(s.kind)) restored = saved;
@@ -797,14 +878,39 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   void refreshUsage();
   void refreshResearch();
   void refreshGpu();
+  const eventsOnline = window.startHubEvents({
+    ready: () => {
+      if (document.hidden) return;
+      void refreshOverview();
+      void refreshGpu();
+      void refreshRecent();
+      $('.chat-scroll')?._triggerPoll?.();
+    },
+    overview: () => { if (!document.hidden || (desktopInvoke && state.notifyEnabled)) return refreshOverview(); },
+    gpu: async () => {
+      if (document.hidden) return;
+      await refreshGpu();
+      window.HUB_UX?.syncGpuChip?.();
+    },
+    recent: () => { if (!document.hidden) return refreshRecent(); },
+    direct: (event) => {
+      if (!document.hidden && ((event.sessionId && String(event.sessionId) === String(currentSessionId())) ||
+          (state.sel.kind === 'term' && String(event.termId) === String(state.sel.id)))) $('.chat-scroll')?._triggerPoll?.();
+    },
+    git: (event) => {
+      window.HUB_UX?.invalidateGit?.(event.cwd);
+      if (!document.hidden) $('.chat-comp-host')?._syncWorkspaceState?.(event.cwd);
+    },
+  });
   const pollOverview = async () => {
     try {
-      if (!document.hidden || (desktopInvoke && state.notifyEnabled)) await refreshOverview();
+      if (!eventsOnline() && (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
     } finally {
       const active = !document.hidden && state.terms.some(t => termStateOf(t) === 'busy');
       setTimeout(pollOverview, active ? 2000 : 4000);
     }
   };
   setTimeout(pollOverview, state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
-  setInterval(whenShown(refreshRecent), 10000);
+  setInterval(whenShown(() => { if (!eventsOnline()) void refreshRecent(); }), 10000);
+  setInterval(whenShown(() => { if (!eventsOnline()) void refreshGpu(); }), 5000);
 })();

@@ -802,5 +802,5 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     return false;
   }
 
-  return { start, stop, handle, snapshot: () => ({ gpus, active: active(), waiting: waiting() }) };
+  return { start, stop, handle, snapshot: () => ({ gpus, active: active(), waiting: waiting(), error: probeError }) };
 };
