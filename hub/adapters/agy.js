@@ -1,18 +1,47 @@
 'use strict';
 
-const AGY_MODEL_MAP = {
+const AGY_FAMILY_EFFORTS = {
+  'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-carbon': ['low', 'medium', 'high'],
+  'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-4-argon': ['low', 'medium', 'high'],
+  'gemini-3.8-flash': ['low', 'medium', 'high'],
+  'claude-opus-5-5': ['low', 'medium', 'high'],
+  'claude-sonnet-5-5': ['low', 'medium', 'high'],
+  'gpt-oss-120b': ['medium'],
+};
+
+const AGY_LEGACY_MAP = {
   'gemini-3-pro': 'gemini-3.1-pro',
   'gemini-3.1-pro-high': 'gemini-3.1-pro',
   'gemini-3.1-pro-low': 'gemini-3.1-pro',
 };
 
 function resolveAgyModelEffort(model, effort) {
-  let m = String(model || '').trim();
-  let ef = String(effort || '').trim();
-  if (m === 'gemini-3.1-pro-high') { m = 'gemini-3.1-pro'; if (!ef) ef = 'high'; }
-  else if (m === 'gemini-3.1-pro-low') { m = 'gemini-3.1-pro'; if (!ef) ef = 'low'; }
-  else if (AGY_MODEL_MAP[m]) { m = AGY_MODEL_MAP[m]; }
-  return { model: m, effort: ef };
+  let safeM = String(model || '').trim();
+  const safeE = String(effort || '').trim();
+  if (!safeM) return { model: '', effort: safeE === 'max' ? 'xhigh' : safeE };
+  if (/^gemini-pro-orchestrator(?:-|$)/i.test(safeM)) return { model: safeM, effort: '' };
+  if (safeM === 'gemini-3.1-pro-high') return { model: 'gemini-3.1-pro', effort: safeE || 'high' };
+  if (safeM === 'gemini-3.1-pro-low') return { model: 'gemini-3.1-pro', effort: safeE || 'low' };
+  if (AGY_LEGACY_MAP[safeM]) return { model: AGY_LEGACY_MAP[safeM], effort: safeE };
+
+  const m = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(safeM);
+  const family = (m ? m[1] : safeM).toLowerCase();
+  const suffix = m ? m[2].toLowerCase() : '';
+  const allowed = AGY_FAMILY_EFFORTS[family];
+  let targetE = (safeE === 'max' ? 'xhigh' : safeE) || suffix;
+  if (allowed) {
+    if (!targetE || !allowed.includes(targetE)) {
+      targetE = (suffix && allowed.includes(suffix)) ? suffix : allowed[allowed.length - 1];
+    }
+    return { model: `${family}-${targetE}`, effort: targetE };
+  }
+  if (m) {
+    const eff = targetE || suffix;
+    return { model: `${m[1]}-${eff}`, effort: eff };
+  }
+  return { model: safeM, effort: safeE };
 }
 
 module.exports = {
