@@ -4924,5 +4924,6 @@
   "워크스페이스 코드 전체 검색 · 편집기 열기": "Open Workspace Code Search & Editor",
   "Ctrl + S (편집기)": "Ctrl + S (Editor)",
   "코드 워크스페이스 파일 저장": "Save file in Code Workspace",
-  "편집 저장 전 백업 (": "Backup before editor save ("
+  "편집 저장 전 백업 (": "Backup before editor save (",
+  "파일이 외부에서 삭제되었습니다. 새로고침 후 확인하거나 강제 저장하세요.": "File was deleted externally. Reload to inspect or force save."
 }

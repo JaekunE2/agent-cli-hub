@@ -1089,9 +1089,19 @@ function createProjectRoutes(hub) {
         if (p === '/api/code/file' && req.method === 'POST') {
           const b = await body(req);
           const cwd = resolveCwd(b.id, b.cwd, b.path || '');
-          // Capture a non-blocking safety backup checkpoint before manual edits inside a Git repo
-          gitCheckpoints.createCheckpoint(cwd, { label: `편집 저장 전 백업 (${path.basename(b.path || '')})`, source: 'backup', dedupe: true }).catch(() => {});
-          send(res, 200, codeWorkspace.writeWorkspaceFile(cwd, b.path, b.content, { expectedMtimeMs: b.expectedMtimeMs, force: !!b.force }));
+          const saved = await codeWorkspace.writeWorkspaceFile(cwd, b.path, b.content, {
+            expectedHash: b.expectedHash || '',
+            expectedMtimeMs: b.expectedMtimeMs,
+            force: !!b.force,
+            beforeWrite: async () => {
+              await gitCheckpoints.createCheckpoint(cwd, {
+                label: `편집 저장 전 백업 (${path.basename(b.path || '')})`,
+                source: 'backup',
+                dedupe: false,
+              }).catch(() => {});
+            },
+          });
+          send(res, 200, saved);
           return true;
         }
         if (p === '/api/code/search' && req.method === 'GET') {

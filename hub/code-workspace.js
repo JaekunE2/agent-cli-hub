@@ -1,11 +1,13 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
+const sha256 = (bufOrStr) => crypto.createHash('sha256').update(bufOrStr).digest('hex');
 
 const MAX_FILE_BYTES = 1024 * 1024; // 1 MB text editor cap
 const SKIP_DIRS = new Set([
@@ -89,13 +91,14 @@ function readWorkspaceFile(cwd, filePath) {
     path: rel,
     abs: full,
     content,
+    hash: sha256(buf),
     size: st.size,
     mtimeMs: Math.round(st.mtimeMs),
     lineCount: content ? content.split(/\r?\n/).length : 0,
   };
 }
 
-function writeWorkspaceFile(cwd, filePath, content, { expectedMtimeMs = 0, force = false } = {}) {
+async function writeWorkspaceFile(cwd, filePath, content, { expectedHash = '', expectedMtimeMs = 0, force = false, beforeWrite = null } = {}) {
   const root = normalizeRoot(cwd);
   const { rel, full } = assertInsideRoot(root, filePath);
   if (!rel) throw new Error('파일 경로를 지정하세요.');
@@ -103,13 +106,30 @@ function writeWorkspaceFile(cwd, filePath, content, { expectedMtimeMs = 0, force
   if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES * 2) {
     throw new Error('저장 가능한 최대 크기(2MB)를 초과했습니다.');
   }
-  if (expectedMtimeMs && !force && fs.existsSync(full)) {
-    const curMtime = Math.round(fs.statSync(full).mtimeMs);
-    if (Math.abs(curMtime - Number(expectedMtimeMs)) > 1500) {
-      const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
+  if (!force && (expectedHash || expectedMtimeMs)) {
+    if (!fs.existsSync(full)) {
+      const err = new Error('파일이 외부에서 삭제되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
       err.conflict = true;
       throw err;
     }
+    if (expectedHash) {
+      const curHash = sha256(fs.readFileSync(full));
+      if (curHash !== String(expectedHash)) {
+        const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
+        err.conflict = true;
+        throw err;
+      }
+    } else if (expectedMtimeMs) {
+      const curMtime = Math.round(fs.statSync(full).mtimeMs);
+      if (curMtime !== Math.round(Number(expectedMtimeMs))) {
+        const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
+        err.conflict = true;
+        throw err;
+      }
+    }
+  }
+  if (typeof beforeWrite === 'function') {
+    await beforeWrite({ root, rel, full });
   }
   fs.mkdirSync(path.dirname(full), { recursive: true });
   const tmp = `${full}.${process.pid}.${Date.now()}.tmp`;
@@ -120,6 +140,7 @@ function writeWorkspaceFile(cwd, filePath, content, { expectedMtimeMs = 0, force
     ok: true,
     root,
     path: rel,
+    hash: sha256(Buffer.from(content, 'utf8')),
     size: st.size,
     mtimeMs: Math.round(st.mtimeMs),
     lineCount: content ? content.split(/\r?\n/).length : 0,
@@ -132,7 +153,34 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   if (!q) return { ok: true, root, query: '', matches: [], truncated: false };
   const cap = Math.min(200, Math.max(10, Number(maxResults) || 80));
 
-  // Fast path: git grep (respects .gitignore and searches in milliseconds)
+  let matcher = null;
+  if (regex) {
+    try { matcher = new RegExp(q, caseSensitive ? '' : 'i'); }
+    catch (e) { throw new Error(`정규식 오류: ${e.message}`); }
+  }
+  const needle = caseSensitive ? q : q.toLowerCase();
+  const scanSingleFile = (full, relFile, matches) => {
+    let st;
+    try { st = fs.statSync(full); } catch { return false; }
+    if (!st.isFile() || st.size === 0 || st.size > 512 * 1024) return false;
+    let buf;
+    try { buf = fs.readFileSync(full); } catch { return false; }
+    if (isProbablyBinary(buf)) return false;
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const hit = regex ? matcher.test(lines[i]) : (caseSensitive ? lines[i].includes(needle) : lines[i].toLowerCase().includes(needle));
+      if (hit) {
+        if (matches.length >= cap) return true;
+        matches.push({ file: relFile, line: i + 1, text: lines[i].slice(0, 260) });
+      }
+    }
+    return false;
+  };
+
+  // Fast path: git grep for tracked files + untracked non-ignored files scan
+  let isGitRepo = false;
+  const gitMatches = [];
+  let gitTruncated = false;
   try {
     const args = ['grep', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q];
     const { stdout } = await execFileAsync('git', args, {
@@ -141,30 +189,44 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
     });
-    const matches = [];
-    let truncated = false;
+    isGitRepo = true;
     for (const line of stdout.split(/\r?\n/)) {
       if (!line) continue;
       const m = /^([^:]+):(\d+):(.*)$/.exec(line);
       if (!m) continue;
-      if (matches.length >= cap) { truncated = true; break; }
-      matches.push({ file: m[1], line: Number(m[2]), text: m[3].slice(0, 260) });
+      if (gitMatches.length >= cap) { gitTruncated = true; break; }
+      gitMatches.push({ file: m[1], line: Number(m[2]), text: m[3].slice(0, 260) });
     }
-    return { ok: true, root, query: q, matches, truncated, engine: 'git-grep' };
   } catch (e) {
     // git grep returns exit code 1 when there are 0 matches inside a valid git repo
     if (e && e.code === 1 && !String(e.stderr || '').trim()) {
-      return { ok: true, root, query: q, matches: [], truncated: false, engine: 'git-grep' };
+      isGitRepo = true;
     }
   }
 
-  // Fallback for non-Git folders: bounded recursive Node scan
-  let matcher;
-  if (regex) {
-    try { matcher = new RegExp(q, caseSensitive ? '' : 'i'); }
-    catch (e) { throw new Error(`정규식 오류: ${e.message}`); }
+  if (isGitRepo) {
+    if (!gitTruncated) {
+      try {
+        const { stdout: untrackedRaw } = await execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+          cwd: root,
+          timeout: 5000,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+        });
+        for (const relFile of untrackedRaw.split('\0').filter(Boolean)) {
+          if (gitTruncated) break;
+          const full = path.resolve(root, relFile);
+          if (scanSingleFile(full, relFile.replace(/\\/g, '/'), gitMatches)) {
+            gitTruncated = true;
+            break;
+          }
+        }
+      } catch {}
+    }
+    return { ok: true, root, query: q, matches: gitMatches, truncated: gitTruncated, engine: 'git-grep' };
   }
-  const needle = caseSensitive ? q : q.toLowerCase();
+
+  // Fallback for non-Git folders: bounded recursive Node scan
   const matches = [];
   let truncated = false;
   let visited = 0;
@@ -180,21 +242,8 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
       } else if (ent.isFile()) {
         visited++;
         const full = path.join(dir, ent.name);
-        let st;
-        try { st = fs.statSync(full); } catch { continue; }
-        if (st.size === 0 || st.size > 512 * 1024) continue;
-        let buf;
-        try { buf = fs.readFileSync(full); } catch { continue; }
-        if (isProbablyBinary(buf)) continue;
-        const lines = buf.toString('utf8').split(/\r?\n/);
         const relFile = relBase ? `${relBase}/${ent.name}` : ent.name;
-        for (let i = 0; i < lines.length; i++) {
-          const hit = regex ? matcher.test(lines[i]) : (caseSensitive ? lines[i].includes(needle) : lines[i].toLowerCase().includes(needle));
-          if (hit) {
-            if (matches.length >= cap) { truncated = true; return; }
-            matches.push({ file: relFile, line: i + 1, text: lines[i].slice(0, 260) });
-          }
-        }
+        if (scanSingleFile(full, relFile, matches)) { truncated = true; return; }
       }
     }
   };

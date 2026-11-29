@@ -183,7 +183,7 @@
           curCwd = r.root;
           paintTree();
         }
-        curFile = { root: r.root, path: r.path, savedContent: r.content, mtimeMs: r.mtimeMs };
+        curFile = { root: r.root, path: r.path, savedContent: r.content, hash: r.hash || '', mtimeMs: r.mtimeMs };
         pathEl.textContent = r.path;
         pathEl.title = r.abs || r.path;
         ta.disabled = false;
@@ -201,16 +201,19 @@
 
     const saveCurrentFile = async (force = false) => {
       if (!curFile || (!dirty && !force)) return;
+      const targetFile = curFile;
+      const sentContent = ta.value;
       saveBtn.disabled = true;
       try {
         const res = await fetch('/api/code/file', {
           method: 'POST',
           headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
           body: JSON.stringify({
-            cwd: curFile.root || curCwd,
-            path: curFile.path,
-            content: ta.value,
-            expectedMtimeMs: curFile.mtimeMs,
+            cwd: targetFile.root || curCwd,
+            path: targetFile.path,
+            content: sentContent,
+            expectedHash: targetFile.hash || '',
+            expectedMtimeMs: targetFile.mtimeMs,
             force,
           }),
         });
@@ -221,10 +224,13 @@
           return;
         }
         if (!res.ok || !data?.ok) throw new Error(data?.error || '저장에 실패했습니다.');
-        curFile.savedContent = ta.value;
-        curFile.mtimeMs = data.mtimeMs;
+        if (curFile && curFile.path === targetFile.path) {
+          curFile.savedContent = sentContent;
+          curFile.hash = data.hash || '';
+          curFile.mtimeMs = data.mtimeMs;
+        }
         syncDirtyUI();
-        toast(`저장됨: ${curFile.path}`);
+        toast(`저장됨: ${targetFile.path}`);
       } catch (err) {
         syncDirtyUI();
         toast(err.message || '저장에 실패했습니다.', 5000, 'danger');
