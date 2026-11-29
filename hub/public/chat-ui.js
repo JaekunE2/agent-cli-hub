@@ -497,6 +497,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let lastMessages = [];
   let msgLimit = 120;
   let wasWorking = false;
+  let workingStartTailTs = 0;
   let idleStreak = 0;
   let lastPreviewText = '';
   let lastPreviewAt = 0;
@@ -543,17 +544,22 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
 
     let hint = container._liveChatHint;
     if (rawBusy) {
+      if (!wasWorking) workingStartTailTs = tailTs || 0;
       idleStreak = 0;
       wasWorking = true;
-    } else if (tail?.role === 'assistant' && (!hint || (tailTs && tailTs >= hint.sentAt - 1000) || (Date.now() - hint.sentAt > 2500))) {
-      // Finalized assistant answer landed and terminal is idle -> clear immediately
+    } else if (tail?.role === 'assistant' && tailTs > workingStartTailTs && (!hint || tailTs >= hint.sentAt - 1000)) {
+      // A NEW finalized assistant answer landed after this turn started and terminal is idle -> clear cleanly
       idleStreak = 99;
       wasWorking = false;
+      workingStartTailTs = 0;
       if (hint) { container._liveChatHint = null; hint = null; }
     } else if (wasWorking) {
       idleStreak++;
-      // Hysteresis: hold across 1 transient idle poll (~1.1s) so brief TUI/tool redraws do not blink
-      if (idleStreak >= 2) wasWorking = false;
+      // Hysteresis: hold across brief TUI/tool redraw pauses (~3s) so live bubble & workResult never blink in/out
+      if (idleStreak >= 3) {
+        wasWorking = false;
+        workingStartTailTs = 0;
+      }
     }
 
     if (hint && hint.until <= Date.now() && !rawBusy && !wasWorking) {
