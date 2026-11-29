@@ -193,9 +193,15 @@ function listCalls(hub, params) {
   const items = [...state.calls.values()];
   const parent = state.term;
   if (state.agent === 'agy') {
+    const parentSpawnedAt = parent ? (parent.meta?.spawnedAt || parent.startedAt || 0) : 0;
     for (const task of agyBackgroundTasks(state.file, state.sessionId)) {
-      items.push(parent && parent.exited != null && task.status === 'running'
-        ? { ...task, status: 'stopped', finishedAt: parent.exitedAt || Date.now() } : task);
+      const stale = task.status === 'running' && (
+        (parent && parent.exited != null) ||
+        (parentSpawnedAt && task.startedAt && task.startedAt < parentSpawnedAt)
+      );
+      items.push(stale
+        ? { ...task, status: 'stopped', finishedAt: (parent && parent.exited != null ? parent.exitedAt : parentSpawnedAt) || Date.now() }
+        : task);
     }
   }
   const task = parent?.meta?.projectTask;

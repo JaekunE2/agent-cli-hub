@@ -413,18 +413,20 @@ function createTermManager(hub) {
     if (t.exited !== null) return 'exited';
     if (t.restoring) return 'idle';
     const sid = agySessionOf(t);
+    const spawnedAt = t.meta?.spawnedAt || t.startedAt || 0;
+    const minActiveAt = Math.max(t._subagentsInterruptedAt || 0, spawnedAt);
     const native = readAgySubagents(sid, index.agyRoot);
     const background = native?.running || native?.children.some(child => child.status === 'running' &&
-      (!t._subagentsInterruptedAt || child.at > t._subagentsInterruptedAt)) ||
+      (!minActiveAt || child.at >= minActiveAt)) ||
       agyBackgroundTasks(subagentTranscriptFile(hub, sid, t), sid).some(task => task.status === 'running' &&
-        !task.daemon && (!t._subagentsInterruptedAt || task.startedAt > t._subagentsInterruptedAt));
+        !task.daemon && (!minActiveAt || task.startedAt >= minActiveAt));
     let screen = ''; try { screen = readTerm(t, 16).join('\n'); } catch {}
     return agyStatusFromScreen(screen, {
       exited: t.exited,
       background,
       lastOutputAt: t.lastOutputAt,
       lastResizeAt: t.lastResizeAt || 0,
-      spawnedAt: t.meta?.spawnedAt || t.startedAt || 0,
+      spawnedAt,
     });
   }
 
