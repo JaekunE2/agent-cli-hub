@@ -25,6 +25,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const consoleSubmitDelay = (text) => SUBMIT_DELAY + Math.min(6000, String(text || '').length * 6);
 const safeUploadName = (n) => (String(n || 'file').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-120) || 'file');
 
+const { terminalResponse } = require('./terminal-response');
+
 function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
   if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(lines.at(-1))) return 'hooks-menu';
@@ -495,13 +497,20 @@ function createTermManager(hub) {
     return hasCodexPasteDraft(stripAnsi(readTerm(t, lines).join('\n')), readTerm(t, lines, true));
   }
 
+  function promptState(t) {
+    if (t.exited !== null) return {};
+    const screen = stripAnsi(readTerm(t, 40).join('\n'));
+    const startupBlock = sessionStartupBlock(screen);
+    return { startupBlock, responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
+  }
+
   const termInfo = (t) => ({
     id: t.id, title: t.title, customTitle: t.meta?.customTitle || '', liveTitle: t.liveTitle, account: t.account, agent: agentOf(t), operator: !!t.meta?.operator,
     claude: /claude(\.exe)?$/i.test(t.meta?.cmd || ''), codex: isCodexTerm(t), agy: isAgyTerm(t),
     model: t.meta?.model || '', effort: t.meta?.effort || '', mode: t.meta?.mode || '',
     ...(isCodexTerm(t) ? { status: codexStatus(t) } : isAgyTerm(t) ? { status: agyStatus(t) } : /claude(\.exe)?$/i.test(t.meta?.cmd || '') ? { status: claudeStatus(t) } : {}),
     ...(isAgyTerm(t) ? { sessionId: agySessionOf(t) } : {}),
-    ...(t.exited === null ? { startupBlock: sessionStartupBlock(stripAnsi(readTerm(t, 40).join('\n'))) } : {}),
+    ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
     ...(t.meta?.projectTask ? {
       dispatchPending: !!t._projectDispatchPending,
@@ -527,10 +536,10 @@ function createTermManager(hub) {
     };
     t.vt = new HeadlessTerminal({ cols, rows, scrollback: 3000, allowProposedApi: true });
     t.vt.onTitleChange((s) => { t.liveTitle = s; });
-    // Answer CLI terminal queries (e.g. DSR \x1b[6n, DA \x1b[c) when no browser xterm client is attached (e.g. chat-only view)
+    // Answer CLI terminal queries (DSR \x1b[6n, DA1/DA2 \x1b[c / \x1b[>c, DECRPM \x1b[?...$y, Kitty \x1b[?u, OSC/DCS) when no browser xterm client is attached (e.g. chat-only view)
     t.vt.onData((reply) => {
-      if (!t.clients.size && t.exited === null && t.pid && typeof reply === 'string'
-        && /^(?:\x1b\[(?:\??\d+(?:;\d+)*[Rcny]|0n)|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\))+$/.test(reply)) {
+      if (!t.clients.size && !t.restoring && t.exited === null && t.pid && typeof reply === 'string'
+        && /^(?:\x1b\[[?>=]?[\d;]*\$?[Rcnyu]|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/.test(reply)) {
         ptyPost(id, '/write', { id, data: reply });
       }
     });
