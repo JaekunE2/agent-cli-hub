@@ -7,8 +7,14 @@
 'use strict';
 
 // ---------- fault isolation ----------
+let pageUnloading = false;
+window.addEventListener('beforeunload', () => { pageUnloading = true; });
+window.addEventListener('pagehide', () => { pageUnloading = true; });
+window.addEventListener('pageshow', () => { pageUnloading = false; });
+
 const uiErrSeen = new Map();
 function uiErr(where, e) {
+  if (pageUnloading || e?.name === 'AbortError') return;
   console.error(`[ui] ${where}:`, e);
   const k = `${where}|${e && e.message}`, now = Date.now();
   if (now - (uiErrSeen.get(k) || 0) < 60000) return; // same error: at most one toast a minute
