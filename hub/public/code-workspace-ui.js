@@ -22,8 +22,9 @@
   }
 
   function openCodeWorkspace({ cwd = '', file = '', path: absOrRel = '', line = 0, mode = 'files', query = '' } = {}) {
-    let curCwd = cwd || activeWorkspaceCwd();
     const initialPath = file || absOrRel || '';
+    const isAbsInitial = /^(?:[A-Za-z]:[\\/]|\/)/.test(initialPath);
+    let curCwd = cwd || (isAbsInitial ? '' : activeWorkspaceCwd());
     if (!curCwd && !initialPath) {
       toast('열려 있는 작업 폴더를 찾을 수 없습니다.');
       return;
