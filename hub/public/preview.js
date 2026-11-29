@@ -16,6 +16,98 @@
     return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
   };
 
+  function mountZoomableImage(bodyEl, src, extraClass = '', alt = '미리보기') {
+    bodyEl.innerHTML = `<div class="pv-img-stage">
+      <div class="pv-center"><img class="pv-img${extraClass ? ` ${extraClass}` : ''}" src="${src}" alt="${esc(alt)}"></div>
+      <div class="pv-zoom-bar" role="group" aria-label="이미지 확대/축소">
+        <button type="button" data-pv-zoom="out" aria-label="축소" title="축소">-</button>
+        <button type="button" data-pv-zoom="reset" aria-label="실제 크기" title="실제 크기 (100%)">100%</button>
+        <button type="button" data-pv-zoom="in" aria-label="확대" title="확대">+</button>
+        <button type="button" data-pv-zoom="fit" class="on" aria-label="화면에 맞추기" title="화면에 맞추기">맞춤</button>
+      </div>
+    </div>`;
+    const stage = bodyEl.querySelector('.pv-img-stage');
+    const scroller = stage.querySelector('.pv-center');
+    const img = stage.querySelector('.pv-img');
+    const pctBtn = stage.querySelector('[data-pv-zoom="reset"]');
+    const fitBtn = stage.querySelector('[data-pv-zoom="fit"]');
+    let scale = null; // null = fit to viewport
+    let dragged = false;
+
+    const baseWidth = () => img.naturalWidth || img.clientWidth || 800;
+    const applyZoom = (nextScale) => {
+      if (nextScale == null) {
+        scale = null;
+        stage.classList.remove('is-zoomed');
+        img.style.width = '';
+        pctBtn.textContent = '100%';
+        fitBtn.classList.add('on');
+        return;
+      }
+      scale = Math.min(4, Math.max(0.25, Math.round(nextScale * 100) / 100));
+      stage.classList.add('is-zoomed');
+      img.style.width = `${Math.max(40, Math.round(baseWidth() * scale))}px`;
+      pctBtn.textContent = `${Math.round(scale * 100)}%`;
+      fitBtn.classList.remove('on');
+    };
+    const currentRatio = () => {
+      if (scale != null) return scale;
+      const nw = img.naturalWidth || img.clientWidth || 1;
+      return Math.max(0.25, (img.clientWidth || nw) / nw);
+    };
+
+    stage.querySelector('.pv-zoom-bar').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pv-zoom]');
+      if (!btn) return;
+      const act = btn.dataset.pvZoom;
+      if (act === 'fit') applyZoom(null);
+      else if (act === 'reset') applyZoom(1);
+      else if (act === 'in') applyZoom(currentRatio() * 1.25);
+      else if (act === 'out') applyZoom(currentRatio() / 1.25);
+    });
+
+    img.addEventListener('click', () => {
+      if (dragged) { dragged = false; return; }
+      if (stage.closest('.pv-body')?.querySelector('.review-stage')) return;
+      if (scale == null) applyZoom(Math.max(1.5, currentRatio() * 1.5));
+      else applyZoom(null);
+    });
+
+    scroller.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey && !e.metaKey && scale == null) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      applyZoom(currentRatio() * factor);
+    }, { passive: false });
+
+    let pan = null;
+    img.addEventListener('pointerdown', (e) => {
+      if (scale == null || e.button !== 0 || stage.closest('.pv-body')?.querySelector('.review-stage')) return;
+      pan = { x: e.clientX, y: e.clientY, sl: scroller.scrollLeft, st: scroller.scrollTop, moved: false };
+      img.setPointerCapture?.(e.pointerId);
+    });
+    img.addEventListener('pointermove', (e) => {
+      if (!pan) return;
+      const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+      if (!pan.moved && Math.hypot(dx, dy) > 4) {
+        pan.moved = true;
+        dragged = true;
+        stage.classList.add('is-panning');
+      }
+      if (pan.moved) {
+        scroller.scrollLeft = pan.sl - dx;
+        scroller.scrollTop = pan.st - dy;
+      }
+    });
+    const endPan = () => {
+      if (!pan) return;
+      pan = null;
+      stage.classList.remove('is-panning');
+    };
+    img.addEventListener('pointerup', endPan);
+    img.addEventListener('pointercancel', endPan);
+  }
+
   function ensureMermaid() {
     if (window.mermaid) return Promise.resolve(window.mermaid);
     if (mermaidPromise) return mermaidPromise;
@@ -148,7 +240,7 @@
         return;
       }
       if (item.kind === 'svg') {
-        bodyEl.innerHTML = `<div class="pv-center"><img class="pv-svg-img" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}" alt="SVG 미리보기"></div>`;
+        mountZoomableImage(bodyEl, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, 'pv-svg-img', 'SVG 미리보기');
         return;
       }
       if (item.kind === 'markdown') {
@@ -178,7 +270,7 @@
     } else if (it.kind === 'audio') {
       bodyEl.innerHTML = `<div class="pv-center" style="padding:20px"><audio controls src="${url}" style="width:100%;max-width:480px"></audio></div>`;
     } else if (it.kind === 'image') {
-      bodyEl.innerHTML = `<div class="pv-center"><img src="${url}" style="max-width:100%;max-height:100%;object-fit:contain"></div>`;
+      mountZoomableImage(bodyEl, url, '', it.name || '이미지 미리보기');
     } else if (it.kind === 'html' && mode !== 'source') {
       const frameUrl = window.isTauriHost?.() ? `${url}${url.includes('?') ? '&' : '?'}hub_ext=1` : url;
       bodyEl.innerHTML = `<div class="artifact-html-surface"><iframe class="pv-frame" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"></iframe></div>`;
