@@ -928,6 +928,8 @@ module.exports = function appsModule(deps = {}) {
         const views = nextFiles.views.filter(changed);
         const data = nextFiles.data.filter(changed);
         runObj.outputView = views[0]?.name || null;
+        const output = views[0] || data[0];
+        if (scheduled && output) runObj.appOutput = { path: output.path, size: output.size, mtimeMs: output.mtimeMs };
         runObj.pinnedArtifacts = autoPinOutputs(app, [...views.slice(0, 3), ...data.slice(0, 2)]);
         if (action.kind === 'pipeline' && action.prompt) {
           const linked = findLinkedSession(app);
@@ -999,6 +1001,7 @@ module.exports = function appsModule(deps = {}) {
       const outcome = run.status === 'ok' ? 'succeeded' : run.reason === 'REPLACED' ? 'cancelled' : 'failed';
       return { state: 'finished', result: {
         outcome, startedAt: run.startedAt, finishedAt: run.finishedAt, exitCode: run.exitCode,
+        appOutput: run.appOutput,
         reason: run.reason || (outcome === 'failed' ? 'APP_FAILED' : null),
       } };
     },
@@ -1535,5 +1538,6 @@ module.exports = function appsModule(deps = {}) {
     activeProcs.clear();
   }
 
-  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner };
+  const scheduleOutputs = runs => require('./schedule-app-outputs').scheduleAppOutputs(runs, { loadStore, loadRuns, getAppFiles });
+  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs };
 };

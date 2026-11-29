@@ -22,6 +22,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  margin-block-end: var(--sp-3);
 }
 .schedule-toolbar input[type="search"] {
   min-width: 180px;
@@ -52,6 +53,15 @@
 .schedule-card dl { margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-8); padding: 10px 12px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel2) 38%, var(--bg)); border: 1px solid var(--line); }
 .schedule-card dt { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .schedule-card dd { margin: 3px 0 0; font-size: 13px; font-weight: 550; }
+.schedule-card dl > div { min-width: 0; }
+.schedule-action-note { margin: 0; color: var(--muted); }
+@media (max-width: 760px) {
+  .schedules-page { padding-inline: var(--sp-3); }
+  .schedule-card { padding: var(--sp-3); }
+  .schedule-toolbar input[type="search"] { max-width: none; width: 100%; min-height: 40px; }
+  .schedule-card .schedule-actions button { min-height: 36px; height: auto; }
+  .schedule-card .schedule-countdown { display: block; margin-inline-start: 0; }
+}
 .schedule-countdown { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; margin-inline-start: var(--sp-2); font-size: 12px; }
 .schedule-badge {
   display: inline-flex;

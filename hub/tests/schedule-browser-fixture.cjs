@@ -58,7 +58,7 @@ module.exports = async language => {
     async finish() {
       const [runId] = evidence.keys();
       assert.ok(runId);
-      evidence.set(runId, { state: 'finished', result: { outcome: 'succeeded', exitCode: 0, outputSummary: 'Fixture summary' } });
+      evidence.set(runId, { state: 'finished', result: { outcome: 'succeeded', exitCode: 0, outputSummary: 'Fixture summary', sessionId: 'archived-session' } });
       await engine.tick();
     },
     async close() {

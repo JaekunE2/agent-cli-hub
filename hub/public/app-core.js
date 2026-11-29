@@ -868,9 +868,9 @@ function systemTopHTML(activeTab, actionsHTML = '') {
   state.sysTab = activeTab;
   const gpuWait = state.gpu?.waiting?.length || 0;
   const tab = (id, icon, label, badge = '') =>
-    `<button role="tab" data-systab="${id}" aria-selected="${activeTab === id}" class="${activeTab === id ? 'on' : ''}">${icon} ${label}${badge}</button>`;
+    `<button role="tab" data-systab="${id}" aria-selected="${activeTab === id}" tabindex="${activeTab === id ? 0 : -1}" class="${activeTab === id ? 'on' : ''}">${icon} ${label}${badge}</button>`;
   return `<div class="sys-top">
-    <div class="tablist" role="tablist" aria-label="설정 메뉴">
+    <div class="tablist" role="tablist" data-keyboard-tabs aria-label="설정 메뉴">
       ${tab('appearance', ICO.monitor, '화면 설정')}
       ${tab('usage', ICO.chart, 'AI 사용량')}
       ${tab('gpu', ICO.gpu, 'GPU 대기열', gpuWait ? ` <span class="badge lim" style="margin-left:3px">${gpuWait}</span>` : '')}
@@ -881,6 +881,15 @@ function systemTopHTML(activeTab, actionsHTML = '') {
   </div>`;
 }
 window.systemTopHTML = systemTopHTML;
+
+async function activateSystemTab(tab) {
+  const kind = tab.dataset.systab;
+  const nextView = viewGen + 1;
+  await select({ kind });
+  if (nextView === viewGen && document.activeElement === document.body) {
+    $(`[data-systab="${CSS.escape(kind)}"]`)?.focus({ preventScroll: true });
+  }
+}
 
 function sideFolded() {
   try { return new Set(JSON.parse(localStorage.getItem('ach-sec-fold') || '[]')); } catch { return new Set(); }

@@ -38,11 +38,13 @@ function viewSchedules() {
       }
       return true;
     });
+    const filter = (value, title, count) => `<button type="button" data-sch-filt="${value}" aria-pressed="${filterState === value}" class="${filterState === value ? 'on' : ''}">${title} <span class="seg-cnt">${count}</span></button>`;
+    const activeCount = items.filter(x => x.state === 'active').length;
     const toolbar = items.length ? `<div class="schedule-toolbar">
-      <div class="seg" role="tablist" aria-label="스케줄 상태 필터">
-        <button type="button" data-sch-filt="all" class="${filterState === 'all' ? 'on' : ''}">전체 <span class="seg-cnt">${items.length}</span></button>
-        <button type="button" data-sch-filt="active" class="${filterState === 'active' ? 'on' : ''}">활성 <span class="seg-cnt">${items.filter(x => x.state === 'active').length}</span></button>
-        <button type="button" data-sch-filt="paused" class="${filterState === 'paused' ? 'on' : ''}">일시정지 <span class="seg-cnt">${items.filter(x => x.state !== 'active').length}</span></button>
+      <div class="seg" role="group" aria-label="스케줄 상태 필터">
+        ${filter('all', '전체', items.length)}
+        ${filter('active', '활성', activeCount)}
+        ${filter('paused', '일시정지', items.length - activeCount)}
       </div>
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
     </div>` : '';
@@ -52,7 +54,9 @@ function viewSchedules() {
       searchEl.oninput = (ev) => { filterQuery = ev.target.value; render(); };
       if (prevSearch !== null) { searchEl.focus({ preventScroll: true }); searchEl.setSelectionRange(prevSearch, prevSearch); }
     }
-    if (focused?.matches('[data-schedule-action]')) {
+    if (focused?.matches('[data-sch-filt]')) {
+      list.querySelector(`[data-sch-filt="${CSS.escape(focused.dataset.schFilt)}"]`)?.focus({ preventScroll: true });
+    } else if (focused?.matches('[data-schedule-action]')) {
       focusAction(focused.dataset.id, focused.dataset.scheduleAction);
     }
     tick();
@@ -194,9 +198,9 @@ function formatScheduleCadence(trigger) {
   let human = expr;
   if (parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1]) && parts[2] === '*' && parts[3] === '*') {
     const hhmm = `${parts[1].padStart(2, '0')}:${parts[0].padStart(2, '0')}`;
-    if (parts[4] === '*') human = `매일 ${hhmm} (${expr})`;
-    else if (parts[4] === '1-5') human = `평일 ${hhmm} (${expr})`;
-    else if (parts[4] === '0,6' || parts[4] === '6,0') human = `주말 ${hhmm} (${expr})`;
+    if (parts[4] === '*') human = `매일 ${hhmm}`;
+    else if (parts[4] === '1-5') human = `평일 ${hhmm}`;
+    else if (parts[4] === '0,6' || parts[4] === '6,0') human = `주말 ${hhmm}`;
   }
   return `${human} · ${trigger.timeZone}`;
 }
@@ -220,17 +224,20 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     const button = (action, label, disabled = false, extraCls = '', title = '') => `<button type="button" class="${extraCls}" data-schedule-action="${action}"
       data-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
     const sessName = item.target.sessionLabel || (item.target.sessionId ? `세션 ${item.target.sessionId.slice(0, 8)}` : (item.target.termId ? `터미널 t:${item.target.termId}` : ''));
-    const target = isApp ? `${app?.name || item.target.appId} · ${action?.label || item.target.actionId}` : item.target.projectId
+    const appName = app?.name || item.target.appId;
+    const target = isApp ? [appName === item.name ? '' : appName, action?.label || item.target.actionId].filter(Boolean).join(' · ') : item.target.projectId
       ? `${projects.find(project => project.id === item.target.projectId)?.name || item.target.projectId} · ${item.target.version}${sessName ? ` · ${sessName}` : ''}`
-      : (sessName ? `${sessName}${item.target.cwd ? ` (${base(item.target.cwd)})` : ''}` : (item.target.cwd || '일반 세션'));
+      : (sessName ? `${sessName}${item.target.cwd ? ` (${base(item.target.cwd)})` : ''}` : (base(item.target.cwd) || '일반 세션'));
     const cadence = formatScheduleCadence(item.trigger);
+    const summary = [target, item.target.cli && !isApp ? providerName(item.target.cli) : '', cadence].filter(Boolean).join(' · ');
     return `<li class="schedule-card">
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
         <span class="schedule-badge ${active ? 'ok' : 'warn'}">${active ? '활성' : '일시정지됨'}</span></div>
-      <p class="schedule-target">${esc(target)} · <span class="badge">${isApp ? '앱' : esc(item.target.cli)}</span> · ${esc(cadence)}</p>
+      <p class="schedule-target" title="${esc(item.target.cwd || target)}">${esc(summary)}</p>
       <dl><div><dt>다음 실행</dt><dd>${item.nextRunAt
         ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt))}</time> <span class="schedule-countdown"></span>` : '—'}</dd></div>
         <div><dt>최근 실행 결과</dt><dd>${scheduleRunBadge(item.lastRun)}</dd></div></dl>
+      ${local && !runner ? `<p class="schedule-action-note">${esc(noRunnerTip)}</p>` : ''}
       <div class="schedule-row schedule-actions">
         ${local && typeof item.prompt === 'string' ? button('edit', '편집', Boolean(busy))
           + button(active ? 'pause' : 'resume', active ? '일시정지' : '재개', Boolean(busy) || (!active && !runner), '', !active ? noRunnerTip : '')

@@ -54,10 +54,20 @@
     </div>`;
     let downOnBackdrop = false;
     const onKey = (e) => {
-      if (e.key === 'Escape' && [...document.querySelectorAll('.modal-bg.dlg')].at(-1) === wrap) {
+      if ([...document.querySelectorAll('.modal-bg.dlg, .drw-backdrop, dialog[open]')].at(-1) !== wrap) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
         close();
         e.stopImmediatePropagation();
+      } else if (e.key === 'Tab') {
+        const available = [...wrap.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')].filter(el =>
+          el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+        if (!available.length) return;
+        const edge = e.shiftKey ? available[0] : available.at(-1);
+        if (document.activeElement === edge || !available.includes(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? available.at(-1) : available[0]).focus();
+        }
       }
     };
     const close = () => {
@@ -73,8 +83,9 @@
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(wrap);
     onMount?.(wrap, close);
-    const firstInput = wrap.querySelector('input:not([type=hidden]), select, textarea, button:not([data-close])');
-    firstInput?.focus({ preventScroll: true });
+    const firstInput = [...wrap.querySelectorAll('input:not([type=hidden]), select, textarea, button:not([data-close])')]
+      .find(el => !el.disabled && el.getClientRects().length);
+    (firstInput || wrap.querySelector('[data-close]')).focus({ preventScroll: true });
   }
 
   function showAppFormModal(existing = null, { cwd = '', importOnly = false, fromSlash = false } = {}) {
@@ -669,7 +680,7 @@
         <button type="button" class="ghost btn-sm data-pick" data-file="${esc(d.name)}" style="font-weight:${d.name === curFile ? '700' : '400'};">${esc(d.name)} <span style="color:var(--muted);">(${(d.size / 1024).toFixed(1)} KB)</span></button>
         <div style="display:flex;gap:6px;">
           <button type="button" class="btn-sm data-chat" data-file="${esc(d.name)}">${ICO.clip} 채팅 전달</button>
-          <button type="button" class="btn-sm danger data-del" data-file="${esc(d.name)}">${ICO.trash}</button>
+          <button type="button" class="btn-sm danger data-del" data-file="${esc(d.name)}" aria-label="${esc(`파일 삭제: ${d.name}`)}">${ICO.trash}</button>
         </div>
       </div>`).join('');
     box.innerHTML = `

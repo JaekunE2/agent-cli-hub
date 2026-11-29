@@ -105,8 +105,9 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
       '/api/transcript': { messages: [{ role: 'user', text: 'AGY test history' }, { role: 'assistant', text: 'History displayed' }], size: 2, total: 2 },
     };
     if (url.pathname.startsWith('/api/')) return json(responses[url.pathname] || {});
-    const file = assets[url.pathname] || path.join(root, 'public', path.basename(url.pathname));
-    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
+    const file = assets[url.pathname] || path.join(root, 'public', url.pathname.startsWith('/fonts/') ? 'fonts' : '', path.basename(url.pathname));
+    const mime = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+    res.setHeader('content-type', mime[path.extname(file)] || 'text/html');
     if (language === 'en' && file.startsWith(path.join(root, 'public')) && fs.existsSync(file)) {
       const i18n = require('../i18n');
       if (file.endsWith('.html')) return res.end(i18n.translateHtml(fs.readFileSync(file, 'utf8')).replace('lang="ko"', 'lang="en"'));

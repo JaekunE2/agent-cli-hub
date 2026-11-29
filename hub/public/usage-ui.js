@@ -330,7 +330,8 @@ const codexIoSummary = groups => `비캐시 입력 ${codexShortCount(codexSum(gr
 function codexAnswerTokensHTML(groups, turn, open) {
   const heading = codexModelEffort(groups[0]) + (groups.length > 1 ? ` +${groups.length - 1}` : '');
   return `<details class="msg-token-usage" data-token-turn="${esc(turn)}"${open ? ' open' : ''}><summary aria-label="이번 답변의 Codex CLI 토큰">
-    <span>${esc(heading)}</span> <b>${esc(codexIoSummary(groups))}</b></summary>
+    <span class="msg-token-mobile">토큰 사용량</span><span class="msg-token-summary"><span>${esc(heading)}</span> <b>${esc(codexIoSummary(groups))}</b></span></summary>
+    <p class="msg-token-mobile">${esc(heading)} · ${esc(codexIoSummary(groups))}</p>
     ${groups.map(row => `<div>
       <span>${esc(row.account || '계정 미확인')}${groups.length > 1 ? ` · ${esc(codexModelEffort(row))}` : ''}</span>
       <span>비캐시 ${codexCount(row.uncached_input_tokens)} · 캐시 ${codexCount(row.cached_input_tokens)}</span>
@@ -352,19 +353,22 @@ function codexTokenCardHTML(account) {
 async function loadCodexTokenDetail(host, account) {
   try {
     const query = new URLSearchParams({ account: codexAccountKey(account), week: '' });
-    const { groups = [], observations = [], estimates = [] } = await api(`/api/codex/tokens?${query}`, { requireOk: true });
+    const { groups = [], observations = [], estimates = [], periods = [] } = await api(`/api/codex/tokens?${query}`, { requireOk: true });
     if (!host.isConnected) return;
     const obs = observations.sort((a, b) => b.toAt - a.toAt)[0];
     const point = value => Number(value).toLocaleString(uiLocale(), { maximumFractionDigits: 1 });
     const usd = value => Number(value).toLocaleString(uiLocale(), { style: 'currency', currency: 'USD' });
     const estimate = estimates.find(row => row.account === codexAccountKey(account));
-    host.innerHTML = groups.length ? `
-      ${estimate?.percent != null ? `<div class="drw-kv" title="표준 단가 환산액을 기준액으로 나눈 추정치입니다.">
-        <span>이 PC CLI 환산</span><b>추정 ${point(estimate.percent)}%</b></div>
-      <div class="ums">${usd(estimate.costUsd)} / ${usd(estimate.basisUsd)} · ${esc(estimate.plan || '')} ${'기본 가정'}</div>` : ''}
+    const period = periods.find(p => p.account === codexAccountKey(account));
+    const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
+    host.innerHTML = bounds + (groups.length ? `
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
       <div class="drw-kv"><span>출력</span><b>${codexCount(codexSum(groups, 'output_tokens'))}</b></div>
+      ${estimate?.sample ? `<div class="drw-kv"><span>초기화 이후 이 PC 사용률 추정</span><b>${estimate.percent == null ? '보정 표본 부족' : point(estimate.percent) + '%'}</b></div>` : ''}
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
+        ${estimate?.costUsd != null ? `<div class="drw-kv"><span>표준 단가 환산액</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
+        ${estimate?.sample && estimate.percent != null ? `<div class="ums">보정 구간 ${usd(estimate.sample.costUsd)} · 계정 +${point(estimate.sample.changePoints)}%p · 다른 기기 동시 사용 포함 가능</div>` : ''}
+        ${estimate?.breakdown ? `<div class="ums">비캐시 입력 ${usd(estimate.breakdown.uncachedUsd)} · 캐시 읽기 ${usd(estimate.breakdown.cachedUsd)} · 출력 ${usd(estimate.breakdown.outputUsd)}</div>` : ''}
         <div class="drw-kv"><span>캐시 읽기</span><b>${codexCount(codexSum(groups, 'cached_input_tokens'))}</b></div>
         <div class="drw-kv"><span>전체 처리 토큰 (캐시 포함)</span><b>${codexCount(codexSum(groups, 'total_tokens'))}</b></div>
         ${groups.map(row => `<div class="codex-token-detail">
@@ -373,7 +377,7 @@ async function loadCodexTokenDetail(host, account) {
         <div class="ums">출력 ${codexCount(row.output_tokens)} · 추론 ${codexCount(row.reasoning_output_tokens)}</div>
       </div>`).join('')}
         ${obs ? `<div class="ums" title="CLI 로그에 남은 첫·마지막 계정 사용률입니다. 같은 시간대의 다른 기기 사용도 포함합니다.">계정 사용률 관측 ${point(obs.from)}% → ${point(obs.to)}% (+${point(obs.changePoints)}%p)</div>` : ''}
-      </details>` : '<div class="ums">이번 주에 저장된 이 계정의 CLI 기록이 없습니다.</div>';
+      </details>` : '<div class="ums">최근 한도 초기화 이후 저장된 이 계정의 CLI 기록이 없습니다.</div>');
   } catch {
     if (host.isConnected) host.textContent = '저장된 CLI 토큰을 불러올 수 없습니다.';
   }
@@ -456,7 +460,7 @@ function openUsageDetailDrawer(a) {
     <div class="row" style="gap:8px">${agentIcon(usageKindOf(a) === 'other' ? 'bot' : usageKindOf(a), a.live ? 'idle' : '')}<b>${esc(a.label)}</b>${a.plan ? `<span class="badge">${esc(a.plan)}</span>` : ''}</div>
     ${!a.ok ? `<div class="err" style="padding:0">${esc(a.error || '조회 실패')}</div>` : ''}
     ${(a.meters || []).length ? `<div class="ugrp">${a.meters.map(meterRow).join('')}</div>` : '<div class="empty" style="padding:0">표시할 상세 미터가 없습니다.</div>'}
-    ${codex ? '<section class="ugrp"><div class="ugrp-title">GPT / Codex 한도 초기화 티켓</div><div data-codex-reset-credits aria-live="polite">불러오는 중…</div></section><section class="ugrp"><div class="ugrp-title">이번 주 · 이 PC의 CLI 토큰</div><div data-codex-token-detail aria-live="polite">불러오는 중…</div></section>' : ''}
+    ${codex ? '<section class="ugrp"><div class="ugrp-title">GPT / Codex 한도 초기화 티켓</div><div data-codex-reset-credits aria-live="polite">불러오는 중…</div></section><section class="ugrp"><div class="ugrp-title">최근 한도 초기화 이후 · 이 PC의 CLI 토큰</div><div data-codex-token-detail aria-live="polite">불러오는 중…</div></section>' : ''}
     ${claude ? `<section class="ugrp"><div class="ugrp-title">Claude 한도 초기화 티켓</div>
       <div class="ums">Claude 설정 → 사용량의 Limit resets에서 Reset for free를 눌러 사용합니다. 사용 결과는 같은 계정의 Claude Code에도 적용됩니다.</div>
       <div class="ums">대상: ${esc(a.email || a.label)}. 열린 Claude 웹사이트의 로그인 계정이 같은지 확인하세요. 관제의 계정 선택은 웹 로그인을 바꾸지 않습니다.</div>
@@ -496,7 +500,7 @@ function viewUsage() {
   setBar('');
   $('#view').onclick = async (e) => {
     const sysTab = e.target.closest('[data-systab]');
-    if (sysTab) return select({ kind: sysTab.dataset.systab });
+    if (sysTab) return activateSystemTab(sysTab);
     if (e.target.closest('#uAccounts')) return openAccounts();
     const more = e.target.closest('#uMore');
     if (more) {
@@ -535,16 +539,16 @@ function paintUsage() {
     <button class="primary btn-sm" id="uRefresh" title="제공사에 다시 조회">${ICO.refresh} 지금 조회</button>
     <button class="ghost icon-btn btn-sm" id="uMore" aria-label="AI 사용량 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`;
   const sysTop = systemTopHTML('usage', sysActs);
-  if (!u) { $('#view').innerHTML = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`; return; }
+  if (!u) return replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`);
   if (!u.available) {
-    $('#view').innerHTML = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="h-empty-card" style="align-items:flex-start;text-align:left;gap:10px">
+    replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="h-empty-card" style="align-items:flex-start;text-align:left;gap:10px">
       <div class="row" style="gap:8px"><span class="dot busy"></span><b style="font-size:15px">AI 사용량 서버(127.0.0.1:4777)가 현재 꺼져 있습니다</b></div>
       <div class="ums" style="margin:0">${esc(u.error || 'AI 사용량 대시보드에 연결할 수 없습니다.')}</div>
       <div class="row" style="gap:8px;margin-top:4px">
         <button class="primary" id="btnUsageStartNow">${ICO.play} 사용량 서버 지금 켜기</button>
         <button id="btnUsageRetry">${ICO.refresh} 다시 확인</button>
       </div>
-    </div></div></div></div>`;
+    </div></div></div></div>`);
     const sb = $('#btnUsageStartNow');
     if (sb) {
       sb.onclick = async () => {
@@ -678,10 +682,10 @@ function paintUsage() {
   });
   const needsAttention = cards.filter((x) => x.attention).map((x) => x.html).join('');
   const others = cards.filter((x) => !x.attention).map((x) => x.html).join('');
-  $('#view').innerHTML = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${controls}
+  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${controls}
     ${needsAttention ? `<section class="list-sec usage-attention"><h2>확인이 필요한 계정</h2><div class="ugrid">${needsAttention}</div></section>` : ''}
     ${others ? `<div class="ugrid">${others}</div>` : ''}
-    ${cards.length ? '' : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`;
+    ${cards.length ? '' : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`);
   const sortEl = $('#uSort');
   if (sortEl) sortEl.onchange = (e) => { state.usageSort = e.target.value; paintUsage(); };
 }

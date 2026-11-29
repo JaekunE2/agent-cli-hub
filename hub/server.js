@@ -320,7 +320,7 @@ function buildScheduleCapabilities() {
 }
 const scheduleCapabilities = buildScheduleCapabilities();
 Object.defineProperty(scheduleCapabilities, 'apps', { enumerable: true, get: () => appsMod.scheduleApps() });
-const scheduleRoutes = createScheduleRoutes(() => scheduleEngine, scheduleCapabilities, logServerError);
+const scheduleRoutes = createScheduleRoutes(() => scheduleEngine, scheduleCapabilities, logServerError, runs => appsMod.scheduleOutputs(runs));
 const scheduleTransport = createScheduleTransport(() => scheduleEngine, logServerError);
 
 function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', cli = 'codex', accountId = 'default', referenceDirs = [] }) {

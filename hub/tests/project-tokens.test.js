@@ -28,7 +28,7 @@ test('project token ledger accumulates tokens across switched CLIs without dropp
     const codexSid = 'bbbbbbbb-1111-2222-3333-444444444444';
     fs.writeFileSync(path.join(codexDir, `rollout-2026-11-22T02-00-00-${codexSid}.jsonl`), [
       JSON.stringify({ type: 'session_meta', timestamp: '2026-11-22T02:00:00Z', payload: { cwd: 'D:\\demo' } }),
-      JSON.stringify({ type: 'event_msg', timestamp: '2026-11-22T02:01:00Z', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 2500, cached_input_tokens: 500, output_tokens: 400, reasoning_output_tokens: 100, total_tokens: 3000 } } } }),
+      JSON.stringify({ type: 'event_msg', timestamp: '2026-11-22T02:01:00Z', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 2500, cached_input_tokens: 500, output_tokens: 500, reasoning_output_tokens: 100, total_tokens: 3000 } } } }),
     ].join('\n') + '\n');
 
     // 3) AGY session switched onto the SAME task
@@ -42,6 +42,7 @@ test('project token ledger accumulates tokens across switched CLIs without dropp
 
     assert.equal(idx.get(claudeSid).tokens.total, 1600); // 1000 + 300 + 200 + 100 (deduped msg_1)
     assert.equal(idx.get(codexSid).tokens.total, 3000);
+    assert.equal(idx.get(codexSid).tokens.output, 500);
     assert.equal(idx.get(agySid).tokens.total, 5500);
 
     const store = projectsStore(path.join(dir, 'projects.json'));

@@ -8,6 +8,15 @@ const { test } = require('node:test');
 const { execFileSync } = require('node:child_process');
 const { createArtifactReviews } = require('../artifact-reviews');
 const { handoffChanges } = require('../handoff-changes');
+const { reviewRegion } = require('../artifact-review-region');
+
+test('reads the original picker coordinates and ignores selectors added in a comment', () => {
+  const message = 'request\n#1\n선택 영역 (왼쪽%, 위%, 너비%, 높이%): 15.0, 50.0, 20.1, 10.0\n코멘트: update\nHTML 요소: #wrong';
+  assert.deepEqual(reviewRegion({kind:'image', message}), {rect:[15,50,20.1,10]});
+  assert.equal(reviewRegion({kind:'html', message}), null);
+  const point = '#2\nHTML 클릭 좌표 (왼쪽%, 위%): 5, 4\n문서 좌표 (왼쪽, 위, 너비, 높이): 20, 400, 0, 0\nHTML 요소: #apply';
+  assert.deepEqual(reviewRegion({kind:'html', message:'request\n' + point + '\n코멘트: edit'}), {rect:[20,400,0,0],selector:'#apply',point:true});
+});
 
 test('area review retains both versions, waits for its reply, and links a follow-up', async t => {
   const temp = fs.realpathSync(os.tmpdir());

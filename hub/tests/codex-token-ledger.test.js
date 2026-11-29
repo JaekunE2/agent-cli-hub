@@ -100,8 +100,12 @@ test('weekly quota movement uses two readings from the same account and reset wi
   const sample = (at, weeklyUsed, window = reset) => ({
     ts: (reset - at) * 1000, reset: window, weeklyUsed, tokens: [1000, 800, 0, 10, 2],
   });
-  const state = { windows: { [reset]: [{ account }], [reset + 10]: [{ account }] },
-    events: { first: sample(300, 7), last: sample(200, 31), otherWindow: sample(100, 35, reset + 10) } };
-  const { observations } = reportTokens(state, { account, week: true, now: (reset - 1) * 1000 });
+  const state = { windows: { [reset]: [{ account }], [reset - 10]: [{ account }] },
+    events: { first: sample(300, 7), last: sample(200, 31), previousWindow: sample(100, 35, reset - 10) } };
+  state.events.tooEarly = sample(604801, 1);
+  state.events.future = sample(1, 40);
+  const { observations, groups, periods } = reportTokens(state, { account, week: true, now: (reset - 11) * 1000 });
+  assert.deepEqual(periods, [{ account, startAt: (reset - 604800) * 1000, resetAt: reset * 1000 }]);
   assert.deepEqual(observations.map(o => [o.from, o.to, o.changePoints]), [[7, 31, 24]]);
+  assert.equal(groups[0].total_tokens, 2020);
 });

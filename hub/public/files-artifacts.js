@@ -7,11 +7,12 @@ const IS_MOBILE = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
 const IS_REMOTE = !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
 if (IS_REMOTE) document.body.classList.add('remote');
 const IMAGE_EXT_RE = /\.(?:png|apng|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
-function createAttachmentStrip(stripEl, cwd) {
+function createAttachmentStrip(stripEl, cwd, onChange) {
   let items = [];
   let seq = 0;
 
   const paint = () => {
+    onChange?.(items.some(item => item.path && !item.failed && !item.loading), items.some(item => item.loading));
     if (!stripEl) return;
     if (!items.length) {
       stripEl.hidden = true;
@@ -597,7 +598,7 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
   const image = item.kind === 'image';
   const target = artifactChatTarget();
   card.innerHTML = `<summary class="chat-result-preview" title="${esc(item.path)}">
-    ${image ? `<img loading="lazy" src="${esc(url)}" alt="">` : (ART_ICON[item.kind] || ART_ICON.file)}
+    ${image ? `<span class="chat-result-image-icon" aria-hidden="true">${ART_ICON.image}</span><img loading="lazy" src="${esc(url)}" alt="">` : (ART_ICON[item.kind] || ART_ICON.file)}
     <span><b>${esc(item.title || item.name)}</b><small>${esc(item.ext || 'FILE')} · ${fmtSize(item.size)}</small></span>
   </summary><div class="chat-result-body">
     <div class="chat-result-content"></div>
@@ -610,7 +611,6 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
   </div>`;
   const thumbnail = card.querySelector('summary img');
   thumbnail?.addEventListener('error', () => {
-    thumbnail.insertAdjacentHTML('afterend', ART_ICON.image);
     thumbnail.remove();
   }, { once: true });
   card.querySelector('[data-result-ask]')?.addEventListener('click', () => askArtifactQuestion([item], target));
@@ -628,6 +628,9 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
     if (image) {
       const preview = document.createElement('img');
       preview.alt = item.title || item.name;
+      preview.addEventListener('load', () => {
+        preview.classList.toggle('is-portrait', preview.naturalHeight > preview.naturalWidth * 1.25);
+      }, { once: true });
       preview.addEventListener('error', () => {
         loaded = false;
         content.textContent = '파일 미리보기를 불러오지 못했습니다.';

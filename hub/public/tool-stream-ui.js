@@ -6,7 +6,7 @@ function mountSubagents(bar, params) {
   host.className = 'ts-subagent-control';
   host.innerHTML = `<button type="button" class="ts-pill ghost btn-sm" data-ts-subagents aria-expanded="false">
     <span class="dot busy" hidden></span><span data-ts-count aria-live="polite">서브에이전트</span></button>
-    <div class="ts-subagent-list" hidden></div>`;
+    <div class="ts-subagent-list" role="region" aria-label="서브에이전트" tabindex="-1" hidden></div>`;
   bar.append(host);
   const button = host.querySelector('button');
   const counter = button.querySelector('[data-ts-count]');
@@ -23,9 +23,10 @@ function mountSubagents(bar, params) {
   let items = [], pending = false, failure = '';
   let refreshQueued = false;
   const label = '서브에이전트';
+  const anchor = () => button.getClientRects().length ? button : ($('[data-session-views]') || button);
   function placePopover() {
     if (list.hidden) return;
-    const r = button.getBoundingClientRect();
+    const r = anchor().getBoundingClientRect();
     const vw = window.innerWidth || 1200;
     const w = Math.min(360, vw - 24);
     const left = Math.max(12, Math.min(r.right - w, vw - w - 12));
@@ -104,6 +105,7 @@ function mountSubagents(bar, params) {
     button.setAttribute('aria-expanded', 'true');
     paint();
     refresh();
+    if (anchor() !== button) list.focus({ preventScroll: true });
   };
   list.onclick = event => {
     const item = items.find(x => x.id === event.target.closest('[data-ts-item]')?.dataset.tsItem);
@@ -116,7 +118,7 @@ function mountSubagents(bar, params) {
   function outside(event) { if (!host.contains(event.target)) close(); }
   document.addEventListener('pointerdown', outside);
   host.onkeydown = event => {
-    if (event.key === 'Escape' && !list.hidden) { close(); button.focus(); }
+    if (event.key === 'Escape' && !list.hidden) { close(); anchor().focus(); }
   };
   const socketUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/hooks?t=${encodeURIComponent(TOKEN)}`;
   let ws, reconnectTimer;

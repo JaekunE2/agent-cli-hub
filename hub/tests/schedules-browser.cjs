@@ -13,12 +13,13 @@ async function check(page, app, lang, theme) {
   await page.route('**/*', route => new URL(route.request().url()).origin === app.url ? route.continue() : route.abort());
   await page.goto(app.url + '/?t=fixture');
   await page.locator('#side [data-key="schedules"]').click();
-  await page.getByRole('button', { name: label('스케줄 만들기', 'Create schedule') }).click();
+  await page.getByRole('button', { name: label('스케줄 만들기', 'Create schedule'), exact: true }).click();
   const dialog = page.getByRole('dialog');
   assert.equal(await page.locator('html').getAttribute('lang'), lang);
   assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
   assert.equal(await dialog.getAttribute('aria-label'), label('스케줄 만들기', 'Create schedule'));
   await field('name').fill('Daily check');
+  await dialog.locator('[data-sch-mode="project"]').click();
   await field('projectId').selectOption('demo');
   await field('version').selectOption('1.5.0');
   await field('cli').selectOption('codex');
@@ -27,6 +28,7 @@ async function check(page, app, lang, theme) {
   await field('preview').click();
   await page.locator('[data-schedule-preview] li').nth(4).waitFor();
   await field('prompt').fill('Summarize recent activity');
+  await dialog.locator('.sch-advanced summary').click();
   await field('overlap').selectOption('queue');
   await field('misfire').selectOption('run_once');
   await page.locator('[data-schedule-save]').click();
@@ -39,7 +41,9 @@ async function check(page, app, lang, theme) {
   await field('preview').click();
   await page.locator('[data-schedule-preview] li').nth(4).waitFor();
   await page.locator('[data-schedule-save]').click();
-  await page.getByText('30 9 * * 1-5 · Asia/Seoul', { exact: false }).waitFor();
+  const summary = page.locator('.schedule-target').filter({ hasText: /09:30.*Asia\/Seoul/ });
+  await summary.waitFor();
+  assert.doesNotMatch(await summary.textContent(), /30 9 \* \* 1-5/);
   await action('resume').click();
   await status(label('활성', 'Active')).waitFor();
   await page.locator('.schedule-countdown').filter({ hasText: /\d+:\d{2}:\d{2}/ }).waitFor();
@@ -51,6 +55,9 @@ async function check(page, app, lang, theme) {
   await dialog.getByText(label('시작 중', 'Starting'), { exact: true }).waitFor();
   await app.finish();
   await dialog.getByText('Fixture summary').waitFor();
+  const archivedConversation = dialog.locator('[data-schedule-session="archived-session"]');
+  await archivedConversation.waitFor();
+  assert.equal(await archivedConversation.getAttribute('href'), '#recent:archived-session:chat');
   await status(label('성공', 'Succeeded')).waitFor();
   const reconnect = app.reconnected();
   await app.disconnect();
@@ -58,7 +65,9 @@ async function check(page, app, lang, theme) {
   await app.engine.update(id, revision, { name: 'Updated while offline' });
   await page.locator('.schedule-card h3').getByText('Updated while offline', { exact: true }).waitFor();
   await reconnect;
-  await dialog.locator('[data-drw-close]').click();
+  await archivedConversation.click();
+  await page.waitForURL('**/#recent:archived-session:chat');
+  await page.locator('#side [data-key="schedules"]').first().click();
   app.cli.available = false;
   await app.disconnect();
   await page.getByText(label('스케줄 실행기를 사용할 수 없습니다.', 'The schedule runner is unavailable.')).waitFor();

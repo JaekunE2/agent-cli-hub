@@ -713,7 +713,7 @@ async function viewProjects() {
         </div>
       </header>
       <div class="pj-toolbar">
-        <div class="tablist" role="tablist" aria-label="Project 보기">${projectViews.map(([id, label, description]) => `<button type="button" role="tab" id="project-tab-${id}" data-pjtab="${id}" title="${description}" aria-controls="projectContent" aria-selected="${projectTab === id}" tabindex="${projectTab === id ? 0 : -1}" class="${projectTab === id ? 'on' : ''}">${label}</button>`).join('')}</div>
+        <div class="tablist" role="tablist" data-keyboard-tabs aria-label="Project 보기">${projectViews.map(([id, label, description]) => `<button type="button" role="tab" id="project-tab-${id}" data-pjtab="${id}" title="${description}" aria-controls="projectContent" aria-selected="${projectTab === id}" tabindex="${projectTab === id ? 0 : -1}" class="${projectTab === id ? 'on' : ''}">${label}</button>`).join('')}</div>
       </div>
       ${(() => {
         const busyN = p.tasks.filter((t) => {
@@ -750,26 +750,6 @@ async function viewProjects() {
     $('#projectTokens').onclick = () => openProjectTokensDrawer(p);
     const tablist = $('.pj-toolbar [role=tablist]');
     const tabs = [...tablist.querySelectorAll('[data-pjtab]')];
-    const setTabStop = target => {
-      tabs.forEach(tab => { tab.tabIndex = tab === target ? 0 : -1; });
-    };
-    tablist.onkeydown = e => {
-      const index = tabs.indexOf(e.target);
-      if (index < 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      const next = {
-        ArrowRight: (index + 1) % tabs.length,
-        ArrowLeft: (index + tabs.length - 1) % tabs.length,
-        Home: 0,
-        End: tabs.length - 1,
-      }[e.key];
-      if (!Number.isInteger(next)) return;
-      e.preventDefault();
-      setTabStop(tabs[next]);
-      tabs[next].focus();
-    };
-    tablist.onfocusout = e => {
-      if (!tablist.contains(e.relatedTarget)) setTabStop(tabs.find(tab => tab.dataset.pjtab === projectTab));
-    };
     tabs.forEach(tab => {
       tab.onclick = async () => {
         const nextView = viewGen + 1;

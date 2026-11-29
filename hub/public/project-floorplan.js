@@ -734,7 +734,7 @@
           </div>`;
         }).join('') || '<div class="empty" style="padding:24px 16px">감지된 보안·구조 이슈가 없습니다.</div>';
 
-        body = `<section class="sheet">
+        body = `<section class="sheet fm-health">
           <div class="sheet-hd">
             <h2>${ico.flask || ''} 코드 보안 · 구조 점검 <span class="badge ${scoreCls}">${score}점</span></h2>
             <span class="ums" style="margin:0">시크릿 노출 · 인증 누락 · 비대 모듈 자동 진단</span>

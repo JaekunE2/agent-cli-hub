@@ -19,13 +19,24 @@ const statusFor = new Map([
   ['BODY_TOO_LARGE', 413], ['SCHEDULE_UNAVAILABLE', 503],
 ]);
 
-function createScheduleRoutes(getEngine, capabilities, logError) {
+function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs = () => new Map()) {
   return async function handle(p, url, req, res, send, authed) {
     if (p !== '/api/schedules' && !p.startsWith('/api/schedules/')) return false;
     try {
       if (!authed(req, url)) throw error('UNAUTHORIZED', 'Authentication required');
       const local = localAccess(req);
       if (req.method !== 'GET' && !local) throw error('LOCAL_REQUIRED', 'Local access required');
+      const output = /^\/api\/schedules\/([^/]+)\/runs\/([^/]+)\/result$/.exec(p);
+      if (output) {
+        if (!local) throw error('LOCAL_REQUIRED', 'Local access required');
+        if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); throw error('METHOD_NOT_ALLOWED', 'Method not allowed'); }
+        const run = getEngine()?.snapshot().runs.find(r => r.scheduleId === output[1] && r.id === output[2]);
+        const file = run && scheduleOutputs([run]).get(run.id);
+        if (!file) { send(res, 404, { error: 'Scheduled result no longer available' }); return true; }
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        await require('./artifacts').serve(req, res, file);
+        return true;
+      }
       const match = /^\/api\/schedules(?:\/([^/]+)(?:\/(pause|resume|run|runs))?)?$/.exec(p);
       if (!match) throw error('SCHEDULE_MISSING', 'Schedule route not found');
       const [, id, action] = match;
@@ -39,7 +50,7 @@ function createScheduleRoutes(getEngine, capabilities, logError) {
       if (!engine) throw error('SCHEDULE_UNAVAILABLE', 'Schedule service is unavailable');
       if (req.method === 'GET') {
         const data = engine.snapshot();
-        return sendRead(send, res, operation, data, id, url.searchParams, local, capabilities);
+        return sendRead(send, res, operation, data, id, url.searchParams, local, capabilities, scheduleOutputs);
       }
 
       const { revision, ...input } = await scheduleInput(req, operation);
@@ -69,7 +80,7 @@ function createScheduleRoutes(getEngine, capabilities, logError) {
   };
 }
 
-function sendRead(send, res, operation, data, id, query, local, capabilities) {
+function sendRead(send, res, operation, data, id, query, local, capabilities, scheduleOutputs) {
   const { schedules, runs, seq } = data;
   if (operation === 'list') {
     const last = new Map();
@@ -81,7 +92,16 @@ function sendRead(send, res, operation, data, id, query, local, capabilities) {
   } else {
     const item = itemFor(data, id);
     if (operation === 'get') sendItem(send, res, 200, { item, seq }, local);
-    else send(res, 200, { ...historyPage(query, runs.filter(run => run.scheduleId === id), local), seq });
+    else {
+      const history = runs.filter(run => run.scheduleId === id);
+      const page = historyPage(query, history, local);
+      if (local) {
+        const ids = new Set(page.items.map(row => row.id));
+        const outputs = scheduleOutputs(history.filter(row => ids.has(row.id)));
+        for (const row of page.items) if (outputs.has(row.id)) row.hasAppOutput = true;
+      }
+      send(res, 200, { ...page, seq });
+    }
   }
   return true;
 }

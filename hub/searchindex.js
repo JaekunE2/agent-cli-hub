@@ -7,7 +7,8 @@ const zlib = require('zlib');
 const addAgyWorkspaces = require('./agy-workspaces');
 
 const CACHE_FILE = path.join(__dirname, '.search-cache.json.gz');
-const CACHE_VER = 10;
+const { counters: codexCounters } = require('./codex-token-events');
+const CACHE_VER = 11;
 const { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork } = require('./chat-work-result');
 
 const emptyTokens = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
@@ -145,12 +146,10 @@ function codexLine(e) {
   }
   if (e.type === 'event_msg' && pl.type === 'token_count' && pl.info?.total_token_usage) {
     const u = pl.info.total_token_usage;
-    const cached = Number(u.cached_input_tokens) || 0;
-    const rawIn = Number(u.input_tokens) || 0;
+    const [rawIn, cached, cacheWrite, output] = codexCounters(u, pl.info.last_usage_includes_reasoning);
     const input = Math.max(0, rawIn - cached);
-    const output = (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0);
     const total = Number(u.total_tokens) || (rawIn + output);
-    return { tokens: normalizeTokens({ input, output, cacheRead: cached, cacheWrite: 0, total }) };
+    return { tokens: normalizeTokens({ input, output, cacheRead: cached, cacheWrite, total }) };
   }
   if (e.type === 'event_msg' && pl.type === 'error' && /usage limit|rate limit|429/i.test(pl.message || '')) return { limit: { ts: e.timestamp, text: String(pl.message).slice(0, 200) } };
   if (e.type !== 'response_item') return {};

@@ -22,6 +22,7 @@ function finish(run, status, reason, now, result = {}, sensitive = []) {
     outputSummary: summarize(result.outputSummary, sensitive), errorSummary: summarize(result.errorSummary, sensitive),
   });
   delete run.cancelRequestedAt;
+  if (status === 'succeeded' && result.appOutput && run.targetSnapshot?.appId) run.appOutput = result.appOutput;
 }
 
 const ownsSlot = run => ['starting', 'running'].includes(run.status) ||

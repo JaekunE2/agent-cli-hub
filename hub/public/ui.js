@@ -156,11 +156,13 @@
       btn.type = 'button';
       btn.className = `mm-item${it.tone === 'danger' ? ' danger' : ''}`;
       btn.setAttribute('role', 'menuitem');
+      btn.tabIndex = -1;
       if (it.disabled) btn.disabled = true;
       btn.innerHTML = `${it.icon || ''}<span>${String(it.label ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))}</span>`;
       btn.onclick = (e) => {
         e.stopPropagation();
         closeMoreMenu();
+        anchorEl.focus({ preventScroll: true });
         it.onClick?.(e);
       };
       menu.appendChild(btn);
@@ -185,13 +187,16 @@
       closeMoreMenu();
     };
     const onKey = (e) => {
+      if (!menu.contains(e.target) && e.target !== anchorEl) return;
       if (e.key === 'Escape') { e.preventDefault(); closeMoreMenu(); anchorEl.focus(); return; }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'Tab') { closeMoreMenu(); anchorEl.focus({ preventScroll: true }); return; }
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault();
         const list = focusables();
         if (!list.length) return;
         const i = list.indexOf(document.activeElement);
-        const next = e.key === 'ArrowDown' ? (i + 1) % list.length : (i <= 0 ? list.length - 1 : i - 1);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1
+          : e.key === 'ArrowDown' ? (i + 1) % list.length : (i <= 0 ? list.length - 1 : i - 1);
         list[next].focus();
       }
     };
@@ -199,19 +204,61 @@
       const t = e?.target;
       if (!t || menu.contains(t)) return;
       if (t instanceof Element && t.closest('.chat-scroll, .xterm-viewport, .tsplit-body, .sidechat-msgs, .pj-subchat-msgs')) return;
+      const restoreFocus = menu.contains(document.activeElement);
       closeMoreMenu();
+      if (restoreFocus) anchorEl.focus({ preventScroll: true });
     };
+    document.addEventListener('click', onDocClick, true);
+    document.addEventListener('keydown', onKey, true);
     setTimeout(() => {
-      document.addEventListener('click', onDocClick, true);
-      document.addEventListener('keydown', onKey, true);
+      if (activeMenu?.el !== menu) return;
       window.addEventListener('resize', onScroll);
       window.addEventListener('scroll', onScroll, true);
     }, 0);
 
     activeMenu = { el: menu, anchor: anchorEl, onDocClick, onKey, onScroll };
+    focusables()[0]?.focus({ preventScroll: true });
     return menu;
   }
   window.openMoreMenu = openMoreMenu;
+
+  function keyboardTabs(target) {
+    return [...(target.closest('[data-keyboard-tabs]')?.querySelectorAll('[role="tab"]:not(:disabled)') || [])];
+  }
+  window.replaceTabbedContent = (root, html) => {
+    const active = document.activeElement;
+    const attr = root.contains(active) && active.closest('[data-keyboard-tabs]') && active.matches('[role="tab"]')
+      ? active.getAttributeNames().find(name => name.startsWith('data-')) : '';
+    const selected = attr ? active.getAttribute(attr) : '';
+    root.innerHTML = html;
+    if (!attr) return;
+    const replacement = root.querySelector(`[role="tab"][${attr}="${CSS.escape(selected)}"]`);
+    if (!replacement) return;
+    keyboardTabs(replacement).forEach(tab => { tab.tabIndex = tab === replacement ? 0 : -1; });
+    replacement.focus({ preventScroll: true });
+  };
+  document.addEventListener('keydown', e => {
+    if (!e.target.matches?.('[role="tab"]') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const tabs = keyboardTabs(e.target);
+    const index = tabs.indexOf(e.target);
+    if (index < 0) return;
+    const next = {
+      ArrowRight: (index + 1) % tabs.length,
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[e.key];
+    if (!Number.isInteger(next)) return;
+    e.preventDefault();
+    tabs.forEach(tab => { tab.tabIndex = tab === tabs[next] ? 0 : -1; });
+    tabs[next].focus();
+  });
+  document.addEventListener('focusout', e => {
+    if (!e.target.matches?.('[role="tab"]')) return;
+    const tabs = keyboardTabs(e.target);
+    if (tabs.includes(e.relatedTarget)) return;
+    tabs.forEach(tab => { tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1; });
+  });
 
   // ---------- Lightweight Estimate Dialog (replaces window.prompt) ----------
   function openEstimateDialog({ title = '예상 시간 설정', initialValue = '', onSubmit }) {

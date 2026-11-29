@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { focusSnapshot } = require('../artifact-review-region');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 
 const root = path.join(__dirname, '..', 'public');
@@ -40,6 +41,12 @@ async function dragArea(page, overlay, fraction) {
       if (url.origin !== base) return route.abort();
       if (url.pathname === '/') return route.fulfill({contentType: 'text/html', body: fixturePage});
       if (url.pathname === '/fixture.html') return route.fulfill({contentType: 'text/html', body: fixtureHtml});
+      if (url.pathname === '/api/artifact-reviews') {
+        if (url.searchParams.get('path') === 'big.svg') return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="2400"></svg>'});
+        const after = url.searchParams.get('version') === 'after';
+        const html = '<div style="height:2200px"></div>' + (after ? '' : '<button id="target">Edit</button>') + '<div style="height:800px"></div>';
+        return route.fulfill({contentType: 'text/html; charset=utf-8', body: focusSnapshot(html, {selector:'#target'}, 'review-test')});
+      }
       if (url.pathname === '/fixture.svg') return route.fulfill({contentType: 'image/svg+xml', body:
         '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="240"><rect width="360" height="240" fill="white"/></svg>'});
       if (['/styles.css', '/components.css'].includes(url.pathname)) return route.fulfill({path: path.join(root, url.pathname)});
@@ -128,7 +135,70 @@ async function dragArea(page, overlay, fraction) {
       await dialog.locator('#avClose').click();
     }
     assert.equal(await page.evaluate(() => window.requests.length), 6);
+    await page.evaluate(() => {
+      const original = { id: '12', sessionId: 'session-a', title: '세션 A', exited: null, agent: 'codex' };
+      state.terms.push(original);
+      window.termLabel = t => t.title || t.id;
+      window.recentSession = () => ({agent:'codex', title:'세션 A'});
+      window.resolveTermSessionId = t => t.sessionId;
+      window.refreshOverview = async () => {};
+      window.requests = [];
+      const row = {id:'test', comment:'버튼', kind:'html', state:'ready', targetTerm:'12', targetSid:'session-a', message:'수정', region:{selector:'#target'}};
+      window.api = async (url, options) => {
+        if (!options?.body) return { items:[row] };
+        window.requests.push({url, body:options.body});
+        if (url === '/api/term/new') {
+          const resumed = {...original, id:'13', exited:null};
+          state.terms.push(resumed);
+          return resumed;
+        }
+        return {ok:true, review:{id:'child'}};
+      };
+      window.showHistory = () => openArtifactReviews('/api/artifact-file?session=session-a&path=test', row);
+      showHistory();
+    });
+    const history = page.locator('dialog:modal');
+    const originalButton = history.frameLocator('iframe').first().locator('#target');
+    await originalButton.waitFor();
+    await page.waitForFunction(() => document.querySelector('dialog details[open]'));
+    await originalButton.evaluate(el => new Promise((resolve, reject) => {
+      let tries = 60;
+      const check = () => {
+        const rect = el.getBoundingClientRect();
+        if (rect.top >= 0 && rect.bottom <= innerHeight && getComputedStyle(el).outlineStyle === 'solid') return resolve();
+        if (!--tries) return reject(new Error('original target outside viewport'));
+        requestAnimationFrame(check);
+      };
+      check();
+    }));
+    const missing = history.frameLocator('iframe').last().locator('html');
+    assert.match(await missing.evaluate(el => getComputedStyle(el, '::after').content), /찾을 수 없습니다/);
+    await history.getByRole('button', {name:'다시 수정',exact:true}).press('Enter');
+    const sentTo = () => page.evaluate(() => requests.filter(r => r.url === '/api/term/send').map(r => r.body.id));
+    assert.deepEqual(await sentTo(), ['12'], await history.locator('[role=status]').textContent());
+    await history.getByRole('button', {name:'닫기'}).click();
+    await page.evaluate(() => { state.terms.find(t => t.id === '12').exited = 0; showHistory(); });
+    await history.getByRole('button', {name:'원래 세션 이어하기'}).click();
+    assert.deepEqual(await sentTo(), ['12','13']);
+    await history.getByRole('button', {name:'닫기'}).click();
+    await page.evaluate(() => { state.terms.find(t => t.id === '13').exited = 0; showHistory(); });
+    await history.getByLabel('다른 세션 선택').selectOption('31');
+    await history.getByRole('button', {name:'선택한 세션으로 보내기'}).click();
+    assert.deepEqual(await sentTo(), ['12','13','31']);
+    await history.getByRole('button', {name:'닫기'}).click();
+    await page.evaluate(() => {
+      const row = {id:'image', kind:'image', state:'ready', targetTerm:'31', comment:'아래쪽', region:{rect:[75,80,5,5]}};
+      window.api = async () => ({items:[row]});
+      openArtifactReviews('/api/artifact-file?session=session-a&path=big.svg', row);
+    });
+    await page.waitForFunction(() => {
+      const panels = [...document.querySelectorAll('.review-image-pane')];
+      return panels.length === 2 && panels.every(pane => {
+        const mark = pane.querySelector('.review-image-box').getBoundingClientRect(), box = pane.getBoundingClientRect();
+        return pane.scrollTop > 0 && pane.scrollLeft > 0 && mark.top >= box.top && mark.bottom <= box.bottom && mark.left >= box.left && mark.right <= box.right;
+      });
+    }, null, {timeout:5000});
     assert.deepEqual(errors, []);
-    console.log('PASS: separate image and HTML comments, independent requests, and draft recovery on rejection.');
+    console.log('PASS: separate comments, draft recovery, original/resumed/selected session routing, HTML anchors and image focus.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

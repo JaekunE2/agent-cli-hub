@@ -34,6 +34,7 @@ function renderUsage(accounts, lang = 'ko', agyQuota) {
   const context = vm.createContext({
     window: {}, state: { usage: { available: true, accounts }, agyQuota },
     $: selector => selector === '#view' ? view : null, ICO: { chevRight: '' }, agentIcon: () => '', systemTopHTML: () => '',
+    replaceTabbedContent: (element, html) => { element.innerHTML = html; },
     esc: value => String(value).replaceAll('<', '&lt;'),
   });
   vm.runInContext(lang === 'en' ? translateJs(src) : src, context);

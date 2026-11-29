@@ -565,7 +565,10 @@
 
   function paintVault() {
     const st = vaultState;
-    if (!st) return;
+    const body = $('#vaultBody');
+    if (!st || !body) return;
+    const openSkill = $('details[data-v-skill][open]', body)?.dataset.vSkill;
+    const focused = document.activeElement;
     const clis = st.clis || {};
     const skills = st.skills || [];
     const mcps = st.mcps || [];
@@ -588,12 +591,13 @@
       vault: list.filter((x) => matchesSourceFilter(x, 'vault')).length,
     });
     const srcCounts = countBySource(vaultTab === 'mcp' ? mcps : skills);
-    const sourceStripHTML = `<div class="seg" role="tablist" aria-label="명칭 · 출처별 필터">
-      <button type="button" data-vsrc="all" class="${sourceFilter === 'all' ? 'on' : ''}">전체 (${srcCounts.all})</button>
-      <button type="button" data-vsrc="claude" class="${sourceFilter === 'claude' ? 'on' : ''}">Claude (${srcCounts.claude})</button>
-      <button type="button" data-vsrc="codex" class="${sourceFilter === 'codex' ? 'on' : ''}">Codex (${srcCounts.codex})</button>
-      <button type="button" data-vsrc="agy" class="${sourceFilter === 'agy' ? 'on' : ''}">AGY (${srcCounts.agy})</button>
-      <button type="button" data-vsrc="vault" class="${sourceFilter === 'vault' ? 'on' : ''}">직접 추가 (${srcCounts.vault})</button>
+    const sourceButton = (id, label) => `<button type="button" data-vsrc="${id}" aria-pressed="${sourceFilter === id}" class="${sourceFilter === id ? 'on' : ''}">${label} (${srcCounts[id]})</button>`;
+    const sourceStripHTML = `<div class="seg" role="group" aria-label="명칭 · 출처별 필터">
+      ${sourceButton('all', '전체')}
+      ${sourceButton('claude', 'Claude')}
+      ${sourceButton('codex', 'Codex')}
+      ${sourceButton('agy', 'AGY')}
+      ${sourceButton('vault', '직접 추가')}
     </div>`;
 
     const cliCards = ['claude', 'codex', 'agy'].map((k) => {
@@ -610,21 +614,18 @@
     if (vaultTab === 'skills') {
       const renderSkillRow = (sk) => {
         const descTxt = resolvedSkillDesc(sk);
-        return `<div class="v-row${sk.enabled ? '' : ' off'}">
-        <div class="v-row-main">
-          <div class="row" style="gap:6px;flex-wrap:wrap">
-            <b>${esc(sk.name)}</b>
-            ${(sk.sources || []).map((src) => `<span class="badge tag">${esc(src)}</span>`).join('')}
-          </div>
-          ${descTxt ? `<div class="ums" style="margin:2px 0 0">${esc(descTxt)}</div>` : ''}
-        </div>
+        const targets = (sk.targets || []).map(cli => CLI_LABELS[cli]).filter(Boolean).join(' · ');
+        return `<details class="v-row v-skill" name="vault-skill" data-v-skill="${esc(sk.name)}"${openSkill === sk.name ? ' open' : ''}>
+        <summary><b>${esc(sk.name)}</b><span class="v-skill-meta">${sk.enabled ? esc(targets || '미적용') : 'OFF'}</span></summary>
+        ${descTxt ? `<p class="ums">${esc(descTxt)}</p>` : ''}
+        ${(sk.sources || []).map((src) => `<span class="badge tag">${esc(src)}</span>`).join('')}
         <div class="v-row-right">
           <div class="v-tgts">${targetPillsHTML('skill', sk.name, sk.targets, sk.enabled)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
-      </div>`;
+      </details>`;
       };
       tabBody = `<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         ${sourceStripHTML}
@@ -695,10 +696,12 @@
       </button>`;
     }).join('');
 
-    const body = $('#vaultBody');
-    if (!body) return;
     const settingsOpen = $('#vSettings', body)?.open;
-    body.innerHTML = `<div class="v-top-band">
+    const diagnosticsOpen = $('#vDiagnostics', body)?.open;
+    const vaultTabButton = (id, label) => `<button type="button" role="tab" data-vtab="${id}" aria-selected="${vaultTab === id}" tabindex="${vaultTab === id ? 0 : -1}" class="${vaultTab === id ? 'on' : ''}">${label}</button>`;
+    replaceTabbedContent(body, `<details id="vDiagnostics" class="v-settings v-diagnostics"${diagnosticsOpen ? ' open' : ''}>
+    <summary>CLI 상태 · 동기화</summary>
+    <div class="v-top-band">
       <div class="v-diag-card">
         <div class="v-diag-hd">
           <span class="v-diag-title">공통 자원 배포 토폴로지</span>
@@ -720,11 +723,11 @@
           <span>허브에서 CLI 실행 시 공통 스킬 · MCP · 하네스 자동 로드</span>
         </label>
       </div>
-    </div>
-    <div class="vault-toolbar"><div class="seg" role="tablist" aria-label="공통 자원">
-      <button type="button" role="tab" data-vtab="skills" aria-selected="${vaultTab === 'skills'}" class="${vaultTab === 'skills' ? 'on' : ''}">스킬 (${skills.length})</button>
-      <button type="button" role="tab" data-vtab="mcp" aria-selected="${vaultTab === 'mcp'}" class="${vaultTab === 'mcp' ? 'on' : ''}">MCP 서버 (${mcps.length})</button>
-      <button type="button" role="tab" data-vtab="harness" aria-selected="${vaultTab === 'harness'}" class="${vaultTab === 'harness' ? 'on' : ''}">하네스 · 규칙 (${rules.length + 1})</button>
+    </div></details>
+    <div class="vault-toolbar"><div class="seg" role="tablist" data-keyboard-tabs aria-label="공통 자원">
+      ${vaultTabButton('skills', `스킬 (${skills.length})`)}
+      ${vaultTabButton('mcp', `MCP 서버 (${mcps.length})`)}
+      ${vaultTabButton('harness', `하네스 · 규칙 (${rules.length + 1})`)}
     </div>
     <details id="vSettings" class="v-settings"${settingsOpen ? ' open' : ''}>
     <summary>${UI_ICO.settings || ''} 경로 · 상세 설정</summary>
@@ -742,7 +745,16 @@
       <div class="h-stats v-cli-grid">${cliCards}</div>
     </div>
     </details></div>
-    ${tabBody}`;
+    ${tabBody}`);
+
+    if (openSkill && focused?.closest('details[data-v-skill]')?.dataset.vSkill === openSkill) {
+      const row = $(`details[data-v-skill="${CSS.escape(openSkill)}"]`, body);
+      const action = ['data-v-sw', 'data-v-tgt', 'data-v-tgt-cycle', 'data-v-edit-skill', 'data-v-del']
+        .find(attr => focused.hasAttribute(attr));
+      const cli = focused.dataset.cli;
+      const control = action && row?.querySelector(`[${action}]${cli ? `[data-cli="${CSS.escape(cli)}"]` : ''}`);
+      (control || row?.querySelector('summary'))?.focus({ preventScroll: true });
+    }
 
     $('#vPickDir', body).onclick = () => {
       if (typeof openFolderPickerDialog !== 'function') return;
@@ -830,9 +842,17 @@
       const cliBtn = e.target.closest('[data-v-cli]');
       if (cliBtn) { openCliInspectDrawer(cliBtn.dataset.vCli); return; }
       const tb = e.target.closest('[data-vtab]');
-      if (tb) { vaultTab = tb.dataset.vtab; paintVault(); return; }
+      if (tb) {
+        vaultTab = tb.dataset.vtab;
+        paintVault();
+        return $(`[data-vtab="${vaultTab}"]`, body)?.focus({ preventScroll: true });
+      }
       const sb = e.target.closest('[data-vsrc]');
-      if (sb) { sourceFilter = sb.dataset.vsrc; paintVault(); return; }
+      if (sb) {
+        sourceFilter = sb.dataset.vsrc;
+        paintVault();
+        return $(`[data-vsrc="${sourceFilter}"]`, body)?.focus({ preventScroll: true });
+      }
 
       const swBtn = e.target.closest('[data-v-sw]');
       if (swBtn) {
@@ -912,7 +932,7 @@
     $('#view').innerHTML = `<div class="sys-shell">${systemTopHTML('vault')}<div class="sys-body"><div class="page-wrap" id="vaultBody"><div class="empty">공통 자원 정보를 불러오는 중…</div></div></div></div>`;
     $('#view').onclick = (e) => {
       const st = e.target.closest('[data-systab]');
-      if (st) return select({ kind: st.dataset.systab });
+      if (st) return activateSystemTab(st);
     };
     try {
       vaultState = await api('/api/vault');

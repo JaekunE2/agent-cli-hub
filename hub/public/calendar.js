@@ -116,10 +116,10 @@ function paintCalendar() {
   const open = items.filter((x) => !(x.kind === 'task' && x.done));
   const over = items.filter((x) => x.kind === 'task' && !x.done && x.date < t).sort((a, b) => a.date.localeCompare(b.date));
   const soon = open.filter((x) => x.date >= t && x.date <= ymd(new Date(Date.now() + 14 * 864e5))).sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')));
-  const row = (it, showSource = false) => `<div class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)}${showSource ? ` <span class="badge">${CAL_KIND[it.kind].label}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}</span></div>`;
+  const row = (it, showSource = false, due = '') => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)}${showSource ? ` <span class="badge">${esc(CAL_KIND[it.kind].label)}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}${due ? ` <span class="muted">${esc(due)}</span>` : ''}</span></button>`;
   const groups = [];
   for (const it of soon) { if (!groups.length || groups[groups.length - 1][0] !== it.date) groups.push([it.date, []]); groups[groups.length - 1][1].push(it); }
-  const overBlock = over.length ? `<div class="cag warn"><b>지난 마감 · 미완료 ${over.length}</b>${over.map((it) => row(it).replace('</span></div>', ` <span class="empty">${esc(dDay(it.date))}</span></span></div>`)).join('')}</div>` : '';
+  const overBlock = over.length ? `<div class="cag warn"><b>지난 마감 · 미완료 ${over.length}</b>${over.map(it => row(it, false, dDay(it.date))).join('')}</div>` : '';
   const agenda = `${groups.map(([ds, xs]) => `<div class="cag"><b>${ds === t ? '오늘 · ' : ''}${esc(calDayLabel(ds))} <span class="empty">${dDay(ds)}</span></b>${xs.map((it) => row(it)).join('')}</div>`).join('') || '<div class="empty">앞으로 2주 동안 일정이 없습니다</div>'}`;
 
   const gNote = g.connected ? `구글: ${esc(g.account || '연결됨')}${g.error ? ` · <span style="color:var(--danger)">${esc(g.error)}</span>` : ''}` : '';
@@ -160,9 +160,10 @@ async function calClick(e) {
     if (a === 'prev' || a === 'next') {
       CAL.month = new Date(CAL.month.getFullYear(), CAL.month.getMonth() + (a === 'next' ? 1 : -1), 1);
       CAL.day = ymd(CAL.month);
-      return paintCalendar();
+      paintCalendar();
+      return $(`[data-cal="${a}"]`)?.focus({ preventScroll: true });
     }
-    if (a === 'today') { const d = new Date(); CAL.month = new Date(d.getFullYear(), d.getMonth(), 1); CAL.day = todayStr(); return paintCalendar(); }
+    if (a === 'today') { const d = new Date(); CAL.month = new Date(d.getFullYear(), d.getMonth(), 1); CAL.day = todayStr(); paintCalendar(); return $('[data-cal="today"]')?.focus({ preventScroll: true }); }
     if (a === 'addev') return calEventDialog({ date: CAL.day || todayStr() });
     if (a === 'addtask') return calTaskDialog(CAL.day || todayStr());
     if (a === 'more') {
@@ -194,9 +195,9 @@ async function calClick(e) {
 function calDayList(ds) {
   const list = (window.__calItems || []).filter((x) => x.date === ds);
   const body = list.length
-    ? list.map((it) => `<div class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)}</span></div>`).join('')
+    ? list.map((it) => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)}</span></button>`).join('')
     : '<div class="empty">등록된 일정이 없습니다</div>';
-  const d = openDrawer({ title: calDayLabel(ds), bodyHTML: body, width: 420 });
+  const d = openDrawer({ title: calDayLabel(ds), bodyHTML: body, width: 420, focus: true });
   d.addEventListener('click', (e) => {
     const c = e.target.closest('[data-cit]');
     if (c) { d.close(); calDetail(list.find((x) => x.id === c.dataset.cit)); }
@@ -213,7 +214,7 @@ function calDetail(it) {
         : it.link ? `<a class="btnlike" href="${esc(it.link)}" target="_blank" rel="noopener">${esc(CAL_KIND[it.kind]?.label || '')}에서 열기</a>` : '';
   const body = `<div class="empty" style="padding:0">${meta.map(esc).join(' · ')}</div>${it.note ? `<div style="white-space:pre-wrap;margin-top:6px;line-height:1.55">${esc(it.note)}</div>` : ''}
     ${it.kind === 'milestone' ? '<div class="empty" style="padding:0">todo.md의 “일정” 줄에서 읽은 날짜입니다 (수정은 todo.md에서).</div>' : ''}`;
-  const d = openDrawer({ title: it.title, bodyHTML: body, footerHTML: foot, width: 440 });
+  const d = openDrawer({ title: it.title, bodyHTML: body, footerHTML: foot, width: 440, focus: true });
   d.addEventListener('click', async (e) => {
     const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return;
     try {

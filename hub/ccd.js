@@ -307,8 +307,12 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       }
       const report = await ledger.readTokens(options);
       if (flags.json) return console.log(JSON.stringify(report));
+      for (const period of report.periods || []) {
+        const date = ts => new Date(ts).toLocaleString();
+        console.log(`${period.account} | 한도 주기 ${date(period.startAt)} → ${date(period.resetAt)}`);
+      }
       if (!report.groups.length) return console.log('저장된 Codex CLI 토큰 기록이 없습니다.');
-      console.log(`Codex CLI · 이 PC · ${options.week ? '현재 주간' : '저장된 전체'} · ${report.collectedAt}`);
+      console.log(`Codex CLI · 이 PC · ${options.week ? '최근 한도 초기화 이후' : '저장된 전체'} · ${report.collectedAt}`);
       const n = value => value.toLocaleString('en-US');
       for (const g of report.groups) {
         console.log(`${g.account || '계정 미확인'} | ${g.model || '?'} / ${g.effort || '?'} | 합계 ${n(g.total_tokens)} | 캐시 입력 ${n(g.cached_input_tokens)} | 비캐시 입력 ${n(g.uncached_input_tokens)} | 출력 ${n(g.output_tokens)} (추론 ${n(g.reasoning_output_tokens)})`);
@@ -317,8 +321,10 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
         console.log(`${o.account} | 계정 사용률 변화 · 관측 | ${n(o.from)}% → ${n(o.to)}% (+${Number(o.changePoints.toFixed(1))}%p)`);
       }
       for (const e of report.estimates || []) {
-        if (e.percent == null) continue;
-        console.log(`${e.account} | CLI 환산 추정 ${e.percent.toFixed(1)}% | $${e.costUsd.toFixed(2)} / $${e.basisUsd.toFixed(2)} (${e.plan} ${'기본 가정'})`);
+        if (e.costUsd == null) continue;
+        console.log(`${e.account} | ${'표준 단가 환산액'} $${e.costUsd.toFixed(2)}`);
+        console.log(e.percent == null ? '초기화 이후 이 PC 사용률 추정 · 보정 표본 부족' :
+          `초기화 이후 이 PC 사용률 추정 ${e.percent.toFixed(1)}% · 보정 구간 $${e.sample.costUsd.toFixed(2)}당 계정 +${e.sample.changePoints}%p (다른 기기 동시 사용 포함 가능)`);
       }
       return;
     }

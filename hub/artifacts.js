@@ -94,7 +94,7 @@ function officeToPdf(file) {
   return job;
 }
 
-function serve(req, res, file) {
+function serve(req, res, file, focus) {
   // ?preview=pdf on an Office file → its PDF rendering (shown in the outputs viewer)
   if (/[?&]preview=pdf(&|$)/.test(req.url || '') && OFFICE.test(path.extname(file).slice(1))) {
     fs.mkdirSync(PREVIEW_DIR, { recursive: true });
@@ -133,7 +133,7 @@ function serve(req, res, file) {
       const html = fs.readFileSync(file, 'utf8');
       const bridges = bridge + REVIEW_ELEMENT_BRIDGE;
       const injected = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => `${bridges}</body>`) : `${html}\n${bridges}`;
-      const buf = Buffer.from(injected, 'utf8');
+      const buf = Buffer.from(focus ? require('./artifact-review-region').focusSnapshot(html, focus.region, focus.marker) : injected, 'utf8');
       res.writeHead(200, { ...headers, 'content-length': buf.length });
       return res.end(buf);
     } catch {}

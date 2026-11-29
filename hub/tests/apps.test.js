@@ -12,6 +12,7 @@ const { URL } = require('node:url');
 const createApps = require('../apps');
 const createArtifacts = require('../artifacts');
 const { createScheduleEngine } = require('../schedules');
+const { createScheduleRoutes } = require('../routes-schedules');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function makeHarness(overrides = {}) {
@@ -145,9 +146,10 @@ test('daily app schedule runs the selected command once and keeps app and schedu
     assert.equal(path.dirname(target), fs.realpathSync(os.tmpdir()));
     fs.rmSync(target, { recursive: true, force: true });
   });
-  const nodeCommand = `"${process.execPath}" -e "console.log(process.env.APP_PARAM_MODE, process.env.TEST_APP_ACCOUNT)"`;
+  const nodeCommand = `"${process.execPath}" -e "require('fs').writeFileSync('views/scheduled.html', '<h1>Scheduled result</h1>'); console.log(process.env.APP_PARAM_MODE, process.env.TEST_APP_ACCOUNT)"`;
   assert.equal((await h.call('POST', '/api/apps', {
     id: 'daily-app', name: 'Daily app', cwd: h.appDir,
+    outputs: { viewDir: 'views', viewGlob: '*.html' },
     settings: [
       { key: 'TEST_CLI', type: 'select', default: 'codex', options: [{ value: 'codex' }, { value: 'agy' }] },
       { key: 'TEST_ACCOUNT', type: 'cli-account', cliSetting: 'TEST_CLI' },
@@ -194,6 +196,30 @@ test('daily app schedule runs the selected command once and keeps app and schedu
   assert.equal(history[0].runId, run.id);
   assert.equal(history[0].stdout.trim(), 'scheduled agy-test');
   assert.deepEqual(selected, [['agy', 'agy-test']]);
+  const result = fs.realpathSync(path.join(h.viewDir, 'scheduled.html'));
+  assert.equal(h.mod.scheduleOutputs([run]).get(run.id), result);
+  const { appOutput, ...legacyRun } = run;
+  assert.equal(appOutput.path, result);
+  assert.equal(h.mod.scheduleOutputs([legacyRun]).get(run.id), result);
+  const routes = createScheduleRoutes(() => engine, {}, assert.fail, h.mod.scheduleOutputs);
+  const request = async (suffix, authorized = true, local = true) => {
+    const url = new URL('http://localhost/api/schedules/' + item.id + suffix);
+    const req = { method: 'GET', url: url.pathname, headers: { host: local ? 'localhost:7777' : 'remote:7777' },
+      socket: { remoteAddress: '127.0.0.1', localPort: 7777 } };
+    let status, payload;
+    const res = { setHeader() {}, writeHead(code) { status = code; }, end(value) { payload = value; } };
+    await routes(url.pathname, url, req, res, (_, code, value) => { status = code; payload = value; }, () => authorized);
+    return { status, payload };
+  };
+  assert.equal((await request('/runs')).payload.items[0].hasAppOutput, true);
+  assert.equal((await request('/runs', true, false)).payload.items[0].hasAppOutput, undefined);
+  const resultRoute = '/runs/' + run.id + '/result';
+  assert.equal((await request(resultRoute, false)).status, 401);
+  assert.equal((await request(resultRoute, true, false)).status, 403);
+  assert.match((await request(resultRoute)).payload.toString('utf8'), /Scheduled result/);
+  fs.writeFileSync(result, '<h1>A subsequent run produced a different file</h1>');
+  assert.equal(h.mod.scheduleOutputs([run]).has(run.id), false);
+  assert.equal((await request(resultRoute)).status, 404);
 });
 
 test('apps CRUD, validation, and folder import', async () => {

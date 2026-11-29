@@ -310,7 +310,7 @@ function viewGpu() {
   setBar('');
   $('#view').onclick = async (e) => {
     const sysTab = e.target.closest('[data-systab]');
-    if (sysTab) return select({ kind: sysTab.dataset.systab });
+    if (sysTab) return activateSystemTab(sysTab);
     if (e.target.closest('#btnGpuHelp')) return openGpuHelpDrawer();
     const gr = e.target.closest('#btnGpuRefresh');
     if (gr) {
@@ -321,7 +321,11 @@ function viewGpu() {
       return;
     }
     const tabBtn = e.target.closest('[data-gtab]');
-    if (tabBtn) { state.gpuTab = tabBtn.dataset.gtab; return paintGpu(); }
+    if (tabBtn) {
+      state.gpuTab = tabBtn.dataset.gtab;
+      paintGpu();
+      return $(`[role="tab"][data-gtab="${state.gpuTab}"]`)?.focus({ preventScroll: true });
+    }
     const tg = e.target.closest('[data-gtoggle]');
     if (tg) {
       e.stopPropagation();
@@ -372,7 +376,7 @@ function viewGpu() {
 function paintGpu() {
   const q = state.gpu;
   const sysTop = systemTopHTML('gpu', `<button class="ghost btn-sm" id="btnGpuHelp">${ICO.help} CLI 사용법</button><button class="btn-sm" id="btnGpuRefresh" title="GPU 대기열 및 장치 상태 지금 갱신">${ICO.refresh} 새로고침</button>`);
-  if (!q) { $('#view').innerHTML = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`; return; }
+  if (!q) return replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`);
   const tab = state.gpuTab || 'queue';
   const mins = (ms) => { const m = Math.round(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`; };
   const sw = (key, on) => `<button class="sw ${on ? 'on' : ''}" data-gtoggle="${esc(key)}" data-on="${on ? 1 : 0}" title="사용 가능 여부"><i></i>${on ? 'ON' : 'OFF'}</button>`;
@@ -384,10 +388,11 @@ function paintGpu() {
   const active = q.active || [], waiting = q.waiting || [], history = q.history || [];
   const validGpus = (q.gpus || []).filter((g) => g.index >= 0);
 
-  const tabs = `<div class="tablist gpu-tabs" role="tablist" aria-label="GPU 대기열 보기">
-    <button role="tab" data-gtab="queue" aria-selected="${tab === 'queue'}" class="${tab === 'queue' ? 'on' : ''}">작업 대기열 <span class="badge" style="margin-left:4px">${active.length + waiting.length}</span></button>
-    <button role="tab" data-gtab="devices" aria-selected="${tab === 'devices'}" class="${tab === 'devices' ? 'on' : ''}">GPU · 서버 장치 <span class="badge" style="margin-left:4px">${validGpus.length + (q.servers?.length || 0)}</span></button>
-    <button role="tab" data-gtab="history" aria-selected="${tab === 'history'}" class="${tab === 'history' ? 'on' : ''}">최근 기록 <span class="badge" style="margin-left:4px">${history.length}</span></button>
+  const gpuTab = (id, label, count) => `<button role="tab" data-gtab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label} <span class="badge" style="margin-left:4px">${count}</span></button>`;
+  const tabs = `<div class="tablist gpu-tabs" role="tablist" data-keyboard-tabs aria-label="GPU 대기열 보기">
+    ${gpuTab('queue', '작업 대기열', active.length + waiting.length)}
+    ${gpuTab('devices', 'GPU · 서버 장치', validGpus.length + (q.servers?.length || 0))}
+    ${gpuTab('history', '최근 기록', history.length)}
   </div>`;
 
   let content = '';
@@ -455,7 +460,7 @@ function paintGpu() {
     </div>`).join('');
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
   }
-  $('#view').innerHTML = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`;
+  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`);
 }
 
 async function viewOperator() {
@@ -528,7 +533,7 @@ async function viewOperator() {
     const view = $('#view');
     view.onclick = async (e) => {
       const sysTab = e.target.closest('[data-systab]');
-      if (sysTab) return select({ kind: sysTab.dataset.systab });
+      if (sysTab) return activateSystemTab(sysTab);
       if (e.target.closest('#opOpenTerm') && t) return select({ kind: 'term', id: t.id });
       if (e.target.closest('#opStop')) {
         await api('/api/operator', { method: 'POST', body: { action: 'stop' } });

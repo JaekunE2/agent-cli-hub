@@ -12,8 +12,7 @@ const waitTitle = (page, selector, value) => page.waitForFunction(([s, v]) => do
 async function web(page, app) {
   await page.goto(`${app.url}/?t=fixture&open=t:1&tab=chat`);
   await waitTitle(page, header, app.main);
-  await shown(page, '.ts-right [data-workspace-folder]:visible', 'Main');
-  await waitTitle(page, `${side(1)} [data-workspace-folder]`, app.main);
+  await shown(page, '.session-actions [data-workspace-folder]:visible', 'Main');
   await page.locator(header).click();
   await shown(page, detail, app.main);
   await page.locator('[data-folder-main]').fill(app.other);
@@ -23,38 +22,22 @@ async function web(page, app) {
   await page.locator('[data-folder-ref]').press('Enter');
   await page.getByRole('button', { name: '폴더 설정 저장' }).click();
   await shown(page, detail, '참조 폴더 2');
-  await waitTitle(page, header, '참조 폴더 2');
+  await waitTitle(page, header, '참조 2개');
   await waitTitle(page, header, app.other);
   await page.locator('[data-folder-main]').fill(app.main);
   await page.locator('[data-folder-remove="1"]').click();
   await page.getByRole('button', { name: '폴더 설정 저장' }).click();
   await shown(page, detail, '참조 폴더 1');
-  await waitTitle(page, `${side(1)} [data-workspace-folder]`, '미신뢰');
-  await page.locator('[data-approve-folder]').first().click();
-  await page.locator('[data-approve-folder]').last().click();
+  await shown(page, detail, app.ref);
   await waitTitle(page, header, '신뢰됨');
-  await waitTitle(page, '.ts-right [data-workspace-folder]', '신뢰됨');
-  await page.locator('[data-drw-close]').click();
-  await page.locator(`${side(2)} [data-workspace-folder]`).click();
-  await shown(page, detail, app.other);
-  assert.ok((await page.locator(header).getAttribute('title')).includes(app.main));
+  await waitTitle(page, '.session-actions [data-workspace-folder]', '신뢰됨');
   await page.locator('[data-drw-close]').click();
   await page.locator(`${side(2)} .srow-open`).click();
   await waitTitle(page, header, app.other);
   assert.ok(!(await page.locator(header).getAttribute('title')).includes(app.main));
 
   await page.locator('[data-key="system"]').click();
-  await page.locator('[data-systab="trusted-folders"]').click();
-  await shown(page, '[data-trust-list]', app.ref);
-  const row = page.locator('[data-trust-list] li').filter({ hasText: app.ref });
-  const patched = page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/api/trusted-folders/'));
-  await row.locator('[data-trust-desc]').check();
-  assert.ok((await patched).ok());
-  await row.locator('[data-trust-remove]').click();
-  await waitTitle(page, `${side(1)} [data-workspace-folder]`, '미신뢰');
-  await page.locator('.folder-settings input[name="path"]').fill(app.ref);
-  await page.getByRole('button', { name: '신뢰 폴더 등록' }).click();
-  await waitTitle(page, `${side(1)} [data-workspace-folder]`, '신뢰됨');
+  assert.equal(await page.locator('[data-systab="trusted-folders"]').count(), 0);
 }
 
 async function native(page, app) {
@@ -80,7 +63,7 @@ async function native(page, app) {
   await draft.clear();
   await page.getByRole('button', { name: 'Save folders', exact: true }).click();
   await shown(page, detail, 'Reference folders 2');
-  await shown(page, detail, 'Trust this folder');
+  await shown(page, detail, app.native);
   await page.locator('[data-drw-close]').click();
 
   let release, requested;
@@ -106,9 +89,10 @@ async function native(page, app) {
 
 async function remote(page, app) {
   await page.goto(`${app.url.replace('127.0.0.1', 'ach-fixture.test')}/?t=fixture&open=t:1&tab=dock`);
-  await shown(page, header, 'Folder unknown');
+  await page.locator('[data-session-views]').waitFor();
   assert.ok(!(await page.locator(header).getAttribute('title')).includes(app.main));
-  await page.locator(header).click();
+  await page.locator('[data-session-views]').click();
+  await page.getByRole('menuitem', { name: 'Reference folder settings', exact: true }).click();
   await shown(page, detail, 'Reference folders 2');
   assert.equal(await page.locator('[data-folder-main]').count(), 0);
   assert.ok(!(await page.locator(detail).innerText()).includes(app.native));
@@ -132,6 +116,6 @@ async function remote(page, app) {
         assert.deepEqual(app.errors, []);
       } finally { await app.close(); }
     }
-    console.log('PASS Chrome: Korean web editing and trust management, English repeated Tauri selection, cancellation and stale session response, mobile remote summary');
+    console.log('PASS Chrome: Korean session-folder editing, English repeated native selection, cancellation and stale session response, mobile remote summary');
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

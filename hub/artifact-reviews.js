@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { publish } = require('./schedule-store');
+const { reviewRegion } = require('./artifact-review-region');
 
 const MAX = 8 * 1024 * 1024;
 const ID = /^[a-f0-9-]{36}$/;
@@ -63,7 +64,8 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
         if (!row || !['before', 'after'].includes(version) || (version === 'after' && !['ready', 'done'].includes(row.state))) {
           fail(404, 'Review snapshot not found.');
         }
-        return serve(req, res, fileFor(row, version));
+        const region = q.has('focus') && row.kind === 'html' && reviewRegion(row);
+        return serve(req, res, fileFor(row, version), region && { region, marker: 'review-' + row.id });
       }
       if (req.method === 'GET') {
         const pending = matches.filter(row => ['pending', 'uncertain'].includes(row.state));
@@ -84,7 +86,12 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
             }
           }
         }
-        return send(200, { items: matches.sort((a, b) => b.createdAt - a.createdAt) });
+        return send(200, { items: matches.sort((a, b) => b.createdAt - a.createdAt)
+          .map(row => {
+            const session = row.targetSid && index?.get(row.targetSid);
+            const resume = session && { agent: session.agent || 'claude', cwd: session.cwd, title: session.title };
+            return { ...row, resume, region: reviewRegion(row) };
+          }) });
       }
       if (req.method !== 'POST') fail(405, 'Method not allowed.');
       const input = await body();
@@ -119,10 +126,13 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
         fail(400, 'Original review was not found.');
       }
       const data = snapshot(item.path);
+      const targetTerm = String(input.targetTerm || '').slice(0, 32);
+      const term = terms?.get(targetTerm);
       const review = {
         id: randomUUID(), scope, path: file, kind: item.kind, ext: path.extname(item.path),
         state: 'draft', comment: input.comment.trim(), message: input.message, parentId: input.parentId || '',
-        targetSid: String(input.targetSid || '').slice(0, 128), targetTerm: String(input.targetTerm || '').slice(0, 32),
+        targetSid: String((term && termSessionId?.(term)) || term?.sessionId || input.targetSid || '').slice(0, 128), targetTerm,
+        targetLabel: String(input.targetLabel || '').slice(0, 150),
         createdAt: Date.now(),
       };
       fs.mkdirSync(path.dirname(metadata(review)), { recursive: true });

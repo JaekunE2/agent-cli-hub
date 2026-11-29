@@ -27,14 +27,37 @@ function accountFor(state, row) {
   return owners.size === 1 ? owners.values().next().value : null;
 }
 
+const { estimatesFor } = require('./codex-token-estimate');
+
 function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
   const needle = account?.toLowerCase();
   const groups = new Map();
+  const samples = new Map();
   const observations = new Map();
-  for (const row of Object.values(state.events)) {
+  const latestReset = new Map();
+  if (week) {
+    for (const [reset, owners] of Object.entries(state.windows)) {
+      const end = Number(reset);
+      if (end * 1000 <= now || (end - WEEK) * 1000 > now) continue;
+      for (const { account: owner } of owners) {
+        latestReset.set(owner, Math.max(latestReset.get(owner) || 0, end));
+      }
+    }
+  }
+  for (const [eventKey, row] of Object.entries(state.events)) {
     if (week && (!row.reset || now >= row.reset * 1000 || now < (row.reset - WEEK) * 1000)) continue;
     const owner = accountFor(state, row);
+    if (week) {
+      const end = latestReset.get(owner) ?? row.reset;
+      if (Math.abs(end - row.reset) > 1 || row.ts < (end - WEEK) * 1000 ||
+          row.ts >= end * 1000 || row.ts > now) continue;
+    }
     if (needle && owner !== needle && owner?.split('@')[0] !== needle) continue;
+    if (week && owner) {
+      if (!samples.has(owner)) samples.set(owner, []);
+      const turn = eventKey.startsWith('[') ? JSON.parse(eventKey)[1] : null;
+      samples.get(owner).push({ ...row, turn });
+    }
     if (week && owner && Number.isFinite(row.weeklyUsed)) {
       const key = JSON.stringify([owner, row.reset]);
       const obs = observations.get(key) || { account: owner, reset: row.reset, first: row, last: row };
@@ -57,7 +80,11 @@ function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
   for (const group of groups.values()) {
     group.uncached_input_tokens = group.input_tokens - group.cached_input_tokens;
   }
-  return { collectedAt: state.collectedAt, groups: [...groups.values()]
+  return { collectedAt: state.collectedAt, ...(week && {
+    periods: [...latestReset].filter(([owner]) => !needle || owner === needle || owner.split('@')[0] === needle)
+      .map(([account, end]) => ({ account, startAt: (end - WEEK) * 1000, resetAt: end * 1000 })),
+    estimates: estimatesFor(groups.values(), samples),
+  }), groups: [...groups.values()]
     .sort((a, b) => String(a.account || '~').localeCompare(b.account || '~') || b.total_tokens - a.total_tokens),
     observations: [...observations.values()]
       .filter(o => o.first.ts < o.last.ts && o.last.weeklyUsed >= o.first.weeklyUsed)

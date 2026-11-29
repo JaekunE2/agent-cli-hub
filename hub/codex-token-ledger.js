@@ -5,7 +5,6 @@ const path = require('path');
 const CA = require('./codex-accounts');
 const { rolloutRoots, readState, saveState, restoreWeeklyObservations } = require('./codex-token-storage');
 const { reportTokens } = require('./codex-token-report');
-const { estimatesFor } = require('./codex-token-estimate');
 const { watchRollouts } = require('./codex-token-watcher');
 
 const FILE = path.join(__dirname, 'data', 'codex-cli-tokens.json');
@@ -47,9 +46,7 @@ async function watchCodexTokens({ usageDir, getUsage, onError = console.error, f
 
 async function readTokens(options, file = FILE) {
   const state = await readState(file);
-  const report = reportTokens(state, options);
-  if (options?.week) report.estimates = estimatesFor(report.groups, state.windows, options.now);
-  return report;
+  return reportTokens(state, options);
 }
 
 let turnIndex;

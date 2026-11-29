@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { estimatesFor } = require('../codex-token-estimate');
 
-test('weekly estimates use the plan reference automatically and omit unknown model rates', () => {
+test('weekly token estimates use weighted local tokens and observed changes during the same turn', () => {
   const account = 'pro@example.test';
   const other = 'plus@example.test';
   const unknown = 'unknown@example.test';
@@ -15,14 +15,16 @@ test('weekly estimates use the plan reference automatically and omit unknown mod
       cached_input_tokens: 0, output_tokens: 100_000 },
     { account: unknown, model: 'unpublished', uncached_input_tokens: 1 },
   ];
-  const windows = { 2000: [{ account, plan: 'pro' }, { account: other, plan: 'plus' }] };
-  const [pro, plus, unsupported] = estimatesFor(groups, windows, 1000);
-  assert.equal(pro.plan, 'Pro');
-  assert.equal(pro.basisUsd, 200);
+  const reading = (ts, turn, weeklyUsed) => ({ ts, turn, reset: 20, weeklyUsed,
+    model: 'gpt-6.2-sol', tokens: [1_000_000, 0, 0, 800_000, 0] });
+  const samples = new Map([[account, [reading(1, 'a', 5), reading(2, 'a', 8),
+    reading(3, 'b', 25), reading(200_000, 'b', 35)]]]);
+  const [pro, plus, unsupported] = estimatesFor(groups, samples);
   assert.equal(pro.costUsd.toFixed(2), '14.88');
-  assert.equal(pro.percent.toFixed(1), '7.4');
-  assert.equal(plus.basisUsd, 30);
-  assert.equal(plus.plan, 'Plus');
-  assert.equal(plus.percent, 10);
-  assert.equal(unsupported.percent, null);
+  assert.deepEqual(Object.values(pro.breakdown).map(v => v.toFixed(2)), ['2.77', '9.76', '2.35']);
+  assert.deepEqual(pro.sample, { costUsd: 10, changePoints: 3 });
+  assert.equal(pro.percent.toFixed(1), '4.5');
+  assert.equal(plus.costUsd, 3);
+  assert.equal(plus.percent, null);
+  assert.equal(unsupported.costUsd, null);
 });

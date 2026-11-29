@@ -2,7 +2,13 @@
 
 const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
   'output_tokens', 'reasoning_output_tokens'];
-const counters = (usage) => fields.map(key => Number(usage?.[key]) || 0);
+function counters(usage, includesReasoning) {
+  const tokens = fields.map(key => Number(usage?.[key]) || 0);
+  const [input, , , output, reasoning] = tokens;
+  if (includesReasoning === false ||
+      (reasoning > 0 && Number(usage.total_tokens) === input + output + reasoning)) tokens[3] += reasoning;
+  return tokens;
+}
 const WEEK = 7 * 24 * 60 * 60;
 const relevant = /"(session_meta|turn_context|model_reroute|token_count|task_started|task_complete|turn_aborted)"/;
 
@@ -52,9 +58,11 @@ function tokenEvent(line, cursor) {
   }
   const usage = p.info?.total_token_usage;
   if (!usage) return null;
-  const current = counters(usage);
+  const current = counters(usage, p.info.last_usage_includes_reasoning);
   let delta = cursor.previous && current.map((n, i) => n - cursor.previous[i]);
-  if (!delta || delta.some(n => n < 0)) delta = counters(p.info.last_token_usage || usage);
+  if (!delta || delta.some(n => n < 0)) {
+    delta = counters(p.info.last_token_usage || usage, p.info.last_usage_includes_reasoning);
+  }
   cursor.previous = current;
   if (!['cli', 'exec'].includes(cursor.source) || !Number.isFinite(ts) || !delta.some(n => n > 0)) return null;
   if (delta.some(n => !Number.isSafeInteger(n) || n < 0) || delta[1] > delta[0] || delta[4] > delta[3]) return null;
@@ -67,4 +75,4 @@ function tokenEvent(line, cursor) {
   return { key, row, turn: cursor.turn };
 }
 
-module.exports = { tokenEvent, fields, WEEK };
+module.exports = { tokenEvent, counters, fields, WEEK };

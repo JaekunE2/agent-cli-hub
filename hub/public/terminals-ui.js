@@ -761,17 +761,6 @@ function viewTerm() {
   const ag = t?.agent || (t?.codex ? 'codex' : t?.agy ? 'agy' : t?.claude ? 'claude' : null);
 
   const pj = projectOfTerm(t);
-  const startup = terminalStartupLabel(t);
-  const stNow = t ? termStateOf(t) : 'exited';
-  const justDoneNow = stNow === 'idle' && state.justDoneTerms.has(String(t?.id));
-  const pillCls = startup || stNow === 'busy' ? 'busy' : justDoneNow ? 'done' : stNow === 'exited' ? 'exited' : 'idle';
-  const pillText = startup ? esc(startup) : stNow === 'busy'
-    ? '<span class="dot busy" style="width:6px;height:6px"></span>실행 중'
-    : justDoneNow
-      ? `${ICO.check} 작업 완료`
-      : stNow === 'exited'
-        ? `<span class="dot dead" style="width:6px;height:6px"></span>${t ? `종료됨 (${t.exited ?? '?'})` : '연결 확인 중…'}`
-        : '대기';
   const isContentTab = state.tab === 'files' || state.tab === 'floorplan';
   let initialPanels = window.ACH_DOCK ? window.ACH_DOCK.getDockOpen('term', isContentTab ? null : state.tab) : ['term', 'chat'];
   if (!ag && !sid) initialPanels = ['term'];
@@ -783,12 +772,16 @@ function viewTerm() {
     ? `<button id="btnBackProject" class="ghost btn-sm session-back" aria-label="${projectName}" data-proj-id="${esc(state.sel.project || pj.id)}">${ICO.chevLeft}<span>${projectName}</span></button>`
     : '';
   const shortAccount = t?.account?.label ? t.account.label.replace(/\s*\([^)]*@[^)]*\)/g, '').replace(/@.*/, '').trim() : '';
+  const modelInfo = [t?.model, t?.effort].filter(Boolean).join(' · ');
+  const runtimeLabel = shortAccount || modelInfo;
+  const runtimeTitle = [t?.account?.label, modelInfo].filter(Boolean).join(' · ');
   setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
-    <span id="termLiveBadge" class="term-live-pill ${pillCls}">${pillText}</span>
-    <div class="session-meta">${sessionOriginButton(t?.branch)}${branchTagHTML(t?.branch)}${shortAccount ? `<span class="badge c" title="${esc(t.account.label)}">${esc(shortAccount)}</span>` : ''}${(t?.model || t?.effort) ? `<span class="badge" title="선택된 모델 · 추론 성능">${esc([t.model, t.effort].filter(Boolean).join(' · '))}</span>` : ''}</div>`,
+    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
+    <div class="session-meta">${sessionOriginButton(t?.branch)}${branchTagHTML(t?.branch)}${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
     `<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
+  paintActiveTermStatus();
 
   let dock = null;
   const doRenameTerm = () => {

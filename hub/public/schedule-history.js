@@ -58,19 +58,27 @@ function openScheduleHistory(item, onClose) {
 function scheduleRunRow(run) {
   const summary = [run.outputSummary, run.errorSummary].filter(Boolean)
     .map(text => `<pre>${esc(text)}</pre>`).join('');
-  const sessionLink = run.sessionId && recentSession(run.sessionId)
-    ? `<a href="#recent:${encodeURIComponent(run.sessionId)}:chat" data-schedule-session="${esc(run.sessionId)}">대화 열기</a>` : '';
+  const sessionLink = run.sessionId
+    ? `<a href="#recent:${encodeURIComponent(run.sessionId)}:chat" data-schedule-session="${esc(run.sessionId)}" data-schedule-cli="${esc(run.targetSnapshot?.cli || '')}">대화 열기</a>` : '';
+  const resultLink = run.hasAppOutput
+    ? `<a href="/api/schedules/${encodeURIComponent(run.scheduleId)}/runs/${encodeURIComponent(run.id)}/result?t=${encodeURIComponent(TOKEN)}" target="_blank" rel="noopener noreferrer" data-schedule-result>결과 열기</a>` : '';
   const durSec = run.startedAt && run.finishedAt ? Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)) : null;
   const durTxt = durSec == null ? '' : durSec >= 60 ? ` · ${Math.floor(durSec / 60)}분 ${durSec % 60}초` : ` · ${durSec}초`;
   return `<li><div class="schedule-row">
     <strong>${run.trigger === 'manual' ? '즉시 실행' : '예약 실행'}</strong>
     ${scheduleRunBadge(run)} <time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>
-    </div>${run.reason ? `<p><code>${esc(run.reason)}</code></p>` : ''}${summary}${sessionLink}</li>`;
+    </div>${run.reason ? `<p><code>${esc(run.reason)}</code></p>` : ''}${summary}${sessionLink || resultLink ? `<div class="schedule-row">${sessionLink}${resultLink}</div>` : ''}</li>`;
 }
 
 document.addEventListener('click', event => {
+  const result = event.target.closest('[data-schedule-result]');
+  if (result && window.isTauriHost?.() && window.openExternalUrl) {
+    event.preventDefault();
+    void window.openExternalUrl(result.href);
+    return;
+  }
   const link = event.target.closest('[data-schedule-session]');
   if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  select({ kind: 'recent', id: link.dataset.scheduleSession }, 'chat');
+  select({ kind: 'recent', id: link.dataset.scheduleSession, sessionAgent: link.dataset.scheduleCli }, 'chat');
 });

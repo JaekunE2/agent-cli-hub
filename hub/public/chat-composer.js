@@ -16,18 +16,48 @@ function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat
 function setSessionBar(identity, views, actions, subagents, folders) {
   const switchTerm = subagents?.termId && (state.terms || []).find(t => String(t.id) === String(subagents.termId));
   const canSwitch = subagents?.sessionId || switchTerm?.claude || switchTerm?.codex || switchTerm?.agy;
-  const switchButtons = canSwitch ? `<button type="button" class="btn-sm" data-account-recommend title="같은 에이전트의 여유 계정으로 전환하고 계속 진행">${ICO.swap || ''} 추천 계정으로 계속</button><button type="button" class="ghost btn-sm" data-account-choose>계정 선택</button><button type="button" class="ghost btn-sm" data-cli-handoff>다른 CLI로 이어하기</button>` : '';
-  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${switchButtons}${actions}</div></div>
-    <div class="session-views">${views}</div>`);
-  if (canSwitch) {
-    $('[data-account-recommend]', $('#bar')).onclick = e => { e.stopPropagation(); void switchRecommended(subagents.sessionId || '', subagents.termId || '', e.currentTarget); };
-    $('[data-account-choose]', $('#bar')).onclick = e => { e.stopPropagation(); void openSwitch(subagents.sessionId || '', subagents.termId || ''); };
-    $('[data-cli-handoff]', $('#bar')).onclick = () => {
-      const sid = subagents.sessionId || switchTerm?.sessionId || '';
-      const item = window.ACH_PREVIEW?.getActiveController()?.activeArtifact?.(sid);
-      void openSwitch(sid, subagents.termId || '', { workHandoff: true, artifactPath: item?.path || '' });
-    };
+  const switchMenu = canSwitch ? `<button type="button" class="ghost btn-sm session-account-menu" data-session-accounts aria-haspopup="menu" aria-expanded="false">${ICO.swap} 계정 · CLI</button>` : '';
+  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${switchMenu}${actions}</div></div>
+    <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false">${ICO.more} 보기</button></div>`);
+  const bar = $('#bar');
+  const viewButton = $('[data-session-views]', bar);
+  const accountButton = $('[data-session-accounts]', bar);
+  function showAccountMenu(anchor) {
+    const sid = subagents.sessionId || '';
+    const termId = subagents.termId || '';
+    return openMoreMenu(anchor, [
+      { label: '추천 계정으로 계속', icon: ICO.swap, onClick: () => switchRecommended(sid, termId, anchor) },
+      { label: '계정 선택', onClick: () => openSwitch(sid, termId) },
+      { label: '다른 CLI로 이어하기', onClick: () => {
+        const session = sid || switchTerm?.sessionId || '';
+        const item = window.ACH_PREVIEW?.getActiveController()?.activeArtifact?.(session);
+        return openSwitch(session, termId, { workHandoff: true, artifactPath: item?.path || '' });
+      } },
+    ]);
   }
+  if (accountButton) accountButton.onclick = () => showAccountMenu(accountButton);
+  viewButton.onclick = () => {
+    const action = (label, selector, root = bar) => {
+      const button = $(selector, root);
+      return button ? { label, onClick: () => button.click() } : null;
+    };
+    const subagentsButton = $('[data-ts-subagents]', bar) || $('#view [data-ts-subagents]');
+    openMoreMenu(viewButton, [
+      action('연결된 창', '[data-dock-toggle="windows"]'),
+      action('코드 구조', '[data-tab="floorplan"]'),
+      $('#view [data-pv-side="preview"]') ? { label: '미리보기 도구', icon: ICO.eye, onClick: () => openMoreMenu(viewButton, [
+        action('미리보기', '[data-pv-side="preview"]', $('#view')),
+        action('산출물', '[data-pv-side="refs"]', $('#view')),
+        action('코드 구조', '[data-pv-side="floorplan"]', $('#view')),
+      ]) } : null,
+      action('TUI / GUI', '[data-face-toggle]'),
+      subagentsButton ? { label: subagentsButton.textContent.trim(), onClick: () => subagentsButton.click() } : null,
+      { divider: true },
+      action('원본 열기', '[data-session-origin]'),
+      action('참조 폴더 설정', '[data-workspace-folder]'),
+      canSwitch ? { label: '계정 · CLI', icon: ICO.swap, onClick: () => showAccountMenu(viewButton) } : null,
+    ]);
+  };
   if (subagents) mountSubagents($('#bar .session-views'), subagents);
 }
 
@@ -133,6 +163,7 @@ function viewTranscript() {
   const gen = viewGen;
   const sid = state.sel.id;
   const r = recentSession(sid);
+  const sessionAgent = r?.agent || state.sel.sessionAgent;
   const live = state.live.find((x) => x.sessionId === sid);
   const linkedTerm = state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
   const linkedConPid = !linkedTerm && live && !isDesktopSession(live) ? consoleOf(live.pid)?.id : null;
@@ -140,7 +171,7 @@ function viewTranscript() {
   const cwdPath = r?.cwd || live?.cwd || '';
   const hasCwd = !!cwdPath;
   const openExternal = async (isIde) => {
-    const kind = r?.agent === 'codex' ? 'codex' : r?.agent === 'agy' ? 'agy' : 'claude';
+    const kind = sessionAgent === 'codex' ? 'codex' : sessionAgent === 'agy' ? 'agy' : 'claude';
     const res = await api('/api/term/external', {
       method: 'POST',
       body: { kind, resume: sid, cwd: r?.cwd || live?.cwd, skipPermissions: true, ide: isIde },
@@ -152,10 +183,10 @@ function viewTranscript() {
   const resumeToDockTerm = async (openWithChat = true) => {
     const compBar = $('#transcriptCompHost', dock?.getBody('chat') || document);
     if (compBar?._launchResume) return compBar._launchResume(openWithChat);
-    const body = r?.agent === 'codex'
-      ? { kind: 'codex', resume: sid, cwd: r.cwd }
-      : r?.agent === 'agy'
-        ? { kind: 'agy', resume: sid, cwd: r.cwd }
+    const body = sessionAgent === 'codex'
+      ? { kind: 'codex', resume: sid, cwd: r?.cwd }
+      : sessionAgent === 'agy'
+        ? { kind: 'agy', resume: sid, cwd: r?.cwd }
         : { kind: 'claude', resume: sid, cwd: r?.cwd || live?.cwd, skipPermissions: true, fork: !!(live && isDesktopSession(live)) };
     const t = await api('/api/term/new', { method: 'POST', body });
     if (t.error) return toast(t.error, 6000, 'danger');
@@ -166,6 +197,7 @@ function viewTranscript() {
 
   const isContentTab = state.tab === 'files' || state.tab === 'floorplan';
   let initialPanels = window.ACH_DOCK ? window.ACH_DOCK.getDockOpen('recent') : ['chat'];
+  if (state.tab === 'chat' && !initialPanels.includes('chat')) initialPanels = [...initialPanels, 'chat'];
   if (!hasLivePane) initialPanels = initialPanels.filter((p) => p !== 'term');
   if (!initialPanels.length) initialPanels = ['chat'];
 
@@ -290,7 +322,7 @@ function viewTranscript() {
     terms: termsOf(state.sel.q),
     composerOpts: {
       consolePid: linkedConPid || null,
-      agent: r?.agent || 'claude',
+      agent: sessionAgent || 'claude',
       cwd: r?.cwd || live?.cwd || '',
       liveDesktop: !!(live && isDesktopSession(live)),
     },
@@ -366,18 +398,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   barHost.innerHTML = `<div class="chat-reply-bar${compact ? ' compact' : ''}">
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
-      <button type="button" class="badge" data-chat-git hidden title="현재 작업 폴더 Git 변경 내역 보기" style="cursor:pointer"></button>
-      <button type="button" class="ghost btn-sm" data-chat-selection title="선택한 텍스트 첨부" aria-label="선택한 텍스트 첨부">${ICO.clip}<span>선택한 텍스트 첨부</span></button>
-      ${navigator.mediaDevices?.getDisplayMedia ? `<button type="button" class="ghost btn-sm" data-chat-screen title="화면 영역" aria-label="화면 영역">${ICO.monitor}<span>화면 영역</span></button>` : ''}
+      <button type="button" class="ghost btn-sm" data-chat-tools aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
       <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="실행 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
     </div>
     <div class="chat-me-bar" data-chat-me hidden>
-      <select data-chat-acc title="사용할 계정 · CLI 선택" aria-label="계정 및 CLI">
+      <label class="chat-me-field chat-me-account"><span>계정 · CLI</span><select data-chat-acc title="사용할 계정 · CLI 선택" aria-label="계정 및 CLI">
         <option value="__cli__:${esc(initAgent)}" data-agent="${esc(initAgent)}">${esc(providerName(initAgent))} (기본)</option>
-      </select>
-      <select data-chat-model-pick title="선택한 계정 CLI에 맞는 모델" aria-label="모델"></select>
+      </select></label>
+      <label class="chat-me-field chat-me-model"><span>모델</span><select data-chat-model-pick title="선택한 계정 CLI에 맞는 모델" aria-label="모델"></select></label>
       <input data-chat-model maxlength="120" placeholder="모델 ID 직접 입력" style="display:none" aria-label="모델 ID 직접 입력">
-      <select data-chat-effort title="선택한 계정 CLI에 맞는 추론 성능" aria-label="추론 성능"></select>
+      <label class="chat-me-field"><span>추론 성능</span><select data-chat-effort title="선택한 계정 CLI에 맞는 추론 성능" aria-label="추론 성능"></select></label>
       <button type="button" class="btn-sm primary" data-chat-apply hidden>변경 적용</button>
     </div>
     <div class="att-strip" data-chat-atts hidden></div>
@@ -391,14 +421,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <button type="button" class="ghost icon-btn btn-sm" data-chat-quote-clear aria-label="참조 해제" title="참조 해제">${ICO.close}</button>
     </div>
     <div class="chat-reply-in">
-      <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick" multiple hidden></label>
-      <textarea rows="1" aria-label="대화 프롬프트" placeholder="대화 프롬프트 · Enter 전송"></textarea>
+      <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
+      <textarea rows="1" aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
       <button type="button" class="primary">대화 전송</button>
     </div>
   </div>`;
 
   const connEl = $('[data-chat-conn]', barHost);
-  const gitBadgeBtn = $('[data-chat-git]', barHost);
   const accSel = $('[data-chat-acc]', barHost);
   const applyBtn = $('[data-chat-apply]', barHost);
   const repIn = $('textarea', barHost);
@@ -564,66 +593,47 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const dotCls = meta ? meta.dot : (st === 'busy' ? 'busy' : 'idle');
       const stTxt = meta ? meta.shortLabel : (st === 'busy' ? '실행 중' : '대기');
       const meBadge = [lt.model, lt.effort].filter(Boolean).join('/');
-      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>터미널 t:${esc(lt.id)} 연결됨 · ${esc(stTxt)}${meBadge ? ` · ${esc(meBadge)}` : ''}</span>`;
+      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}</span>`;
+      connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${meBadge ? ` · ${meBadge}` : ''}`;
     } else if (activeConsolePid) {
-      connEl.innerHTML = `<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 pid:${esc(activeConsolePid)} 연결됨</span>`;
+      connEl.innerHTML = '<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 연결됨</span>';
+      connEl.title = `콘솔 pid:${activeConsolePid} 연결됨`;
     } else if (sid && typeof recentSession === 'function' && recentSession(sid)?.ideOnly) {
       connEl.innerHTML = `<span class="badge">IDE</span> <span class="ums" style="margin:0">Antigravity IDE 전용 기록 · 입력 시 새 CLI 세션으로 맥락을 자동 인계합니다</span>`;
     } else {
       connEl.innerHTML = `<span class="ums" style="margin:0">연결된 터미널 없음 · 입력 시 세션을 이어 열어 전송합니다</span>`;
     }
-    connEl.title = connEl.textContent.trim();
+    if (!lt && !activeConsolePid) connEl.title = connEl.textContent.trim();
+    connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid);
     syncApplyBtn();
   };
-  let lastGitPollAt = 0;
-  const syncGitBadge = async (force = false) => {
-    if (!gitBadgeBtn || !barHost.isConnected) return;
-    const lt = findLiveTerm();
-    const targetCwd = lt?.cwd || cwd || '';
-    if (!targetCwd) { gitBadgeBtn.hidden = true; return; }
-    const now = Date.now();
-    if (!force && now - lastGitPollAt < 8000) return;
-    lastGitPollAt = now;
+  const showGitChanges = async () => {
+    const targetCwd = findLiveTerm()?.cwd || cwd;
+    if (!targetCwd) return;
     try {
-      const r = await api(`/api/session/git-summary?cwd=${encodeURIComponent(targetCwd)}`);
+      const r = await api(`/api/session/git-summary?cwd=${encodeURIComponent(targetCwd)}&diff=1`, { requireOk: true });
       if (!barHost.isConnected) return;
-      if (!r?.isGit || (!r.filesCount && !r.insertions && !r.deletions)) {
-        gitBadgeBtn.hidden = true;
-        return;
-      }
-      gitBadgeBtn.textContent = `변경 ${r.filesCount} · +${r.insertions} -${r.deletions}`;
-      gitBadgeBtn.hidden = false;
-    } catch {
-      if (barHost.isConnected) gitBadgeBtn.hidden = true;
-    }
+      if (!r?.isGit) return toast('Git 저장소 정보를 확인할 수 없습니다.');
+      const filesHtml = (r.statusLines || []).map((l) => `<div><code>${esc(l)}</code></div>`).join('') || '<div class="empty">변경된 파일이 없습니다</div>';
+      const diffHtml = r.diffText ? `<pre class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:var(--screen);color:var(--screen-text);overflow:auto;max-height:55vh;font-size:12px;line-height:1.45">${esc(r.diffText)}</pre>` : '';
+      openDrawer({
+        title: `작업 폴더 변경 내역 (${r.filesCount}개)`,
+        width: 680,
+        bodyHTML: `<div style="display:flex;flex-direction:column;gap:6px">${filesHtml}${diffHtml}</div>`,
+      });
+    } catch (err) { if (barHost.isConnected) toast(err.message || '변경 내역을 불러오지 못했습니다.', 4000, 'danger'); }
   };
-  if (gitBadgeBtn) {
-    gitBadgeBtn.onclick = async () => {
-      const lt = findLiveTerm();
-      const targetCwd = lt?.cwd || cwd || '';
-      if (!targetCwd) return;
-      try {
-        const r = await api(`/api/session/git-summary?cwd=${encodeURIComponent(targetCwd)}&diff=1`, { requireOk: true });
-        if (!r?.isGit) return toast('Git 저장소 정보를 확인할 수 없습니다.');
-        const filesHtml = (r.statusLines || []).map((l) => `<div><code>${esc(l)}</code></div>`).join('') || '<div class="empty">변경된 파일이 없습니다</div>';
-        const diffHtml = r.diffText ? `<pre class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:var(--screen);color:var(--screen-text);overflow:auto;max-height:55vh;font-size:12px;line-height:1.45">${esc(r.diffText)}</pre>` : '';
-        openDrawer({
-          title: `작업 폴더 변경 내역 (${r.filesCount}개)`,
-          width: 680,
-          bodyHTML: `<div style="display:flex;flex-direction:column;gap:6px">${filesHtml}${diffHtml}</div>`,
-        });
-      } catch (err) { toast(err.message || '변경 내역을 불러오지 못했습니다.', 4000, 'danger'); }
-    };
-    void syncGitBadge(true);
-  }
   syncConn();
   const connTimer = setInterval(() => {
     if (!barHost.isConnected) return clearInterval(connTimer);
     syncConn();
-    void syncGitBadge(false);
   }, 1500);
 
-  const fitRep = () => { repIn.style.height = 'auto'; repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px'; };
+  const fitRep = () => {
+    repIn.style.height = 'auto';
+    repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
+    updateSendAvailability();
+  };
   repIn.addEventListener('input', fitRep);
 
   const notifySent = (targetTermId, text, submittedText = text) => {
@@ -755,7 +765,18 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
   };
 
-  const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd);
+  let attachmentReady = false, attachmentsLoading = false;
+  function updateSendAvailability() {
+    const reason = attachmentsLoading ? '첨부 파일을 준비 중입니다.' : !repIn.value.trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
+    repBtn.setAttribute('aria-disabled', String(Boolean(reason)));
+    repBtn.title = reason;
+  }
+  const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd, (ready, loading) => {
+    attachmentReady = ready;
+    attachmentsLoading = loading;
+    updateSendAvailability();
+  });
+  updateSendAvailability();
   const addReview = (text, attachment) => {
     const paths = Array.isArray(attachment) ? attachment : attachment ? [attachment] : [];
     const attached = new Set(chatAttCtl.snapshot().map(item => item.path));
@@ -765,25 +786,31 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     repIn.focus();
   };
   barHost._stageChatDraft = addReview;
-  $('[data-chat-screen]', barHost)?.addEventListener('click', async () => {
+  const captureScreenReview = async () => {
     try {
       await openScreenReview((text, attachment) => {
         if (barHost.isConnected) addReview(text, attachment);
       });
     } catch (error) { if (error.name !== 'NotAllowedError') toast(error.message, 6000, 'danger'); }
-  });
-  const selectionButton = $('[data-chat-selection]', barHost);
+  };
+  const toolsBtn = $('[data-chat-tools]', barHost);
   let selectedText = '';
   const getSelectedText = () => {
     const range = window.getSelection();
     return range?.anchorNode && $('#view')?.contains(range.anchorNode) ? range.toString().trim().slice(0, 4000) : '';
   };
-  selectionButton.onpointerdown = () => { selectedText = getSelectedText(); };
-  selectionButton.onclick = () => {
+  toolsBtn.onpointerdown = () => { selectedText = getSelectedText(); };
+  toolsBtn.onclick = () => {
     const selection = selectedText || getSelectedText();
     selectedText = '';
-    if (!selection) return toast('보낼 로그나 텍스트를 먼저 선택하세요.');
-    addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '');
+    openMoreMenu(toolsBtn, [
+      { label: '선택한 텍스트 첨부', icon: ICO.clip, onClick: () => {
+        if (!selection) return toast('보낼 로그나 텍스트를 먼저 선택하세요.');
+        addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '');
+      } },
+      ...(navigator.mediaDevices?.getDisplayMedia ? [{ label: '화면 영역', icon: ICO.monitor, onClick: captureScreenReview }] : []),
+      ...(findLiveTerm()?.cwd || cwd ? [{ label: 'Git 변경 내역', onClick: showGitChanges }] : []),
+    ]);
   };
   const quoteBar = $('[data-chat-quote]', barHost);
   const quoteTxtEl = $('[data-chat-quote-txt]', barHost);

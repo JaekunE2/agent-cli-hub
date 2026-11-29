@@ -596,7 +596,7 @@ function viewAppearance() {
   };
   view.onclick = (event) => {
     const tab = event.target.closest('[data-systab]');
-    if (tab && tab.dataset.systab !== 'appearance') select({ kind: tab.dataset.systab });
+    if (tab && tab.dataset.systab !== 'appearance') return activateSystemTab(tab);
   };
 }
 
