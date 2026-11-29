@@ -929,3 +929,34 @@ body.remote .desk { display: none; }
 .chat-direct-bar { align-items: center; gap: 6px; padding: 6px 8px; border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--panel2)); }
 .chat-direct-bar[hidden] { display: none; }
 .sidechat-opts { display: flex; align-items: center; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+
+/* In-Hub Code Workspace (File Tree, Line-Numbered Editor, Code Search) & Git Commit Bar */
+.pg-commit-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.cw-shell { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 10px; height: calc(100dvh - 110px); min-height: 460px; min-width: 0; }
+.cw-side { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); min-height: 0; overflow: hidden; }
+.cw-side-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel2); flex: none; }
+.cw-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.cw-pane[hidden] { display: none; }
+.cw-tree, .cw-results { flex: 1; min-height: 0; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 1px; }
+.cw-row { width: 100%; border: 0; background: transparent; justify-content: flex-start; gap: 6px; min-height: 26px; height: 26px; padding: 0 8px; font-size: 12px; border-radius: var(--radius-xs); box-shadow: none; text-align: left; }
+.cw-row:hover { background: var(--panel2); }
+.cw-row.on { background: var(--sel); color: var(--accent); font-weight: 650; }
+.cw-caret { width: 12px; display: inline-block; color: var(--muted); flex: none; }
+.cw-fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-search-box { padding: 8px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; flex: none; }
+.cw-chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.cw-hit { width: 100%; height: auto; min-height: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; margin-bottom: 4px; }
+.cw-hit:hover { border-color: var(--accent); }
+.cw-hit-hd { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 11.5px; }
+.cw-hit-hd code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.cw-hit-txt { width: 100%; font: 11.5px/1.4 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-main { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); min-height: 0; min-width: 0; overflow: hidden; }
+.cw-ed-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel2); flex-wrap: wrap; flex: none; }
+.cw-path { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-goto-in { width: 68px; min-width: 60px; font-variant-numeric: tabular-nums; }
+.cw-ed-wrap { flex: 1; min-height: 0; display: flex; overflow: hidden; background: var(--bg); }
+.cw-gutter { margin: 0; padding: 10px 8px 10px 6px; min-width: 44px; text-align: right; font: 13px/19.5px var(--mono); color: var(--muted); background: var(--panel2); border-right: 1px solid var(--line); overflow: hidden; user-select: none; flex: none; }
+.cw-ta { flex: 1; min-width: 0; min-height: 0; border: 0; border-radius: 0; padding: 10px 12px; font: 13px/19.5px var(--mono); background: var(--bg); color: var(--text); resize: none; outline: none; overflow: auto; tab-size: 2; }
+@media (max-width: 760px) {
+  .cw-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px minmax(0, 1fr); height: calc(100dvh - 100px); }
+}

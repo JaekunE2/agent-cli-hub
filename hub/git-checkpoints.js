@@ -397,6 +397,52 @@ function createGitCheckpoints({ dataDir } = {}) {
     };
   }
 
+  async function draftCommitMessage(cwd) {
+    const root = await resolveRepoRoot(cwd);
+    let stat = await gitExec(root, ['diff', '--cached', '--name-status']).catch(() => '');
+    let scope = 'staged';
+    if (!stat.trim()) {
+      stat = await gitExec(root, ['status', '--porcelain=v1']).catch(() => '');
+      scope = 'working';
+    }
+    const lines = stat.split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return { ok: true, root, message: '', scope };
+    const names = lines.map((l) => {
+      const parts = scope === 'staged' ? l.split(/\t+/) : [l.slice(0, 2).trim(), l.slice(3).trim()];
+      return path.basename(parts[parts.length - 1] || '');
+    }).filter(Boolean);
+    const hasFeat = lines.some((l) => /^A|\?\?/.test(l.trim()));
+    const prefix = hasFeat ? 'feat' : 'chore';
+    const preview = [...new Set(names)].slice(0, 3).join(', ');
+    const more = names.length > 3 ? ` 외 ${names.length - 3}개` : '';
+    return { ok: true, root, scope, message: `${prefix}: update ${preview}${more}` };
+  }
+
+  async function commitChanges(cwd, message, { stageAll = false } = {}) {
+    const root = await resolveRepoRoot(cwd);
+    const msg = String(message || '').trim();
+    if (!msg) throw new Error('커밋 메시지를 입력하세요.');
+    if (stageAll) {
+      await gitExec(root, ['add', '-A']);
+    }
+    const staged = (await gitExec(root, ['diff', '--cached', '--name-only']).catch(() => '')).trim();
+    if (!staged) throw new Error('스테이징된 변경 파일이 없습니다. 파일을 스테이지하거나 전체 스테이지 후 커밋하세요.');
+    const out = await gitExec(root, ['commit', '-m', msg], { timeout: 20000 });
+    const hash = (await gitExec(root, ['rev-parse', '--short', 'HEAD']).catch(() => '')).trim();
+    return { ok: true, root, hash, summary: out.trim() };
+  }
+
+  async function pushChanges(cwd) {
+    const root = await resolveRepoRoot(cwd);
+    const branch = (await gitExec(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim();
+    if (!branch || branch === 'HEAD') throw new Error('분리된 HEAD 상태에서는 푸시할 수 없습니다.');
+    let hasUpstream = true;
+    try { await gitExec(root, ['rev-parse', '--abbrev-ref', '@{u}']); } catch { hasUpstream = false; }
+    const args = hasUpstream ? ['push'] : ['push', '-u', 'origin', branch];
+    const out = await gitExec(root, args, { timeout: 30000 });
+    return { ok: true, root, branch, output: out.trim() || `pushed ${branch}` };
+  }
+
   return {
     listCheckpoints,
     createCheckpoint,
@@ -404,6 +450,9 @@ function createGitCheckpoints({ dataDir } = {}) {
     stageFile,
     unstageFile,
     revertFile,
+    draftCommitMessage,
+    commitChanges,
+    pushChanges,
     inspectWorktrees,
     removeWorktree,
     pruneSafeWorktrees,

@@ -1,0 +1,211 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
+
+const MAX_FILE_BYTES = 1024 * 1024; // 1 MB text editor cap
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.hub-worktrees', 'target', 'dist', 'build',
+  '.next', '__pycache__', '.venv', 'venv', '.idea', '.vscode', 'coverage',
+]);
+
+function normalizeRoot(cwd) {
+  const raw = String(cwd || '').trim();
+  if (!raw || !fs.existsSync(raw)) throw new Error('작업 폴더를 찾을 수 없습니다.');
+  const st = fs.statSync(raw);
+  if (!st.isDirectory()) throw new Error('작업 경로가 폴더가 아닙니다.');
+  return path.resolve(raw);
+}
+
+function assertInsideRoot(root, relPath = '') {
+  const clean = String(relPath || '').replace(/^["']|["']$/g, '').trim();
+  const resolvedRoot = path.resolve(root);
+  if (!clean) return { rel: '', full: resolvedRoot };
+  const full = path.isAbsolute(clean) ? path.resolve(clean) : path.resolve(resolvedRoot, clean);
+  const rootLower = resolvedRoot.toLowerCase();
+  const fullLower = full.toLowerCase();
+  if (fullLower !== rootLower && !fullLower.startsWith(rootLower + path.sep)) {
+    throw new Error('작업 폴더 밖의 파일에는 접근할 수 없습니다.');
+  }
+  const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
+  return { rel, full };
+}
+
+function isProbablyBinary(buf) {
+  const len = Math.min(buf.length, 4096);
+  for (let i = 0; i < len; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
+function listTree(cwd, relDir = '') {
+  const root = normalizeRoot(cwd);
+  const { rel, full } = assertInsideRoot(root, relDir);
+  if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) {
+    throw new Error('폴더를 찾을 수 없습니다.');
+  }
+  const entries = fs.readdirSync(full, { withFileTypes: true });
+  const dirs = [];
+  const files = [];
+  for (const ent of entries) {
+    const name = ent.name;
+    if (ent.isDirectory()) {
+      if (SKIP_DIRS.has(name)) continue;
+      dirs.push({ name, path: rel ? `${rel}/${name}` : name, kind: 'dir' });
+    } else if (ent.isFile()) {
+      let size = 0;
+      try { size = fs.statSync(path.join(full, name)).size; } catch {}
+      files.push({ name, path: rel ? `${rel}/${name}` : name, kind: 'file', size });
+    }
+  }
+  dirs.sort((a, b) => a.name.localeCompare(b.name));
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  return { ok: true, root, dir: rel, items: [...dirs, ...files] };
+}
+
+function readWorkspaceFile(cwd, filePath) {
+  const root = normalizeRoot(cwd);
+  const { rel, full } = assertInsideRoot(root, filePath);
+  if (!rel) throw new Error('파일 경로를 지정하세요.');
+  if (!fs.existsSync(full)) throw new Error('파일을 찾을 수 없습니다.');
+  const st = fs.statSync(full);
+  if (!st.isFile()) throw new Error('일반 파일만 열 수 있습니다.');
+  if (st.size > MAX_FILE_BYTES) {
+    throw new Error(`파일이 너무 큽니다 (${Math.round(st.size / 1024)}KB > 1024KB).`);
+  }
+  const buf = fs.readFileSync(full);
+  if (isProbablyBinary(buf)) {
+    throw new Error('바이너리 파일은 코드 편집기에서 열 수 없습니다.');
+  }
+  const content = buf.toString('utf8');
+  return {
+    ok: true,
+    root,
+    path: rel,
+    abs: full,
+    content,
+    size: st.size,
+    mtimeMs: Math.round(st.mtimeMs),
+    lineCount: content ? content.split(/\r?\n/).length : 0,
+  };
+}
+
+function writeWorkspaceFile(cwd, filePath, content, { expectedMtimeMs = 0, force = false } = {}) {
+  const root = normalizeRoot(cwd);
+  const { rel, full } = assertInsideRoot(root, filePath);
+  if (!rel) throw new Error('파일 경로를 지정하세요.');
+  if (typeof content !== 'string') throw new Error('저장할 내용이 문자열이 아닙니다.');
+  if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES * 2) {
+    throw new Error('저장 가능한 최대 크기(2MB)를 초과했습니다.');
+  }
+  if (expectedMtimeMs && !force && fs.existsSync(full)) {
+    const curMtime = Math.round(fs.statSync(full).mtimeMs);
+    if (Math.abs(curMtime - Number(expectedMtimeMs)) > 1500) {
+      const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
+      err.conflict = true;
+      throw err;
+    }
+  }
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  const tmp = `${full}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, full);
+  const st = fs.statSync(full);
+  return {
+    ok: true,
+    root,
+    path: rel,
+    size: st.size,
+    mtimeMs: Math.round(st.mtimeMs),
+    lineCount: content ? content.split(/\r?\n/).length : 0,
+  };
+}
+
+async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = false, maxResults = 80 } = {}) {
+  const root = normalizeRoot(cwd);
+  const q = String(query || '').trim();
+  if (!q) return { ok: true, root, query: '', matches: [], truncated: false };
+  const cap = Math.min(200, Math.max(10, Number(maxResults) || 80));
+
+  // Fast path: git grep (respects .gitignore and searches in milliseconds)
+  try {
+    const args = ['grep', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q];
+    const { stdout } = await execFileAsync('git', args, {
+      cwd: root,
+      timeout: 8000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
+    const matches = [];
+    let truncated = false;
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      const m = /^([^:]+):(\d+):(.*)$/.exec(line);
+      if (!m) continue;
+      if (matches.length >= cap) { truncated = true; break; }
+      matches.push({ file: m[1], line: Number(m[2]), text: m[3].slice(0, 260) });
+    }
+    return { ok: true, root, query: q, matches, truncated, engine: 'git-grep' };
+  } catch (e) {
+    // git grep returns exit code 1 when there are 0 matches inside a valid git repo
+    if (e && e.code === 1 && !String(e.stderr || '').trim()) {
+      return { ok: true, root, query: q, matches: [], truncated: false, engine: 'git-grep' };
+    }
+  }
+
+  // Fallback for non-Git folders: bounded recursive Node scan
+  let matcher;
+  if (regex) {
+    try { matcher = new RegExp(q, caseSensitive ? '' : 'i'); }
+    catch (e) { throw new Error(`정규식 오류: ${e.message}`); }
+  }
+  const needle = caseSensitive ? q : q.toLowerCase();
+  const matches = [];
+  let truncated = false;
+  let visited = 0;
+
+  const walk = (dir, relBase) => {
+    if (truncated || visited > 1500) return;
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      if (truncated || visited > 1500) return;
+      if (ent.isDirectory()) {
+        if (!SKIP_DIRS.has(ent.name)) walk(path.join(dir, ent.name), relBase ? `${relBase}/${ent.name}` : ent.name);
+      } else if (ent.isFile()) {
+        visited++;
+        const full = path.join(dir, ent.name);
+        let st;
+        try { st = fs.statSync(full); } catch { continue; }
+        if (st.size === 0 || st.size > 512 * 1024) continue;
+        let buf;
+        try { buf = fs.readFileSync(full); } catch { continue; }
+        if (isProbablyBinary(buf)) continue;
+        const lines = buf.toString('utf8').split(/\r?\n/);
+        const relFile = relBase ? `${relBase}/${ent.name}` : ent.name;
+        for (let i = 0; i < lines.length; i++) {
+          const hit = regex ? matcher.test(lines[i]) : (caseSensitive ? lines[i].includes(needle) : lines[i].toLowerCase().includes(needle));
+          if (hit) {
+            if (matches.length >= cap) { truncated = true; return; }
+            matches.push({ file: relFile, line: i + 1, text: lines[i].slice(0, 260) });
+          }
+        }
+      }
+    }
+  };
+  walk(root, '');
+  return { ok: true, root, query: q, matches, truncated, engine: 'fs-scan' };
+}
+
+module.exports = {
+  listTree,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+  searchWorkspaceCode,
+  assertInsideRoot,
+};

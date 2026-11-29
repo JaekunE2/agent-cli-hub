@@ -1258,7 +1258,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '');
       } },
       ...(navigator.mediaDevices?.getDisplayMedia ? [{ label: '화면 영역', icon: ICO.monitor, onClick: captureScreenReview }] : []),
-      ...(liveTermNow?.cwd || cwd ? [{ label: 'Git 변경 검토 · 체크포인트', icon: ICO.branch, onClick: showGitChanges }] : []),
+      ...(liveTermNow?.cwd || cwd ? [
+        ...(window.HUB_CODE ? [
+          { label: '코드 워크스페이스 (파일 · 편집)', icon: ICO.file || ICO.folder, onClick: () => window.HUB_CODE.open({ cwd: liveTermNow?.cwd || cwd, mode: 'files' }) },
+          { label: '코드 전체 검색 (Ctrl+Shift+F)', icon: ICO.search, onClick: () => window.HUB_CODE.open({ cwd: liveTermNow?.cwd || cwd, mode: 'search' }) },
+        ] : []),
+        { label: 'Git 변경 검토 · 체크포인트', icon: ICO.branch, onClick: showGitChanges },
+      ] : []),
       ...(window.HUB_OPS ? [
         { label: `세션 요약 · 다른 계정으로 인계${msgCount ? ` (${msgCount}개 메시지)` : ''}`, icon: ICO.refresh || ICO.branch, onClick: () => window.HUB_OPS.triggerContextHandoff({ term: liveTermNow, sid, cwd }) },
         { label: '레이아웃 프리셋 · 단축키 (?)', icon: ICO.grid, onClick: () => window.HUB_OPS.openShortcutsModal() },

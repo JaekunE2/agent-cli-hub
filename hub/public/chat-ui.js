@@ -1203,9 +1203,11 @@ function md(src) {
         linkTokens.push(`<a href="${href}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
         return `\u0000L${linkTokens.length - 1}\u0000`;
       })
-      .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#\s]+)(?:#[^)\s]*)?\)/gi, (_, lbl, rawPath) => {
+      .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#\s]+)(?:#([^)\s]*))?\)/gi, (_, lbl, rawPath, hash) => {
         const cleanPath = rawPath.replace(/\//g, '\\');
-        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}" title="${cleanPath}">${lbl}</a>`);
+        const lm = hash ? /L(\d+)/i.exec(hash) : null;
+        const lineAttr = lm ? ` data-aline="${lm[1]}"` : '';
+        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
         return `\u0000L${linkTokens.length - 1}\u0000`;
       })
       .replace(/\[([^\]]+)\]\(conversation:\/\/[^)\s]+\)/gi, (_, lbl) => {

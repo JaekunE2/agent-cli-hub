@@ -449,7 +449,12 @@ document.addEventListener('click', async (e) => {
   const sid = currentSessionId();
   const gen = viewGen;
   if (!sid) return toast('세션을 알 수 없습니다');
-  const want = a.dataset.apath.replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\').toLowerCase();
+  const rawPath = a.dataset.apath.replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
+  const lineNum = Number(a.dataset.aline || 0);
+  if (lineNum > 0 && window.HUB_CODE) {
+    return window.HUB_CODE.open({ path: rawPath, line: lineNum });
+  }
+  const want = rawPath.toLowerCase();
   const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid)}`);
   if (gen !== viewGen) return;
   const it = items.find((x) => x.path.toLowerCase() === want || x.path.toLowerCase().endsWith(want));
@@ -458,6 +463,9 @@ document.addEventListener('click', async (e) => {
       return window.ACH_PREVIEW.openArtifact(sid, it);
     }
     return openArtifact(sid, it);
+  }
+  if (window.HUB_CODE && !/\.(png|jpe?g|gif|webp|bmp|ico|pdf|mp4|webm|mov|mp3|wav|zip|tar|gz|exe|dll|woff2?)$/i.test(rawPath)) {
+    return window.HUB_CODE.open({ path: rawPath, line: lineNum || 1 });
   }
   toast('산출물로 인식되지 않은 파일입니다 (파일이 없거나 숨김 처리됨)');
 }, true);

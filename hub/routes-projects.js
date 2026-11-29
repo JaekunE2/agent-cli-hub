@@ -15,6 +15,7 @@ const { VERSION_RE } = require('./project-validation');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { inspectGit } = require('./git-inspector');
 const { createGitCheckpoints } = require('./git-checkpoints');
+const codeWorkspace = require('./code-workspace');
 const { diagramFile, saveDiagram, diagramSource } = require('./floorplan-diagram-store');
 const { serve: serveArtifact } = require('./artifacts');
 
@@ -1041,6 +1042,9 @@ function createProjectRoutes(hub) {
           if (p === '/api/git/stage') { send(res, 200, await gitCheckpoints.stageFile(cwd, b.file, { all: !!b.all })); return true; }
           if (p === '/api/git/unstage') { send(res, 200, await gitCheckpoints.unstageFile(cwd, b.file)); return true; }
           if (p === '/api/git/revert-file') { send(res, 200, await gitCheckpoints.revertFile(cwd, b.file, { untracked: !!b.untracked })); return true; }
+          if (p === '/api/git/commit-message') { send(res, 200, await gitCheckpoints.draftCommitMessage(cwd)); return true; }
+          if (p === '/api/git/commit') { send(res, 200, await gitCheckpoints.commitChanges(cwd, b.message, { stageAll: !!b.stageAll })); return true; }
+          if (p === '/api/git/push') { send(res, 200, await gitCheckpoints.pushChanges(cwd)); return true; }
           if (p === '/api/git/checkpoint') { send(res, 200, await gitCheckpoints.createCheckpoint(cwd, { label: b.label || '', source: b.source || 'manual', termId: b.termId || '' })); return true; }
           if (p === '/api/git/checkpoint/restore') { send(res, 200, await gitCheckpoints.restoreCheckpoint(cwd, b.checkpointId)); return true; }
           if (p === '/api/git/worktree/remove') { send(res, 200, await gitCheckpoints.removeWorktree(cwd, b.path, { force: !!b.force, ...collectWorktreeCtx() })); return true; }
@@ -1048,6 +1052,58 @@ function createProjectRoutes(hub) {
         }
       } catch (e) {
         send(res, 400, { ok: false, error: e.message || String(e) });
+        return true;
+      }
+    }
+
+    if (p.startsWith('/api/code/')) {
+      if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
+      const resolveCwd = (pid, rawCwd, rawPath = '') => {
+        const proj = pid ? projects.list().find((x) => x.id === pid) : null;
+        if (rawCwd || proj?.cwd) return String(rawCwd || proj.cwd).trim();
+        if (rawPath && path.isAbsolute(rawPath)) {
+          // Match against known project roots or active terminal cwds
+          const targetLower = path.resolve(rawPath).toLowerCase();
+          const roots = [
+            ...(projects.list?.() || []).map((x) => x.cwd),
+            ...[...(hub.terms?.values?.() || [])].map((t) => t?.cwd),
+          ].filter(Boolean).map((r) => path.resolve(r)).sort((a, b) => b.length - a.length);
+          const hit = roots.find((r) => targetLower.startsWith(r.toLowerCase() + path.sep));
+          if (hit) return hit;
+          return path.dirname(path.resolve(rawPath));
+        }
+        return '';
+      };
+      try {
+        if (p === '/api/code/tree' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          send(res, 200, codeWorkspace.listTree(cwd, url.searchParams.get('dir') || ''));
+          return true;
+        }
+        if (p === '/api/code/file' && req.method === 'GET') {
+          const filePath = url.searchParams.get('path') || '';
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'), filePath);
+          send(res, 200, codeWorkspace.readWorkspaceFile(cwd, filePath));
+          return true;
+        }
+        if (p === '/api/code/file' && req.method === 'POST') {
+          const b = await body(req);
+          const cwd = resolveCwd(b.id, b.cwd, b.path || '');
+          // Capture a non-blocking safety backup checkpoint before manual edits inside a Git repo
+          gitCheckpoints.createCheckpoint(cwd, { label: `편집 저장 전 백업 (${path.basename(b.path || '')})`, source: 'backup', dedupe: true }).catch(() => {});
+          send(res, 200, codeWorkspace.writeWorkspaceFile(cwd, b.path, b.content, { expectedMtimeMs: b.expectedMtimeMs, force: !!b.force }));
+          return true;
+        }
+        if (p === '/api/code/search' && req.method === 'GET') {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          const q = url.searchParams.get('q') || '';
+          const regex = url.searchParams.get('regex') === '1';
+          const caseSensitive = url.searchParams.get('cs') === '1';
+          send(res, 200, await codeWorkspace.searchWorkspaceCode(cwd, q, { regex, caseSensitive }));
+          return true;
+        }
+      } catch (e) {
+        send(res, e?.conflict ? 409 : 400, { ok: false, conflict: !!e?.conflict, error: e.message || String(e) });
         return true;
       }
     }

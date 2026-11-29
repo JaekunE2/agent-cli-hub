@@ -53,7 +53,8 @@
       }
       if (!host.isConnected) return;
       if (!r?.ok) {
-        host.innerHTML = `<div class="pj-empty"><p>${esc(r?.error || 'Git 정보를 불러올 수 없습니다.')}</p></div>`;
+        host.innerHTML = `<div class="pj-empty"><p>${esc(r?.error || 'Git 정보를 불러올 수 없습니다.')}</p>${(cwd && window.HUB_CODE) ? '<button type="button" class="btn-sm primary" data-gr-open-cw>코드 워크스페이스 열기</button>' : ''}</div>`;
+        host.querySelector('[data-gr-open-cw]')?.addEventListener('click', () => window.HUB_CODE?.open({ cwd, mode: 'files' }));
         return;
       }
       host.dataset.gitPainted = '1';
@@ -69,6 +70,7 @@
       const fileRow = (f, opts) => {
         const key = `${opts.staged ? 's' : opts.untracked ? 'u' : 'w'}:${f.path}`;
         const isSel = selectedFile?.key === key;
+        const editBtn = window.HUB_CODE ? `<button type="button" class="ghost btn-sm" data-gr-edit="${esc(f.path)}">편집</button>` : '';
         const stageBtn = opts.staged
           ? `<button type="button" class="ghost btn-sm" data-gr-unstage="${esc(f.path)}">언스테이지</button>`
           : `<button type="button" class="ghost btn-sm" data-gr-stage="${esc(f.path)}">스테이지</button>`;
@@ -78,7 +80,7 @@
             <span class="pg-st st-${esc(f.status === '?' ? 'u' : f.status.toLowerCase())}">${esc(f.status)}</span>
             <code class="pg-fpath" title="${esc(f.path)}">${esc(f.path)}</code>
           </button>
-          <div class="pg-file-acts">${stageBtn}${revertBtn}</div>
+          <div class="pg-file-acts">${editBtn}${stageBtn}${revertBtn}</div>
         </div>`;
       };
 
@@ -90,6 +92,13 @@
         </div>`;
       };
 
+      const commitBarHtml = `<div class="pg-commit-bar">
+        <input type="text" class="btn-sm" data-gr-commit-msg placeholder="커밋 메시지 입력…" style="flex:1;min-width:160px">
+        <button type="button" class="ghost btn-sm" data-gr-draft-msg ${totalChanges ? '' : 'disabled'}>자동 초안</button>
+        <button type="button" class="primary btn-sm" data-gr-commit ${totalChanges ? '' : 'disabled'}>${staged.length ? `커밋 (${staged.length})` : '전체 커밋'}</button>
+        <button type="button" class="btn-sm" data-gr-push>푸시${r.ahead ? ` ↑${r.ahead}` : ''}</button>
+      </div>`;
+
       const changesHtml = `<div class="pg-card">
         <div class="pg-top">
           <h4>작업 트리 변경 검토 (${totalChanges}개)</h4>
@@ -98,6 +107,7 @@
             <button type="button" class="btn-sm" data-gr-quick-ckpt>체크포인트 저장</button>
           </div>
         </div>
+        ${commitBarHtml}
         <div class="pg-changes">
           ${totalChanges
             ? fileGroup('Staged', staged, { staged: true })
@@ -256,6 +266,33 @@
           fileBtn.classList.add('on');
           fileBtn.closest('.pg-file-row')?.classList.add('on');
           return loadDiff(selectedFile.file, selectedFile.staged, selectedFile.untracked);
+        }
+        const editBtn = e.target.closest('[data-gr-edit]');
+        if (editBtn) {
+          window.HUB_CODE?.open({ cwd: r.root || cwd, file: editBtn.dataset.grEdit, line: 1 });
+          return;
+        }
+        if (e.target.closest('[data-gr-draft-msg]')) {
+          const res = await api('/api/git/commit-message', { method: 'POST', body: bodyBase(), requireOk: true });
+          const inp = host.querySelector('[data-gr-commit-msg]');
+          if (inp && res?.message) { inp.value = res.message; inp.focus(); }
+          return;
+        }
+        if (e.target.closest('[data-gr-commit]')) {
+          const inp = host.querySelector('[data-gr-commit-msg]');
+          const message = inp?.value?.trim() || '';
+          if (!message) { toast('커밋 메시지를 입력하세요.'); inp?.focus(); return; }
+          const stageAll = staged.length === 0;
+          if (stageAll && !confirm(`스테이징된 파일이 없습니다. 변경된 모든 파일(${totalChanges}개)을 스테이지하고 커밋할까요?`)) return;
+          const res = await api('/api/git/commit', { method: 'POST', body: { ...bodyBase(), message, stageAll }, requireOk: true });
+          toast(`커밋 완료: ${res.hash || ''}`);
+          return render();
+        }
+        if (e.target.closest('[data-gr-push]')) {
+          if (!confirm(`현재 브랜치(${r.branch || 'HEAD'})를 원격 저장소로 푸시할까요?`)) return;
+          const res = await api('/api/git/push', { method: 'POST', body: bodyBase(), requireOk: true });
+          toast(`푸시 완료: ${res.branch || ''}`);
+          return render();
         }
         if (e.target.closest('[data-gr-stage-all]')) {
           await api('/api/git/stage', { method: 'POST', body: { ...bodyBase(), all: true }, requireOk: true });
