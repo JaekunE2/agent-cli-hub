@@ -498,6 +498,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let lastLiveMode = '';
   let lastMessages = [];
   let msgLimit = 120;
+  let pendingJumpGi = null;
   let wasWorking = false;
   let workingStartTailTs = 0;
   let workingStartedAt = 0;
@@ -1274,8 +1275,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (btn) btn.onclick = jumpLatest;
       const first = !box.dataset.painted;
       box.dataset.painted = '1';
+      const jumpTarget = pendingJumpGi != null ? msgsHost.querySelector(`[data-gi="${pendingJumpGi}"]`) : null;
       const t = first && jump && $('.msg.target', msgsHost);
-      if (t) t.scrollIntoView({ block: 'center' });
+      if (jumpTarget) {
+        pendingJumpGi = null;
+        jumpTarget.scrollIntoView({ behavior: 'instant', block: 'start' });
+        jumpTarget.classList.remove('msg-jump-flash');
+        void jumpTarget.offsetWidth;
+        jumpTarget.classList.add('msg-jump-flash');
+        setTimeout(() => jumpTarget.classList.remove('msg-jump-flash'), 1400);
+      } else if (t) t.scrollIntoView({ block: 'center' });
       else if (atBottom) {
         v.scrollTop = v.scrollHeight;
         requestAnimationFrame(() => { if (v.isConnected) v.scrollTop = v.scrollHeight; });
@@ -1362,10 +1371,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const totalEst = Math.max(totalHint || 0, container._chatMsgTotal || 0);
     const needed = totalEst > gi ? (totalEst - gi + 24) : 2000;
     if (needed <= 2000) {
+      pendingJumpGi = gi;
       msgLimit = Math.max(msgLimit, Math.min(2000, needed));
       lastSig = '';
       await tick(true);
+      if (pendingJumpGi === null) return true;
       const loaded = msgsHost.querySelector(`[data-gi="${gi}"]`);
+      pendingJumpGi = null;
       if (loaded) return focusMsg(loaded);
     }
     select({ ...state.sel, at: gi }, hostEl ? state.tab : 'chat');
