@@ -99,49 +99,193 @@ window.HUB_DIRECT_CLI = (() => {
     return ef || '기본';
   }
   async function streamSidechat(payload, { signal, onMeta, onDelta } = {}) {
-    const resp = await fetch('/api/transcript/sidechat', {
-      method: 'POST',
-      headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
-      body: JSON.stringify({ ...payload, stream: true }),
-      signal,
-    });
-    const ct = resp.headers.get('content-type') || '';
-    if (!ct.includes('text/event-stream')) {
-      const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
-      if (!resp.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${resp.status}`);
-      return data;
-    }
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    let finalRes = null;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let sep;
-      while ((sep = buf.indexOf('\n\n')) >= 0) {
-        const block = buf.slice(0, sep);
-        buf = buf.slice(sep + 2);
-        let ev = 'message';
-        let dataStr = '';
-        for (const line of block.split('\n')) {
-          if (line.startsWith('event:')) ev = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+    let jobId = '';
+    const cancelServerJob = () => {
+      if (!jobId) return;
+      fetch('/api/transcript/sidechat/cancel', {
+        method: 'POST',
+        headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
+        body: JSON.stringify({ jobId }),
+      }).catch(() => {});
+    };
+    if (signal) signal.addEventListener('abort', cancelServerJob, { once: true });
+
+    const pollJob = async () => {
+      let lastReply = '';
+      for (let i = 0; i < 120; i++) {
+        if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
+        await new Promise((r) => setTimeout(r, 1200));
+        if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
+        try {
+          const st = await api(`/api/transcript/sidechat/status?jobId=${encodeURIComponent(jobId)}`);
+          if (st?.reply && st.reply.length > lastReply.length) {
+            onDelta?.(st.reply.slice(lastReply.length));
+            lastReply = st.reply;
+          }
+          if (st?.status === 'done') return st;
+          if (st?.status === 'error') throw new Error(st.error || '외부 CLI 호출 실패');
+        } catch (err) {
+          if (err?.message && !/Failed to fetch|network/i.test(err.message)) throw err;
         }
-        if (!dataStr) continue;
-        let parsed = null;
-        try { parsed = JSON.parse(dataStr); } catch { continue; }
-        if (ev === 'meta') onMeta?.(parsed);
-        else if (ev === 'delta') onDelta?.(parsed.text || '');
-        else if (ev === 'done') finalRes = parsed;
-        else if (ev === 'error') throw new Error(parsed.error || '외부 CLI 호출 실패');
       }
+      throw new Error('응답 대기 시간이 초과되었습니다.');
+    };
+
+    try {
+      const resp = await fetch('/api/transcript/sidechat', {
+        method: 'POST',
+        headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...payload, stream: true }),
+        signal,
+      });
+      const ct = resp.headers.get('content-type') || '';
+      if (!ct.includes('text/event-stream')) {
+        const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+        if (!resp.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${resp.status}`);
+        return data;
+      }
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      let finalRes = null;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          let ev = 'message';
+          let dataStr = '';
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) ev = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          let parsed = null;
+          try { parsed = JSON.parse(dataStr); } catch { continue; }
+          if (ev === 'meta') {
+            if (parsed.jobId) jobId = parsed.jobId;
+            onMeta?.(parsed);
+          } else if (ev === 'delta') onDelta?.(parsed.text || '');
+          else if (ev === 'done') finalRes = parsed;
+          else if (ev === 'error') throw new Error(parsed.error || '외부 CLI 호출 실패');
+        }
+      }
+      if (finalRes) return finalRes;
+      if (jobId && !signal?.aborted) return await pollJob();
+      throw new Error('응답이 완료되기 전에 연결이 종료되었습니다.');
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      if (jobId && /network|fetch|aborted|terminated|closed/i.test(String(err?.message || ''))) {
+        return await pollJob();
+      }
+      throw err;
+    } finally {
+      if (signal) signal.removeEventListener('abort', cancelServerJob);
     }
-    if (!finalRes) throw new Error('응답이 완료되기 전에 연결이 종료되었습니다.');
-    return finalRes;
   }
-  return { getPref, setPref, getCandidates, getCliOptions, buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel, streamSidechat };
+  const CALLS_KEY = 'ach.directCalls.v1';
+  const activeControllers = new Map();
+  let callsVersion = 0;
+
+  function loadAllCalls() {
+    try {
+      const o = JSON.parse(localStorage.getItem(CALLS_KEY) || '{}');
+      return o && typeof o === 'object' ? o : {};
+    } catch { return {}; }
+  }
+  function saveAllCalls(all) {
+    callsVersion++;
+    try { localStorage.setItem(CALLS_KEY, JSON.stringify(all)); } catch {}
+  }
+  function listCalls(sessionKey) {
+    if (!sessionKey) return [];
+    const arr = loadAllCalls()[String(sessionKey)];
+    return Array.isArray(arr) ? arr : [];
+  }
+  function addCall(sessionKey, entry) {
+    if (!sessionKey) return entry;
+    const all = loadAllCalls();
+    const k = String(sessionKey);
+    const prev = Array.isArray(all[k]) ? all[k] : [];
+    all[k] = [...prev, entry].slice(-30);
+    saveAllCalls(all);
+    return entry;
+  }
+  function updateCall(sessionKey, id, patch) {
+    if (!sessionKey || !id) return null;
+    const all = loadAllCalls();
+    const k = String(sessionKey);
+    const arr = Array.isArray(all[k]) ? all[k] : [];
+    let updated = null;
+    all[k] = arr.map((c) => (c.id === id ? (updated = { ...c, ...(patch || {}) }) : c));
+    if (updated) saveAllCalls(all);
+    return updated;
+  }
+  function removeCall(sessionKey, id) {
+    const ac = activeControllers.get(id);
+    if (ac) { try { ac.abort(); } catch {} activeControllers.delete(id); }
+    if (!sessionKey || !id) return;
+    const all = loadAllCalls();
+    const k = String(sessionKey);
+    if (!Array.isArray(all[k])) return;
+    all[k] = all[k].filter((c) => c.id !== id);
+    if (!all[k].length) delete all[k];
+    saveAllCalls(all);
+  }
+  function cancelCall(id) {
+    const ac = activeControllers.get(id);
+    if (ac) { try { ac.abort(); } catch {} activeControllers.delete(id); }
+  }
+  function callsSig(sessionKey) {
+    const list = listCalls(sessionKey);
+    if (!list.length) return '0';
+    return `${callsVersion}:${list.map((c) => `${c.id}:${c.status}:${c.reply?.length || 0}:${c.error ? 1 : 0}`).join(',')}`;
+  }
+  function renderCallHTML(entry) {
+    const agLabel = providerName(entry.agent || 'claude');
+    const when = entry.ts ? new Date(entry.ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+    const sec = entry.status === 'running'
+      ? `${((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000).toFixed(1)}초`
+      : (entry.ms ? `${(entry.ms / 1000).toFixed(1)}초` : '');
+    const bodyContent = entry.status === 'error'
+      ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
+      : entry.status === 'running'
+        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `${esc(agLabel)}에게 빠르게 요청하는 중…`}</div>`
+        : (typeof md === 'function' ? md(entry.reply || '') : `<div class="msg-body" style="white-space:pre-wrap">${esc(entry.reply || '')}</div>`);
+    const actions = entry.status === 'running'
+      ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
+      : `${entry.reply ? `<button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button><button type="button" class="btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 인용</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
+    return `<div class="msg user msg-direct-q" data-direct-id="${esc(entry.id)}">
+      <div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">@${esc(entry.agent)}</span>${esc(entry.question)}</div></div>
+      <div class="msg-meta">${when ? `<span>${esc(when)}</span>` : ''}</div>
+    </div>
+    <div class="msg assistant msg-direct-a${entry.status === 'running' ? ' msg-live' : ''}" data-direct-id="${esc(entry.id)}">
+      <div class="msg-av">${agentIcon(entry.agent || 'claude')}</div>
+      <div class="msg-col">
+        <div class="msg-hd">
+          <span class="w-role">${esc(agLabel)} 직접 호출</span>
+          ${entry.accountLabel ? `<span class="badge" data-direct-acc-lbl="${esc(entry.id)}">${esc(entry.accountLabel)}</span>` : ''}
+          ${entry.model ? `<span class="badge">${esc(entry.model)}</span>` : ''}
+          ${entry.effort ? `<span class="badge">${esc(effortLabel(entry.effort))}</span>` : ''}
+          ${sec ? `<span class="w-ts" data-direct-time="${esc(entry.id)}" style="font-variant-numeric:tabular-nums">${esc(sec)}</span>` : ''}
+          <span style="flex:1"></span>
+          <span class="row" style="gap:4px">${actions}</span>
+        </div>
+        <div class="msg-bubble">${bodyContent}</div>
+      </div>
+    </div>`;
+  }
+
+  return {
+    getPref, setPref, getCandidates, getCliOptions,
+    buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel,
+    streamSidechat, listCalls, addCall, updateCall, removeCall, cancelCall, callsSig, renderCallHTML,
+    registerController: (id, ac) => activeControllers.set(id, ac),
+    clearController: (id) => activeControllers.delete(id),
+  };
 })();
 
 function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat = true, showFiles = true, curTab = 'dock', termTitle = '터미널 패널 열기/닫기' }) {
@@ -1203,46 +1347,40 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
       if (quotedMsg) setQuotedMsg(null);
       repIn.value = ''; fitRep();
-      const agLabel = providerName(targetAg);
+
+      const curTerm = findLiveTerm();
+      const callSid = resolveTermSessionId(curTerm) || sid || '';
+      const sessionKey = callSid || (curTerm?.id ? `term:${curTerm.id}` : recoveryKey);
+      const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
+      const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
       const ac = new AbortController();
+      window.HUB_DIRECT_CLI.registerController(callId, ac);
       const startedAt = Date.now();
-      const card = document.createElement('div');
-      card.className = 'rcard';
-      card.style.cssText = 'margin:8px 14px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--panel2);';
-      card.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap">
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          <span class="badge c">${esc(agLabel)} 직접 호출</span>
-          <span class="badge" data-del-acc>${esc(chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : chosenAcc)}</span>
-          ${chosenModel ? `<span class="badge">${esc(chosenModel)}</span>` : ''}
-          <span class="badge">${esc(window.HUB_DIRECT_CLI.effortLabel(chosenEff))}</span>
-          <span class="ums" data-del-time style="margin:0;font-variant-numeric:tabular-nums">0.0초</span>
-        </div>
-        <div class="row" style="gap:4px">
-          <button type="button" class="ghost btn-sm danger" data-del-cancel>중단</button>
-          <button type="button" class="ghost icon-btn btn-sm" data-del-close aria-label="닫기">${ICO.close}</button>
-        </div>
-      </div>
-      <div class="ums" style="margin:0 0 6px">${esc(question.slice(0, 140))}${question.length > 140 ? '…' : ''}</div>
-      <div class="del-body" style="font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere">${esc(agLabel)}에게 빠르게 요청하는 중…</div>`;
-      const timeEl = card.querySelector('[data-del-time]');
-      const accBadge = card.querySelector('[data-del-acc]');
-      const cancelBtn = card.querySelector('[data-del-cancel]');
-      const bodyEl = card.querySelector('.del-body');
+      window.HUB_DIRECT_CLI.addCall(sessionKey, {
+        id: callId,
+        afterIndex: lastGi,
+        ts: startedAt,
+        startedAt,
+        agent: targetAg,
+        accountLabel: chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : chosenAcc,
+        model: chosenModel,
+        effort: chosenEff,
+        question,
+        status: 'running',
+        reply: '',
+        error: '',
+        ms: 0,
+      });
+      chatHost?._triggerPoll?.();
       const tickTimer = setInterval(() => {
-        if (!card.isConnected) return clearInterval(tickTimer);
-        if (timeEl) timeEl.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}초`;
-      }, 200);
-      cancelBtn.onclick = () => { ac.abort(); cancelBtn.disabled = true; };
-      card.querySelector('[data-del-close]').onclick = () => { ac.abort(); clearInterval(tickTimer); card.remove(); };
-      if (chatHost) {
-        chatHost.appendChild(card);
-        chatHost.scrollTop = chatHost.scrollHeight;
-      }
+        const el = chatHost?.querySelector?.(`[data-direct-time="${callId}"]`);
+        if (el) el.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}초`;
+      }, 250);
       let streamed = '';
       try {
-        const curTerm = findLiveTerm();
         const r = await window.HUB_DIRECT_CLI.streamSidechat({
-          sessionId: resolveTermSessionId(curTerm) || sid || '',
+          sessionId: callSid,
           selectedText,
           question,
           agent: targetAg,
@@ -1254,44 +1392,38 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         }, {
           signal: ac.signal,
           onMeta: (m) => {
-            if (accBadge && m.accountLabel) accBadge.textContent = m.accountLabel;
+            if (m.accountLabel) {
+              window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { accountLabel: m.accountLabel });
+              const lbl = chatHost?.querySelector?.(`[data-direct-acc-lbl="${callId}"]`);
+              if (lbl) lbl.textContent = m.accountLabel;
+            }
           },
           onDelta: (txt) => {
             streamed += txt;
-            if (bodyEl) bodyEl.textContent = streamed;
+            window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { reply: streamed });
+            const el = chatHost?.querySelector?.(`[data-direct-body="${callId}"]`);
+            if (el) el.textContent = streamed;
             if (chatHost) chatHost.scrollTop = chatHost.scrollHeight;
           },
         });
         clearInterval(tickTimer);
-        cancelBtn?.remove();
-        if (accBadge && r.accountLabel) accBadge.textContent = r.accountLabel;
-        if (timeEl) timeEl.textContent = `${((r.ms || (Date.now() - startedAt)) / 1000).toFixed(1)}초`;
-        const finalText = r.reply || streamed || '';
-        if (bodyEl) {
-          if (typeof md === 'function') {
-            bodyEl.style.whiteSpace = 'normal';
-            bodyEl.innerHTML = `<div class="md">${md(finalText)}</div>`;
-          } else {
-            bodyEl.textContent = finalText;
-          }
-        }
-        const acts = document.createElement('div');
-        acts.className = 'row';
-        acts.style.cssText = 'gap:6px;margin-top:8px;justify-content:flex-end';
-        acts.innerHTML = `<button type="button" class="ghost btn-sm" data-del-copy>복사</button><button type="button" class="btn-sm" data-del-quote>입력창에 인용</button>`;
-        acts.querySelector('[data-del-copy]').onclick = () => window.copyText?.(finalText);
-        acts.querySelector('[data-del-quote]').onclick = () => {
-          const snippet = `[${agLabel} 의견]\n${String(finalText).trim()}`;
-          repIn.value = repIn.value ? `${repIn.value}\n\n${snippet}` : snippet;
-          fitRep();
-          repIn.focus();
-        };
-        card.appendChild(acts);
-        if (chatHost) chatHost.scrollTop = chatHost.scrollHeight;
+        window.HUB_DIRECT_CLI.clearController(callId);
+        window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
+          status: 'done',
+          reply: r.reply || streamed || '',
+          accountLabel: r.accountLabel || undefined,
+          ms: r.ms || (Date.now() - startedAt),
+        });
+        chatHost?._triggerPoll?.();
       } catch (err) {
         clearInterval(tickTimer);
-        cancelBtn?.remove();
-        if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--danger)">${esc(err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'))}</span>`;
+        window.HUB_DIRECT_CLI.clearController(callId);
+        window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
+          status: 'error',
+          error: err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'),
+          ms: Date.now() - startedAt,
+        });
+        chatHost?._triggerPoll?.();
       }
       return;
     }

@@ -4860,5 +4860,8 @@
   "Codex CLI 직접 호출 (기본/저장된 모델)": "Direct Codex CLI call (default/saved model)",
   "Antigravity CLI 직접 호출 (기본/저장된 모델)": "Direct Antigravity CLI call (default/saved model)",
   "모델 바로 호출": "Direct model call",
-  "사이드 채팅 모델": "Sidechat model"
+  "사이드 채팅 모델": "Sidechat model",
+  "응답 대기 시간이 초과되었습니다.": "Response wait timed out.",
+  "기록에서 숨기기": "Remove from history",
+  "작업을 찾을 수 없습니다.": "Job not found."
 }

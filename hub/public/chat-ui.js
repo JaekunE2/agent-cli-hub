@@ -793,7 +793,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const regionSignature = completedRegionChecks.size
       ? (d.messages || []).map((m, i) => observedRegionCheck(curSid, m, (d.base || 0) + i)).join(',') : '';
     const verification = (d.verificationRuns || []).filter(run => d.messages?.[run.at - (d.base || 0)]?.ts === run.stamp);
-    const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}`;
+    const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
+    const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
+    const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
     if (d.error && !d.messages?.length) {
       if (lastMessages.length) {
         const working = await updateLiveBubble(lastMessages);
@@ -877,6 +879,18 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const resultMessages = [];
       const latestReply = d.messages.findLastIndex(m => m.role === 'assistant' && !String(m.text).startsWith('⚙'));
       let resultRequest = '';
+      const directCalls = window.HUB_DIRECT_CLI?.listCalls ? window.HUB_DIRECT_CLI.listCalls(directSessionKey) : [];
+      const emittedDirect = new Set();
+      const emitDirectAfter = (idx) => {
+        for (const dc of directCalls) {
+          if (emittedDirect.has(dc.id)) continue;
+          if (Number(dc.afterIndex ?? -1) <= idx) {
+            emittedDirect.add(dc.id);
+            parts.push(window.HUB_DIRECT_CLI.renderCallHTML(dc));
+          }
+        }
+      };
+      emitDirectAfter(-1);
       d.messages.forEach((m, k) => {
         const isMetaNote = m.role === 'assistant' && /^⚙ \[(?:설정|터미널)/.test(m.text);
         const tool = m.role === 'assistant' && m.text.startsWith('⚙') && !isMetaNote;
@@ -909,7 +923,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         } else if (m.role === 'user') {
           resultRequest = rawTxt;
           const bodyHtml = linkUrls(linkPaths(hl(rawTxt, terms)));
-          parts.push(`<div class="msg user${tgt ? ' target' : ''}" data-mi="${k}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
+          parts.push(`<div class="msg user${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
         } else {
           const bodyHtml = !terms.length ? md(rawTxt) : `<div class="msg-body" style="white-space:pre-wrap">${linkUrls(linkPaths(hl(rawTxt, terms)))}</div>`;
           const turn = m.codexTurnId || String(gi);
@@ -927,10 +941,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           }
           const work = chatWorkCardHTML(workResult, openWorkIds.has(workResult?.id));
           const details = work || usage ? `<div class="msg-details-strip">${work}${usage}</div>` : '';
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${branchChipsHTML(gi)}</div></div>`);
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${branchChipsHTML(gi)}</div></div>`);
         }
+        emitDirectAfter(gi);
       });
       flushTools();
+      for (const dc of directCalls) {
+        if (!emittedDirect.has(dc.id)) {
+          emittedDirect.add(dc.id);
+          parts.push(window.HUB_DIRECT_CLI.renderCallHTML(dc));
+        }
+      }
       const prevHeight = v.scrollHeight;
       const prevTop = v.scrollTop;
       const olderBanner = b > 0
@@ -951,6 +972,33 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       } else if (!jump) {
         previousResultReply = -1;
         shownResultFeedback.clear();
+      }
+      for (const button of msgsHost.querySelectorAll('[data-direct-cancel]')) {
+        button.onclick = () => window.HUB_DIRECT_CLI?.cancelCall(button.dataset.directCancel);
+      }
+      for (const button of msgsHost.querySelectorAll('[data-direct-del]')) {
+        button.onclick = () => {
+          window.HUB_DIRECT_CLI?.removeCall(directSessionKey, button.dataset.directDel);
+          lastSig = '';
+          tick(true);
+        };
+      }
+      for (const button of msgsHost.querySelectorAll('[data-direct-copy]')) {
+        button.onclick = () => {
+          const item = directCalls.find((c) => c.id === button.dataset.directCopy);
+          if (item?.reply) window.copyText?.(item.reply);
+        };
+      }
+      for (const button of msgsHost.querySelectorAll('[data-direct-quote]')) {
+        button.onclick = () => {
+          const item = directCalls.find((c) => c.id === button.dataset.directQuote);
+          const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
+          if (!item?.reply || !ta) return;
+          const snippet = `[${providerName(item.agent || 'claude')} 의견]\n${String(item.reply).trim()}`;
+          ta.value = ta.value ? `${ta.value}\n\n${snippet}` : snippet;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          ta.focus();
+        };
       }
       for (const button of msgsHost.querySelectorAll('[data-work-file]')) {
         button.onclick = () => openChatWorkDiff(curSid, button.closest('[data-work-result]').dataset.workResult, button.dataset.workFile);

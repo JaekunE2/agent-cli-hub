@@ -1680,6 +1680,36 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       await handleForkOrEdit(p, req, res, body, send);
       return true;
     }
+    if (!hub._sidechatJobs) hub._sidechatJobs = new Map();
+    if (p === '/api/transcript/sidechat/status' && req.method === 'GET') {
+      const jobId = String(url.searchParams.get('jobId') || '').trim();
+      const job = hub._sidechatJobs.get(jobId);
+      if (!job) { send(res, 404, { ok: false, error: '작업을 찾을 수 없습니다.' }); return true; }
+      send(res, 200, {
+        ok: job.status !== 'error',
+        status: job.status,
+        reply: job.reply || '',
+        error: job.error || '',
+        agent: job.agent,
+        accountId: job.accountId,
+        accountLabel: job.accountLabel,
+        model: job.model,
+        effort: job.effort,
+        ms: job.ms || (Date.now() - job.startedAt),
+        native: !!job.native,
+      });
+      return true;
+    }
+    if (p === '/api/transcript/sidechat/cancel' && req.method === 'POST') {
+      const b = await body(req);
+      const job = hub._sidechatJobs.get(String(b.jobId || '').trim());
+      if (job && job.status === 'running') {
+        job.cancelled = true;
+        try { job.ac?.abort(); } catch {}
+      }
+      send(res, 200, { ok: true });
+      return true;
+    }
     if (p === '/api/transcript/sidechat' && req.method === 'POST') {
       const t0 = Date.now();
       const b = await body(req);
@@ -1731,15 +1761,51 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       ].filter(Boolean).join('\n\n');
 
       const ac = new AbortController();
-      req.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      const jobId = crypto.randomUUID();
+      const job = {
+        id: jobId,
+        status: 'running',
+        startedAt: t0,
+        ac,
+        cancelled: false,
+        agent,
+        accountId: resolvedAcc.accountId,
+        accountLabel: resolvedAcc.accountLabel,
+        model,
+        effort: effectiveEffort,
+        reply: '',
+        error: '',
+        ms: 0,
+        native: false,
+      };
+      hub._sidechatJobs.set(jobId, job);
+      // Prune jobs older than 15 minutes
+      for (const [k, v] of hub._sidechatJobs) {
+        if (Date.now() - v.startedAt > 15 * 60_000) hub._sidechatJobs.delete(k);
+      }
 
       const sendSse = (ev, payload) => {
-        if (!wantStream || res.writableEnded) return;
+        if (!wantStream || res.writableEnded || res.destroyed) return;
         try { res.write(`event: ${ev}\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
       };
+      let hb = null;
       if (wantStream) {
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
-        sendSse('meta', { agent, accountId: resolvedAcc.accountId, accountLabel: resolvedAcc.accountLabel, model, effort: effectiveEffort });
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        });
+        res.flushHeaders?.();
+        sendSse('meta', { jobId, agent, accountId: resolvedAcc.accountId, accountLabel: resolvedAcc.accountLabel, model, effort: effectiveEffort });
+        // Keep mobile LTE / Tailscale / proxy HTTP streams alive while CLI thinks
+        hb = setInterval(() => {
+          if (res.writableEnded || res.destroyed) return clearInterval(hb);
+          try { res.write(': ping\n\n'); } catch { clearInterval(hb); }
+        }, 3000);
+        req.on('close', () => { if (hb) clearInterval(hb); });
       }
 
       try {
@@ -1749,7 +1815,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           const outFile = path.join(os.tmpdir(), `sidechat-${crypto.randomUUID()}.txt`);
           try {
             const { args, cmd } = hub.codexLaunch(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', ...meArgs, '-o', outFile, '-']);
-            const { stdout } = await spawnCli(cmd, args, { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: prompt, signal: ac.signal });
+            const { stdout } = await spawnCli(cmd, args, { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal });
             reply = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8').trim() : stripAnsi(stdout).trim();
           } finally { fs.rmSync(outFile, { force: true }); }
         } else if (agent === 'agy') {
@@ -1757,7 +1823,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           let convId = '';
           try {
             const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
-            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: 90_000, signal: ac.signal });
+            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', '--dangerously-skip-permissions', '--disable-slash-commands', ...meArgs, '--print', agyPrompt, '--output-format', 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: 120_000, signal: ac.signal });
             try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
               convId = parsed.conversation_id || '';
@@ -1776,30 +1842,41 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         } else {
           const customAccount = !!(b.account && b.account !== 'default' && b.account !== '__cli__:claude');
           const canNativeClaude = !customAccount && !!(id && validSessionId(id) && (d?.agent || 'claude') === 'claude' && !b.fast);
-          const onStdout = wantStream ? (chunk) => { const clean = stripAnsi(chunk); if (clean) sendSse('delta', { text: clean }); } : undefined;
+          const onStdout = (chunk) => {
+            const clean = stripAnsi(chunk);
+            if (!clean) return;
+            job.reply += clean;
+            sendSse('delta', { text: clean });
+          };
           if (canNativeClaude) {
             try {
-              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
+              const { stdout } = await spawnCli('claude.exe', ['--resume', id, '--fork-session', '--no-session-persistence', '--print', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: nativeSidePrompt, signal: ac.signal, onStdout });
               reply = stripAnsi(stdout).trim();
               native = !!reply;
             } catch {}
           }
           if (!reply) {
-            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 90_000, stdinText: prompt, signal: ac.signal, onStdout });
+            const { stdout } = await spawnCli('claude.exe', ['--print', '--no-session-persistence', '--tools', '', ...meArgs, '--output-format', 'text'], { cwd, env: cliEnv, timeoutMs: 120_000, stdinText: prompt, signal: ac.signal, onStdout });
             reply = stripAnsi(stdout).trim();
           }
         }
+        job.status = 'done';
+        job.reply = reply || '(응답 없음)';
+        job.native = native;
+        job.ms = Date.now() - t0;
         const resultPayload = {
           ok: true,
-          reply: reply || '(응답 없음)',
+          jobId,
+          reply: job.reply,
           agent,
           accountId: resolvedAcc.accountId,
           accountLabel: resolvedAcc.accountLabel,
           model,
           effort: effectiveEffort,
-          ms: Date.now() - t0,
+          ms: job.ms,
           native,
         };
+        if (hb) clearInterval(hb);
         if (wantStream) {
           sendSse('done', resultPayload);
           if (!res.writableEnded) res.end();
@@ -1807,7 +1884,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           send(res, 200, resultPayload);
         }
       } catch (e) {
-        const msg = ac.signal.aborted ? '요청이 중단되었습니다.' : (e.message || '사이드 채팅 응답 생성 실패');
+        if (hb) clearInterval(hb);
+        const msg = job.cancelled || ac.signal.aborted ? '요청이 중단되었습니다.' : (e.message || '사이드 채팅 응답 생성 실패');
+        job.status = 'error';
+        job.error = msg;
+        job.ms = Date.now() - t0;
         if (wantStream) {
           sendSse('error', { ok: false, error: msg });
           if (!res.writableEnded) res.end();
