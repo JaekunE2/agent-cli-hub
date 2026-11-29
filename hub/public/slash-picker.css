@@ -5,6 +5,7 @@
   inset: auto auto calc(100% + 5px) 0;
   z-index: 8;
   width: min(100%, 440px);
+  max-width: calc(100vw - 20px);
   max-height: min(32dvh, 280px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -14,6 +15,10 @@
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-high);
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .slash-trigger { min-width: 40px; min-height: 40px; }
+  .slash-option { min-height: 38px; padding: 6px 10px; }
 }
 .slash-menu[hidden] { display: none; }
 .slash-group { padding: 6px 8px 3px; color: var(--muted); font-size: 11px; font-weight: 600; }
