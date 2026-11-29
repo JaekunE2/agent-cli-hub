@@ -307,6 +307,9 @@ window.HUB_UX = (() => {
     const msgs = chatHost ? [...chatHost.querySelectorAll('.msg.assistant[data-mi]')] : [];
     const lastA = msgs[msgs.length - 1];
     const lastText = lastA?.querySelector('.msg-bubble')?.textContent?.trim() || '';
+    const hasDomFailure = !!(lastA && (lastA.querySelector('.chat-work-failure, [data-work-fix], [data-verify-fix]') || chatHost?.querySelector?.('.msg-direct-a:last-of-type [style*="--danger"]')));
+    const looksResolved = /(?:오류\s*0건|0\s*errors?|모두\s*통과|전체\s*통과|수정\s*완료|해결\s*완료|검증\s*완료|정상\s*확인)/i.test(lastText);
+    const hasRealError = hasDomFailure || (!looksResolved && /(?:Traceback \(most recent call last\)|AssertionError|SyntaxError:|TypeError:|ReferenceError:|Command exited with code [1-9]|ERR_ASSERTION|실패했습니다|오류가 발생했습니다|실행하지 못했습니다)/i.test(lastText));
     const git = cwd ? await getGitReviewCached(cwd) : null;
     if (!hostEl.isConnected) return;
     const dirtyCount = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
@@ -316,7 +319,7 @@ window.HUB_UX = (() => {
       chips.push({ id: 'git-review', label: `변경 검토 (${dirtyCount})`, kind: 'git' });
       chips.push({ id: 'commit-push', label: '커밋 · 푸시', prompt: '변경된 파일 확인하고 커밋 후 푸시 진행해줘' });
     }
-    if (/(?:오류|실패|Error|Exception|FAIL|Traceback|EPERM)/i.test(lastText)) {
+    if (hasRealError) {
       chips.push({ id: 'fix-err', label: '원인 분석 후 수정', prompt: '방금 발생한 오류의 원인을 분석해서 바로 수정해줘' });
       chips.push({ id: 'codex-check', label: '@codex 교차 검증', fill: '@codex 방금 오류 원인과 해결 방향을 검증해줘' });
     } else if (lastText.length > 480 && chips.length < 3) {
