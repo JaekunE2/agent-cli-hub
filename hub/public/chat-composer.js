@@ -770,7 +770,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
-      <button type="button" class="primary">대화 전송</button>
+      <button type="button" class="primary chat-send-btn" aria-label="대화 전송" title="대화 전송 (Enter)">${ICO.send || '✈'}</button>
     </div>
   </div>`;
 
@@ -1272,7 +1272,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   function updateSendAvailability() {
     const reason = attachmentsLoading ? '첨부 파일을 준비 중입니다.' : !repIn.value.trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
     repBtn.setAttribute('aria-disabled', String(Boolean(reason)));
-    repBtn.title = reason;
+    repBtn.title = reason || '대화 전송 (Enter)';
   }
   const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd, (ready, loading) => {
     attachmentReady = ready;
@@ -1539,8 +1539,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     chatSendRecovery.set(recoveryKey, record);
     repIn.readOnly = true;
     repBtn.disabled = true;
-    const prevBtnTxt = repBtn.textContent;
-    repBtn.textContent = '전송 중…';
+    repBtn.classList.add('is-sending');
+    repBtn.setAttribute('aria-label', '전송 중…');
+    repBtn.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
     try {
       const launchAndSend = async () => {
         if (!nativeCommand) return launchWithConfig({ pendingText: text });
@@ -1618,7 +1619,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (repBtn.isConnected) {
         repIn.readOnly = false;
         repBtn.disabled = false;
-        repBtn.textContent = prevBtnTxt || '대화 전송';
+        repBtn.classList.remove('is-sending');
+        repBtn.setAttribute('aria-label', '대화 전송');
+        repBtn.innerHTML = ICO.send || '✈';
+        updateSendAvailability();
       }
     }
   };
