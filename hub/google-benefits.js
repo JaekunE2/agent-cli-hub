@@ -396,26 +396,24 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
       if (prev && prev.exitCode === null) {
         try { prev.kill(); } catch {}
       }
-      const child = spawn(gflowCmd, ['auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], {
-        windowsHide: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      activeGflowProcs.set(key, child);
-      let earlyErr = '';
-      child.stdout?.on('data', (c) => { earlyErr += String(c); });
-      child.stderr?.on('data', (c) => { earlyErr += String(c); });
-      child.on('exit', () => {
-        if (activeGflowProcs.get(key) === child) activeGflowProcs.delete(key);
+      if (process.platform === 'win32') {
+        const child = spawn('cmd.exe', ['/c', 'start', 'Flow Login', gflowCmd, 'auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], {
+          detached: true,
+          windowsHide: false,
+          stdio: 'ignore',
+        });
+        child.unref();
         cache.at = 0;
-      });
-      const exitedEarly = await new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(false), 1800);
-        child.once('exit', (code) => { clearTimeout(timer); resolve(code !== 0); });
-      });
-      if (exitedEarly) {
-        const detail = earlyErr.trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
-        throw new Error(`Flow 로그인 창 실행 실패${detail ? `: ${detail}` : ''}`);
+        return { ok: true, target: 'gflow', email: key, mode: 'browser-window' };
       }
+      const child = spawn(gflowCmd, ['auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], {
+        detached: true,
+        windowsHide: false,
+        stdio: 'ignore',
+      });
+      child.unref();
+      activeGflowProcs.set(key, child);
+      cache.at = 0;
       return { ok: true, target: 'gflow', email: key, mode: 'browser-window' };
     }
     if (t === 'colab') {

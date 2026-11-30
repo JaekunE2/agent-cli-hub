@@ -4161,6 +4161,8 @@
   "이 PC CLI 환산": "CLI equivalent on this PC",
   "표준 단가 환산액": "Standard-rate equivalent",
   "API 환산액 추정": "Estimated API equivalent",
+  "계정 주간 사용률": "Weekly account usage",
+  "모든 기기 합산": "All devices combined",
   "모델별 표준 API 단가로 환산한 처리량입니다.": "Processing volume valued at standard API rates for each model.",
   "초기화 이후 이 PC 사용률 추정": "Estimated usage on this PC since reset",
   "보정 표본 부족": "Insufficient calibration data",
@@ -5191,5 +5193,6 @@
   "코드 제출": "Submit code",
   "PC에 Chrome 로그인 창을 열었습니다. 로그인 완료 후 “지금 조회”를 눌러주세요.": "Opened Chrome sign-in window on PC. Click \"Refresh now\" after signing in.",
   "인증 코드를 먼저 입력해 주세요.": "Please enter the authorization code first.",
-  "Colab 계정 연결이 완료되었습니다.": "Colab account linked successfully."
+  "Colab 계정 연결이 완료되었습니다.": "Colab account linked successfully.",
+  "% 사용 ·": "% used ·"
 }

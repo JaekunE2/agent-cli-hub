@@ -442,12 +442,15 @@ function openAgyDetailDrawer(cardId = 'agy') {
           const target = connBtn.dataset.benConnect;
           const email = connBtn.dataset.benEmail;
           const prevTxt = connBtn.textContent;
+          // Open tab synchronously inside user gesture so browser popup blockers never block Google OAuth.
+          const popup = target === 'colab' ? window.open('about:blank', '_blank') : null;
           connBtn.disabled = true;
           connBtn.textContent = '준비 중…';
           try {
             const r = await api('/api/agy/benefits/connect', { method: 'POST', requireOk: true, body: { email, target } });
             if (r.mode === 'oauth-code' && r.authUrl) {
-              window.open(r.authUrl, '_blank', 'noopener');
+              if (popup && !popup.closed) popup.location.href = r.authUrl;
+              else window.open(r.authUrl, '_blank', 'noopener');
               let box = bodyEl.querySelector('[data-colab-code-box]');
               if (!box) {
                 box = document.createElement('div');
@@ -475,6 +478,7 @@ function openAgyDetailDrawer(cardId = 'agy') {
             connBtn.disabled = false;
             connBtn.textContent = prevTxt;
           } catch (err) {
+            if (popup && !popup.closed) try { popup.close(); } catch {}
             connBtn.disabled = false;
             connBtn.textContent = prevTxt;
             toast(err.message, 6000, 'danger');
@@ -600,15 +604,28 @@ function codexTokenCardHTML(account) {
 async function loadCodexTokenDetail(host, account) {
   try {
     const query = new URLSearchParams({ account: codexAccountKey(account), week: '' });
-    const { groups = [], observations = [], estimates = [], periods = [] } = await api(`/api/codex/tokens?${query}`, { requireOk: true });
+    const [report, usage] = await Promise.all([
+      api(`/api/codex/tokens?${query}`, { requireOk: true }),
+      api('/api/usage', { requireOk: true }).catch(() => null),
+    ]);
+    const { groups = [], observations = [], estimates = [], periods = [] } = report;
     if (!host.isConnected) return;
     const obs = observations.sort((a, b) => b.toAt - a.toAt)[0];
     const point = value => Number(value).toLocaleString(uiLocale(), { maximumFractionDigits: 1 });
     const usd = value => Number(value).toLocaleString(uiLocale(), { style: 'currency', currency: 'USD' });
     const estimate = estimates.find(row => row.account === codexAccountKey(account));
     const period = periods.find(p => p.account === codexAccountKey(account));
+    const current = usage?.accounts?.find(a => codexAccountKey(a) === codexAccountKey(account)) || account;
+    const meter = current.ok ? current.meters?.find(m => /^Codex .*?(?:주간|weekly)/i.test(m.name)) : null;
+    const resetAt = Date.parse(meter?.resetsAt);
+    const used = meter?.usedPercent;
+    const quota = Number.isFinite(used) && used >= 0 && used <= 100 && resetAt > Date.now() &&
+      (!period || Math.abs(period.resetAt - resetAt) <= 1000);
+    const fetchedAt = Date.parse(current.fetchedAt);
+    const quotaHTML = quota ? `<div class="drw-kv"><span>계정 주간 사용률</span><b>${point(used)}% 사용 · ${point(100 - used)}% 남음</b></div>
+      <div class="ums">모든 기기 합산${Number.isFinite(fetchedAt) ? ` · ${esc(new Date(fetchedAt).toLocaleString(uiLocale()))} 조회` : ''}</div>` : '';
     const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
-    host.innerHTML = bounds + (groups.length ? `
+    host.innerHTML = bounds + quotaHTML + (groups.length ? `
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
       <div class="drw-kv"><span>출력</span><b>${codexCount(codexSum(groups, 'output_tokens'))}</b></div>
       ${estimate?.costUsd != null ? `<div class="drw-kv"><span>API 환산액 추정</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
