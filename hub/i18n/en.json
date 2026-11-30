@@ -5280,5 +5280,10 @@
   "비밀번호 방식일 때 입력": "Enter when using password auth",
   "SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.": "Register a Linux GPU server reachable via SSH key or password to probe CPU, RAM, and GPUs immediately without restarting.",
   "SSH 비밀번호 (선택)": "SSH password (optional)",
-  "SSH 키 경로 (선택 · 키 방식일 때)": "SSH key path (optional · for key auth)"
+  "SSH 키 경로 (선택 · 키 방식일 때)": "SSH key path (optional · for key auth)",
+  "GB (여유": "GB (free",
+  "CPU · 메모리": "CPU · Memory",
+  "디스크 · 드라이브": "Disks · Drives",
+  "측정된 디스크 정보가 없습니다. “지금 측정”을 눌러 갱신하세요.": "No disk metrics yet. Click \"Probe now\" to refresh.",
+  "GPU 장치": "GPU Devices"
 }

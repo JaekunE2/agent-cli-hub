@@ -286,7 +286,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     // detached remote jobs of this server: exit code file, else is the pid alive
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif kill -0 ${t.remoteJob.pid} 2>/dev/null; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
-    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc)${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
+    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc); echo __DF__; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | tail -n +2${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
     const [gOut, memOut = ''] = String(r.out || '').split('__MEM__');
     for (const m of memOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
@@ -310,6 +310,33 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (kb('MemTotal')) Object.assign(host, { ramTotalMB: Math.round(kb('MemTotal') / 1024), ramUsedMB: Math.round((kb('MemTotal') - kb('MemAvailable')) / 1024) });
     const cpuTemp = cpuM ? Math.round(Number(cpuM[1]) / 1000) : null;
     if (Number.isFinite(cpuTemp)) host.cpuTemp = cpuTemp;
+    const dfPart = (memOut.split('__DF__')[1] || '').split('__JOB__')[0];
+    const seenMounts = new Set();
+    const disks = [];
+    for (const line of dfPart.trim().split(/\r?\n/)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 6) continue;
+      const fsName = cols[0];
+      const totalB = Number(cols[1]);
+      const usedB = Number(cols[2]);
+      const availB = Number(cols[3]);
+      const pct = Number(String(cols[4]).replace('%', ''));
+      const mount = cols.slice(5).join(' ');
+      if (!Number.isFinite(totalB) || totalB < 1e9 || !mount || seenMounts.has(mount)) continue;
+      if (/^\/(boot|snap|sys|proc|dev|run)\b/.test(mount)) continue;
+      seenMounts.add(mount);
+      const gb = (b) => Math.round((b / (1024 ** 3)) * 10) / 10;
+      disks.push({
+        fs: fsName,
+        mount,
+        totalGB: gb(totalB),
+        usedGB: gb(usedB),
+        availGB: gb(availB),
+        pct: Number.isFinite(pct) ? pct : Math.round((usedB / totalB) * 100),
+      });
+    }
+    disks.sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.totalGB - a.totalGB));
+    if (disks.length) host.disks = disks.slice(0, 8);
     if (!parsed.length && gOut.trim()) r.err = gOut.trim().split(/\r?\n/)[0]; // e.g. "Failed to initialize NVML: Unknown Error"
     const list = parsed.length
       ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)

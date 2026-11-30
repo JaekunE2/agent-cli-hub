@@ -530,8 +530,14 @@ function paintGpu() {
         ${rRamPct != null ? bar(rRamPct) : ''}
         <div class="ums">${rRamTotal ? `${fmtMB(rRamUsed)} / ${fmtMB(rRamTotal)} (여유 ${fmtMB(Math.max(0, rRamTotal - rRamUsed))})` : '메모리 정보 대기 중'}</div>
       </div>`;
+      const disks = Array.isArray(hs.disks) ? hs.disks : [];
+      const diskCards = disks.map((d) => `<div class="ucard compact">
+        <div class="uh">${ICO.folder || ICO.gpu}<b style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.fs)}">${esc(d.mount)}</b><span class="up ${level(d.pct)}" style="width:auto;font-size:14px;font-weight:700">${d.pct}%</span></div>
+        ${bar(d.pct)}
+        <div class="ums">${d.usedGB} GB / ${d.totalGB} GB (여유 ${d.availGB} GB)</div>
+      </div>`).join('');
       content = `<h1 class="sr-only">${esc(srv.name || srv.id)} 상세 자원</h1>${hostTabs}
-        <section class="sheet" style="margin-bottom:12px">
+        <section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd">
             <div>
               <h2>${esc(srv.name || srv.id)} <span class="badge">${esc(srv.id)}</span></h2>
@@ -545,8 +551,18 @@ function paintGpu() {
             </div>
           </div>
         </section>
-        <div class="ugrid-sys">${rCpuCard}${rRamCard}</div>
-        <div class="ugrid">${gpuCardsHTML(srvGpus) || `<div class="err">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div>`}</div>`;
+        <section class="sheet" style="margin-bottom:14px">
+          <div class="sheet-hd"><h2>CPU · 메모리</h2></div>
+          <div style="padding:12px 16px"><div class="ugrid-sys" style="margin:0">${rCpuCard}${rRamCard}</div></div>
+        </section>
+        <section class="sheet" style="margin-bottom:14px">
+          <div class="sheet-hd"><h2>디스크 · 드라이브 <span class="badge">${disks.length}</span></h2></div>
+          <div style="padding:12px 16px">${diskCards ? `<div class="ugrid" style="margin:0">${diskCards}</div>` : '<div class="empty" style="padding:12px 0">측정된 디스크 정보가 없습니다. “지금 측정”을 눌러 갱신하세요.</div>'}</div>
+        </section>
+        <section class="sheet">
+          <div class="sheet-hd"><h2>GPU 장치 <span class="badge">${srvGpus.length}</span></h2></div>
+          <div style="padding:12px 16px">${gpuCardsHTML(srvGpus) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(srvGpus)}</div>` : `<div class="err" style="margin:0">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div>`}</div>
+        </section>`;
     }
   } else {
     const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
