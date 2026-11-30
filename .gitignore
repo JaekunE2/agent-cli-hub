@@ -11,6 +11,7 @@ hub/*.out
 hub/.search-cache.json.gz
 hub/favorites.json
 hub/gpu-queue*.json
+hub/gpu-servers*.json
 hub/gpu-logs/
 hub/terms-state.json
 hub/crash-state.json
