@@ -26,14 +26,19 @@ module.exports = function cli(ctx) {
       const st = flags.all ? '' : String(flags.status || 'open,doing,blocked');
       const r = await call(`${R}${st ? `?status=${encodeURIComponent(st)}` : ''}`);
       if (flags.json) return console.log(JSON.stringify(r.items, null, 1));
-      if (!r.items.length) return console.log(st ? `no ${st} requests (ccd requests ls --all)` : 'no requests yet — ccd requests add "text"');
-      return console.log(r.items.map(line).join('\n'));
+      const gh = r.github ? `\nGitHub ${r.github.repo}: ${r.github.error ? `error — ${r.github.error}` : `checked ${day(r.github.lastPoll) || 'not yet'}`}` : '';
+      if (!r.items.length) return console.log((st ? `no ${st} requests (ccd requests ls --all)` : 'no requests yet — ccd requests add "text"') + gh);
+      return console.log(r.items.map(line).join('\n') + gh);
     }
     if (sub === 'add') {
       const text = await readText(2);
       if (!text) die('usage: ccd requests add "what is wrong / what you want" [--type bug|connection|feature|other] [--title T]   (stdin works too)');
       const r = await call(`${R}/add`, { text, type: flags.type || 'other', title: flags.title, source: flags.source || me() });
       return console.log(`${r.item.id} added (${r.item.type}): ${r.item.title}`);
+    }
+    if (sub === 'sync') {
+      const r = await call(`${R}/sync`, {});
+      return console.log(r.error ? `GitHub ${r.github.repo}: ${r.error}` : `GitHub ${r.github.repo}: ${r.changed.length ? `updated ${[...new Set(r.changed)].join(', ')}` : 'nothing new'}`);
     }
     if (!id && sub !== 'next') die(`usage: ccd requests ${sub} <id>`);
     if (sub === 'show') {
@@ -60,7 +65,7 @@ module.exports = function cli(ctx) {
       const r = await call(`${R}/dispatch`, { id, to: flags.to, agent: flags.agent, cwd: flags.cwd });
       return console.log(r.sent ? `${r.item.id} → ${r.target} (sent)` : `${r.item.id}: opened ${r.target} but it is asking something; nothing sent (ccd read ${r.target})`);
     }
-    die('usage: ccd requests [ls|add|show|next|claim|note|done|block|drop|reopen|prompt|dispatch]');
+    die('usage: ccd requests [ls|add|show|next|claim|note|done|block|drop|reopen|prompt|dispatch|sync]');
   }
   return { commands: { requests, req: requests } };
 };

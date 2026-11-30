@@ -126,7 +126,7 @@ together with the shipped plugins.
 | `call-digest` | `callDigest` | phone call recordings → transcripts → daily summaries |
 | `mobile-web` | (on unless `mobileWeb: false`), `remoteUrls` | installable hub over HTTPS: service worker, share target, phone uploads |
 | `hub-cleanup` | `hubCleanup` | duplicates / old versions / caches → per-drive 2-stage trash, approvals before deleting |
-| `requests` | (on unless `requests: false`), optional `requests.cwd` / `requests.agent` | text-only inbox for bugs, connection problems and feature requests; `ccd requests dispatch <id>` hands one to a Claude/Codex session, which reports back with `ccd requests note/done/block <id>` |
+| `requests` | (on unless `requests: false`), optional `requests.cwd` / `requests.agent` / `requests.github` (`"owner/repo"` or `{ repo, label, authors, every }`) | text-only inbox for bugs, connection problems and feature requests; `ccd requests dispatch <id>` hands one to a Claude/Codex session, which reports back with `ccd requests note/done/block <id>`. With `requests.github` the main hub also files issues from collaborators as requests, adds their comments as notes, and comments/closes the issue when the request changes status (`ccd requests sync` checks now) |
 
 Machine-local plugins (e.g. workflow jobs tied to one site) go to `hub/local/plugins/` and never reach git.
 

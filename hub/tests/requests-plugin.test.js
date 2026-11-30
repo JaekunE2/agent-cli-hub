@@ -7,11 +7,11 @@ const os = require('node:os');
 const path = require('node:path');
 const factory = require('../plugins/requests/server');
 
-function make({ main = true, config = {} } = {}) {
+function make({ main = true, config = {}, fetch } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ach-requests-'));
   const events = [];
   const mod = factory({ id: 'requests', dir: path.join(__dirname, '..', 'plugins', 'requests'), config, instance: { main }, baseDir: dataDir, dataDir,
-    routeBase: '/api/plugins/requests', hub: { publishEvent: (t, d) => events.push([t, d]) }, log() {} });
+    routeBase: '/api/plugins/requests', fetch, hub: { publishEvent: (t, d) => events.push([t, d]) }, log() {} });
   async function call(method, p, b) {
     const out = {};
     const url = new URL(`http://x${p}`);
@@ -82,4 +82,66 @@ test('overview counts open and in-progress requests', async () => {
   await call('POST', '/api/plugins/requests/add', { text: 'b' });
   await call('POST', '/api/plugins/requests/update', { id: 'R2', status: 'doing' });
   assert.deepEqual(mod.overview().requestsInbox, { open: 1, doing: 1 });
+});
+
+// a fake GitHub: issues and comments the test sets, records what the hub sends
+function fakeGitHub() {
+  const gh = { issues: [], comments: [], sent: [] };
+  gh.fetch = async (url, opt = {}) => {
+    const u = new URL(url);
+    const m = opt.method || 'GET';
+    const json = (x) => ({ ok: true, status: 200, json: async () => x });
+    if (m !== 'GET') { gh.sent.push([m, u.pathname, JSON.parse(opt.body || 'null')]); const n = Number(/issues\/(\d+)/.exec(u.pathname)[1]); const i = gh.issues.find((x) => x.number === n); if (m === 'PATCH' && i) Object.assign(i, JSON.parse(opt.body)); return json({}); }
+    if (u.pathname.endsWith('/issues/comments')) return json(gh.comments);
+    const st = u.searchParams.get('state');
+    return json(gh.issues.filter((i) => st === 'all' || i.state === st));
+  };
+  return gh;
+}
+const issue = (number, extra = {}) => ({ number, title: `issue ${number}`, body: `body ${number}`, state: 'open', labels: [], user: { login: 'mate' }, author_association: 'COLLABORATOR',
+  html_url: `https://github.com/o/r/issues/${number}`, updated_at: `2026-11-30T00:00:0${number}Z`, ...extra });
+
+test('GitHub issues from collaborators become requests; comments become notes; status goes back to the issue', async (t) => {
+  process.env.CCD_GITHUB_TOKEN = 'tok';
+  t.after(() => { delete process.env.CCD_GITHUB_TOKEN; });
+  const g = fakeGitHub();
+  g.issues.push(issue(1, { labels: [{ name: 'bug' }] }), issue(2, { author_association: 'NONE' }), issue(3, { pull_request: {} }));
+  const { mod, call } = make({ config: { requests: { github: 'o/r' } }, fetch: g.fetch });
+  const s1 = await call('POST', '/api/plugins/requests/sync');
+  assert.deepEqual(s1.json.changed, ['R1']);
+  const r1 = (await call('GET', '/api/plugins/requests/show/R1')).json.item;
+  assert.equal(r1.type, 'bug');
+  assert.equal(r1.gh.number, 1);
+  assert.match(r1.source, /github#1 @mate/);
+  assert.match((await call('GET', '/api/plugins/requests/prompt/R1')).json.prompt, /issues\/1/);
+  assert.equal((await call('POST', '/api/plugins/requests/sync')).json.changed.length, 0);   // no duplicates
+
+  g.comments.push({ id: 11, issue_url: 'https://api.github.com/repos/o/r/issues/1', body: 'also on mobile', user: { login: 'mate' }, author_association: 'COLLABORATOR' },
+    { id: 12, issue_url: 'https://api.github.com/repos/o/r/issues/1', body: `${require('../plugins/requests/github').MARK} status`, user: { login: 'me' }, author_association: 'OWNER' },
+    { id: 13, issue_url: 'https://api.github.com/repos/o/r/issues/1', body: 'spam', user: { login: 'x' }, author_association: 'NONE' });
+  await call('POST', '/api/plugins/requests/sync');
+  await call('POST', '/api/plugins/requests/sync');
+  const notes = (await call('GET', '/api/plugins/requests/show/R1')).json.item.notes;
+  assert.deepEqual(notes.map((n) => n.text), ['also on mobile']);
+
+  await call('POST', '/api/plugins/requests/update', { id: 'R1', status: 'done', note: 'fixed the timeout', by: 't:5' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(g.sent.map(([m, p]) => `${m} ${p}`), ['POST /repos/o/r/issues/1/comments', 'PATCH /repos/o/r/issues/1']);
+  assert.match(g.sent[0][2].body, /R1: 완료[\s\S]*fixed the timeout/);
+  assert.equal(g.issues[0].state, 'closed');
+  assert.equal((await call('POST', '/api/plugins/requests/sync')).json.changed.length, 0);  // our own close is not echoed
+
+  g.issues[0].state = 'open';                                                               // reopened on GitHub
+  await call('POST', '/api/plugins/requests/sync');
+  assert.equal((await call('GET', '/api/plugins/requests/show/R1')).json.item.status, 'open');
+  g.issues[0].state = 'closed'; g.issues[0].state_reason = 'not_planned';                   // closed on GitHub
+  await call('POST', '/api/plugins/requests/sync');
+  assert.equal((await call('GET', '/api/plugins/requests/show/R1')).json.item.status, 'dropped');
+  assert.equal(g.sent.length, 2);                                                           // GitHub-side changes are not sent back
+  mod.stop();
+});
+
+test('sync without requests.github is refused', async () => {
+  const { call } = make();
+  assert.equal((await call('POST', '/api/plugins/requests/sync')).code, 400);
 });

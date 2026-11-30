@@ -26,5 +26,11 @@
   "에 보냈습니다": "sent",
   "이 확인 창을 띄워 보내지 못했습니다": "is asking something; nothing was sent",
   "결과·사유 (선택)": "Result / reason (optional)",
-  "요청함": "Requests"
+  "요청함": "Requests",
+  "GitHub 이슈 연동:": "GitHub issues:",
+  "라벨": "label",
+  "마지막 확인": "last checked",
+  "지금 확인": "Check now",
+  "이슈": "issue",
+  "GitHub: 새 이슈 없음": "GitHub: nothing new"
 }

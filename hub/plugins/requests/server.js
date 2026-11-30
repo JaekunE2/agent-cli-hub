@@ -3,8 +3,12 @@
 // agent can pick them up later. Nothing but text is stored (no files, no screenshots): a request is a title, a body,
 // a type and a short history of notes.
 //
-//   config requests: { cwd: "folder a dispatched agent starts in", agent: "claude" | "codex", maxText: 20000 }
+//   config requests: { cwd: "folder a dispatched agent starts in", agent: "claude" | "codex", maxText: 20000,
+//                      github: "owner/repo" | { repo, label?, authors?, every? } }   (see github.js)
 //   (all optional; the plugin works without any config)
+//
+// With requests.github set, the main hub also takes issues from that repository (teammates write them there) and
+// reports status changes back to the issue.
 //
 // Life of a request: open → doing (claimed by a session, or dispatched to one) → done | blocked | dropped.
 // "dispatch" opens a Claude/Codex terminal (or uses --to t:N) and types a prompt that tells the agent to report back
@@ -12,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const githubSync = require('./github');
 
 const TYPES = ['bug', 'connection', 'feature', 'other'];
 const STATUSES = ['open', 'doing', 'done', 'blocked', 'dropped'];
@@ -56,7 +61,8 @@ module.exports = function requestsPlugin(api) {
     const type = TYPES.includes(b.type) ? b.type : 'other';
     const title = clean(b.title, 140) || text.split('\n')[0].slice(0, 80);
     const now = new Date().toISOString();
-    const it = { id: `R${++db.seq}`, type, title, text, status: 'open', source: clean(b.source, 40) || 'hub', createdAt: now, updatedAt: now, notes: [] };
+    const it = { id: `R${++db.seq}`, type, title, text, status: 'open', source: clean(b.source, 80) || 'hub', createdAt: now, updatedAt: now, notes: [],
+      ...(b.gh ? { gh: b.gh } : {}) };
     db.items.push(it);
     save();
     return it;
@@ -72,8 +78,16 @@ module.exports = function requestsPlugin(api) {
     if (b.title) it.title = clean(b.title, 140);
     note(it, b.by, b.note, status);
     save();
+    if (status && it.gh && sync) sync.report(it, status, clean(b.note, 4000));   // back to the GitHub issue, in the background
     return it;
   }
+  // status/note changes that came from GitHub itself (not reported back)
+  function mark(it, status, text, by = 'github') {
+    if (status) it.status = status;
+    note(it, by, text, status);
+    save();
+  }
+  const sync = main && C.github ? githubSync({ conf: C.github, api, fetcher: api.fetch, store: { db: fresh, add, mark, find, save } }) : null;
 
   // the text an agent gets: the request plus how to report back
   function prompt(it, ccd = 'ccd') {
@@ -81,6 +95,7 @@ module.exports = function requestsPlugin(api) {
       `[관제 요청 ${it.id} · ${TYPE_LABEL[it.type] || it.type}] ${it.title}`,
       '',
       it.text,
+      ...(it.gh ? ['', `GitHub 이슈: ${it.gh.url} (상태를 바꾸면 관제가 이 이슈에 댓글로 알리고, 완료·취소 시 이슈를 닫습니다)`] : []),
       ...(it.notes || []).filter((n) => n.text).slice(-5).map((n) => `- 메모(${new Date(n.at).toLocaleString('sv-SE').slice(0, 16)} ${n.by}): ${n.text}`),
       '',
       it.type === 'feature' ? '이 기능 요청을 구현하고, 실제로 동작하는지 확인해 주세요.' : '이 문제의 원인을 찾아 고치고, 고친 뒤 실제로 동작하는지 확인해 주세요.',
@@ -137,6 +152,8 @@ module.exports = function requestsPlugin(api) {
   const R = api.routeBase;
   return {
     enabled: true,
+    start() { sync?.start(); },
+    stop() { sync?.stop(); },
     overview: () => ({ requestsInbox: { open: fresh().items.filter((x) => x.status === 'open').length, doing: db.items.filter((x) => x.status === 'doing').length } }),
     async handleApi(p, url, req, res, body, send) {
       if (!p.startsWith(R)) return false;
@@ -145,7 +162,7 @@ module.exports = function requestsPlugin(api) {
         if (p === R && req.method === 'GET') {
           const want = (url.searchParams.get('status') || '').split(',').filter(Boolean);
           const items = fresh().items.filter((x) => !want.length || want.includes(x.status)).slice().reverse();
-          send(res, 200, { items, types: TYPES, statuses: STATUSES, main });
+          send(res, 200, { items, types: TYPES, statuses: STATUSES, main, github: sync ? sync.info() : null });
           return true;
         }
         const m = /^\/(show|prompt)\/(R\d+)$/i.exec(p.slice(R.length));
@@ -159,6 +176,11 @@ module.exports = function requestsPlugin(api) {
         const b = await body(req);
         if (p === `${R}/add`) { send(res, 200, { ok: true, item: add(b) }); return true; }
         if (p === `${R}/update`) { send(res, 200, { ok: true, item: update(b) }); return true; }
+        if (p === `${R}/sync`) {
+          if (!sync) return fail(Object.assign(new Error(main ? 'requests.github is not configured' : 'side hub instance: GitHub sync runs on the main hub'), { code: 400 }));
+          send(res, 200, { ok: true, ...(await sync.poll()), github: sync.info() });
+          return true;
+        }
         if (p === `${R}/dispatch`) {
           if (!main) return fail(Object.assign(new Error('side hub instance: dispatch only on the main hub'), { code: 403 }));
           const r = await dispatch(b);

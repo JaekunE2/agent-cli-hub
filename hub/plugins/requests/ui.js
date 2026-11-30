@@ -13,10 +13,12 @@ async function viewRequests() {
   const r = await api(`/api/plugins/requests${q}`).catch((e) => ({ error: e.message }));
   if (gen !== viewGen) return;
   if (r.error) { v.innerHTML = `<div class="err" style="padding:16px">${esc(r.error)}</div>`; return; }
+  const g = r.github;
+  const ghLine = g ? `<div class="empty" style="padding:0;font-size:12px">GitHub 이슈 연동: <a href="https://github.com/${esc(g.repo)}/issues" target="_blank" rel="noopener">${esc(g.repo)}</a>${g.label ? ` (라벨 ${esc(g.label)})` : ''} · ${g.error ? `<span class="err">${esc(g.error)}</span>` : `마지막 확인 ${g.lastPoll ? esc(new Date(g.lastPoll).toLocaleString()) : '-'}`} <button class="btn-sm" id="rqSync">지금 확인</button></div>` : '';
   const day = (s) => new Date(s).toLocaleString();
   const item = (x) => `<div class="rcard" data-rq="${esc(x.id)}">
       <div class="crow"><span class="badge">${esc(x.id)}</span> <span class="badge">${REQ_TYPES[x.type] || esc(x.type)}</span> <span class="badge">${esc(REQ_STATUS[x.status] || x.status)}${x.owner && x.status === 'doing' ? ` · ${esc(x.owner)}` : ''}</span> <b class="ct">${esc(x.title)}</b></div>
-      <div class="empty" style="padding:0;font-size:12px">${esc(day(x.createdAt))} · ${esc(x.source || '')}</div>
+      <div class="empty" style="padding:0;font-size:12px">${esc(day(x.createdAt))} · ${esc(x.source || '')}${x.gh ? ` · <a href="${esc(x.gh.url)}" target="_blank" rel="noopener">이슈 #${esc(String(x.gh.number))}</a>${x.gh.error ? ` <span class="err">${esc(x.gh.error)}</span>` : ''}` : ''}</div>
       <details><summary>내용${x.notes?.length ? ` · 기록 ${x.notes.length}` : ''}</summary>
         <pre style="white-space:pre-wrap;margin:6px 0">${esc(x.text)}</pre>
         ${(x.notes || []).map((n) => `<div class="empty" style="padding:0;font-size:12px">${esc(day(n.at))} · ${esc(n.by)}${n.status ? ` [${esc(REQ_STATUS[n.status] || n.status)}]` : ''}${n.text ? `: ${esc(n.text)}` : ''}</div>`).join('')}
@@ -32,6 +34,7 @@ async function viewRequests() {
   v.innerHTML = `<div class="rwrap">
     <div class="rcard"><b>새 요청</b>
       <div class="empty" style="padding:0">오류·연결 문제·기능 요청을 글로만 남깁니다. 나중에 에이전트가 이 글을 받아 처리하고 결과를 기록합니다.</div>
+      ${ghLine}
       <div class="row" style="margin-top:6px;gap:6px"><select id="rqType">${Object.entries(REQ_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
         <input id="rqTitle" placeholder="제목 (비우면 첫 줄)" style="flex:1"></div>
       <textarea id="rqText" rows="5" style="width:100%;margin-top:6px" placeholder="무엇이 안 되는지 / 무엇을 원하는지. 재현 방법, 에러 문구, 관련 경로를 적으면 에이전트가 더 잘 처리합니다."></textarea>
@@ -41,6 +44,11 @@ async function viewRequests() {
   </div>`;
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
   $('#rqFilter').onchange = (e) => { reqFilter = e.target.value; viewRequests(); };
+  if ($('#rqSync')) $('#rqSync').onclick = async () => {
+    const x = await post('/api/plugins/requests/sync', {});
+    toast(x.error || (x.changed?.length ? `GitHub: ${[...new Set(x.changed)].join(', ')}` : 'GitHub: 새 이슈 없음'), 4000);
+    viewRequests();
+  };
   $('#rqAdd').onclick = async () => {
     const text = $('#rqText').value.trim();
     if (!text) return toast('내용을 적어 주세요', 3000);
