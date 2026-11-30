@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const os = require('os');
 
 // readOnly: a side instance of the hub (another port, e.g. a test copy next to the live one) shows the GPUs
@@ -206,6 +206,46 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   }
   const sshArgs = (s) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new',
     ...(s.port ? ['-p', String(s.port)] : []), ...(s.key ? ['-i', s.key] : []), s.ssh];
+  const runSshServer = (s, command, timeout = 15000) => {
+    if (!s?.password) return run('ssh', [...sshArgs(s), command], timeout);
+    const [userPart, hostPart] = String(s.ssh || '').includes('@') ? String(s.ssh).split('@') : ['', String(s.ssh || '')];
+    const pyScript = [
+      'import json, sys, paramiko',
+      'cfg = json.load(sys.stdin)',
+      'cli = paramiko.SSHClient()',
+      'cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())',
+      'kw = {"hostname": cfg["host"], "port": cfg.get("port") or 22, "password": cfg["password"], "timeout": 8, "look_for_keys": False, "allow_agent": False}',
+      'if cfg.get("user"): kw["username"] = cfg["user"]',
+      'if cfg.get("key"): kw["key_filename"] = cfg["key"]',
+      'cli.connect(**kw)',
+      '_, stdout, stderr = cli.exec_command(cfg["cmd"], timeout=cfg.get("timeout", 15))',
+      'out = stdout.read().decode("utf-8", "replace")',
+      'err = stderr.read().decode("utf-8", "replace")',
+      'code = stdout.channel.recv_exit_status()',
+      'cli.close()',
+      'sys.stdout.write(out)',
+      'if err: sys.stderr.write(err)',
+      'sys.exit(code)',
+    ].join('\n');
+    return new Promise((resolve) => {
+      const child = spawn('python', ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      child.stdout?.on('data', (d) => { out += String(d); });
+      child.stderr?.on('data', (d) => { err += String(d); });
+      child.on('error', (e) => resolve({ err: e.message }));
+      child.on('close', (code) => {
+        if (code === 0 || out.trim()) resolve({ out });
+        else resolve({ err: (err || `ssh password exit ${code ?? ''}`).trim().slice(0, 240) });
+      });
+      try {
+        child.stdin.write(JSON.stringify({
+          host: hostPart, user: userPart, port: s.port || 22,
+          password: s.password, key: s.key || '', cmd: command, timeout: Math.max(5, Math.floor(timeout / 1000)),
+        }));
+        child.stdin.end();
+      } catch (e) { resolve({ err: e.message }); }
+    });
+  };
   const remote = new Map(); // server id -> { at, list }
   // Slurm cluster (e.g. Delta): one entry per GPU node of the partition. A Slurm GPU is handed
   // out whole (--gres=gpu:1), so a node counts as busy while any job holds its GPU — ours or
@@ -215,7 +255,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `ls ${t.remoteJob.dir} >/dev/null 2>&1; if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif ${t.remoteJob.slurmId ? `squeue -h -j ${t.remoteJob.slurmId} 2>/dev/null | grep -q .` : `kill -0 ${t.remoteJob.pid} 2>/dev/null`}; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
     const part = sl.partition || 'gpu';
-    const r = await run('ssh', [...sshArgs(s), `sinfo -N -h -p ${part} -o '%N|%G|%T'; echo __Q__; squeue -h -t R,CF -p ${part} -o '%i|%u|%N|%b|%j'${jobCheck ? `; ${jobCheck}` : ''}`], 15000);
+    const r = await runSshServer(s, `sinfo -N -h -p ${part} -o '%N|%G|%T'; echo __Q__; squeue -h -t R,CF -p ${part} -o '%i|%u|%N|%b|%j'${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
     const [nOut, qOut = ''] = String(r.out || '').split('__Q__');
     for (const m of qOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
@@ -246,7 +286,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     // detached remote jobs of this server: exit code file, else is the pid alive
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif kill -0 ${t.remoteJob.pid} 2>/dev/null; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
-    const r = await run('ssh', [...sshArgs(s), `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc)${jobCheck ? `; ${jobCheck}` : ''}`], 15000);
+    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc)${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
     const [gOut, memOut = ''] = String(r.out || '').split('__MEM__');
     for (const m of memOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
@@ -717,7 +757,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
           const r = remote.get(x.id);
           return {
             id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
-            key: x.key || '', workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            key: x.key || '', hasPassword: Boolean(x.password), workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
             enabled: isEnabled(x.id),
             reachable: r ? !r.list[0]?.error : null,
             error: r?.list[0]?.error || null,
@@ -757,9 +797,11 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (p === '/api/gpu/servers' && req.method === 'POST') {
       const b = await body();
       const action = String(b.action || 'save').trim();
-      const id = String(b.id || '').trim();
-      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
-        return send(400, { ok: false, error: '서버 ID는 영문/숫자/_/- 1~32자로 입력하세요 (local 제외).' });
+      let id = String(b.id || '').trim();
+      if (action === 'delete' || action === 'probe') {
+        if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
+          return send(400, { ok: false, error: '유효한 서버 ID가 필요합니다.' });
+        }
       }
       if (action === 'delete') {
         serverStore.servers = (serverStore.servers || []).filter((x) => x.id !== id);
@@ -785,16 +827,30 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       if (!ssh || /\s|["'`$&;|<>]/.test(ssh)) {
         return send(400, { ok: false, error: 'SSH 대상은 공백 없이 user@host 형식으로 입력하세요.' });
       }
+      if (!id) {
+        const hostSeed = (ssh.includes('@') ? ssh.split('@')[1] : ssh).split(':')[0];
+        const rawSlug = String(b.name || hostSeed || 'gpu').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || `srv-${Date.now().toString(36).slice(-5)}`;
+        const baseId = rawSlug === 'local' ? 'remote-pc' : rawSlug;
+        const used = new Set(cfg.servers.map((x) => x.id));
+        id = baseId;
+        let n = 2;
+        while (used.has(id)) { id = `${baseId.slice(0, 27)}-${n++}`; }
+      } else if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
+        return send(400, { ok: false, error: '서버 ID는 영문/숫자/_/- 1~32자로 입력하세요 (local 제외).' });
+      }
       const portNum = b.port ? Number(b.port) : null;
       if (portNum !== null && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
         return send(400, { ok: false, error: 'SSH 포트는 1~65535 범위여야 합니다.' });
       }
+      const prevEntry = cfg.servers.find((x) => x.id === id) || {};
+      const nextPassword = b.clearPassword ? '' : (typeof b.password === 'string' && b.password !== '' ? b.password : (prevEntry.password || ''));
       const entry = {
         id,
-        name: String(b.name || id).trim().slice(0, 60) || id,
+        name: String(b.name || (ssh.includes('@') ? ssh.split('@')[1] : ssh)).trim().slice(0, 60) || id,
         ssh,
         ...(portNum ? { port: portNum } : {}),
         ...(String(b.key || '').trim() ? { key: String(b.key).trim() } : {}),
+        ...(nextPassword ? { password: nextPassword } : {}),
         ...(String(b.workdir || '').trim() ? { workdir: String(b.workdir).trim() } : {}),
         ...(String(b.python || '').trim() ? { python: String(b.python).trim() } : {}),
         ...(b.auto ? { auto: true } : {}),

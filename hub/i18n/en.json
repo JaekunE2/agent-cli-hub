@@ -5274,5 +5274,11 @@
   "' 연결 완료": "' connected",
   "' 저장됨 (": "' saved (",
   "연결 확인 필요": "connection check needed",
-  "· Pro 10배 가정": "· assuming 10x Pro"
+  "· Pro 10배 가정": "· assuming 10x Pro",
+  "유효한 서버 ID가 필요합니다.": "A valid server ID is required.",
+  "저장됨 (변경 시에만 입력)": "Saved (enter only to change)",
+  "비밀번호 방식일 때 입력": "Enter when using password auth",
+  "SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.": "Register a Linux GPU server reachable via SSH key or password to probe CPU, RAM, and GPUs immediately without restarting.",
+  "SSH 비밀번호 (선택)": "SSH password (optional)",
+  "SSH 키 경로 (선택 · 키 방식일 때)": "SSH key path (optional · for key auth)"
 }

@@ -561,15 +561,13 @@ function paintGpu() {
 
 function openGpuServerDrawer(existing = null) {
   const isEdit = !!existing?.id;
+  const pwdPlaceholder = existing?.hasPassword ? '저장됨 (변경 시에만 입력)' : '비밀번호 방식일 때 입력';
   const drw = openDrawer({
-    title: isEdit ? `원격 GPU 서버 수정 · ${existing.id}` : '원격 GPU 서버 추가 (SSH)',
+    title: isEdit ? `원격 GPU 서버 수정 · ${existing.name || existing.id}` : '원격 GPU 서버 추가 (SSH)',
     width: 480,
     focus: true,
     bodyHTML: `<div class="ops-stack">
-      <p class="ums" style="margin:0">SSH 키(BatchMode)로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
-      <label style="display:flex;flex-direction:column;gap:4px"><span>서버 ID (영문/숫자/_/-)</span>
-        <input type="text" data-gsrv-in="id" placeholder="예: gpu-a100" value="${esc(existing?.id || '')}" ${isEdit ? 'readonly' : ''}>
-      </label>
+      <p class="ums" style="margin:0">SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
       <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
         <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
       </label>
@@ -580,10 +578,13 @@ function openGpuServerDrawer(existing = null) {
         <label style="flex:1;display:flex;flex-direction:column;gap:4px"><span>SSH 포트 (선택)</span>
           <input type="number" data-gsrv-in="port" placeholder="22" value="${esc(existing?.port || '')}">
         </label>
-        <label style="flex:2;display:flex;flex-direction:column;gap:4px"><span>SSH 키 경로 (선택)</span>
-          <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
+        <label style="flex:2;display:flex;flex-direction:column;gap:4px"><span>SSH 비밀번호 (선택)</span>
+          <input type="password" data-gsrv-in="password" placeholder="${pwdPlaceholder}" autocomplete="new-password">
         </label>
       </div>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>SSH 키 경로 (선택 · 키 방식일 때)</span>
+        <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
+      </label>
       <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (선택)</span>
         <input type="text" data-gsrv-in="workdir" placeholder="/home/user/work" value="${esc(existing?.workdir || '')}">
       </label>
@@ -602,8 +603,12 @@ function openGpuServerDrawer(existing = null) {
     saveBtn.onclick = async () => {
       saveBtn.disabled = true;
       saveBtn.textContent = '연결 확인 중…';
-      const payload = { action: 'save' };
-      drw.querySelectorAll('[data-gsrv-in]').forEach((el) => { payload[el.dataset.gsrvIn] = el.value.trim(); });
+      const payload = { action: 'save', ...(isEdit ? { id: existing.id } : {}) };
+      drw.querySelectorAll('[data-gsrv-in]').forEach((el) => {
+        const k = el.dataset.gsrvIn;
+        const v = k === 'password' ? el.value : el.value.trim();
+        if (k !== 'password' || v !== '') payload[k] = v;
+      });
       payload.auto = !!$('[data-gsrv-auto]', drw)?.checked;
       try {
         const r = await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: payload });

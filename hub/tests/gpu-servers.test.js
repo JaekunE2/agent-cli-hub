@@ -26,13 +26,13 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
     assert.equal(badId.status, 400);
 
     // Invalid SSH target rejected
-    const badSsh = await call('POST', '/api/gpu/servers', { action: 'save', id: 'box1', ssh: 'u@h;rm' });
+    const badSsh = await call('POST', '/api/gpu/servers', { action: 'save', ssh: 'u@h;rm' });
     assert.equal(badSsh.status, 400);
 
-    // Delete non-existent or clean delete works
+    // Auto-generates ID when omitted and never exposes password in /api/gpu
     const savedFile = path.join(dir, 'gpu-servers.json');
     fs.writeFileSync(savedFile, JSON.stringify({
-      servers: [{ id: 'box1', name: 'Box 1', ssh: 'ubuntu@10.0.0.2', port: 2222, auto: true }],
+      servers: [{ id: 'box1', name: 'Box 1', ssh: 'ubuntu@10.0.0.2', port: 2222, password: 'super-secret-pw', auto: true }],
       removedIds: [],
     }));
     const q2 = gpuQueue({ dir, config: {} });
@@ -42,6 +42,8 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
     assert.equal(snap.servers[0].id, 'box1');
     assert.equal(snap.servers[0].port, 2222);
     assert.equal(snap.servers[0].auto, true);
+    assert.equal(snap.servers[0].hasPassword, true);
+    assert.doesNotMatch(JSON.stringify(snap), /super-secret-pw/);
 
     await q2.handle('/api/gpu/servers', new URL('http://127.0.0.1/api/gpu/servers'), { method: 'POST' }, async () => ({ action: 'delete', id: 'box1' }), () => {});
     let snapAfter = null;
