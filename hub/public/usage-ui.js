@@ -302,7 +302,7 @@ function agyBenefitsDrawerHTML(email) {
         </div>
         <label>구독 플랜 (월 Cloud 크레딧)
           <select data-ben-in="tier">
-            <option value=""${!cfg.tier ? ' selected' : ''}>선택 안 함</option>
+            <option value=""${!cfg.tier ? ' selected' : ''}>${esc(dev.autoDetected && dev.planLabel ? `자동 감지 (${dev.planLabel} · ${fmtUsd(dev.monthlyUsd)}/월)` : '자동 감지')}</option>
             <option value="pro"${cfg.tier === 'pro' ? ' selected' : ''}>Google AI Pro ($10/월)</option>
             <option value="ultra5"${cfg.tier === 'ultra5' ? ' selected' : ''}>Google AI Ultra 5x ($40/월)</option>
             <option value="ultra20"${cfg.tier === 'ultra20' ? ' selected' : ''}>Google AI Ultra 20x ($100/월)</option>

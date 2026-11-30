@@ -327,12 +327,14 @@ function createSystemRoutes(hub) {
     if (p === '/api/agy/benefits' && req.method === 'GET') {
       const gb = hub.googleBenefits;
       if (!gb) { send(res, 503, { ok: false, error: 'Google 혜택 조회가 초기화되지 않았습니다.' }); return true; }
+      const swapList = hub.agySwap?.getFast?.().accounts || [];
+      const plansByEmail = Object.fromEntries(swapList.filter((a) => a.email && a.plan).map((a) => [a.email.toLowerCase(), a.plan]));
       const emails = [
-        ...(hub.agySwap?.getFast?.().accounts || []).map((a) => a.email),
+        ...swapList.map((a) => a.email),
         hub.agyQuota?.get?.()?.account,
         url.searchParams.get('email'),
       ].filter(Boolean);
-      const data = await gb.refresh(emails, { force: url.searchParams.has('force') });
+      const data = await gb.refresh(emails, { force: url.searchParams.has('force'), plansByEmail });
       send(res, 200, data);
       return true;
     }
@@ -342,7 +344,9 @@ function createSystemRoutes(hub) {
       try {
         const b = await body(req);
         const saved = gb.updateAccountConfig(b?.email, b || {});
-        const refreshed = await gb.refresh([saved.email], { force: true });
+        const swapList = hub.agySwap?.getFast?.().accounts || [];
+        const plansByEmail = Object.fromEntries(swapList.filter((a) => a.email && a.plan).map((a) => [a.email.toLowerCase(), a.plan]));
+        const refreshed = await gb.refresh([saved.email], { force: true, plansByEmail });
         send(res, 200, { ok: true, config: saved, benefit: refreshed.accounts?.[saved.email] || null, cli: refreshed.cli });
       } catch (e) {
         send(res, 400, { ok: false, error: e.message });
@@ -355,11 +359,13 @@ function createSystemRoutes(hub) {
       try {
         const b = await body(req);
         const resInst = await gb.installTool(b?.tool);
+        const swapList = hub.agySwap?.getFast?.().accounts || [];
+        const plansByEmail = Object.fromEntries(swapList.filter((a) => a.email && a.plan).map((a) => [a.email.toLowerCase(), a.plan]));
         const emails = [
-          ...(hub.agySwap?.getFast?.().accounts || []).map((a) => a.email),
+          ...swapList.map((a) => a.email),
           hub.agyQuota?.get?.()?.account,
         ].filter(Boolean);
-        const refreshed = await gb.refresh(emails, { force: true });
+        const refreshed = await gb.refresh(emails, { force: true, plansByEmail });
         send(res, 200, { ok: true, ...resInst, accounts: refreshed.accounts, cli: refreshed.cli });
       } catch (e) {
         send(res, 400, { ok: false, error: e.message });

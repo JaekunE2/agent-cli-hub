@@ -1,9 +1,44 @@
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function findPythonScriptExe(name) {
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
+  const dirs = [];
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    for (const root of [path.join(appData, 'Python'), path.join(localAppData, 'Programs', 'Python')]) {
+      try {
+        for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+          if (ent.isDirectory() && /^Python\d+/i.test(ent.name)) dirs.push(path.join(root, ent.name, 'Scripts'));
+        }
+      } catch {}
+    }
+  } else {
+    dirs.push(path.join(os.homedir(), '.local', 'bin'));
+  }
+  for (const d of dirs) {
+    for (const ext of exts) {
+      const cand = path.join(d, name + ext);
+      if (fs.existsSync(cand)) return cand;
+    }
+  }
+  return name;
+}
+
+function inferTierFromPlan(plan) {
+  const s = String(plan || '').toLowerCase();
+  if (!s) return { tier: '', monthlyUsd: 0, label: '' };
+  if (/ultra.*20|20x/i.test(s)) return { tier: 'ultra20', monthlyUsd: 100, label: plan };
+  if (/ultra/i.test(s)) return { tier: 'ultra5', monthlyUsd: 40, label: plan };
+  if (/\bpro\b/i.test(s)) return { tier: 'pro', monthlyUsd: 10, label: plan };
+  return { tier: '', monthlyUsd: 0, label: plan };
+}
 
 function sanitizeEmailKey(email) {
   return String(email || '').trim().toLowerCase().replace(/[^a-z0-9._@+-]/g, '_');
@@ -197,14 +232,16 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
   };
 
   const probeCliAvailability = async () => {
+    const colabCmd = findPythonScriptExe('colab');
+    const gflowCmd = findPythonScriptExe('gflow');
     const [colab, gflow] = await Promise.all([
-      execFn('colab', ['--version']),
-      execFn('gflow', ['--version']),
+      execFn(colabCmd, ['--version']),
+      execFn(gflowCmd, ['--version']),
     ]);
-    return { colab: colab.ok, gflow: gflow.ok };
+    return { colab: colab.ok, gflow: gflow.ok, colabCmd, gflowCmd };
   };
 
-  const fetchColabForAccount = async (email, row, accessToken, hasColabCli) => {
+  const fetchColabForAccount = async (email, row, accessToken, hasColabCli, colabCmd = 'colab') => {
     if (accessToken) {
       try {
         const res = await fetcher('https://colab.research.google.com/tun/m/ccu-info', {
@@ -219,7 +256,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     }
     const adcPath = row.adcPath || path.join(profilesDir, sanitizeEmailKey(email), 'adc.json');
     if (hasColabCli && fs.existsSync(adcPath)) {
-      const r = await execFn('colab', ['--auth=adc', 'usage'], {
+      const r = await execFn(colabCmd, ['--auth=adc', 'usage'], {
         env: { ...process.env, GOOGLE_APPLICATION_CREDENTIALS: adcPath },
       });
       if (r.ok) {
@@ -231,7 +268,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     return { ok: false, configured: fs.existsSync(adcPath), needsSetup: !fs.existsSync(adcPath) };
   };
 
-  const refresh = async (emails = [], { force = false } = {}) => {
+  const refresh = async (emails = [], { force = false, plansByEmail = {} } = {}) => {
     const uniq = [...new Set(emails.map((e) => String(e || '').trim().toLowerCase()).filter((e) => e.includes('@')))];
     if (!force && cache.at && Date.now() - cache.at < CACHE_TTL_MS && uniq.every((e) => cache.byEmail[e])) {
       return { ok: true, fetchedAt: cache.at, cli: cache.cli, accounts: cache.byEmail };
@@ -242,19 +279,22 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
       const cli = await probeCliAvailability();
       let gflowMap = new Map();
       if (cli.gflow && uniq.length) {
-        const r = await execFn('gflow', ['credits', 'list']);
+        const r = await execFn(cli.gflowCmd || 'gflow', ['credits', 'list']);
         if (r.ok) gflowMap = parseGflowCreditsList(r.stdout);
       }
       const byEmail = {};
       await Promise.all(uniq.map(async (email) => {
         const row = cfg[email] || {};
+        const detected = inferTierFromPlan(plansByEmail[email] || '');
+        const effectiveTier = row.tier || detected.tier || '';
+        const effectiveMonthlyUsd = (Number(row.monthlyUsd) || 0) || detected.monthlyUsd || 0;
         const adcPath = row.adcPath || path.join(profilesDir, sanitizeEmailKey(email), 'adc.json');
         const adcJson = fs.existsSync(adcPath) ? readJsonSafe(adcPath, null) : null;
         let accessToken = null;
         if (adcJson) {
           try { accessToken = await exchangeAdcRefreshToken(adcJson, fetcher); } catch {}
         }
-        const colab = await fetchColabForAccount(email, row, accessToken, cli.colab);
+        const colab = await fetchColabForAccount(email, row, accessToken, cli.colab, cli.colabCmd || 'colab');
         const flowKey = String(row.gflowProfile || email).trim().toLowerCase();
         const flowVal = gflowMap.has(flowKey) ? gflowMap.get(flowKey) : gflowMap.get(email.split('@')[0]);
         const flow = Number.isFinite(flowVal)
@@ -262,8 +302,10 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
           : { ok: false, cliInstalled: cli.gflow, needsSetup: true };
         let devCredits = {
           ok: false,
-          tier: row.tier || '',
-          monthlyUsd: Number(row.monthlyUsd) || 0,
+          tier: effectiveTier,
+          planLabel: detected.label || '',
+          autoDetected: !row.tier && !!detected.tier,
+          monthlyUsd: effectiveMonthlyUsd,
           bqConfigured: Boolean(row.bqProject && row.bqTable),
           needsSetup: !(row.bqProject && row.bqTable && adcJson),
         };
@@ -273,9 +315,9 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
               accessToken,
               projectId: row.bqProject,
               bqTable: row.bqTable,
-              monthlyUsd: row.monthlyUsd,
+              monthlyUsd: effectiveMonthlyUsd,
             }, fetcher);
-            if (bq) devCredits = { ok: true, tier: row.tier || '', bqConfigured: true, ...bq };
+            if (bq) devCredits = { ok: true, tier: effectiveTier, planLabel: detected.label || '', autoDetected: !row.tier && !!detected.tier, bqConfigured: true, ...bq };
           } catch (e) {
             devCredits.error = e.message;
           }
@@ -288,8 +330,8 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
           config: getPublicConfig(email),
         };
       }));
-      cache = { at: Date.now(), byEmail, cli };
-      return { ok: true, fetchedAt: cache.at, cli, accounts: byEmail };
+      cache = { at: Date.now(), byEmail, cli: { colab: cli.colab, gflow: cli.gflow } };
+      return { ok: true, fetchedAt: cache.at, cli: cache.cli, accounts: byEmail };
     })().finally(() => { inflight = null; });
     return inflight;
   };

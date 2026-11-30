@@ -1172,7 +1172,7 @@
   "입력창": "Composer",
   "입력칸이나 화면 어디에서든 입력할 수 있습니다(화면을 클릭하면 CLI에 직접 입력) · 파일을 끌어놓거나 붙여넣으면 경로가 입력칸에 들어갑니다": "Type in the box or anywhere on the screen (click the screen to type into the CLI directly) · dropping or pasting a file puts its path in the input box",
   "자)": " chars)",
-  "자동 감지": "Auto-detected",
+  "자동 감지": "Auto-detect",
   "자동 등록": "Auto-registered",
   "자동 실행(sdk) 세션": "Automated (sdk) sessions",
   "자동 재개한 세션": "Auto-resumed sessions",
@@ -5152,5 +5152,7 @@
   "추가 설치 및 수치 연동 설정": "Add-on installation & numeric sync settings",
   "도구를 추가 설치하면 해당 사용량이 AGY 카드에 자동 표기됩니다.": "Once installed, the corresponding usage will automatically appear on AGY cards.",
   "gflow-cli (Flow 크레딧)": "gflow-cli (Flow credits)",
-  "추가 설치가 완료되었습니다.": "Add-on installation completed."
+  "추가 설치가 완료되었습니다.": "Add-on installation completed.",
+  "자동 감지 (": "Auto-detected (",
+  "/월)": "/mo)"
 }

@@ -43,8 +43,8 @@ test('createGoogleBenefitsService aggregates Colab CCU, Flow credits, and BigQue
       return { ok: false, status: 404, text: async () => '' };
     };
     const execFn = async (cmd, args) => {
-      if (cmd === 'gflow' && args[0] === '--version') return { ok: true, stdout: '0.5.0', stderr: '' };
-      if (cmd === 'gflow' && args[0] === 'credits') {
+      if (String(cmd).toLowerCase().includes('gflow') && args[0] === '--version') return { ok: true, stdout: '0.5.0', stderr: '' };
+      if (String(cmd).toLowerCase().includes('gflow') && args[0] === 'credits') {
         return { ok: true, stdout: JSON.stringify([{ email: 'alice@gmail.com', credits: 23400 }]), stderr: '' };
       }
       return { ok: false, stdout: '', stderr: 'not installed' };
@@ -81,7 +81,7 @@ test('installTool installs allowlisted CLIs safely and rejects unknown tool name
     const execFn = async (cmd, args) => {
       calls.push([cmd, args]);
       if (cmd === 'python') return { ok: true, stdout: 'Successfully installed gflow-cli', stderr: '' };
-      if (cmd === 'gflow' && args[0] === '--version') return { ok: true, stdout: '0.5.0', stderr: '' };
+      if (String(cmd).toLowerCase().includes('gflow') && args[0] === '--version') return { ok: true, stdout: '0.5.0', stderr: '' };
       return { ok: false, stdout: '', stderr: '' };
     };
     const svc = createGoogleBenefitsService({ baseDir: dir, execFn });
