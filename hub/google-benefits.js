@@ -79,16 +79,24 @@ function parseGflowCreditsList(text) {
   const map = new Map();
   const raw = String(text || '').trim();
   if (!raw) return map;
-  try {
-    const parsed = JSON.parse(raw);
-    const list = Array.isArray(parsed) ? parsed : (parsed.profiles || parsed.accounts || []);
-    for (const row of list) {
-      const key = String(row.email || row.profile || row.name || '').trim().toLowerCase();
-      const val = Number(row.credits ?? row.balance ?? row.remaining);
-      if (key && Number.isFinite(val)) map.set(key, val);
-    }
-    if (map.size) return map;
-  } catch {}
+  const jsonStart = raw.indexOf('{');
+  const jsonSlice = jsonStart >= 0 ? raw.slice(jsonStart) : raw;
+  for (const candidate of [raw, jsonSlice]) {
+    try {
+      const parsed = JSON.parse(candidate);
+      const list = Array.isArray(parsed) ? parsed : (parsed.profiles || parsed.accounts || []);
+      for (const row of list) {
+        if (row.credits === null || row.credits === undefined) continue;
+        const val = Number(row.credits ?? row.balance ?? row.remaining);
+        if (!Number.isFinite(val)) continue;
+        for (const k of [row.email, row.profile, row.name]) {
+          const clean = String(k || '').trim().toLowerCase();
+          if (clean) map.set(clean, val);
+        }
+      }
+      if (map.size) return map;
+    } catch {}
+  }
   for (const line of raw.split(/\r?\n/)) {
     const m = /([a-z0-9._%+-]+@[a-z0-9.-]+|[a-z0-9._-]{2,})\s*[:|\t-]\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:credits?|pts?|점)?/i.exec(line);
     if (!m) continue;
@@ -247,7 +255,11 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     if (accessToken) {
       try {
         const res = await fetcher('https://colab.research.google.com/tun/m/ccu-info', {
-          headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            accept: 'application/json',
+            'x-colab-client-agent': 'colab-cli',
+          },
           signal: AbortSignal.timeout(8000),
         });
         if (res.ok) {
@@ -281,8 +293,8 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
       const cli = await probeCliAvailability();
       let gflowMap = new Map();
       if (cli.gflow && uniq.length) {
-        const r = await execFn(cli.gflowCmd || 'gflow', ['credits', 'list']);
-        if (r.ok) gflowMap = parseGflowCreditsList(r.stdout);
+        const r = await execFn(cli.gflowCmd || 'gflow', ['credits', 'list', '--json'], { timeout: 25000 });
+        if (r.stdout) gflowMap = parseGflowCreditsList(r.stdout);
       }
       const byEmail = {};
       await Promise.all(uniq.map(async (email) => {
@@ -396,6 +408,8 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
       if (prev && prev.exitCode === null) {
         try { prev.kill(); } catch {}
       }
+      // Clear any broken/unauthenticated leftover profile before starting a clean browser sign-in.
+      await execFn(gflowCmd, ['auth', 'logout', '--profile', profile], { timeout: 8000 }).catch(() => {});
       if (process.platform === 'win32') {
         const child = spawn('cmd.exe', ['/c', 'start', 'Flow Login', gflowCmd, 'auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], {
           detached: true,
