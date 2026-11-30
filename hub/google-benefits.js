@@ -182,6 +182,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     const cfg = readConfig();
     const maskOne = (em, row = {}) => {
       const adcPath = row.adcPath || path.join(profilesDir, sanitizeEmailKey(em), 'adc.json');
+      const colabTokenPath = path.join(profilesDir, sanitizeEmailKey(em), 'colab-token.json');
       return {
         email: em,
         tier: row.tier || '',
@@ -190,6 +191,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
         bqTable: row.bqTable || '',
         gflowProfile: row.gflowProfile || '',
         adcConfigured: fs.existsSync(adcPath),
+        colabConnected: fs.existsSync(colabTokenPath) || fs.existsSync(adcPath),
         adcPathHint: path.relative(dataDir, adcPath).replace(/\\/g, '/'),
       };
     };
@@ -288,13 +290,20 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
         const detected = inferTierFromPlan(plansByEmail[email] || '');
         const effectiveTier = row.tier || detected.tier || '';
         const effectiveMonthlyUsd = (Number(row.monthlyUsd) || 0) || detected.monthlyUsd || 0;
-        const adcPath = row.adcPath || path.join(profilesDir, sanitizeEmailKey(email), 'adc.json');
+        const profDir = path.join(profilesDir, sanitizeEmailKey(email));
+        const adcPath = row.adcPath || path.join(profDir, 'adc.json');
+        const colabTokenPath = path.join(profDir, 'colab-token.json');
         const adcJson = fs.existsSync(adcPath) ? readJsonSafe(adcPath, null) : null;
-        let accessToken = null;
+        const colabTokenJson = fs.existsSync(colabTokenPath) ? readJsonSafe(colabTokenPath, null) : null;
+        let adcAccessToken = null;
         if (adcJson) {
-          try { accessToken = await exchangeAdcRefreshToken(adcJson, fetcher); } catch {}
+          try { adcAccessToken = await exchangeAdcRefreshToken(adcJson, fetcher); } catch {}
         }
-        const colab = await fetchColabForAccount(email, row, accessToken, cli.colab, cli.colabCmd || 'colab');
+        let colabAccessToken = adcAccessToken;
+        if (colabTokenJson) {
+          try { colabAccessToken = (await exchangeAdcRefreshToken(colabTokenJson, fetcher)) || colabAccessToken; } catch {}
+        }
+        const colab = await fetchColabForAccount(email, row, colabAccessToken, cli.colab, cli.colabCmd || 'colab');
         const flowKey = String(row.gflowProfile || email).trim().toLowerCase();
         const flowVal = gflowMap.has(flowKey) ? gflowMap.get(flowKey) : gflowMap.get(email.split('@')[0]);
         const flow = Number.isFinite(flowVal)
@@ -309,10 +318,10 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
           bqConfigured: Boolean(row.bqProject && row.bqTable),
           needsSetup: !(row.bqProject && row.bqTable && adcJson),
         };
-        if (accessToken && row.bqProject && row.bqTable) {
+        if (adcAccessToken && row.bqProject && row.bqTable) {
           try {
             const bq = await queryBigQueryCredits({
-              accessToken,
+              accessToken: adcAccessToken,
               projectId: row.bqProject,
               bqTable: row.bqTable,
               monthlyUsd: effectiveMonthlyUsd,
@@ -355,10 +364,69 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     return { ok: true, tool: String(tool).toLowerCase(), cli };
   };
 
+  const saveAdcJson = (email, rawContent) => {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key || !key.includes('@')) throw new Error('유효한 Google 계정 이메일이 필요합니다.');
+    let parsed;
+    try { parsed = typeof rawContent === 'string' ? JSON.parse(rawContent) : rawContent; } catch {
+      throw new Error('올바른 JSON 형식의 ADC 파일이 아닙니다.');
+    }
+    if (!parsed || !parsed.client_id || !parsed.refresh_token) {
+      throw new Error('ADC 파일에 client_id 및 refresh_token 항목이 필요합니다.');
+    }
+    const dest = path.join(profilesDir, sanitizeEmailKey(key), 'adc.json');
+    writeJsonAtomic(dest, parsed);
+    cache.at = 0;
+    return getPublicConfig(key);
+  };
+
+  const connectTool = async (email, target) => {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key || !key.includes('@')) throw new Error('유효한 Google 계정 이메일이 필요합니다.');
+    const t = String(target || '').trim().toLowerCase();
+    if (t === 'gflow') {
+      const gflowCmd = findPythonScriptExe('gflow');
+      const cfg = readConfig();
+      const profile = String(cfg[key]?.gflowProfile || key).trim();
+      const r = await execFn(gflowCmd, ['auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], { timeout: 180000 });
+      cache.at = 0;
+      if (!r.ok) {
+        const detail = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
+        throw new Error(`Flow 로그인 실패${detail ? `: ${detail}` : ''}`);
+      }
+      return { ok: true, target: 'gflow', email: key };
+    }
+    if (t === 'colab') {
+      const colabCmd = findPythonScriptExe('colab');
+      // Clear single-slot OS keyring token first so Colab CLI opens fresh browser login for this account.
+      await execFn('python', ['-c', 'import keyring\ntry:\n keyring.delete_password("google-colab-cli","oauth_token")\nexcept Exception:\n pass'], { timeout: 10000 });
+      const r = await execFn(colabCmd, ['usage'], { timeout: 180000 });
+      if (!r.ok) {
+        const detail = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
+        throw new Error(`Colab 로그인 실패${detail ? `: ${detail}` : ''}`);
+      }
+      const readTok = await execFn('python', ['-c', 'import keyring, sys\nv = keyring.get_password("google-colab-cli","oauth_token")\nif v: sys.stdout.write(v)'], { timeout: 10000 });
+      const tokStr = (readTok.stdout || '').trim();
+      if (tokStr) {
+        try {
+          const parsed = JSON.parse(tokStr);
+          if (parsed && parsed.refresh_token) {
+            writeJsonAtomic(path.join(profilesDir, sanitizeEmailKey(key), 'colab-token.json'), parsed);
+          }
+        } catch {}
+      }
+      cache.at = 0;
+      return { ok: true, target: 'colab', email: key };
+    }
+    throw new Error('지원하지 않는 연결 대상입니다.');
+  };
+
   return {
     getPublicConfig,
     updateAccountConfig,
+    saveAdcJson,
     installTool,
+    connectTool,
     refresh,
     getFast: () => ({ ok: true, fetchedAt: cache.at, cli: cache.cli, accounts: cache.byEmail }),
   };

@@ -274,31 +274,38 @@ function agyBenefitsDrawerHTML(email) {
   const dev = b.devCredits || {};
   const colabTxt = colab.ok
     ? `${colab.balance} CCU${colab.burnRate != null ? ` (${colab.burnRate}/h)` : ''}`
-    : (colab.error || (cli.colab ? '설치됨 · ADC 연결 필요' : '미설치 (아래에서 추가 설치)'));
+    : (colab.error || (cli.colab ? '설치됨 · 로그인 필요' : '미설치 (아래에서 추가 설치)'));
   const flowTxt = flow.ok
     ? `${Number(flow.balance).toLocaleString(uiLocale())}점`
-    : (cli.gflow ? '설치됨 · gflow auth login 필요' : '미설치 (아래에서 추가 설치)');
+    : (cli.gflow ? '설치됨 · 로그인 필요' : '미설치 (아래에서 추가 설치)');
   const devTxt = dev.ok
     ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} 남음 / ${fmtUsd(dev.monthlyUsd)} (사용 ${fmtUsd(dev.usedUsd)})` : `이번 달 ${fmtUsd(dev.usedUsd)} 사용`)
     : (dev.error || (dev.monthlyUsd > 0 ? `월 ${fmtUsd(dev.monthlyUsd)} · BigQuery Export 미연결` : '미설정'));
-  const toolRow = (tool, label, installed) => `<div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+  const colabAct = !cli.colab
+    ? `<button type="button" class="btn-sm" data-ben-install="colab">추가 설치</button>`
+    : (!colab.ok ? `<button type="button" class="btn-sm primary" data-ben-connect="colab" data-ben-email="${esc(email)}">Colab 로그인</button>` : '');
+  const flowAct = !cli.gflow
+    ? `<button type="button" class="btn-sm" data-ben-install="gflow">추가 설치</button>`
+    : (!flow.ok ? `<button type="button" class="btn-sm primary" data-ben-connect="gflow" data-ben-email="${esc(email)}">Flow 로그인</button>` : '');
+  const toolRow = (tool, label, installed, connected) => `<div class="row" style="justify-content:space-between;align-items:center;gap:8px">
     <span>${esc(label)}</span>
-    ${installed
-      ? '<span class="badge ok">설치됨</span>'
-      : `<button type="button" class="btn-sm" data-ben-install="${tool}">추가 설치</button>`}
+    <div class="row" style="gap:6px;align-items:center">
+      ${installed ? '<span class="badge ok">설치됨</span>' : `<button type="button" class="btn-sm" data-ben-install="${tool}">추가 설치</button>`}
+      ${installed ? `<button type="button" class="btn-sm${connected ? ' ghost' : ' primary'}" data-ben-connect="${tool}" data-ben-email="${esc(email)}">${connected ? '재로그인' : '브라우저 로그인'}</button>` : ''}
+    </div>
   </div>`;
   return `<div class="ugrp agy-ben-box">
     <div class="ugrp-title">Google 구독 혜택 잔량</div>
-    <div class="drw-kv"><span>Colab CCU</span><b>${esc(colabTxt)}</b></div>
-    <div class="drw-kv"><span>Flow 크레딧</span><b>${esc(flowTxt)}</b></div>
+    <div class="drw-kv"><span>Colab CCU</span><span class="row" style="gap:6px;align-items:center"><b>${esc(colabTxt)}</b>${colabAct}</span></div>
+    <div class="drw-kv"><span>Flow 크레딧</span><span class="row" style="gap:6px;align-items:center"><b>${esc(flowTxt)}</b>${flowAct}</span></div>
     <div class="drw-kv"><span>Cloud 크레딧</span><b>${esc(devTxt)}</b></div>
     <details class="agy-ben-cfg">
       <summary>추가 설치 및 수치 연동 설정</summary>
       <div class="agy-ben-form" data-ben-form="${esc(email)}">
         <div class="card" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px">
-          <div class="ums" style="margin:0">도구를 추가 설치하면 해당 사용량이 AGY 카드에 자동 표기됩니다.</div>
-          ${toolRow('colab', 'Google Colab CLI (CCU)', !!cli.colab)}
-          ${toolRow('gflow', 'gflow-cli (Flow 크레딧)', !!cli.gflow)}
+          <div class="ums" style="margin:0">설치 후 브라우저 로그인을 누르면 이 계정으로 바로 연결됩니다.</div>
+          ${toolRow('colab', 'Google Colab CLI (CCU)', !!cli.colab, !!colab.ok)}
+          ${toolRow('gflow', 'gflow-cli (Flow 크레딧)', !!cli.gflow, !!flow.ok)}
         </div>
         <label>구독 플랜 (월 Cloud 크레딧)
           <select data-ben-in="tier">
@@ -308,6 +315,14 @@ function agyBenefitsDrawerHTML(email) {
             <option value="ultra20"${cfg.tier === 'ultra20' ? ' selected' : ''}>Google AI Ultra 20x ($100/월)</option>
           </select>
         </label>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <a class="ghost btn-sm" href="https://aistudio.google.com/" target="_blank" rel="noopener">AI Studio 크레딧 ↗</a>
+          <a class="ghost btn-sm" href="https://console.cloud.google.com/billing" target="_blank" rel="noopener">Cloud Billing Export ↗</a>
+          <label class="ghost btn-sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;margin:0">
+            <span>${cfg.adcConfigured ? 'ADC 파일 교체' : 'ADC JSON 등록'}</span>
+            <input type="file" accept=".json,application/json" data-ben-adc="${esc(email)}" hidden>
+          </label>
+        </div>
         <label>BigQuery 프로젝트 ID (Cloud 크레딧 집계)
           <input type="text" data-ben-in="bqProject" value="${esc(cfg.bqProject || '')}" placeholder="my-gcp-project">
         </label>
@@ -317,7 +332,7 @@ function agyBenefitsDrawerHTML(email) {
         <label>gflow 프로필 이름 (비워두면 이메일 사용)
           <input type="text" data-ben-in="gflowProfile" value="${esc(cfg.gflowProfile || '')}" placeholder="${esc(email)}">
         </label>
-        <div class="ums">ADC 자격증명 위치: <code>hub/data/${esc(cfg.adcPathHint || `google-profiles/${email}/adc.json`)}</code> (${cfg.adcConfigured ? '연결됨' : '미등록'})</div>
+        <div class="ums">ADC 상태: ${cfg.adcConfigured ? '연결됨' : '미등록'} · Colab 토큰: ${cfg.colabConnected ? '연결됨' : '미등록'}</div>
         <button type="button" class="primary btn-sm" data-ben-save="${esc(email)}">설정 저장 및 조회</button>
       </div>
     </details>
@@ -404,7 +419,47 @@ function openAgyDetailDrawer(cardId = 'agy') {
     const bodyEl = $('.drw-body', d);
     if (bodyEl && !bodyEl._benBound) {
       bodyEl._benBound = true;
+      bodyEl.addEventListener('change', async (ev) => {
+        const adcIn = ev.target.closest('[data-ben-adc]');
+        if (!adcIn || !adcIn.files?.[0]) return;
+        const email = adcIn.dataset.benAdc;
+        try {
+          const content = await adcIn.files[0].text();
+          const r = await api('/api/agy/benefits/adc', { method: 'POST', requireOk: true, body: { email, content } });
+          if (!state.agyBenefits) state.agyBenefits = {};
+          if (r.benefit) state.agyBenefits[email.toLowerCase()] = r.benefit;
+          toast('ADC 자격증명을 등록했습니다.');
+          bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
+          bodyEl.querySelector('.agy-ben-cfg')?.setAttribute('open', '');
+          if (state.sel.kind === 'usage') paintUsage();
+        } catch (err) {
+          toast(err.message, 5000, 'danger');
+        }
+      });
       bodyEl.addEventListener('click', async (ev) => {
+        const connBtn = ev.target.closest('[data-ben-connect]');
+        if (connBtn) {
+          const target = connBtn.dataset.benConnect;
+          const email = connBtn.dataset.benEmail;
+          const prevTxt = connBtn.textContent;
+          connBtn.disabled = true;
+          connBtn.textContent = '브라우저 로그인 대기 중…';
+          toast('열린 브라우저 창에서 해당 Google 계정으로 로그인해 주세요.', 5000);
+          try {
+            const r = await api('/api/agy/benefits/connect', { method: 'POST', requireOk: true, body: { email, target } });
+            if (!state.agyBenefits) state.agyBenefits = {};
+            if (r.benefit) state.agyBenefits[email.toLowerCase()] = r.benefit;
+            if (r.cli) state.agyBenefitsCli = r.cli;
+            toast('계정 연결이 완료되었습니다.');
+            bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
+            if (state.sel.kind === 'usage') paintUsage();
+          } catch (err) {
+            connBtn.disabled = false;
+            connBtn.textContent = prevTxt;
+            toast(err.message, 6000, 'danger');
+          }
+          return;
+        }
         const instBtn = ev.target.closest('[data-ben-install]');
         if (instBtn) {
           const tool = instBtn.dataset.benInstall;
