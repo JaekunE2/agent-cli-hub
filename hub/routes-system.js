@@ -132,6 +132,7 @@ function createSystemRoutes(hub) {
     if (p === '/api/codex/tokens' && req.method === 'GET') {
       send(res, 200, await hub.readCodexTokens({
         account: url.searchParams.get('account'), week: url.searchParams.has('week'),
+        usage: url.searchParams.has('week') ? await hub.aiUsage().catch(() => null) : null,
       }));
       return true;
     }
@@ -322,6 +323,27 @@ function createSystemRoutes(hub) {
     if (p === '/api/agy/usage' && req.method === 'POST') {
       const [qRes, sRes] = await Promise.all([hub.agyQuota.refresh({ force: true }), hub.agySwap.available() ? hub.agySwap.refresh({ force: true }) : Promise.resolve({ accounts: [] })]);
       send(res, 200, { ...qRes, swapAvailable: hub.agySwap.available(), swapAccounts: sRes.accounts || [], swapRefreshing: !!sRes.refreshing, swapError: sRes.error || sRes.lastError || null });
+      return true;
+    }
+    if (p === '/api/gflow/media' && req.method === 'GET') {
+      const rel = String(url.searchParams.get('file') || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel || rel.includes('..') || !/^[a-z0-9._/-]+$/i.test(rel)) {
+        send(res, 400, { error: 'invalid media path' });
+        return true;
+      }
+      const root = path.resolve(hub.baseDir || __dirname, 'uploads', 'gflow');
+      const full = path.resolve(root, rel);
+      if (!full.startsWith(root + path.sep) || !fs.existsSync(full)) {
+        send(res, 404, { error: 'media not found' });
+        return true;
+      }
+      const ext = path.extname(full).toLowerCase();
+      const mimeMap = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
+      const ct = mimeMap[ext];
+      if (!ct) { send(res, 403, { error: 'unsupported media type' }); return true; }
+      const stat = fs.statSync(full);
+      res.writeHead(200, { 'content-type': ct, 'content-length': stat.size, 'cache-control': 'private, max-age=86400' });
+      fs.createReadStream(full).pipe(res);
       return true;
     }
     if (p === '/api/agy/benefits' && req.method === 'GET') {

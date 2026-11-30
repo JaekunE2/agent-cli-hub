@@ -357,11 +357,36 @@ window.HUB_DIRECT_CLI = (() => {
     const waitHint = elapsedSec >= 60
       ? '작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…'
       : `${agLabel}에게 빠르게 요청하는 중…`;
+    const renderDirectBody = (raw) => {
+      const text = String(raw || '');
+      const mediaHtml = [];
+      const tokParam = typeof TOKEN === 'string' && TOKEN ? `&t=${encodeURIComponent(TOKEN)}` : '';
+      const toMediaSrc = (u) => {
+        const s = String(u || '').trim();
+        const m1 = /^\/uploads\/gflow\/([a-z0-9._/-]+)$/i.exec(s);
+        if (m1) return `/api/gflow/media?file=${encodeURIComponent(decodeURIComponent(m1[1]))}${tokParam}`;
+        if (s.startsWith('/api/gflow/media?file=')) return s + (s.includes('&t=') ? '' : tokParam);
+        return '';
+      };
+      const cleaned = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)|\[[^\]]*\]\(([^)\s]+)\)/g, (full, imgAlt, imgUrl, linkUrl) => {
+        const src = toMediaSrc(imgUrl || linkUrl);
+        if (!src) return full;
+        const isVid = /\.(mp4|webm|mov)(?:&|$)/i.test(decodeURIComponent(src));
+        if (isVid) {
+          mediaHtml.push(`<video class="gflow-inline-vid" src="${esc(src)}" controls playsinline preload="metadata"></video>`);
+        } else {
+          mediaHtml.push(`<a class="gflow-inline-link" href="${esc(src)}" target="_blank" rel="noopener"><img class="gflow-inline-img" src="${esc(src)}" alt="${esc(imgAlt || 'gflow')}" loading="lazy"></a>`);
+        }
+        return '';
+      });
+      const mdPart = typeof md === 'function' ? md(cleaned.trim()) : `<div class="msg-body" style="white-space:pre-wrap">${esc(cleaned.trim())}</div>`;
+      return `${mediaHtml.length ? `<div class="gflow-inline-media">${mediaHtml.join('')}</div>` : ''}${mdPart}`;
+    };
     const bodyContent = entry.status === 'error'
       ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
       : entry.status === 'running'
         ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
-        : (typeof md === 'function' ? md(entry.reply || '') : `<div class="msg-body" style="white-space:pre-wrap">${esc(entry.reply || '')}</div>`);
+        : renderDirectBody(entry.reply || '');
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
         : `${entry.reply ? `<button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button><button type="button" class="btn-sm" data-direct-quote="${esc(entry.id)}">${entry.compareId ? '현재 세션에 반영' : '입력창에 인용'}</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;

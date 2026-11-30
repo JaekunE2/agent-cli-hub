@@ -1142,3 +1142,8 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .agy-ben-cfg > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); }
 .agy-ben-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .agy-ben-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+
+/* @gflow inline image/video preview inside direct call bubbles */
+.gflow-inline-media { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.gflow-inline-link { display: inline-block; max-width: 100%; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--line); }
+.gflow-inline-img, .gflow-inline-vid { display: block; max-width: min(100%, 420px); max-height: 420px; width: auto; height: auto; object-fit: contain; border-radius: var(--radius-md); background: var(--bg); }

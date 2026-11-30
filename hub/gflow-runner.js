@@ -121,7 +121,7 @@ async function runGflowDirect({ prompt, model = 'nano2', aspect = '16:9', profil
       return {
         name,
         path: full,
-        url: `/uploads/${subDir.replace(/\\/g, '/')}/${encodeURIComponent(name)}`,
+        url: `/api/gflow/media?file=${encodeURIComponent(`${day}/${name}`)}`,
         kind: isVid ? 'video' : 'image',
       };
     });
