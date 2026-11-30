@@ -2,20 +2,28 @@
 // Hub cleanup plugin: periodic scan for duplicates / old versions / caches / old files, a 2-stage per-drive trash
 // (<drive>:\.hub-trash\stage1 → stage2 → purge) and approvals before anything irreversible.
 //
-//   config hubCleanup: { rules, protect, hard_protect, min_age_days, stage1_days, stage2_days, artifact_stores,
-//                        cluster_bytes, python: "python", schedule: { weekday: 0-6, at: "03:00" } }
+//   config hubCleanup: { rules, protect, protect_ext: [".hwp", ".pdf", …], hard_protect, min_age_days, stage1_days,
+//                        stage2_days, artifact_stores, cluster_bytes, python: "python", schedule: { weekday: 0-6, at: "03:00" } }
 //   (rule format: see cleanup.py). Pinned outputs of this hub (artifacts-store.json) are always protected.
+//   protect_ext: a file with one of these extensions is never moved; a folder holding one is never moved as a whole.
+//   The 정리 view can change the periods, the extensions and each rule's days (written back to config.json), and the
+//   config is read again before every run, so a change applies from the next scan without a restart.
 //
 // A run = scan → "safe" items to stage1 → "confirm" items wait for an approval → stage1 older than stage1_days →
-// stage2 → stage2 past stage2_days waits for a purge approval. Approvals are files in approvals/ (the telegram
-// plugin turns them into buttons) and can also be given in the hub view. Main hub only; side instances only read.
+// stage2 → stage2 past stage2_days waits for a purge approval. Before each batch is moved and before a purge is asked,
+// the worker writes a content report (kinds of data, extensions, original folders, largest files, full list); the
+// approval names it and says in one line what is inside. Approvals are files in approvals/ (the telegram plugin turns
+// them into buttons) and can also be given in the hub view. Main hub only; side instances only read.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 module.exports = function hubCleanupPlugin(api) {
-  const C = api.config.hubCleanup || null;
+  const CONFIG_FILE = path.join(api.baseDir, 'config.json');
+  const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+  const fromFile = () => { const c = readJson(CONFIG_FILE, null)?.hubCleanup; return c && Array.isArray(c.rules) ? c : null; };
+  let C = fromFile() || api.config.hubCleanup || null;
   if (!C || !Array.isArray(C.rules)) return { enabled: false };
   const DATA = api.dataDir;
   const REPORTS = path.join(DATA, 'reports');
@@ -24,14 +32,18 @@ module.exports = function hubCleanupPlugin(api) {
   const APPROVALS = path.join(api.baseDir, 'approvals');
   const main = !api.instance || api.instance.main;
   fs.mkdirSync(DATA, { recursive: true });
-  const workerCfg = { ...C, artifact_stores: C.artifact_stores || [path.join(api.baseDir, 'artifacts-store.json')] };
-  delete workerCfg.schedule; delete workerCfg.python;
-  try { fs.writeFileSync(CFG, JSON.stringify(workerCfg, null, 1)); } catch {}
-  const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+  function refresh() {
+    C = fromFile() || C;
+    const workerCfg = { ...C, artifact_stores: C.artifact_stores || [path.join(api.baseDir, 'artifacts-store.json')] };
+    delete workerCfg.schedule; delete workerCfg.python;
+    try { fs.writeFileSync(CFG, JSON.stringify(workerCfg, null, 1)); } catch {}
+  }
+  refresh();
   const state = readJson(STATE, { last: null, pending: [], history: [] });
   const save = () => { try { fs.writeFileSync(STATE, JSON.stringify(state, null, 1)); } catch {} };
   const note = (msg) => { state.history.unshift({ at: Date.now(), msg }); state.history = state.history.slice(0, 50); save(); api.log(msg); };
-  const gb = (b) => `${(b / 1e9).toFixed(2)} GB`;
+  const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round((b || 0) / 1e3)} KB`);
+  const rep = (f) => (f ? path.basename(f) : null);
 
   function worker(...args) {
     return new Promise((ok) => {
@@ -42,10 +54,11 @@ module.exports = function hubCleanupPlugin(api) {
       c.on('exit', (code) => { try { ok(code === 0 ? JSON.parse(out.trim().split('\n').pop()) : { error: (err || out).trim().split('\n').pop() || `exit ${code}` }); } catch { ok({ error: 'bad worker output' }); } });
     });
   }
+  // detail = what kind of data is in the batch (one line) + where the full content report is
   function ask(kind, title, detail, payload) {
     const id = `${kind}-${crypto.randomBytes(4).toString('hex')}`;
     fs.mkdirSync(APPROVALS, { recursive: true });
-    fs.writeFileSync(path.join(APPROVALS, `${id}.json`), JSON.stringify({ type: kind, title, detail, requester: 'hub-cleanup', status: 'pending', ttlMs: 3 * 864e5, createdAt: new Date().toISOString() }, null, 1));
+    fs.writeFileSync(path.join(APPROVALS, `${id}.json`), JSON.stringify({ type: kind, title, detail, requester: 'hub-cleanup', status: 'pending', ttlMs: 3 * 864e5, createdAt: new Date().toISOString(), ...(payload.reportMd ? { report: payload.reportMd } : {}) }, null, 1));
     state.pending.push({ id, kind, title, payload, at: Date.now() });
     save();
   }
@@ -53,18 +66,27 @@ module.exports = function hubCleanupPlugin(api) {
   function runAll() {
     if (busy) return busy;
     busy = (async () => {
+      refresh();
       const s = await worker('scan', '--reports', REPORTS);
       if (s.error) return note(`scan failed: ${s.error}`);
       state.last = { at: Date.now(), ...s }; save();
-      if (s.safe.count) { const m = await worker('move', '--report', s.report, '--level', 'safe'); note(m.error ? `move failed: ${m.error}` : `moved ${m.moved} safe items (${gb(m.bytes)}) to stage1`); }
+      if (s.safe.count) {
+        const m = await worker('move', '--report', s.report, '--level', 'safe');
+        note(m.error ? `move failed: ${m.error}` : `moved ${m.moved} safe items (${gb(m.bytes)}) to stage1 — ${s.safe.brief} [${rep(s.safe.reportMd)}]`);
+      }
       if (s.confirm.count && !state.pending.some((x) => x.kind === 'cleanup-confirm')) {
-        ask('cleanup-confirm', `Hub cleanup: move ${s.confirm.count} items (${gb(s.confirm.bytes)}) to the trash?`, `report: ${path.basename(s.report, '.json')}`, { report: s.report });
+        ask('cleanup-confirm', `정리: ${s.confirm.count}개 항목 (${gb(s.confirm.bytes)})을 복구 가능한 휴지통으로 옮길까요?`,
+          `내용: ${s.confirm.brief}\n보고서: ${s.confirm.reportMd}`, { report: s.report, reportMd: s.confirm.reportMd, brief: s.confirm.brief });
       }
       const a = await worker('age');
       if (a.error) return note(`age failed: ${a.error}`);
       for (const d of a.purgeDue || []) {
         if (state.pending.some((x) => x.kind === 'cleanup-purge' && x.payload.root === d.root)) continue;
-        ask('cleanup-purge', `Hub cleanup: delete ${d.root} trash ${d.days.join(', ')} (${gb(d.bytes)}) for good?`, 'cannot be undone', d);
+        // the content report is written before the purge is asked, so the approval says what would be lost
+        const pv = await worker('preview', '--root', d.root, '--days', d.days.join(','), '--reports', REPORTS);
+        const detail = pv.error ? `되돌릴 수 없습니다 (보고서 실패: ${pv.error})` : `되돌릴 수 없습니다. 내용: ${pv.brief} (파일 ${pv.count}개)\n보고서: ${pv.reportMd}`;
+        ask('cleanup-purge', `정리: ${d.root} 휴지통 ${d.days.join(', ')} (${gb(d.bytes)})을 완전히 삭제할까요?`, detail,
+          { ...d, reportMd: pv.reportMd || null, brief: pv.brief || null });
       }
     })().catch((e) => note(e.message)).finally(() => { busy = null; });
     return busy;
@@ -81,9 +103,33 @@ module.exports = function hubCleanupPlugin(api) {
       if (p.kind === 'cleanup-purge') { const r = await worker('purge', '--root', p.payload.root, '--days', p.payload.days.join(',')); note(r.error ? `purge failed: ${r.error}` : `purged ${r.root} ${r.purged.join(', ')}`); }
     }
   }
+  // the 정리 view's settings form → config.json hubCleanup (periods, never-delete extensions, each rule's days)
+  function saveSettings(b) {
+    const all = readJson(CONFIG_FILE, null);
+    if (!all || !all.hubCleanup || !Array.isArray(all.hubCleanup.rules)) throw Object.assign(new Error('config.json has no hubCleanup'), { code: 409 });
+    const h = all.hubCleanup;
+    const days = (v, lo = 0) => { const n = Number(v); if (!Number.isFinite(n) || n < lo || n > 3650) throw Object.assign(new Error(`bad number: ${v}`), { code: 400 }); return Math.round(n); };
+    if (b.min_age_days !== undefined) h.min_age_days = days(b.min_age_days);
+    if (b.stage1_days !== undefined) h.stage1_days = days(b.stage1_days);
+    if (b.stage2_days !== undefined) h.stage2_days = days(b.stage2_days);
+    if (b.protect_ext !== undefined) {
+      h.protect_ext = [...new Set(String(b.protect_ext).split(/[;,\s]+/).map((x) => x.trim().replace(/^\*?\.?/, '.').toLowerCase()).filter((x) => /^\.[\w.-]{1,20}$/.test(x)))];
+    }
+    for (const r of Array.isArray(b.rules) ? b.rules : []) {
+      const rule = h.rules[Number(r.index)];
+      if (!rule || rule.name !== r.name) throw Object.assign(new Error(`rule ${r.index} changed meanwhile; reload`), { code: 409 });
+      if (r.days !== undefined && r.days !== null && r.days !== '') rule.days = days(r.days);
+    }
+    const tmp = `${CONFIG_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
+    fs.renameSync(tmp, CONFIG_FILE);
+    refresh();
+    note(`settings changed: min_age ${h.min_age_days}, trash ${h.stage1_days}+${h.stage2_days} days, protect_ext ${(h.protect_ext || []).join(' ') || '-'}`);
+  }
   let timer = null;
   function tick() {
     checkApprovals().catch(() => {});
+    refresh();
     const sc = C.schedule; if (!sc) return;
     const now = new Date(), [hh, mm] = String(sc.at || '03:00').split(':').map(Number);
     const wd = sc.weekday ?? 0, today = now.toLocaleDateString('sv-SE');
@@ -103,12 +149,27 @@ module.exports = function hubCleanupPlugin(api) {
         // trash sizes walk every file in the trash: reuse them for two minutes (a fresh scan refreshes on the next view)
         if (!statusCache.v || Date.now() - statusCache.at > 120e3 || url.searchParams.has('fresh')) statusCache = { at: Date.now(), v: await worker('status') };
         const st = statusCache.v;
-        send(res, 200, { last: state.last, top: report.sort((a, b) => b.size - a.size).slice(0, 100), pending: state.pending.map(({ id, kind, title, at }) => ({ id, kind, title, at })),
-          history: state.history.slice(0, 20), trash: st.trash || [], error: st.error || null, schedule: C.schedule || null, main });
+        const last = state.last && { ...state.last, safe: { ...state.last.safe, reportMd: rep(state.last.safe?.reportMd) }, confirm: { ...state.last.confirm, reportMd: rep(state.last.confirm?.reportMd) } };
+        send(res, 200, { last, top: report.sort((a, b) => b.size - a.size).slice(0, 100),
+          pending: state.pending.map(({ id, kind, title, payload, at }) => ({ id, kind, title, at, brief: payload?.brief || null, reportMd: rep(payload?.reportMd) })),
+          history: state.history.slice(0, 20), trash: st.trash || [], error: st.error || null, schedule: C.schedule || null, main,
+          settings: { protectExt: C.protect_ext || [], protect: C.protect || [], minAgeDays: C.min_age_days ?? 3, stage1Days: C.stage1_days ?? 14, stage2Days: C.stage2_days ?? 7,
+            rules: C.rules.map((r, index) => ({ index, name: r.name || r.type, type: r.type, level: r.level, days: r.days ?? null, pattern: r.pattern ?? null, min_mb: r.min_mb ?? null })) } });
+        return true;
+      }
+      // a content report (markdown) by file name; only files in this plugin's reports folder
+      if (p === '/api/cleanup/report' && req.method === 'GET') {
+        const name = path.basename(String(url.searchParams.get('name') || ''));
+        if (!/\.md$/i.test(name)) { send(res, 400, { error: 'name of a .md report required' }); return true; }
+        try { send(res, 200, { name, text: fs.readFileSync(path.join(REPORTS, name), 'utf8') }); } catch { send(res, 404, { error: 'no such report' }); }
         return true;
       }
       if (!main) { send(res, 403, { error: 'side hub instance: cleanup actions only on the main hub' }); return true; }
       if (p === '/api/cleanup/run' && req.method === 'POST') { runAll(); send(res, 200, { ok: true }); return true; }
+      if (p === '/api/cleanup/settings' && req.method === 'POST') {
+        try { saveSettings(await body(req)); send(res, 200, { ok: true }); } catch (e) { send(res, e.code || 500, { error: e.message }); }
+        return true;
+      }
       if (p === '/api/cleanup/approve' && req.method === 'POST') {
         const b = await body(req);
         const pend = state.pending.find((x) => x.id === b.id);
