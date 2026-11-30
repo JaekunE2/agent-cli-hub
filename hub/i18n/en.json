@@ -5292,5 +5292,6 @@
   "서버에 연결할 수 없습니다.": "Unable to reach server.",
   "감지된 GPU가 없습니다.": "No GPUs detected.",
   "자원": "Vault",
-  "장치": "Devices"
+  "장치": "Devices",
+  "등록된 원격 GPU 서버가 없습니다. 아래 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.": "No remote GPU servers registered. Use the \"+ Add Remote GPU Server\" button below to connect an SSH server."
 }

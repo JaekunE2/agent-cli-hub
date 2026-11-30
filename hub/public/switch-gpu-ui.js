@@ -464,13 +464,13 @@ function paintGpu() {
     const serverList = q.servers || [];
     const activeHost = serverList.some((s) => s.id === state.gpuHostTab) ? state.gpuHostTab : 'overview';
     const hostTabBtn = (id, label, dotCls = '') => `<button role="tab" data-ghost-tab="${esc(id)}" aria-selected="${activeHost === id}" tabindex="${activeHost === id ? 0 : -1}" class="${activeHost === id ? 'on' : ''}">${dotCls ? `<span class="dot ${dotCls}" style="margin-right:5px"></span>` : ''}${esc(label)}</button>`;
-    const hostTabs = `<div class="row gpu-host-bar" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
+    const hostTabs = `<div class="row gpu-host-bar" style="align-items:center;gap:8px;margin:8px 0">
       <div class="tablist gpu-host-tabs" role="tablist" data-keyboard-tabs aria-label="컴퓨터별 자원 보기">
         ${hostTabBtn('overview', '전체 · 이 PC')}
         ${serverList.map((s) => hostTabBtn(s.id, s.name || s.id, s.reachable == null ? 'dead' : s.reachable ? 'idle' : 'busy')).join('')}
       </div>
-      <button type="button" class="primary btn-sm" data-gpu-add-srv>${ICO.plus || '+'} 원격 GPU 서버 추가</button>
     </div>`;
+    const addRemoteFooter = `<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="button" class="primary btn-sm" data-gpu-add-srv>${ICO.plus || '+'} 원격 GPU 서버 추가</button></div>`;
 
     const shortModel = (name) => String(name || 'GPU').replace(/NVIDIA |GeForce /gi, '').trim();
     const gpuCardsHTML = (list, { includeHost = true } = {}) => {
@@ -573,8 +573,8 @@ function paintGpu() {
         </section>`;
       }).join('');
 
-      const emptyRemote = !serverList.length ? `<section class="sheet"><div class="sheet-hd"><h2>원격 SSH 서버</h2></div><div class="empty" style="padding:16px">등록된 원격 GPU 서버가 없습니다. 상단 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.</div></section>` : '';
-      content = `<h1 class="sr-only">GPU · 서버 장치</h1>${hostTabs}${localGroup}${remoteGroups}${emptyRemote}`;
+      const emptyRemote = !serverList.length ? `<section class="sheet"><div class="sheet-hd"><h2>원격 SSH 서버</h2></div><div class="empty" style="padding:16px">등록된 원격 GPU 서버가 없습니다. 아래 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.</div></section>` : '';
+      content = `<h1 class="sr-only">GPU · 서버 장치</h1>${hostTabs}${localGroup}${remoteGroups}${emptyRemote}${addRemoteFooter}`;
     } else {
       const srv = serverList.find((s) => s.id === activeHost);
       const srvGpus = validGpus.filter((g) => g.host === srv.id);
@@ -625,7 +625,7 @@ function paintGpu() {
         <section class="sheet">
           <div class="sheet-hd"><h2>GPU 장치 <span class="badge">${srvGpus.length}</span></h2></div>
           <div style="padding:12px 16px">${gpuCardsHTML(srvGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(srvGpus, { includeHost: false })}</div>` : `<div class="err" style="margin:0">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div>`}</div>
-        </section>`;
+        </section>${addRemoteFooter}`;
     }
   } else {
     const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
