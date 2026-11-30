@@ -1088,7 +1088,7 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .bar-ico-dot.warn { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 28%, transparent); }
 
 /* #12 Background session done banner */
-.hub-done-banner { position: fixed; top: 12px; left: 50%; transform: translate(-50%, -18px); opacity: 0; pointer-events: none; z-index: 75; display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border-radius: 999px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--ok) 48%, var(--line-strong)); box-shadow: var(--shadow-med); font-size: 12.5px; max-width: min(520px, calc(100vw - 24px)); transition: opacity .18s ease, transform .18s ease; }
+.hub-done-banner { position: fixed; top: calc(var(--tb-h, 0px) + 12px); left: 50%; transform: translate(-50%, -18px); opacity: 0; pointer-events: none; z-index: 75; display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 12px; border-radius: 999px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--ok) 48%, var(--line-strong)); box-shadow: var(--shadow-med); font-size: 12.5px; max-width: min(520px, calc(100vw - 24px)); transition: opacity .18s ease, transform .18s ease; }
 .hub-done-banner.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .hub-done-ico { color: var(--ok); font-weight: 800; }
 .hub-done-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1113,7 +1113,7 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .ux-code-peek .peek-num { min-width: 32px; text-align: right; color: var(--muted); user-select: none; flex: none; }
 
 /* #17 Mobile LTE reconnect micro bar */
-.hub-net-bar { position: fixed; top: 8px; left: 50%; transform: translate(-50%, -20px); opacity: 0; pointer-events: none; z-index: 85; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-med); transition: opacity .18s ease, transform .18s ease; }
+.hub-net-bar { position: fixed; top: calc(var(--tb-h, 0px) + 8px); left: 50%; transform: translate(-50%, -20px); opacity: 0; pointer-events: none; z-index: 85; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: var(--shadow-med); transition: opacity .18s ease, transform .18s ease; }
 .hub-net-bar.show { opacity: 1; transform: translate(-50%, 0); }
 .hub-net-bar.down { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
 .hub-net-bar.ok { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); color: var(--ok); }
