@@ -5285,5 +5285,6 @@
   "CPU · 메모리": "CPU · Memory",
   "디스크 · 드라이브": "Disks · Drives",
   "측정된 디스크 정보가 없습니다. “지금 측정”을 눌러 갱신하세요.": "No disk metrics yet. Click \"Probe now\" to refresh.",
-  "GPU 장치": "GPU Devices"
+  "GPU 장치": "GPU Devices",
+  "이 PC ·": "This PC ·"
 }
