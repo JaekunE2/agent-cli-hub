@@ -1890,9 +1890,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const linkedTerm = termIdHint ? hub.terms.get(termIdHint) : null;
         const swapAccounts = hub.agySwap?.getFast?.().accounts || [];
         const activeSwap = swapAccounts.find((a) => a.active);
+        const benefitsMap = hub.googleBenefits?.getFast?.().accounts || {};
+        const isFlowAuthed = (em) => Boolean(em && benefitsMap[em.toLowerCase()]?.flow?.ok);
+        const firstFlowAuthed = Object.values(benefitsMap).find((x) => x?.flow?.ok)?.email || '';
         const rawEmail = rawAcc.startsWith('agyswap:') ? rawAcc.slice(8) : (rawAcc.includes('@') ? rawAcc : '');
         const sessionEmail = linkedTerm?.account?.email || '';
-        const chosenEmail = rawEmail || sessionEmail || activeSwap?.email || swapAccounts[0]?.email || '';
+        const chosenEmail = rawEmail
+          || (isFlowAuthed(sessionEmail) ? sessionEmail : '')
+          || (isFlowAuthed(activeSwap?.email) ? activeSwap.email : '')
+          || firstFlowAuthed
+          || sessionEmail
+          || activeSwap?.email
+          || swapAccounts[0]?.email
+          || '';
         resolvedAcc = {
           ok: true,
           agent: 'gflow',

@@ -87,8 +87,10 @@ async function runGflowDirect({ prompt, model = 'nano2', aspect = '16:9', profil
     prompt, model, aspect, profile, outDir, refPaths,
   });
 
+  const childEnv = { ...process.env };
+  delete childEnv.NO_COLOR;
   const { code, stdout, stderr } = await new Promise((resolve, reject) => {
-    const child = spawn(gflowCmd, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(gflowCmd, args, { windowsHide: true, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     child.stdout?.on('data', (c) => { out += String(c); });
@@ -125,7 +127,25 @@ async function runGflowDirect({ prompt, model = 'nano2', aspect = '16:9', profil
     });
 
   if (code !== 0 && !created.length) {
-    const detail = (stderr || stdout || '').trim().split(/\r?\n/).slice(-4).join(' ').slice(0, 260);
+    let cleanErr = '';
+    try {
+      const s = String(stdout || '');
+      const i = s.indexOf('{');
+      const j = s.lastIndexOf('}');
+      if (i >= 0 && j > i) {
+        const parsed = JSON.parse(s.slice(i, j + 1));
+        const errObj = parsed?.error || parsed?.problem;
+        if (errObj) {
+          const detailStr = String(errObj.detail || '');
+          if (/cdk-overlay-backdrop/i.test(detailStr)) {
+            cleanErr = 'Flow 웹(https://flow.google.com/)의 초기 안내 팝업이 버튼을 가리고 있습니다. 브라우저에서 팝업을 한 번 닫은 뒤 다시 시도하세요 (크레딧 미차감).';
+          } else {
+            cleanErr = [errObj.title, errObj.detail, errObj.remediation_hint].filter(Boolean).join(' — ').slice(0, 320);
+          }
+        }
+      }
+    } catch {}
+    const detail = cleanErr || (stderr || stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 260);
     throw new Error(`gflow 생성 실패${detail ? `: ${detail}` : ''}`);
   }
 

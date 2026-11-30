@@ -5226,5 +5226,6 @@
   "@gflow 이미지 · 영상 생성": "@gflow Image · Video Generation",
   "Google Flow 이미지(Nano Banana) · 영상(Veo) 생성": "Google Flow Image (Nano Banana) · Video (Veo) generation",
   "· 보정 관측": "· calibrated observation",
-  "gflow (기본)": "gflow (Default)"
+  "gflow (기본)": "gflow (Default)",
+  "Flow 웹(https://flow.google.com/)의 초기 안내 팝업이 버튼을 가리고 있습니다. 브라우저에서 팝업을 한 번 닫은 뒤 다시 시도하세요 (크레딧 미차감).": "An initial announcement popup on Flow web (https://flow.google.com/) is covering the button. Dismiss the popup once in your browser and retry (no credits charged)."
 }
