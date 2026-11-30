@@ -5290,5 +5290,7 @@
   "로컬": "Local",
   "상세": "Details",
   "서버에 연결할 수 없습니다.": "Unable to reach server.",
-  "감지된 GPU가 없습니다.": "No GPUs detected."
+  "감지된 GPU가 없습니다.": "No GPUs detected.",
+  "자원": "Vault",
+  "장치": "Devices"
 }

@@ -427,11 +427,11 @@ function paintGpu() {
   const active = q.active || [], waiting = q.waiting || [], history = q.history || [];
   const validGpus = (q.gpus || []).filter((g) => g.index >= 0);
 
-  const gpuTab = (id, label, count) => `<button role="tab" data-gtab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label} <span class="badge" style="margin-left:4px">${count}</span></button>`;
+  const gpuTab = (id, label, shortLabel, count) => `<button role="tab" data-gtab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}" title="${label}"><span class="sys-lbl-full">${label}</span><span class="sys-lbl-sm">${shortLabel}</span> <span class="badge" style="margin-left:4px">${count}</span></button>`;
   const tabs = `<div class="tablist gpu-tabs" role="tablist" data-keyboard-tabs aria-label="GPU 대기열 보기">
-    ${gpuTab('queue', '작업 대기열', active.length + waiting.length)}
-    ${gpuTab('devices', 'GPU · 서버 장치', validGpus.length + (q.servers?.length || 0))}
-    ${gpuTab('history', '최근 기록', history.length)}
+    ${gpuTab('queue', '작업 대기열', '대기열', active.length + waiting.length)}
+    ${gpuTab('devices', 'GPU · 서버 장치', '장치', validGpus.length + (q.servers?.length || 0))}
+    ${gpuTab('history', '최근 기록', '기록', history.length)}
   </div>`;
 
   let content = '';
