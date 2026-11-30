@@ -294,9 +294,29 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     return inflight;
   };
 
+  const INSTALLABLE_TOOLS = {
+    colab: { pkg: 'google-colab-cli', label: 'Google Colab CLI' },
+    gflow: { pkg: 'gflow-cli', label: 'gflow-cli (Flow)' },
+  };
+
+  const installTool = async (tool) => {
+    const spec = INSTALLABLE_TOOLS[String(tool || '').trim().toLowerCase()];
+    if (!spec) throw new Error('지원하지 않는 도구입니다.');
+    const r = await execFn('python', ['-m', 'pip', 'install', '--user', spec.pkg], { timeout: 180000 });
+    cache.at = 0;
+    const cli = await probeCliAvailability();
+    cache.cli = cli;
+    if (!r.ok) {
+      const detail = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
+      throw new Error(`${spec.label} 설치 실패${detail ? `: ${detail}` : ''}`);
+    }
+    return { ok: true, tool: String(tool).toLowerCase(), cli };
+  };
+
   return {
     getPublicConfig,
     updateAccountConfig,
+    installTool,
     refresh,
     getFast: () => ({ ok: true, fetchedAt: cache.at, cli: cache.cli, accounts: cache.byEmail }),
   };

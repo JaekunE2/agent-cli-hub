@@ -241,17 +241,26 @@ function agyBenefitOf(email) {
 function agyBenefitsStripHTML(email) {
   const b = agyBenefitOf(email);
   if (!b) return '';
+  const cli = state.agyBenefitsCli || {};
+  const cfg = b.config || {};
   const fmtUsd = (n) => `$${Number(n || 0).toFixed(2).replace(/\.00$/, '')}`;
-  const colabVal = b.colab?.ok ? `${b.colab.balance} CCU` : '미연결';
-  const flowVal = b.flow?.ok ? `${Number(b.flow.balance).toLocaleString(uiLocale())}점` : '미연결';
+  const items = [];
+  if (b.colab?.ok || cli.colab || cfg.adcConfigured) {
+    items.push({ label: 'Colab', val: b.colab?.ok ? `${b.colab.balance} CCU` : '로그인 필요', ok: !!b.colab?.ok });
+  }
+  if (b.flow?.ok || cli.gflow) {
+    items.push({ label: 'Flow', val: b.flow?.ok ? `${Number(b.flow.balance).toLocaleString(uiLocale())}점` : '로그인 필요', ok: !!b.flow?.ok });
+  }
   const dev = b.devCredits || {};
-  const devVal = dev.ok
-    ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} / ${fmtUsd(dev.monthlyUsd)}` : `${fmtUsd(dev.usedUsd)} 사용`)
-    : (dev.monthlyUsd > 0 ? `${fmtUsd(dev.monthlyUsd)}/월` : '미설정');
-  return `<div class="agy-ben-strip" aria-label="Google 구독 혜택 사용량">
-    <div class="agy-ben-item"><span>Colab</span><b class="${b.colab?.ok ? 'ok' : 'muted'}">${esc(colabVal)}</b></div>
-    <div class="agy-ben-item"><span>Flow</span><b class="${b.flow?.ok ? 'ok' : 'muted'}">${esc(flowVal)}</b></div>
-    <div class="agy-ben-item"><span>Cloud 크레딧</span><b class="${dev.ok ? 'ok' : 'muted'}">${esc(devVal)}</b></div>
+  if (dev.ok || dev.monthlyUsd > 0 || dev.bqConfigured) {
+    const devVal = dev.ok
+      ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} / ${fmtUsd(dev.monthlyUsd)}` : `${fmtUsd(dev.usedUsd)} 사용`)
+      : `${fmtUsd(dev.monthlyUsd)}/월`;
+    items.push({ label: 'Cloud 크레딧', val: devVal, ok: !!dev.ok });
+  }
+  if (!items.length) return '';
+  return `<div class="agy-ben-strip" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))" aria-label="Google 구독 혜택 사용량">
+    ${items.map((it) => `<div class="agy-ben-item"><span>${esc(it.label)}</span><b class="${it.ok ? 'ok' : 'muted'}">${esc(it.val)}</b></div>`).join('')}
   </div>`;
 }
 function agyBenefitsDrawerHTML(email) {
@@ -265,21 +274,32 @@ function agyBenefitsDrawerHTML(email) {
   const dev = b.devCredits || {};
   const colabTxt = colab.ok
     ? `${colab.balance} CCU${colab.burnRate != null ? ` (${colab.burnRate}/h)` : ''}`
-    : (colab.error || '미연결 (ADC 파일 필요)');
+    : (colab.error || (cli.colab ? '설치됨 · ADC 연결 필요' : '미설치 (아래에서 추가 설치)'));
   const flowTxt = flow.ok
     ? `${Number(flow.balance).toLocaleString(uiLocale())}점`
-    : (cli.gflow ? '미로그인 (gflow auth login)' : '미설치 (gflow-cli)');
+    : (cli.gflow ? '설치됨 · gflow auth login 필요' : '미설치 (아래에서 추가 설치)');
   const devTxt = dev.ok
     ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} 남음 / ${fmtUsd(dev.monthlyUsd)} (사용 ${fmtUsd(dev.usedUsd)})` : `이번 달 ${fmtUsd(dev.usedUsd)} 사용`)
     : (dev.error || (dev.monthlyUsd > 0 ? `월 ${fmtUsd(dev.monthlyUsd)} · BigQuery Export 미연결` : '미설정'));
+  const toolRow = (tool, label, installed) => `<div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+    <span>${esc(label)}</span>
+    ${installed
+      ? '<span class="badge ok">설치됨</span>'
+      : `<button type="button" class="btn-sm" data-ben-install="${tool}">추가 설치</button>`}
+  </div>`;
   return `<div class="ugrp agy-ben-box">
     <div class="ugrp-title">Google 구독 혜택 잔량</div>
     <div class="drw-kv"><span>Colab CCU</span><b>${esc(colabTxt)}</b></div>
     <div class="drw-kv"><span>Flow 크레딧</span><b>${esc(flowTxt)}</b></div>
     <div class="drw-kv"><span>Cloud 크레딧</span><b>${esc(devTxt)}</b></div>
     <details class="agy-ben-cfg">
-      <summary>계정별 수치 연동 설정</summary>
+      <summary>추가 설치 및 수치 연동 설정</summary>
       <div class="agy-ben-form" data-ben-form="${esc(email)}">
+        <div class="card" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px">
+          <div class="ums" style="margin:0">도구를 추가 설치하면 해당 사용량이 AGY 카드에 자동 표기됩니다.</div>
+          ${toolRow('colab', 'Google Colab CLI (CCU)', !!cli.colab)}
+          ${toolRow('gflow', 'gflow-cli (Flow 크레딧)', !!cli.gflow)}
+        </div>
         <label>구독 플랜 (월 Cloud 크레딧)
           <select data-ben-in="tier">
             <option value=""${!cfg.tier ? ' selected' : ''}>선택 안 함</option>
@@ -385,6 +405,26 @@ function openAgyDetailDrawer(cardId = 'agy') {
     if (bodyEl && !bodyEl._benBound) {
       bodyEl._benBound = true;
       bodyEl.addEventListener('click', async (ev) => {
+        const instBtn = ev.target.closest('[data-ben-install]');
+        if (instBtn) {
+          const tool = instBtn.dataset.benInstall;
+          instBtn.disabled = true;
+          instBtn.textContent = '설치 중…';
+          try {
+            const r = await api('/api/agy/benefits/install', { method: 'POST', requireOk: true, body: { tool } });
+            if (r.accounts) state.agyBenefits = r.accounts;
+            if (r.cli) state.agyBenefitsCli = r.cli;
+            toast('추가 설치가 완료되었습니다.');
+            bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
+            bodyEl.querySelector('.agy-ben-cfg')?.setAttribute('open', '');
+            if (state.sel.kind === 'usage') paintUsage();
+          } catch (err) {
+            instBtn.disabled = false;
+            instBtn.textContent = '추가 설치';
+            toast(err.message, 5500, 'danger');
+          }
+          return;
+        }
         const saveBtn = ev.target.closest('[data-ben-save]');
         if (!saveBtn) return;
         const email = saveBtn.dataset.benSave;

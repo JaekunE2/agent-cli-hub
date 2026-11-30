@@ -349,6 +349,23 @@ function createSystemRoutes(hub) {
       }
       return true;
     }
+    if (p === '/api/agy/benefits/install' && req.method === 'POST') {
+      const gb = hub.googleBenefits;
+      if (!gb) { send(res, 503, { ok: false, error: 'Google 혜택 조회가 초기화되지 않았습니다.' }); return true; }
+      try {
+        const b = await body(req);
+        const resInst = await gb.installTool(b?.tool);
+        const emails = [
+          ...(hub.agySwap?.getFast?.().accounts || []).map((a) => a.email),
+          hub.agyQuota?.get?.()?.account,
+        ].filter(Boolean);
+        const refreshed = await gb.refresh(emails, { force: true });
+        send(res, 200, { ok: true, ...resInst, accounts: refreshed.accounts, cli: refreshed.cli });
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message });
+      }
+      return true;
+    }
     if (p.startsWith('/api/artifact')) {
       const handled = await hub.artifactsMod.handle(p, url, req, res, () => body(req), (code, obj) => send(res, code, obj));
       if (handled !== false) return true;

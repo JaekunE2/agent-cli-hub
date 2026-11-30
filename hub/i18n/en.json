@@ -5142,5 +5142,15 @@
   "미등록": "Not registered",
   "설정 저장 및 조회": "Save & fetch",
   "Google 혜택 연동 설정을 저장했습니다.": "Google benefits sync settings saved.",
-  "Google 혜택 조회가 초기화되지 않았습니다.": "Google benefits service is not initialized."
+  "Google 혜택 조회가 초기화되지 않았습니다.": "Google benefits service is not initialized.",
+  "지원하지 않는 도구입니다.": "Unsupported tool.",
+  "설치 실패": "installation failed",
+  "설치됨 · ADC 연결 필요": "Installed · ADC connection required",
+  "미설치 (아래에서 추가 설치)": "Not installed (install below)",
+  "설치됨 · gflow auth login 필요": "Installed · gflow auth login required",
+  "추가 설치": "Install add-on",
+  "추가 설치 및 수치 연동 설정": "Add-on installation & numeric sync settings",
+  "도구를 추가 설치하면 해당 사용량이 AGY 카드에 자동 표기됩니다.": "Once installed, the corresponding usage will automatically appear on AGY cards.",
+  "gflow-cli (Flow 크레딧)": "gflow-cli (Flow credits)",
+  "추가 설치가 완료되었습니다.": "Add-on installation completed."
 }

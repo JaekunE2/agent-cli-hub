@@ -73,3 +73,24 @@ test('createGoogleBenefitsService aggregates Colab CCU, Flow credits, and BigQue
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('installTool installs allowlisted CLIs safely and rejects unknown tool names', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-gben-inst-'));
+  try {
+    const calls = [];
+    const execFn = async (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === 'python') return { ok: true, stdout: 'Successfully installed gflow-cli', stderr: '' };
+      if (cmd === 'gflow' && args[0] === '--version') return { ok: true, stdout: '0.5.0', stderr: '' };
+      return { ok: false, stdout: '', stderr: '' };
+    };
+    const svc = createGoogleBenefitsService({ baseDir: dir, execFn });
+    await assert.rejects(() => svc.installTool('evil-pkg'), /지원하지 않는 도구/);
+    const out = await svc.installTool('gflow');
+    assert.equal(out.ok, true);
+    assert.equal(out.cli.gflow, true);
+    assert.deepEqual(calls[0], ['python', ['-m', 'pip', 'install', '--user', 'gflow-cli']]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
