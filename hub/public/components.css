@@ -768,6 +768,10 @@ body.remote .desk { display: none; }
   .sys-top { padding: 0 12px; gap: 4px; }
   .sys-top .tablist { flex-wrap: wrap; width: 100%; overflow: visible; }
   .sys-top .tablist button { min-height: 34px; height: 34px; padding-inline: 8px; }
+  .tablist { flex-wrap: wrap; max-width: 100%; min-width: 0; row-gap: 4px; }
+  .tablist button { min-height: 34px; height: auto; padding: 5px 10px; font-size: 12.5px; }
+  .gpu-host-bar { width: 100%; min-width: 0; }
+  .gpu-host-tabs { flex: 1 1 100%; max-width: 100%; }
   .page-wrap { padding: 14px 12px 36px; gap: 16px; }
   .page-hd h1 { font-size: 18px; }
   .h-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

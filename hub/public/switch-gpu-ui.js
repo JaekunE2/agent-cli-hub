@@ -464,8 +464,8 @@ function paintGpu() {
     const serverList = q.servers || [];
     const activeHost = serverList.some((s) => s.id === state.gpuHostTab) ? state.gpuHostTab : 'overview';
     const hostTabBtn = (id, label, dotCls = '') => `<button role="tab" data-ghost-tab="${esc(id)}" aria-selected="${activeHost === id}" tabindex="${activeHost === id ? 0 : -1}" class="${activeHost === id ? 'on' : ''}">${dotCls ? `<span class="dot ${dotCls}" style="margin-right:5px"></span>` : ''}${esc(label)}</button>`;
-    const hostTabs = `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
-      <div class="tablist" role="tablist" data-keyboard-tabs aria-label="컴퓨터별 자원 보기">
+    const hostTabs = `<div class="row gpu-host-bar" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
+      <div class="tablist gpu-host-tabs" role="tablist" data-keyboard-tabs aria-label="컴퓨터별 자원 보기">
         ${hostTabBtn('overview', '전체 · 이 PC')}
         ${serverList.map((s) => hostTabBtn(s.id, s.name || s.id, s.reachable == null ? 'dead' : s.reachable ? 'idle' : 'busy')).join('')}
       </div>
