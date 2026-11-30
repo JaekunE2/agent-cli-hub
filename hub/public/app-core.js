@@ -599,7 +599,7 @@ const consoleOf = (pid) => state.consoles.find((c) => c.pids.includes(pid));
 const sessionOfConsole = (c) => state.live.find((s) => c.pids.includes(s.pid));
 // claude sets its terminal title to the session name ("✳ task"); strip the status glyph
 const stripGlyph = (s) => String(s || '').replace(/^[^\p{L}\p{N}]+\s*/u, '');
-const providerName = agent => ({ claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor' })[agent] || '터미널';
+const providerName = agent => ({ claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor', gflow: 'Google Flow' })[agent] || '터미널';
 function recentSession(id) {
   if (!id) return undefined;
   return state.recent.find(r => r.sessionId === id)
@@ -876,6 +876,7 @@ const AG_SVG = {
   claude: '<img src="/icon-claude.png" alt="Claude">',
   codex: '<img src="/icon-openai.png" alt="ChatGPT">',
   agy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="agG" x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34A853"/><stop offset="35%" stop-color="#FBBC05"/><stop offset="68%" stop-color="#EA4335"/><stop offset="100%" stop-color="#4285F4"/></linearGradient></defs><path d="M4.2 19.5C6.8 11.8 9.2 4.5 12 4.5s5.2 7.3 7.8 15c.3.9-.6 1.6-1.4 1.1-2.5-1.6-4.4-2.4-6.4-2.4s-3.9.8-6.4 2.4c-.8.5-1.7-.2-1.4-1.1Z" fill="url(#agG)"/></svg>',
+  gflow: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="gfG" x1="3" y1="21" x2="21" y2="3" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/></linearGradient></defs><path d="M12 2.5l2.1 5.9 5.9 2.1-5.9 2.1L12 18.5l-2.1-5.9L4 10.5l5.9-2.1L12 2.5Z" fill="url(#gfG)"/><circle cx="18.5" cy="18.5" r="2.2" fill="#4285F4"/></svg>',
   bot: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 3v5M9 3h6"/><circle cx="9" cy="14" r="1.2" fill="currentColor"/><circle cx="15" cy="14" r="1.2" fill="currentColor"/><path d="M9.5 17.5h5"/></svg>',
   cursor: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3l14 9-6.5 1.5L9.5 20 5 3Z"/></svg>',
   operator: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2"/></svg>',
@@ -892,11 +893,13 @@ function agentIcon(agent, dot = '') {
     const acc = state.agyQuota?.account;
     return wrap(`<span class="ag-ico agy" title="Antigravity${acc ? ` (${esc(acc)})` : ''}">${AG_SVG.agy}</span>`);
   }
+  if (agent === 'gflow') return wrap(`<span class="ag-ico gflow" title="Google Flow">${AG_SVG.gflow}</span>`);
   return wrap(`<span class="ag-ico claude" title="Claude">${AG_SVG.claude}</span>`);
 }
 function agentBadge(agent) {
   if (agent === 'codex') return '<span class="badge cx">Codex</span>';
   if (agent === 'cursor') return '<span class="badge">Cursor</span>';
+  if (agent === 'gflow') return '<span class="badge">Google Flow</span>';
   if (agent === 'agy') {
     const acc = state.agyQuota?.account;
     return `<span class="badge agy">antigravity${acc ? ` [${esc(acc)}]` : ''}</span>`;
