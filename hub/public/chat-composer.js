@@ -1664,6 +1664,12 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (compareTargets || mentionMatch) {
       const targets = compareTargets || [mentionMatch[1].toLowerCase()];
       const question = (compareTargets ? compareQuestion : mentionMatch[2]).trim();
+      const isFlow = targets[0] === 'gflow';
+      if (isFlow && chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+      const flowImages = isFlow ? chatAttCtl.snapshot() : [];
+      if (isFlow && !flowImages.length && /\]\(<?\/?[a-z]:[\\/][^\n]*?\.(?:png|jpe?g|webp)>?\)/i.test(question)) {
+        return toast('Google Flow에 보낼 이미지를 첨부하세요. 로컬 이미지 링크만으로는 전달되지 않습니다.');
+      }
       const compareId = compareTargets ? `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 9)}` : '';
       const selectedText = quotedMsg?.text ? String(quotedMsg.text) : '';
       if (quotedMsg) setQuotedMsg(null);
@@ -1676,7 +1682,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const sessionKey = callSid || (curTermId ? `term:${curTermId}` : recoveryKey);
       const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
       const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
-      const directAttachments = (!compareTargets && targets[0] === 'gflow') ? chatAttCtl.takePaths() : [];
+      const directAttachments = flowImages.map(item => item.path);
       const runDirect = async (targetAg) => {
         const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
         const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : pref.account;
@@ -1759,6 +1765,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           });
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
+          if (targetAg === 'gflow') chatAttCtl.discard(flowImages);
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'done',
             reply: r.reply || streamed || '',
@@ -1771,6 +1778,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         } catch (err) {
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
+          if (targetAg === 'gflow' && !repIn.value) { repIn.value = typed; fitRep(); }
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'error',
             error: err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'),

@@ -57,10 +57,17 @@ function buildGflowArgs({ prompt, model = 'nano2', aspect = '16:9', profile = ''
     ? ['video', 'generate', prompt, '--model', safeModel, '--aspect', safeAspect, '--out-dir', outDir, '--json']
     : ['image', 'generate', prompt, '--model', safeModel, '--aspect', safeAspect, '--out', outDir, '--json'];
   if (profile) args.push('--profile', profile);
-  for (const ref of (Array.isArray(refPaths) ? refPaths : []).slice(0, 3)) {
-    if (typeof ref === 'string' && ref.trim() && fs.existsSync(ref.trim())) {
-      args.push('--ref', ref.trim());
+  const refs = (Array.isArray(refPaths) ? refPaths : []).map(ref =>
+    typeof ref === 'string' ? ref.trim().replace(/^"(.*)"$/, '$1') : '');
+  const initialFrame = video && safeModel === 'veo-quality';
+  if (refs.length > (initialFrame ? 1 : 3)) {
+    throw new Error(initialFrame ? 'Veo Quality에는 시작 이미지 한 장만 첨부할 수 있습니다.' : 'Google Flow에는 이미지를 최대 3장까지 첨부할 수 있습니다.');
+  }
+  for (const ref of refs) {
+    if (!/\.(png|jpe?g|webp)$/i.test(ref) || !fs.statSync(ref, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('첨부 이미지를 읽을 수 없습니다. PNG, JPEG 또는 WebP 파일을 다시 첨부하세요.');
     }
+    args.push(initialFrame ? '--initial-frame' : '--ref', ref);
   }
   return { args, video, model: safeModel, aspect: safeAspect };
 }
@@ -152,6 +159,8 @@ async function runGflowDirect({ prompt, model = 'nano2', aspect = '16:9', profil
   const lines = [];
   const metaHeader = `**gflow (${video ? '영상' : '이미지'} · ${safeModel} · ${safeAspect})**${profile ? ` · \`${profile}\`` : ''}`;
   lines.push(metaHeader);
+  if (args.includes('--initial-frame')) lines.push('입력 이미지: 시작 프레임 1장');
+  else if (args.includes('--ref')) lines.push(`입력 이미지: 참조 ${refPaths.length}장`);
   if (created.length) {
     for (const f of created) {
       if (f.kind === 'image') {

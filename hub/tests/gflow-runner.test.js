@@ -1,6 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
 const { getGflowCliOptions, isVideoModel, buildGflowArgs } = require('../gflow-runner');
 
 test('gflow-runner exposes image/video models and builds exact CLI arguments', () => {
@@ -19,4 +22,17 @@ test('gflow-runner exposes image/video models and builds exact CLI arguments', (
   assert.equal(vid.video, true);
   assert.equal(vid.aspect, '16:9'); // Video clamps unsupported 1:1 to 16:9
   assert.deepEqual(vid.args, ['video', 'generate', 'pan shot', '--model', 'veo-fast', '--aspect', '16:9', '--out-dir', '/tmp/vid', '--json', '--profile', 'pkm08112@gmail.com']);
+});
+
+test('Flow passes spaced image paths intact and requires valid attachments', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow refs '));
+  const image = path.join(dir, 'reference image.png');
+  fs.writeFileSync(image, '');
+  t.after(() => { fs.unlinkSync(image); fs.rmdirSync(dir); });
+  const refPaths = [image];
+  const input = { prompt: 'Show this screen', outDir: dir, refPaths };
+  assert.deepEqual(buildGflowArgs({ ...input, model: 'veo-quality' }).args.slice(-2), ['--initial-frame', image]);
+  assert.deepEqual(buildGflowArgs({ ...input, model: 'veo-fast', refPaths: [`"${image}"`] }).args.slice(-2), ['--ref', image]);
+  assert.throws(() => buildGflowArgs({ ...input, model: 'veo-quality', refPaths: [image, image] }), /Veo Quality/);
+  assert.throws(() => buildGflowArgs({ ...input, refPaths: [path.join(dir, 'missing.png')] }), /PNG/);
 });
