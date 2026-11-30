@@ -443,19 +443,63 @@ function openAgyDetailDrawer(cardId = 'agy') {
           const email = connBtn.dataset.benEmail;
           const prevTxt = connBtn.textContent;
           connBtn.disabled = true;
-          connBtn.textContent = '브라우저 로그인 대기 중…';
-          toast('열린 브라우저 창에서 해당 Google 계정으로 로그인해 주세요.', 5000);
+          connBtn.textContent = '준비 중…';
           try {
             const r = await api('/api/agy/benefits/connect', { method: 'POST', requireOk: true, body: { email, target } });
-            if (!state.agyBenefits) state.agyBenefits = {};
-            if (r.benefit) state.agyBenefits[email.toLowerCase()] = r.benefit;
-            if (r.cli) state.agyBenefitsCli = r.cli;
-            toast('계정 연결이 완료되었습니다.');
-            bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
-            if (state.sel.kind === 'usage') paintUsage();
+            if (r.mode === 'oauth-code' && r.authUrl) {
+              window.open(r.authUrl, '_blank', 'noopener');
+              let box = bodyEl.querySelector('[data-colab-code-box]');
+              if (!box) {
+                box = document.createElement('div');
+                box.className = 'card';
+                box.dataset.colabCodeBox = r.flowId;
+                box.style.cssText = 'padding:10px;display:flex;flex-direction:column;gap:8px;margin-top:8px';
+                bodyEl.querySelector('.agy-ben-box')?.appendChild(box);
+              } else {
+                box.dataset.colabCodeBox = r.flowId;
+              }
+              box.innerHTML = `<div class="ums" style="margin:0">새 탭에서 Google 로그인 후 표시되는 인증 코드를 아래에 붙여넣으세요.</div>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <a class="ghost btn-sm" href="${esc(r.authUrl)}" target="_blank" rel="noopener">Google 로그인 페이지 다시 열기 ↗</a>
+                </div>
+                <div class="row" style="gap:6px">
+                  <input type="text" data-colab-code-in placeholder="인증 코드 붙여넣기" style="flex:1;min-width:0">
+                  <button type="button" class="primary btn-sm" data-colab-code-submit="${esc(r.flowId)}">코드 제출</button>
+                </div>`;
+              box.querySelector('[data-colab-code-in]')?.focus();
+              connBtn.disabled = false;
+              connBtn.textContent = prevTxt;
+              return;
+            }
+            toast('PC에 Chrome 로그인 창을 열었습니다. 로그인 완료 후 “지금 조회”를 눌러주세요.', 6500);
+            connBtn.disabled = false;
+            connBtn.textContent = prevTxt;
           } catch (err) {
             connBtn.disabled = false;
             connBtn.textContent = prevTxt;
+            toast(err.message, 6000, 'danger');
+          }
+          return;
+        }
+        const codeBtn = ev.target.closest('[data-colab-code-submit]');
+        if (codeBtn) {
+          const flowId = codeBtn.dataset.colabCodeSubmit;
+          const codeIn = bodyEl.querySelector('[data-colab-code-in]');
+          const code = codeIn?.value?.trim() || '';
+          if (!code) return toast('인증 코드를 먼저 입력해 주세요.');
+          codeBtn.disabled = true;
+          codeBtn.textContent = '확인 중…';
+          try {
+            const r = await api('/api/agy/benefits/colab-code', { method: 'POST', requireOk: true, body: { flowId, code } });
+            if (!state.agyBenefits) state.agyBenefits = {};
+            if (r.benefit) state.agyBenefits[r.email.toLowerCase()] = r.benefit;
+            if (r.cli) state.agyBenefitsCli = r.cli;
+            toast('Colab 계정 연결이 완료되었습니다.');
+            bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
+            if (state.sel.kind === 'usage') paintUsage();
+          } catch (err) {
+            codeBtn.disabled = false;
+            codeBtn.textContent = '코드 제출';
             toast(err.message, 6000, 'danger');
           }
           return;
@@ -567,10 +611,9 @@ async function loadCodexTokenDetail(host, account) {
     host.innerHTML = bounds + (groups.length ? `
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
       <div class="drw-kv"><span>출력</span><b>${codexCount(codexSum(groups, 'output_tokens'))}</b></div>
-      ${estimate?.sample ? `<div class="drw-kv"><span>초기화 이후 이 PC 사용률 추정</span><b>${estimate.percent == null ? '보정 표본 부족' : point(estimate.percent) + '%'}</b></div>` : ''}
+      ${estimate?.costUsd != null ? `<div class="drw-kv"><span>API 환산액 추정</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
-        ${estimate?.costUsd != null ? `<div class="drw-kv"><span>표준 단가 환산액</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
-        ${estimate?.sample && estimate.percent != null ? `<div class="ums">보정 구간 ${usd(estimate.sample.costUsd)} · 계정 +${point(estimate.sample.changePoints)}%p · 다른 기기 동시 사용 포함 가능</div>` : ''}
+        ${estimate?.costUsd != null ? '<div class="ums">모델별 표준 API 단가로 환산한 처리량입니다.</div>' : ''}
         ${estimate?.breakdown ? `<div class="ums">비캐시 입력 ${usd(estimate.breakdown.uncachedUsd)} · 캐시 읽기 ${usd(estimate.breakdown.cachedUsd)} · 출력 ${usd(estimate.breakdown.outputUsd)}</div>` : ''}
         <div class="drw-kv"><span>캐시 읽기</span><b>${codexCount(codexSum(groups, 'cached_input_tokens'))}</b></div>
         <div class="drw-kv"><span>전체 처리 토큰 (캐시 포함)</span><b>${codexCount(codexSum(groups, 'total_tokens'))}</b></div>

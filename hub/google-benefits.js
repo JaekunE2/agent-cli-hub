@@ -2,7 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -303,6 +303,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
         if (colabTokenJson) {
           try { colabAccessToken = (await exchangeAdcRefreshToken(colabTokenJson, fetcher)) || colabAccessToken; } catch {}
         }
+        const bqAccessToken = adcAccessToken || colabAccessToken;
         const colab = await fetchColabForAccount(email, row, colabAccessToken, cli.colab, cli.colabCmd || 'colab');
         const flowKey = String(row.gflowProfile || email).trim().toLowerCase();
         const flowVal = gflowMap.has(flowKey) ? gflowMap.get(flowKey) : gflowMap.get(email.split('@')[0]);
@@ -316,12 +317,12 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
           autoDetected: !row.tier && !!detected.tier,
           monthlyUsd: effectiveMonthlyUsd,
           bqConfigured: Boolean(row.bqProject && row.bqTable),
-          needsSetup: !(row.bqProject && row.bqTable && adcJson),
+          needsSetup: !(row.bqProject && row.bqTable && (adcJson || colabTokenJson)),
         };
-        if (adcAccessToken && row.bqProject && row.bqTable) {
+        if (bqAccessToken && row.bqProject && row.bqTable) {
           try {
             const bq = await queryBigQueryCredits({
-              accessToken: adcAccessToken,
+              accessToken: bqAccessToken,
               projectId: row.bqProject,
               bqTable: row.bqTable,
               monthlyUsd: effectiveMonthlyUsd,
@@ -380,6 +381,9 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     return getPublicConfig(key);
   };
 
+  const pendingColabFlows = new Map();
+  const activeGflowProcs = new Map();
+
   const connectTool = async (email, target) => {
     const key = String(email || '').trim().toLowerCase();
     if (!key || !key.includes('@')) throw new Error('유효한 Google 계정 이메일이 필요합니다.');
@@ -388,37 +392,101 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
       const gflowCmd = findPythonScriptExe('gflow');
       const cfg = readConfig();
       const profile = String(cfg[key]?.gflowProfile || key).trim();
-      const r = await execFn(gflowCmd, ['auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], { timeout: 180000 });
-      cache.at = 0;
-      if (!r.ok) {
-        const detail = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
-        throw new Error(`Flow 로그인 실패${detail ? `: ${detail}` : ''}`);
+      const prev = activeGflowProcs.get(key);
+      if (prev && prev.exitCode === null) {
+        try { prev.kill(); } catch {}
       }
-      return { ok: true, target: 'gflow', email: key };
+      const child = spawn(gflowCmd, ['auth', 'login', '--browser', 'chrome', '--profile', profile, '--account', key], {
+        windowsHide: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeGflowProcs.set(key, child);
+      let earlyErr = '';
+      child.stdout?.on('data', (c) => { earlyErr += String(c); });
+      child.stderr?.on('data', (c) => { earlyErr += String(c); });
+      child.on('exit', () => {
+        if (activeGflowProcs.get(key) === child) activeGflowProcs.delete(key);
+        cache.at = 0;
+      });
+      const exitedEarly = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 1800);
+        child.once('exit', (code) => { clearTimeout(timer); resolve(code !== 0); });
+      });
+      if (exitedEarly) {
+        const detail = earlyErr.trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
+        throw new Error(`Flow 로그인 창 실행 실패${detail ? `: ${detail}` : ''}`);
+      }
+      return { ok: true, target: 'gflow', email: key, mode: 'browser-window' };
     }
     if (t === 'colab') {
       const colabCmd = findPythonScriptExe('colab');
-      // Clear single-slot OS keyring token first so Colab CLI opens fresh browser login for this account.
+      for (const [fid, flow] of pendingColabFlows.entries()) {
+        if (flow.email === key) {
+          try { flow.child.kill(); } catch {}
+          pendingColabFlows.delete(fid);
+        }
+      }
       await execFn('python', ['-c', 'import keyring\ntry:\n keyring.delete_password("google-colab-cli","oauth_token")\nexcept Exception:\n pass'], { timeout: 10000 });
-      const r = await execFn(colabCmd, ['usage'], { timeout: 180000 });
-      if (!r.ok) {
-        const detail = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
-        throw new Error(`Colab 로그인 실패${detail ? `: ${detail}` : ''}`);
-      }
-      const readTok = await execFn('python', ['-c', 'import keyring, sys\nv = keyring.get_password("google-colab-cli","oauth_token")\nif v: sys.stdout.write(v)'], { timeout: 10000 });
-      const tokStr = (readTok.stdout || '').trim();
-      if (tokStr) {
-        try {
-          const parsed = JSON.parse(tokStr);
-          if (parsed && parsed.refresh_token) {
-            writeJsonAtomic(path.join(profilesDir, sanitizeEmailKey(key), 'colab-token.json'), parsed);
+      const child = spawn(colabCmd, ['usage'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let buf = '';
+      const authUrl = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          reject(new Error('Colab 로그인 URL을 가져오지 못했습니다.'));
+        }, 12000);
+        const onChunk = (chunk) => {
+          buf += String(chunk || '');
+          const m = /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\S+/i.exec(buf);
+          if (m) {
+            clearTimeout(timer);
+            resolve(m[0]);
           }
-        } catch {}
-      }
-      cache.at = 0;
-      return { ok: true, target: 'colab', email: key };
+        };
+        child.stdout?.on('data', onChunk);
+        child.stderr?.on('data', onChunk);
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`Colab 로그인 시작 실패 (code ${code ?? 'unknown'})`));
+        });
+      });
+      const flowId = `colab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const expire = setTimeout(() => {
+        const cur = pendingColabFlows.get(flowId);
+        if (cur) { try { cur.child.kill(); } catch {} pendingColabFlows.delete(flowId); }
+      }, 5 * 60 * 1000);
+      pendingColabFlows.set(flowId, { email: key, child, expire });
+      return { ok: true, target: 'colab', email: key, mode: 'oauth-code', flowId, authUrl };
     }
     throw new Error('지원하지 않는 연결 대상입니다.');
+  };
+
+  const submitColabCode = async (flowId, code) => {
+    const flow = pendingColabFlows.get(String(flowId || '').trim());
+    if (!flow) throw new Error('진행 중인 Colab 로그인 세션이 없거나 만료되었습니다. 다시 시도해 주세요.');
+    const cleanCode = String(code || '').trim();
+    if (!cleanCode) throw new Error('인증 코드를 입력해 주세요.');
+    clearTimeout(flow.expire);
+    pendingColabFlows.delete(flowId);
+    let out = '';
+    flow.child.stdout?.on('data', (c) => { out += String(c); });
+    flow.child.stderr?.on('data', (c) => { out += String(c); });
+    const exitCode = await new Promise((resolve) => {
+      const timer = setTimeout(() => { try { flow.child.kill(); } catch {} resolve(-1); }, 30000);
+      flow.child.once('exit', (c) => { clearTimeout(timer); resolve(c ?? 0); });
+      try { flow.child.stdin.write(cleanCode + '\n'); flow.child.stdin.end(); } catch { resolve(-1); }
+    });
+    if (exitCode !== 0) {
+      const detail = out.trim().split(/\r?\n/).slice(-3).join(' ').slice(0, 220);
+      throw new Error(`Colab 인증 코드 확인 실패${detail ? `: ${detail}` : ''}`);
+    }
+    const readTok = await execFn('python', ['-c', 'import keyring, sys\nv = keyring.get_password("google-colab-cli","oauth_token")\nif v: sys.stdout.write(v)'], { timeout: 10000 });
+    const tokStr = (readTok.stdout || '').trim();
+    if (!tokStr) throw new Error('Colab 인증 토큰을 저장하지 못했습니다.');
+    const parsed = JSON.parse(tokStr);
+    if (!parsed || !parsed.refresh_token) throw new Error('유효한 Colab refresh_token을 찾지 못했습니다.');
+    writeJsonAtomic(path.join(profilesDir, sanitizeEmailKey(flow.email), 'colab-token.json'), parsed);
+    cache.at = 0;
+    return { ok: true, email: flow.email };
   };
 
   return {
@@ -427,6 +495,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     saveAdcJson,
     installTool,
     connectTool,
+    submitColabCode,
     refresh,
     getFast: () => ({ ok: true, fetchedAt: cache.at, cli: cache.cli, accounts: cache.byEmail }),
   };

@@ -378,10 +378,22 @@ function createSystemRoutes(hub) {
       try {
         const b = await body(req);
         const resConn = await gb.connectTool(b?.email, b?.target);
+        send(res, 200, resConn);
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message });
+      }
+      return true;
+    }
+    if (p === '/api/agy/benefits/colab-code' && req.method === 'POST') {
+      const gb = hub.googleBenefits;
+      if (!gb) { send(res, 503, { ok: false, error: 'Google 혜택 조회가 초기화되지 않았습니다.' }); return true; }
+      try {
+        const b = await body(req);
+        const done = await gb.submitColabCode(b?.flowId, b?.code);
         const swapList = hub.agySwap?.getFast?.().accounts || [];
         const plansByEmail = Object.fromEntries(swapList.filter((a) => a.email && a.plan).map((a) => [a.email.toLowerCase(), a.plan]));
-        const refreshed = await gb.refresh([resConn.email], { force: true, plansByEmail });
-        send(res, 200, { ok: true, ...resConn, benefit: refreshed.accounts?.[resConn.email] || null, cli: refreshed.cli });
+        const refreshed = await gb.refresh([done.email], { force: true, plansByEmail });
+        send(res, 200, { ok: true, email: done.email, benefit: refreshed.accounts?.[done.email] || null, cli: refreshed.cli });
       } catch (e) {
         send(res, 400, { ok: false, error: e.message });
       }
