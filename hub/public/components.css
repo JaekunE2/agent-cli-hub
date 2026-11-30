@@ -726,9 +726,13 @@ body.remote .desk { display: none; }
   .tdock-comp textarea { font-size: 16px; min-height: 44px; padding: 9px 11px; }
 }
 @media (max-width: 760px) {
-  html, body { height: 100dvh; }
+  html, body { height: 100dvh; overflow: hidden; overscroll-behavior: none; }
   body { flex-direction: column; }
-  .mtop { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+  .mtop { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+  main { flex: 1 1 0; min-height: 0; }
+  #view:has(> .dock-ws) { flex: 1 1 0; min-height: 0; overflow: hidden; }
+  .dock-ws { height: 100%; overflow: hidden; }
+  .dock-pane.single { flex: 1 1 0 !important; height: 100%; min-height: 0; border-bottom: 0; }
   .side { position: fixed; top: 0; bottom: 0; left: 0; width: min(84vw, 292px); z-index: 35; visibility: hidden; transform: translateX(-105%); transition: transform .2s ease; box-shadow: 4px 0 28px rgba(0,0,0,.32); }
   body.drawer .side { visibility: visible; transform: none; }
   body.drawer #backdrop { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.42); z-index: 30; }

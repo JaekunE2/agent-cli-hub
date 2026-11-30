@@ -6,6 +6,7 @@
   const OPEN_TERM_KEY = 'ach.dockOpen.term.v1';
   const OPEN_RECENT_KEY = 'ach.dockOpen.recent.v1';
   const ALL_PANES = ['term', 'chat', 'code', 'windows'];
+  const isCompactMobile = () => typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 760px)').matches;
 
   function loadJson(key, fallback) {
     try {
@@ -46,14 +47,18 @@
   }
 
   function getDockOpen(mode, explicitTab = null) {
+    const mobile = isCompactMobile();
     if (explicitTab === 'screen') return ['term'];
-    if (explicitTab === 'split') return ['term', 'chat'];
+    if (explicitTab === 'split') return mobile ? ['chat'] : ['term', 'chat'];
     if (explicitTab === 'chat' && mode === 'term') return ['chat'];
     const key = mode === 'recent' ? OPEN_RECENT_KEY : OPEN_TERM_KEY;
     const saved = loadJson(key, null);
     if (Array.isArray(saved) && saved.length) {
       const valid = saved.filter((x) => ALL_PANES.includes(x));
-      if (valid.length) return valid;
+      if (valid.length) {
+        if (mobile && valid.length > 1) return [valid.includes('chat') ? 'chat' : valid[0]];
+        return valid;
+      }
     }
     if (mode === 'recent') return ['chat'];
     try {
@@ -61,7 +66,7 @@
       if (old === 'screen') return ['term'];
       if (old === 'chat') return ['chat'];
     } catch {}
-    return ['term', 'chat'];
+    return mobile ? ['chat'] : ['term', 'chat'];
   }
 
   function saveDockOpen(mode, openList) {
@@ -242,6 +247,11 @@
     if (!openSet.size) {
       const firstAvail = order.find((p) => panelsMeta[p]);
       if (firstAvail) openSet.add(firstAvail);
+    }
+    if (isCompactMobile() && openSet.size > 1) {
+      const pick = openSet.has('chat') ? 'chat' : [...openSet][0];
+      openSet.clear();
+      openSet.add(pick);
     }
 
     const wsEl = document.createElement('div');
@@ -445,6 +455,15 @@
 
     const togglePanel = (id, forceState = null) => {
       if (!paneEls.has(id)) return false;
+      if (isCompactMobile()) {
+        if (forceState === false) return false;
+        if (openSet.size === 1 && openSet.has(id)) return true;
+        openSet.clear();
+        openSet.add(id);
+        rebuildLayout();
+        panelsMeta[id]?.onShow?.();
+        return true;
+      }
       const next = forceState === null ? !openSet.has(id) : !!forceState;
       if (!next && openSet.size <= 1) {
         if (typeof toast === 'function') toast('최소 하나의 패널은 열려 있어야 합니다', 2200);
