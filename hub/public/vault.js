@@ -799,7 +799,7 @@
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        const r = await api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'] } });
+        const r = await api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true } });
         if (r.error) throw new Error(r.error);
         vaultState = r.state;
         paintVault();

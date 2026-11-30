@@ -45,6 +45,35 @@ test('link creation failure leaves the existing CLI skill and Vault original in 
   assert.deepEqual(fs.readdirSync(path.dirname(destination)), ['example']);
 });
 
+test('bundled sync refreshes Hub skills and preserves custom harness content', (t) => {
+  const env = makeTempEnv();
+  t.after(() => {
+    assert.equal(path.dirname(env.base), os.tmpdir());
+    fs.rmSync(env.base, { recursive: true, force: true });
+  });
+  const skillDir = path.join(env.repoRoot, 'skills', 'agent-cli-hub');
+  const guidance = path.join(env.repoRoot, 'guidance');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.mkdirSync(guidance, { recursive: true });
+  const source = path.join(skillDir, 'SKILL.md');
+  fs.writeFileSync(source, 'Hub root {{REPO}}');
+  fs.writeFileSync(path.join(guidance, 'shared-harness.md'), '# Bundled\n\nUse CCD.\n');
+  const vault = createUnifiedVault(env);
+  const harness = path.join(env.vaultDir, 'harness', 'shared.md');
+  fs.mkdirSync(path.dirname(harness), { recursive: true });
+  fs.writeFileSync(harness, '# Personal\n\nKeep this.\n');
+  const codex = path.join(env.homeDir, '.codex');
+  fs.mkdirSync(codex);
+  const config = path.join(codex, 'config.toml');
+  fs.writeFileSync(config, '# Mine\n');
+  for (let i = 0; i < 2; i++) vault.syncToClis({ bundled: true });
+  assert.equal(fs.readFileSync(path.join(codex, 'skills', 'agent-cli-hub', 'SKILL.md'), 'utf8'), 'Hub root ' + env.repoRoot);
+  assert.equal(fs.readFileSync(config, 'utf8'), '# Mine\n');
+  const text = fs.readFileSync(path.join(codex, 'AGENTS.md'), 'utf8');
+  assert.match(text, /Keep this/);
+  assert.equal((text.match(/Use CCD\./g) || []).length, 1);
+});
+
 test('prepareLaunch respects CLI targets, the Codex account home, and auto-load', (t) => {
   const env = makeTempEnv();
   t.after(() => fs.rmSync(env.base, { recursive: true, force: true }));

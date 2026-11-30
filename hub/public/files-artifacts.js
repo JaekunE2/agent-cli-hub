@@ -442,33 +442,60 @@ function linkPaths(html) {
     .replace(new RegExp(`&quot;((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^&"\`<>|*?]+?\\.(?:${extPattern}))&quot;`, 'gi'), (_, p) => mkChip(p))
     .replace(new RegExp(`(^|[\\s(>])((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^\\s"'\`<>|*?()\\[\\]{}]+?\\.(?:${extPattern}))(?=[\\s.,;:)<]|$|&)`, 'gi'), (_, pre, p) => `${pre}${mkChip(p)}`);
 }
-document.addEventListener('click', async (e) => {
+document.addEventListener('click', (e) => {
   const a = e.target.closest('.artlink');
   if (!a) return;
   e.preventDefault();
+  const path = a.dataset.fileUrl ? decodeFileLink(a.dataset.apath) : a.dataset.apath;
+  return openLinkedFile(path, Number(a.dataset.aline || 0));
+}, true);
+
+function decodeFileLink(path) {
+  try { return decodeURIComponent(path); } catch { return path; }
+}
+
+async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false } = {}) {
   const sid = currentSessionId();
+  const termId = state.sel.kind === 'term' ? state.sel.id : '';
   const gen = viewGen;
-  if (!sid) return toast('세션을 알 수 없습니다');
-  const rawPath = a.dataset.apath.replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
-  const lineNum = Number(a.dataset.aline || 0);
-  if (lineNum > 0 && window.HUB_CODE) {
+  if (!sid && !termId) return toast('세션을 알 수 없습니다');
+  const rawPath = path.replace(/^[\\/](?=[a-z]:[\\/])/i, '').replace(/^\/([a-z])\//i, (_, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
+  const markdown = /\.md$/i.test(rawPath);
+  if (!markdown && lineNum > 0 && window.HUB_CODE) {
     return window.HUB_CODE.open({ path: rawPath, line: lineNum });
   }
-  const want = rawPath.toLowerCase();
-  const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid)}`);
-  if (gen !== viewGen) return;
-  const it = items.find((x) => x.path.toLowerCase() === want || x.path.toLowerCase().endsWith(want));
-  if (it) {
-    if (window.ACH_PREVIEW?.hasActive() && ['html', 'markdown', 'image', 'pdf', 'text', 'video', 'audio'].includes(it.kind)) {
-      return window.ACH_PREVIEW.openArtifact(sid, it);
+  const pathKey = (value) => value.replace(/\//g, '\\').toLowerCase();
+  const isAbsolute = /^(?:[a-z]:\\|\\\\)/i.test(rawPath);
+  const previewListed = async (file) => {
+    const want = pathKey(file);
+    const items = await loadChatArtifactItems(sid, termId);
+    if (gen !== viewGen) return true;
+    const it = items.find(x => pathKey(x.path) === want || (!isAbsolute && pathKey(x.path).endsWith(`\\${want}`)));
+    if (!it) return false;
+    if (sid && window.ACH_PREVIEW?.hasActive() && ['html', 'markdown', 'image', 'pdf', 'text', 'video', 'audio'].includes(it.kind)) {
+      window.ACH_PREVIEW.openArtifact(sid, it);
+    } else {
+      await openArtifact(sid, it, artUrl(sid, it.path, termId), artifactChatTarget());
     }
-    return openArtifact(sid, it);
+    return true;
+  };
+  try {
+    if (await previewListed(rawPath)) return;
+  } catch (error) {
+    if (gen === viewGen) toast(error.message, 5000, 'danger');
+    return;
+  }
+  const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.();
+  if (markdown && isAbsolute && (workspaceDenied || !root || !pathKey(rawPath).startsWith(pathKey(root).replace(/\\+$/, '') + '\\'))) {
+    return addArtifactDialog(sid, async (file) => {
+      if (!await previewListed(file)) toast('등록한 파일을 미리 볼 수 없습니다.', 5000, 'danger');
+    }, rawPath);
   }
   if (window.HUB_CODE && !/\.(png|jpe?g|gif|webp|bmp|ico|pdf|mp4|webm|mov|mp3|wav|zip|tar|gz|exe|dll|woff2?)$/i.test(rawPath)) {
-    return window.HUB_CODE.open({ path: rawPath, line: lineNum || 1 });
+    return window.HUB_CODE.open({ cwd, path: rawPath, line: lineNum || 1 });
   }
   toast('산출물로 인식되지 않은 파일입니다 (파일이 없거나 숨김 처리됨)');
-}, true);
+}
 function currentSessionId() {
   const s = state.sel;
   if (s.kind === 'recent') return s.id;
@@ -516,6 +543,7 @@ async function inferChatArtifacts(text, { chatHost, sid, termId } = {}) {
 
 async function loadChatArtifactItems(sid, termId) {
   const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`, {
+    requireOk: true,
     signal: AbortSignal.timeout(1800),
   });
   return items;
@@ -1056,12 +1084,14 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
   return tryUpload();
 }
 
-function addArtifactDialog(sid, done) {
-  const body = `
+function addArtifactDialog(sid, done, initialPath = '') {
+  const term = state.sel.kind === 'term' ? state.sel.id : '';
+  const body = `${initialPath ? '<p>경로를 확인하고 이 세션의 산출물에 등록하면 파일을 미리 볼 수 있습니다.</p>' : ''}
     <label>파일 경로<br><input id="apPath" style="width:100%" placeholder="예: C:\\work\\project\\out\\result.mp4 — 파일을 여기로 끌어놓아도 됩니다"></label>
     <label>이름 (선택)<br><input id="apTitle" style="width:100%" placeholder="예: 최종 비교 영상"></label>`;
-  const d = openDrawer({ title: '산출물 지정', bodyHTML: body, footerHTML: '<button data-drw-close>취소</button><button class="primary" id="apOk">추가</button>', width: 440 });
+  const d = openDrawer({ title: '산출물 지정', bodyHTML: body, footerHTML: `<button data-drw-close>취소</button><button class="primary" id="apOk">${initialPath ? '등록 후 미리보기' : '추가'}</button>`, width: 440 });
   const pathInput = $('#apPath', d);
+  pathInput.value = initialPath;
   attachFileInput($('.drw-body', d), (txt) => { pathInput.value = txt.trim().replace(/^"|"$/g, ''); }, null, {
     onPaths: ([path]) => { pathInput.value = path; },
   });
@@ -1069,9 +1099,9 @@ function addArtifactDialog(sid, done) {
     const button = e.currentTarget;
     button.disabled = true;
     try {
-      const r = await api('/api/artifacts/add', { method: 'POST', body: { session: sid, term: state.sel.kind === 'term' ? state.sel.id : '', path: $('#apPath', d).value.trim(), title: $('#apTitle', d).value.trim() || undefined } });
+      const r = await api('/api/artifacts/add', { method: 'POST', body: { session: sid, term, path: pathInput.value.trim(), title: $('#apTitle', d).value.trim() || undefined } });
       if (r.error) throw new Error(r.error);
-      d.close(); toast('산출물로 지정했습니다'); done?.();
+      d.close(); toast('산출물로 지정했습니다'); await done?.(r.path);
     } catch (er) { toast(er.message, 6000, 'danger'); }
     finally { button.disabled = false; }
   };

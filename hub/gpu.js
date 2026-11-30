@@ -8,9 +8,15 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const os = require('os');
 
+function sumProcessVram(procs) {
+  return procs.length && procs.every((p) => Number.isFinite(p.memMB))
+    ? procs.reduce((sum, p) => sum + p.memMB, 0)
+    : null;
+}
+
 // readOnly: a side instance of the hub (another port, e.g. a test copy next to the live one) shows the GPUs
 // but never grants, adopts or launches anything, so it cannot compete with the live queue.
-module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, pidAlive, describePid, procTable, consoleTitleOf, readOnly = false }) {
+module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, pidAlive, describePid, describeTerm, procTable, consoleTitleOf, readOnly = false }) {
   const FILE = path.join(dir, file);
   const SERVERS_FILE = path.join(dir, 'gpu-servers.json');
   const staticServers = Array.isArray(config.gpu?.servers) ? config.gpu.servers : [];
@@ -76,6 +82,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   const QUERY_LOCAL = ['--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,memory.reserved,power.draw,power.limit,pstate,clocks.current.graphics,clocks.max.graphics', '--format=csv,noheader,nounits'];
   const THERMAL = ['--query-gpu=index,temperature.gpu,temperature.gpu.tlimit,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown', '--format=csv,noheader,nounits'];
   const APPS = ['--query-compute-apps=pid,process_name,gpu_uuid', '--format=csv,noheader,nounits'];
+  const APPS_VRAM = [APPS[0] + ',used_gpu_memory', APPS[1]];
   const PMON = ['pmon', '-c', '1'];
   let pmonUnsupported = false; // WDDM cards often answer "not supported": stop asking after the first refusal
   const ACTIVE_APP = /python|julia|matlab|colmap|^kit\.exe|isaac|blender|ffmpeg|ollama|llama|vllm|comfy|torch|train|unity|unreal|ue[45]editor|dfc|surro|onnx|triton|tensorrt/i;
@@ -128,12 +135,14 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     });
     const pidNames = new Map();
     for (const l of (aOut || '').trim().split(/\r?\n/).filter(Boolean)) {
-      const [pidStr, pname, uuid] = l.split(',').map((x) => x.trim());
+      const [pidStr, pname, uuid, mem] = l.split(',').map((x) => x.trim());
       const pid = Number(pidStr), baseName = path.basename(pname || '');
       if (pid && baseName && !/^\[/.test(baseName)) pidNames.set(pid, baseName);
       const g = byUuid.get(uuid);
       // Windows lists every desktop app that touches the GPU; show only likely compute jobs
-      if (g && COMPUTE.test(baseName)) g.procs.push({ pid, name: baseName });
+      if (g && pid && (host !== 'local' || COMPUTE.test(baseName))) {
+        g.procs.push({ pid, name: baseName, memMB: /^\d+$/.test(mem || '') ? Number(mem) : null });
+      }
     }
     // nvidia-smi pmon: per-process SM use, so idle desktop/WebView repaints are not mistaken for work
     for (const l of (pOut || '').trim().split(/\r?\n/).filter((x) => x && !x.startsWith('#'))) {
@@ -286,8 +295,11 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     // detached remote jobs of this server: exit code file, else is the pid alive
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif kill -0 ${t.remoteJob.pid} 2>/dev/null; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
-    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc); echo __DF__; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | tail -n +2${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
-    const [gOut, memOut = ''] = String(r.out || '').split('__MEM__');
+    const appProbe = jobs.length ? `; echo __APPS__; nvidia-smi ${APPS_VRAM.join(' ')}; echo __GPU_GROUPS__; ps -eo pid=,pgid=` : '';
+    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}${appProbe}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc); echo __DF__; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | tail -n +2${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
+    const [gpuOut, memOut = ''] = String(r.out || '').split('__MEM__');
+    const [gOut, appData = ''] = gpuOut.split('__APPS__');
+    const [apps, groups = ''] = appData.split('__GPU_GROUPS__');
     for (const m of memOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
       if (t) { t.remoteJob.state = m[2]; if (m[3] !== undefined) t.remoteJob.exitCode = Number(m[3]); }
@@ -297,7 +309,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     const unify = (x) => (x.unified && kb('MemTotal') ? { ...x, totalMB: Math.round(kb('MemTotal') / 1024), usedMB: Math.round((kb('MemTotal') - kb('MemAvailable')) / 1024) } : x);
     const [, thermOut = ''] = memOut.split('__THERM__');
     const cpuM = /__CPU__ (\d+)/.exec(memOut);
-    const parsed = r.out && gOut.trim() ? parse(s.id, gOut) : [];
+    const parsed = r.out && gOut.trim() ? parse(s.id, gOut, apps) : [];
     // host CPU use (2 /proc/stat samples 1 s apart), load and RAM, shown next to the server's GPUs
     const st1 = /__STAT__ cpu\s+([\d ]+)/.exec(memOut), st2 = /__STAT2__ cpu\s+([\d ]+?)\s+__LOAD__ ([\d.]+) (\d+)/.exec(memOut);
     let host = {};
@@ -342,11 +354,17 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)
       : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [], ...host,
           error: (r.err || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'unreachable' }];
-    remote.set(s.id, { at: Date.now(), list, host });
+    const byPid = new Map([...groups.matchAll(/^[ \t]*(\d+)[ \t]+(\d+)[ \t]*$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
+    const jobVram = new Map(jobs.map((t) => {
+      const procs = parsed.find((g) => g.key === t.gpu)?.procs || [];
+      return [t.id, sumProcessVram(procs.filter((p) => byPid.get(p.pid) === t.remoteJob.pid))];
+    }));
+    remote.set(s.id, { at: Date.now(), list, host, jobVram });
   }
   async function probe() {
     const out = [];
-    let [g, a, th] = await Promise.all([run('nvidia-smi', QUERY_LOCAL), run('nvidia-smi', APPS), run('nvidia-smi', THERMAL)]);
+    let [g, a, th] = await Promise.all([run('nvidia-smi', QUERY_LOCAL), run('nvidia-smi', APPS_VRAM), run('nvidia-smi', THERMAL)]);
+    if (a.err) a = await run('nvidia-smi', APPS);
     if (!g.out) g = await run('nvidia-smi', QUERY); // older driver without the extra fields
     // pmon blocks ~1 s: only ask while the card is in a boost state (P0-P2) and only if it is supported
     let pm = { out: '' };
@@ -419,7 +437,8 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   }
   // "auto": this PC's GPUs or any server marked auto:true (e.g. the big-memory, slower GX10)
   const serverCfg = (host) => cfg.servers.find((x) => x.id === host);
-  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || !!serverCfg(g.host)?.auto
+  const sshLaunchAllowed = (s) => !s?.password || !!s.key;
+  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || (!!serverCfg(g.host)?.auto && sshLaunchAllowed(serverCfg(g.host)))
     : !t.gpu || t.gpu === 'any' ? g.host === 'local' : t.gpu.endsWith(':*') ? g.host === t.gpu.slice(0, -2) : t.gpu === g.key;
   // Speed-aware choice for "auto" on a slower server (config speed, e.g. 0.35 = 35% of the local GPU):
   // take it now only if finishing there beats waiting for a local GPU. Unknown estimate or
@@ -738,6 +757,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const ahead = ln ? ln.waiting.length : 0;
       let start = null, why = '';
       if (g.error) why = g.error;
+      else if (!sshLaunchAllowed(srv)) why = 'SSH key authentication required';
       else if (!hyp.exclusive && hyp.memMB > cap) why = `메모리 부족 (최대 ~${Math.round(cap / 1024)}G)`;
       else if (g.hot) why = '과열로 새 작업 보류 중';
       else if (!ahead && fits({ ...hyp, gpu: g.key }, g, now)) start = now;
@@ -751,13 +771,17 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       }
       return { key: g.key, server: srv ? (srv.name || srv.id) : '이 PC', name: g.name, totalMB: g.totalMB, speed: Number(srv?.speed) || 1,
         ahead, start, end: start != null && e ? start + e / (Number(srv?.speed) || 1) : null, why,
-        envs: srv ? Object.keys(srv.envs || {}) : ['로컬 conda 그대로'], note: srv?.note || '', how: srv ? `--gpu ${srv.id}` : '--gpu ' + g.index };
+        envs: srv ? Object.keys(srv.envs || {}) : ['로컬 conda 그대로'], note: srv?.note || '', how: srv ? `--gpu ${srv.id}:*` : '--gpu ' + g.index };
     }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || (a.end ?? a.start ?? Infinity) - (b.end ?? b.start ?? Infinity));
   }
   function publicTicket(t) {
     const now2 = Date.now();
     const exp = t.status === 'granted' ? expectedEnd(t, now2) : null;
-    return { ...t, expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
+    const gpu = t.status === 'granted' ? gpus.find((g) => g.key === t.gpu) : null;
+    const jobVramMB = gpu?.host === 'local'
+      ? sumProcessVram(gpu.procs.filter((p) => (t.holderPids || [t.childPid]).includes(p.pid)))
+      : remote.get(gpu?.host)?.jobVram?.get(t.id) ?? null;
+    return { ...t, jobVramMB, expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
   }
   // "90" / "90m" / "2h" / "1h30m" → minutes
   function parseEst(v) {
@@ -784,7 +808,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
           const r = remote.get(x.id);
           return {
             id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
-            key: x.key || '', hasPassword: Boolean(x.password), workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            key: x.key || '', hasPassword: Boolean(x.password), canLaunch: sshLaunchAllowed(x), workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
             enabled: isEnabled(x.id),
             reachable: r ? !r.list[0]?.error : null,
             error: r?.list[0]?.error || null,
@@ -906,7 +930,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (p === '/api/gpu/remote') {
       const s = cfg.servers.find((x) => x.id === url.searchParams.get('host'));
       const node = s?.slurm ? gpus.find((g) => g.key === url.searchParams.get('key'))?.node || null : null;
-      return s ? send(200, { id: s.id, ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
+      return s ? send(200, { id: s.id, canLaunch: sshLaunchAllowed(s), ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
         ...(s.slurm ? { slurm: { ...s.slurm, node } } : {}) }) : send(404, { error: 'no such server' });
     }
     if (p === '/api/gpu/ticket') {
@@ -918,11 +942,14 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const memMB = b.exclusive ? 0 : parseMem(b.mem);
       if (Number.isNaN(memMB)) return send(400, { error: 'mem 형식: 20G, 8000M' });
+      if (b.heartbeat && !b.exclusive && !(memMB > 0)) return send(400, { error: 'Specify peak VRAM with --mem, or use --exclusive' });
       const ramMB = parseMem(b.ram);
       if (Number.isNaN(ramMB)) return send(400, { error: 'ram 형식: 40G, 8000M' });
-      if (ramMB && ramMB > sysRam().totalMB - cfg.ramMarginMB) return send(400, { error: `--ram ${ramMB}MB는 시스템 RAM(${sysRam().totalMB}MB)보다 큽니다` });
       // "0" → local:0 · "spp" → any GPU on server spp · "spp:1" → that GPU · "auto" → local or auto servers · default: any local GPU
-      const gpuKey = !b.gpu || b.gpu === 'any' ? 'any' : b.gpu === 'auto' ? 'auto' : /^\d+$/.test(String(b.gpu)) ? `local:${b.gpu}` : String(b.gpu).includes(':') ? String(b.gpu) : `${b.gpu}:*`;
+      const gpuKey = !b.gpu || b.gpu === 'any' ? 'any' : b.gpu === 'auto' ? 'auto' : /^(?:0|[1-9]\d*)$/.test(String(b.gpu)) ? `local:${b.gpu}` : String(b.gpu).includes(':') ? String(b.gpu) : `${b.gpu}:*`;
+      const host = gpuKey.split(':')[0];
+      if (b.heartbeat && !sshLaunchAllowed(serverCfg(host))) return send(400, { error: 'SSH key authentication required to run GPU jobs' });
+      if (ramMB && ['any', 'local'].includes(host) && ramMB > sysRam().totalMB - cfg.ramMarginMB) return send(400, { error: `--ram ${ramMB}MB는 시스템 RAM(${sysRam().totalMB}MB)보다 큽니다` });
       // the request must fit at least one GPU it may run on (else it would wait forever)
       const total = Math.max(0, ...gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).map((g) => g.totalMB || 0));
       const slurmOnly = gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).every((g) => serverCfg(g.host)?.slurm);
@@ -939,6 +966,8 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         holderPid, heartbeat: !!b.heartbeat, heartbeatAt: Date.now(),
         requester: (() => {
           const pid = Number(b.sessionPid) || holderPid;
+          const term = b.termId && describeTerm?.(String(b.termId));
+          if (term) return { ...term, cwd: b.cwd || term.cwd || null };
           const d = describePid ? describePid(pid) : {};
           return { ...d, title: (consoleTitleOf && consoleTitleOf([pid])) || d.title, cwd: b.cwd || null };
         })(),

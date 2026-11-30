@@ -5,6 +5,7 @@ hub/.token
 hub/url.txt
 hub/config.json
 hub/data/
+hub/session-groups.json
 hub/*.log
 .agy-review-*.log
 hub/*.out

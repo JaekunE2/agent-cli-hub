@@ -31,6 +31,11 @@
               <button type="button" role="tab" class="${leftTab === 'search' ? 'on' : ''}" data-cw-tab="search">검색</button>
             </div>
             <button type="button" class="ghost icon-btn btn-sm" data-cw-tree-refresh title="새로고침" aria-label="새로고침">${ICO.refresh || '↻'}</button>
+            <button type="button" class="ghost icon-btn btn-sm" data-cw-quick-open title="파일 빠른 열기" aria-label="파일 빠른 열기">${ICO.search || ''}</button>
+          </div>
+          <div class="cw-root" data-cw-root hidden>
+            <span>파일 목록 기준 폴더</span>
+            <code data-cw-root-path></code>
           </div>
           <div class="cw-pane" data-cw-files-pane ${leftTab === 'files' ? '' : 'hidden'}>
             <div class="cw-actions row">
@@ -128,6 +133,8 @@
     window.addEventListener('beforeunload', beforeUnload);
 
     const treeEl = host.querySelector('[data-cw-tree]');
+    const rootEl = host.querySelector('[data-cw-root]');
+    const rootPathEl = host.querySelector('[data-cw-root-path]');
     const filesPane = host.querySelector('[data-cw-files-pane]');
     const searchPane = host.querySelector('[data-cw-search-pane]');
     const qIn = host.querySelector('[data-cw-q]');
@@ -213,6 +220,7 @@
       if (dirCache.has(relDir)) return dirCache.get(relDir);
       const qs = new URLSearchParams({ cwd: curCwd, dir: relDir });
       const r = await api(`/api/code/tree?${qs}`);
+      if (!relDir && r?.ok && r.root) rootPathEl.textContent = r.root;
       const items = r?.ok && Array.isArray(r.items) ? r.items : [];
       dirCache.set(relDir, items);
       return items;
@@ -240,6 +248,8 @@
 
     const paintTree = async () => {
       if (!curCwd) { treeEl.innerHTML = '<div class="ums">작업 폴더가 지정되지 않았습니다.</div>'; return; }
+      if (!dirCache.has('')) rootPathEl.textContent = curCwd;
+      rootEl.hidden = false;
       await loadDir('');
       if (!treeEl.isConnected) return;
       treeEl.innerHTML = renderTreeHTML('') || '<div class="ums">표시할 파일이 없습니다.</div>';
@@ -283,6 +293,11 @@
         tabs.set(r.path, tab);
         selectFile(tab, goLine);
       } catch (err) {
+        if (!ta.isConnected || ticket !== opening) return;
+        if (/^(?:[a-z]:[\\/]|[\\/]{2}).*\.md$/i.test(relOrAbsPath) &&
+            ['작업 폴더 밖의 파일에는 접근할 수 없습니다.', 'Files outside the workspace cannot be accessed.'].includes(err.message)) {
+          return openLinkedFile(relOrAbsPath, goLine, { cwd: curCwd, workspaceDenied: true });
+        }
         toast(err.message || '파일을 열지 못했습니다.', 5000, 'danger');
       }
     };
@@ -592,6 +607,13 @@
           (!dirty || confirm('저장하지 않은 변경사항을 버릴까요?'))) return openFile(curFile.path, targetLine, true);
     });
 
+    const quickOpen = () => { if (curCwd) openCommandPalette('file: ', { fileCwd: curCwd, openFile }); };
+    host.querySelector('[data-cw-quick-open]').onclick = quickOpen;
+    host.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p') return;
+      e.preventDefault();
+      quickOpen();
+    });
     paintTree();
     if (initialPath) openFile(initialPath, targetLine);
     else if (leftTab === 'search') {

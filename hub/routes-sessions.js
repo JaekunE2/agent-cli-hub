@@ -325,7 +325,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const termsOut = [...hub.terms.values()].map((t) => {
       const info = hub.termInfo(t);
       const c = t.pid && consoles.find((x) => x.pids.includes(t.pid));
-      const s = info.claude && c && live.find((x) => c.pids.includes(x.pid));
+      const s = info.claude && (info.sessionId ? live.find((x) => x.sessionId === info.sessionId)
+        : live.find((x) => x.pid === t.pid) || (c && live.find((x) => c.pids.includes(x.pid))));
       if (t.meta.projectTask) {
         info.sessionId = hub.projectRecord(t);
       } else if (s) {

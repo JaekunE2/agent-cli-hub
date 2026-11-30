@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const recover = require('../terminal-recovery');
 const { createTermManager, sessionStartupBlock, dispatchTerminalPrompt } = require('../term-manager');
 const id = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
@@ -156,4 +158,57 @@ test('Codex branches in the same folder keep separate terminal session IDs', () 
   assert.equal(manager.termDocOf(parent), null);
   parent.meta.args = ['resume', parentId];
   assert.equal(manager.termSessionId(parent), parentId);
+});
+
+test('new Claude terminals in the same folder retain their declared session IDs before either transcript exists', async (t) => {
+  const launches = [];
+  t.mock.method(globalThis, 'fetch', async (_url, request) => {
+    launches.push(JSON.parse(request.body));
+    return { json: async () => ({ ok: true }) };
+  });
+  const cwd = os.tmpdir();
+  const hub = { baseDir: cwd, port: 7777, config: {}, index: new Map(), cleanModelEffort: () => ({}),
+    cliModelEffortArgs: () => [], stripAnsi: (s) => s };
+  Object.assign(hub, createTermManager(hub));
+  const { handleSessionRoutes } = require('../routes-sessions').createSessionRoutes(hub);
+  const start = async () => {
+    let response;
+    await handleSessionRoutes('/api/term/new', null, { method: 'POST' }, null, async () => ({ kind: 'claude', cwd }),
+      (_, status, body) => { assert.equal(status, 200); response = body; }, () => true);
+    return response;
+  };
+  const first = await start();
+  const second = await start();
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.sessionId, second.sessionId);
+  assert.deepEqual(launches.map((p) => p.args.slice(0, 2)), [['--session-id', first.sessionId], ['--session-id', second.sessionId]]);
+  assert.equal(hub.termSessionId(hub.terms.get(first.id)), first.sessionId);
+  assert.equal(hub.termSessionId(hub.terms.get(second.id)), second.sessionId);
+});
+
+test('Codex sessions started in the same folder and second use the rollout timestamp', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-codex-rollout-'));
+  const files = [];
+  t.after(() => { for (const file of files) fs.unlinkSync(file); fs.rmdirSync(cwd); });
+  const start = Date.UTC(2026, 10, 23, 3, 41);
+  const register = (id, offset) => {
+    const file = path.join(cwd, `rollout-2026-11-23T03-41-00-${id}.jsonl`);
+    const timestamp = new Date(start + offset).toISOString();
+    fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id, timestamp, cwd, base_instructions: 'x'.repeat(20000) } }) + '\n');
+    files.push(file);
+    return [id, { id, agent: 'codex', cwd, file, mtime: start + 1000 }];
+  };
+  const firstId = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
+  const secondId = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000002';
+  const docs = new Map([register(secondId, 700), register(firstId, 300)]);
+  const manager = createTermManager({ baseDir: cwd, CA: { MAIN: cwd }, index: { docs, get: (id) => docs.get(id) } });
+  const first = { id: '1', cwd, meta: { cmd: 'codex.exe', spawnedAt: start + 100 } };
+  const second = { id: '2', cwd, meta: { cmd: 'codex.exe', spawnedAt: start + 500 } };
+  manager.terms.set(first.id, first);
+  manager.terms.set(second.id, second);
+  assert.equal(manager.termSessionId(first), firstId);
+  assert.equal(manager.termSessionId(second), secondId);
+  second.meta.spawnedAt = first.meta.spawnedAt;
+  assert.equal(manager.termDocOf(first), null);
+  assert.equal(manager.termDocOf(second), null);
 });

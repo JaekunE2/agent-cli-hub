@@ -221,9 +221,35 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
 const fmtMB = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)}G` : `${Math.round(m)}M`);
 async function refreshGpu() {
   try { state.gpu = await api('/api/gpu'); } catch { return; }
+  for (const el of document.querySelectorAll('[data-gpu-job-metrics]')) {
+    const id = el.dataset.gpuJobMetrics;
+    const t = [...(state.gpu.active || []), ...(state.gpu.waiting || [])].find((job) => job.id === id);
+    if (t) el.innerHTML = gpuJobMetricsHTML(t, t.status === 'waiting');
+  }
   renderSide();
   refreshHomeWidgets();
   if (state.sel.kind === 'gpu') paintGpu();
+}
+
+function gpuJobDevice(key, q) {
+  const [host, index] = String(key || '').split(':');
+  if (!host || host === 'any') return '이 PC에서 자동 배정';
+  if (host === 'auto') return '로컬·원격 자동 배정';
+  const device = (q.gpus || []).find((g) => g.key === key);
+  const name = device?.server || (q.servers || []).find((s) => s.id === host)?.name || (host === 'local' ? '이 PC' : host);
+  return [name, /^\d+$/.test(index) ? `GPU ${index}` : '', device?.name].filter(Boolean).join(' · ');
+}
+
+function gpuJobMetricsHTML(t, isWaiting) {
+  const q = state.gpu || {};
+  const device = (q.gpus || []).find((g) => g.key === t.gpu);
+  const keys = isWaiting && t.lanes?.length ? t.lanes : [t.gpu];
+  const reservation = t.exclusive ? '전용 사용' : t.memMB > 0 ? fmtMB(t.memMB) : '미지정';
+  const usage = Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정';
+  return `<div class="drw-kv"><span>${isWaiting ? '배정 후보' : '배정 GPU'}</span><b>${esc(keys.map((key) => gpuJobDevice(key, q)).join(' / '))}</b></div>
+    <div class="drw-kv"><span>예약 VRAM</span><b>${reservation}</b></div>
+    ${isWaiting ? '' : `<div class="drw-kv"><span>작업 실측 VRAM</span><b>${usage}</b></div>
+      <div class="drw-kv"><span>GPU 전체 메모리</span><b>${device?.totalMB > 0 && Number.isFinite(device.usedMB) ? `${fmtMB(device.usedMB)} / ${fmtMB(device.totalMB)}` : '미측정'}</b></div>`}`;
 }
 function openGpuHelpDrawer() {
   const body = `
@@ -243,8 +269,7 @@ function openGpuJobDrawer(t, isWaiting) {
   const body = `
     <div>
       <div class="drw-kv"><span>상태</span><b>${isWaiting ? `대기 중 (${t.position}번째 · ${mins(t.waitedMs)})` : `사용 중 (${mins(Date.now() - t.grantedAt)})`}</b></div>
-      <div class="drw-kv"><span>GPU</span><b>${esc(isWaiting && t.lanes?.length ? t.lanes.join(' · ') : t.gpu || '—')}</b></div>
-      <div class="drw-kv"><span>메모리</span><b>${t.exclusive ? '전용 사용' : t.memMB == null ? '미측정' : fmtMB(t.memMB)}</b></div>
+      <div data-gpu-job-metrics="${esc(t.id)}">${gpuJobMetricsHTML(t, isWaiting)}</div>
       <div class="drw-kv"><span>요청 세션</span><b>${esc(who)}</b></div>
       ${t.expectedStart ? `<div class="drw-kv"><span>예상 시작</span><b>${esc(new Date(t.expectedStart).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))}</b></div>` : ''}
       ${t.expectedEnd ? `<div class="drw-kv"><span>예상 종료</span><b>${esc(new Date(t.expectedEnd).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))}${t.estSource === 'learned' ? ' (학습됨)' : ''}</b></div>` : ''}
@@ -440,7 +465,8 @@ function paintGpu() {
       <span class="dot ${isWaiting ? 'busy' : 'idle'}"></span>
       <div class="m-row-main">
         <div class="m-row-t">${esc(t.label || t.id)}</div>
-        <div class="m-row-s">${esc(isWaiting && t.lanes?.length ? t.lanes.join(' · ') : t.gpu || 'GPU')} · ${t.exclusive ? '전용' : t.memMB == null ? '메모리 미측정' : fmtMB(t.memMB)} · ${isWaiting ? `대기 ${mins(t.waitedMs)}` : `사용 ${mins(Date.now() - t.grantedAt)}`}</div>
+        <div class="m-row-s">${esc(isWaiting && t.lanes?.length ? t.lanes.map((key) => gpuJobDevice(key, q)).join(' / ') : gpuJobDevice(t.gpu, q))}</div>
+        <div class="m-row-s">${t.exclusive ? '전용' : t.memMB > 0 ? `${'예약 VRAM'} ${fmtMB(t.memMB)}` : 'VRAM 예약 미지정'}${!isWaiting ? ` · ${'작업 실측 VRAM'} ${Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정'}` : ''} · ${isWaiting ? `대기 ${mins(t.waitedMs)}` : `사용 ${mins(Date.now() - t.grantedAt)}`}</div>
       </div>
       <div class="m-row-end">
         <button class="ghost icon-btn btn-sm" data-gact="est" data-id="${esc(t.id)}" aria-label="예상 시간 설정" title="예상 시간 설정">${ICO.clock}</button>
@@ -598,7 +624,7 @@ function paintGpu() {
   } else {
     const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
       <span class="dot ${t.status === 'released' ? 'idle' : 'dead'}"></span>
-      <div class="m-row-main"><div class="m-row-t">${esc(t.label || t.id)}</div><div class="m-row-s">${t.status === 'released' ? '해제됨' : '취소됨'}${t.endReason ? ` · ${esc(t.endReason)}` : ''}</div></div>
+      <div class="m-row-main"><div class="m-row-t">${esc(t.label || t.id)}</div>${t.grantedAt ? `<div class="m-row-s">${esc(gpuJobDevice(t.gpu, q))}</div>` : ''}<div class="m-row-s">${t.status === 'released' ? '해제됨' : '취소됨'}${t.endReason ? ` · ${esc(t.endReason)}` : ''}</div></div>
       <span class="ums" style="margin:0">${esc(new Date(t.endedAt).toLocaleTimeString(uiLocale()))}</span>
     </div>`).join('');
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
@@ -619,6 +645,7 @@ function openGpuServerDrawer(existing = null) {
     focus: true,
     bodyHTML: `<div class="ops-stack">
       <p class="ums" style="margin:0">SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
+      <p class="ums">비밀번호는 모니터링에 사용합니다. 대기열에서 작업을 실행하려면 SSH 키를 설정하세요.</p>
       <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
         <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
       </label>

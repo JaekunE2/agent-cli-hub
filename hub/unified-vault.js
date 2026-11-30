@@ -47,9 +47,12 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     fs.mkdirSync(path.dirname(l.mcpFile), { recursive: true });
     fs.mkdirSync(l.rulesDir, { recursive: true });
     if (!fs.existsSync(l.sharedHarnessFile)) {
+      const template = path.join(repoRoot, 'guidance', 'shared-harness.md');
       fs.writeFileSync(
         l.sharedHarnessFile,
-        '# 공통 에이전트 하네스 (Agent CLI Hub Vault)\n이 지침은 Claude Code · Codex · Antigravity에 공통 적용됩니다.\n',
+        fs.existsSync(template)
+          ? fs.readFileSync(template, 'utf8').trim().replace(/^(# .+\r?\n)\s*/, '$1\n<!-- hub-workflows:begin -->\n') + '\n<!-- hub-workflows:end -->\n'
+          : '# 공통 에이전트 하네스 (Agent CLI Hub Vault)\n',
         'utf8'
       );
     }

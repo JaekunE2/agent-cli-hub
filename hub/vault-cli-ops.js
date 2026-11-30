@@ -217,10 +217,58 @@ function createVaultCliOps(ctx) {
     return { ok: true, addedSkills, addedMcps, addedRules, state: getState() };
   };
 
-  const syncToClis = ({ clis = ALL_CLIS } = {}, launch = {}) => {
+  function refreshBundledSkills(l, manifest) {
+    const root = path.join(repoRoot, 'skills');
+    if (!fs.existsSync(root)) return;
+    const fill = (text) => text.replace(/\{\{(NODE|HUB|REPO)\}\}/g, (_, key) =>
+      ({ NODE: process.execPath, HUB: path.join(repoRoot, 'hub'), REPO: repoRoot })[key]);
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || manifest.removedSkills.includes(entry.name.toLowerCase())) continue;
+      const src = path.join(root, entry.name);
+      if (!fs.existsSync(path.join(src, 'SKILL.md'))) continue;
+      const dst = path.join(l.skillsDir, entry.name);
+      const old = manifest.skills[entry.name];
+      if (isSymlinkOrJunction(dst) || (fs.existsSync(dst) && !old?.sources?.includes('hub') && entry.name !== 'agent-cli-hub')) continue;
+      const files = fs.readdirSync(src, { recursive: true, withFileTypes: true });
+      for (const file of files) {
+        if (!file.isFile()) continue;
+        const from = path.join(file.parentPath || file.path, file.name);
+        const rel = path.relative(src, from);
+        const to = path.join(dst, rel);
+        let parent = dst;
+        if (rel.split(path.sep).some(part => { parent = path.join(parent, part); return isSymlinkOrJunction(parent); })) continue;
+        const bytes = fs.readFileSync(from);
+        const next = /\.(md|txt)$/i.test(file.name) ? Buffer.from(fill(bytes.toString('utf8'))) : bytes;
+        if (fs.existsSync(to) && next.equals(fs.readFileSync(to))) continue;
+        if (fs.existsSync(to)) backupFile(to, 'hub-bundle');
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.writeFileSync(to, next);
+      }
+      manifest.skills[entry.name] = { enabled: true, targets: [...ALL_CLIS], ...old, sources: [...new Set([...(old?.sources || []), 'hub'])] };
+    }
+    writeManifest(manifest);
+  }
+
+  function refreshBundledHarness(file) {
+    const template = path.join(repoRoot, 'guidance', 'shared-harness.md');
+    if (!fs.existsSync(template)) return;
+    const text = fs.readFileSync(template, 'utf8').trim();
+    const current = fs.readFileSync(file, 'utf8').trimEnd();
+    if (current === text) return;
+    const block = `<!-- hub-workflows:begin -->\n${text.replace(/^# .+\r?\n\s*/, '')}\n<!-- hub-workflows:end -->`;
+    const marker = /<!-- hub-workflows:begin -->[\s\S]*?<!-- hub-workflows:end -->/;
+    const next = marker.test(current) ? current.replace(marker, () => block) : `${current}\n\n${block}`;
+    if (next !== current) fs.writeFileSync(file, next + '\n', 'utf8');
+  }
+
+  const syncToClis = ({ clis = ALL_CLIS, bundled = false, refreshBundled = bundled } = {}, launch = {}) => {
     const l = ensureVaultDirs();
     const p = cliPaths();
     const manifest = readManifest();
+    if (refreshBundled) {
+      refreshBundledSkills(l, manifest);
+      refreshBundledHarness(l.sharedHarnessFile);
+    }
     const mcps = readMcps();
     const targets = ALL_CLIS.filter((c) => clis.includes(c));
     const report = { clis: {}, backedUp: [] };
@@ -233,6 +281,7 @@ function createVaultCliOps(ctx) {
       const summary = { skillsLinked: 0, skillsRemoved: 0, mcpsWritten: 0, harnessUpdated: false };
 
       for (const sk of skills) {
+        if (bundled && !sk.sources.includes('hub')) continue;
         const active = launch.skills ? launch.skills.includes(sk.name) : sk.enabled && sk.targets.includes(cli);
         for (const sdir of cliCfg.skillDirs) {
           fs.mkdirSync(sdir, { recursive: true });
@@ -249,9 +298,9 @@ function createVaultCliOps(ctx) {
 
       const activeMcps = activeMcpsFor(cli, mcps, launch.activate);
 
-      if (cli === 'claude' || cli === 'agy') {
+      if (!bundled && (cli === 'claude' || cli === 'agy')) {
         syncJsonMcpTarget(cli, cliCfg, mcps, activeMcps, report, summary);
-      } else if (cli === 'codex') {
+      } else if (!bundled && cli === 'codex') {
         const curText = fs.existsSync(cliCfg.mcpFile) ? fs.readFileSync(cliCfg.mcpFile, 'utf8') : '';
         const managedNames = new Set(
           Object.entries(mcps)

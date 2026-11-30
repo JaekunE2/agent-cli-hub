@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('node:vm');
 
 const gpuQueue = require('../gpu');
 
@@ -43,7 +44,17 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
     assert.equal(snap.servers[0].port, 2222);
     assert.equal(snap.servers[0].auto, true);
     assert.equal(snap.servers[0].hasPassword, true);
+    assert.equal(snap.servers[0].canLaunch, false);
     assert.doesNotMatch(JSON.stringify(snap), /super-secret-pw/);
+
+    const blocked = await (async () => {
+      let response;
+      await q2.handle('/api/gpu/request', new URL('http://127.0.0.1/api/gpu/request'), { method: 'POST' },
+        async () => ({ gpu: 'box1', heartbeat: true, mem: '8G' }), (code, data) => { response = { code, data }; });
+      return response;
+    })();
+    assert.equal(blocked.code, 400);
+    assert.match(blocked.data.error, /SSH key authentication/);
 
     await q2.handle('/api/gpu/servers', new URL('http://127.0.0.1/api/gpu/servers'), { method: 'POST' }, async () => ({ action: 'delete', id: 'box1' }), () => {});
     let snapAfter = null;
@@ -52,4 +63,35 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('remote job VRAM counts only GPU processes in the job process group', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-gpu-job-'));
+  const file = path.join(dir, 'queue.json');
+  t.after(() => { fs.unlinkSync(file); fs.rmdirSync(dir); });
+  const ticket = { id: 'g1', gpu: 'box1:0', status: 'granted', grantedAt: Date.now(), memMB: 0,
+    remoteJob: { pid: 101, dir: '.ccd-jobs/g1' } };
+  fs.writeFileSync(file, JSON.stringify({ tickets: [ticket], durationsSeeded: true }));
+  const ctx = vm.createContext({ module: { exports: {} }, process, require: (name) => name === 'child_process' ? {
+    execFile(cmd, args, opts, cb) {
+      const out = cmd === 'ssh' ? [
+        '0, GPU-aaa, GPU model A, 16000, 10000, 80', '1, GPU-bbb, GPU model B, 16000, 800, 10', '__APPS__',
+        '102, python, GPU-aaa, 4100', '103, python, GPU-aaa, 2900', '202, python, GPU-aaa, 3000', '104, python, GPU-bbb, 800',
+        '__GPU_GROUPS__', '101 101', '102 101', '103 101', '104 101', '202 201', '__MEM__', '__JOB__ g1 run',
+      ].join('\n') : '';
+      cb(null, out, '');
+    },
+  } : require(name) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../gpu.js'), 'utf8'), ctx);
+  const q = ctx.module.exports({ dir, file: 'queue.json', config: { gpu: { servers: [{ id: 'box1', ssh: 'u@h' }] } } });
+  const call = async (method, route, body) => {
+    let data;
+    await q.handle(route, new URL('http://localhost' + route), { method }, async () => body, (_, obj) => { data = obj; });
+    return data;
+  };
+  await call('POST', '/api/gpu/servers', { action: 'probe', id: 'box1' });
+  const snap = await call('GET', '/api/gpu');
+  assert.equal(snap.active[0].jobVramMB, 7000);
+  assert.equal(snap.active[0].memMB, 0);
+  assert.equal(snap.gpus[0].usedMB, 10000);
 });

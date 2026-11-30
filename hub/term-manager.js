@@ -373,20 +373,33 @@ function createTermManager(hub) {
     const cwd = path.resolve(dir).toLowerCase();
     // Recent writes to a rollout must never move it to another terminal in the same folder.
     let end = start + 60_000;
+    let sharedSecond = false;
     for (const other of terms.values()) {
       const next = other.meta?.spawnedAt;
-      if (next > start && next < end && isCodexTerm(other) && !codexResumeId(other) && codexResumeArg(other) !== '--last'
-          && other.cwd && path.resolve(other.cwd).toLowerCase() === cwd) end = next;
+      const otherDir = other.cwd || other.meta?.cwd;
+      if (other === t || !next || !otherDir || path.resolve(otherDir).toLowerCase() !== cwd || !isCodexTerm(other)
+          || codexResumeId(other) || codexResumeArg(other) === '--last') continue;
+      if (next === start) return null;
+      if (Math.floor(next / 1000) === Math.floor(start / 1000)) sharedSecond = true;
+      if (next > start && next < end) end = next;
     }
     let best = null, earliest = Infinity;
     for (const d of records) {
-      if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd) continue;
+      if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd || d.mtime < start - 1000) continue;
       const uuid = d.id.match(/^([\da-f]{8})-([\da-f]{4})-7/i);
-      const stamp = path.basename(d.file || '').match(/^rollout-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-/);
-      const created = uuid ? parseInt(uuid[1] + uuid[2], 16) : stamp ? Date.parse(`${stamp[1]}:${stamp[2]}:${stamp[3]}`) : NaN;
-      const from = uuid ? start : Math.floor(start / 1000) * 1000;
-      const until = uuid ? end : Math.floor(end / 1000) * 1000;
-      if (created >= from && created < until && created < earliest) { best = d; earliest = created; }
+      let created = uuid ? parseInt(uuid[1] + uuid[2], 16) : Date.parse(d.createdAt);
+      if (!Number.isFinite(created) && d.file) created = Date.parse(readFirstJsonLine(d.file, d.mtime)?.timestamp);
+      const precise = Number.isFinite(created);
+      if (!precise) {
+        const stamp = path.basename(d.file || '').match(/^rollout-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-/);
+        if (!stamp || sharedSecond) continue;
+        created = Date.parse(`${stamp[1]}:${stamp[2]}:${stamp[3]}`);
+      }
+      const from = precise ? start : Math.floor(start / 1000) * 1000;
+      const until = precise ? end : Math.floor(end / 1000) * 1000;
+      if (created < from || created >= until || !Number.isFinite(created)) continue;
+      if (created === earliest) best = null;
+      if (created < earliest) { best = d; earliest = created; }
     }
     return best;
   }
@@ -438,12 +451,18 @@ function createTermManager(hub) {
     let meta = null;
     try {
       fd = fs.openSync(file, 'r');
+      const chunks = [];
       const buf = Buffer.alloc(16384);
-      const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      if (n > 0) {
-        const nl = buf.indexOf(10, 0);
-        const line = buf.toString('utf8', 0, nl >= 0 && nl < n ? nl : n).trim();
-        if (line) meta = JSON.parse(line)?.payload || null;
+      for (let pos = 0; pos < 1024 * 1024;) {
+        const n = fs.readSync(fd, buf, 0, buf.length, pos);
+        const nl = buf.subarray(0, n).indexOf(10);
+        chunks.push(Buffer.from(buf.subarray(0, nl < 0 ? n : nl)));
+        if (nl >= 0 || !n) {
+          const line = Buffer.concat(chunks).toString('utf8').trim();
+          if (line) meta = JSON.parse(line)?.payload || null;
+          break;
+        }
+        pos += n;
       }
     } catch { meta = null; }
     finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
@@ -459,7 +478,9 @@ function createTermManager(hub) {
     if (hit) return hit.id;
     if (codexResumeArg(t) === '--last' || !t.meta?.spawnedAt || !(t.cwd || t.meta?.cwd)) return null;
     const now = Date.now();
-    if (t._codexSidCache && now - t._codexSidCache.at < 2000) return t._codexSidCache.val;
+    if (t._codexSidCache && now - t._codexSidCache.at < 2000) {
+      return matchCodexLaunch(t, t._codexSidCache.records)?.id || null;
+    }
     const root = t.meta?.envFlags?.CODEX_HOME || process.env.CODEX_HOME || CA.MAIN;
     function* walk(d) {
       let ents = []; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
@@ -470,7 +491,7 @@ function createTermManager(hub) {
           const mtimeMs = fs.statSync(file).mtimeMs;
           if (mtimeMs < t.meta.spawnedAt) continue;
           const meta = readFirstJsonLine(file, mtimeMs);
-          if (meta?.id) yield { id: meta.id, cwd: meta.cwd, file, agent: 'codex', auto: /exec/i.test(`${meta.originator || ''} ${meta.source || ''}`) };
+          if (meta?.id) yield { id: meta.id, cwd: meta.cwd, createdAt: meta.timestamp, file, mtime: mtimeMs, agent: 'codex', auto: /exec|subagent/i.test(`${meta.originator || ''} ${JSON.stringify(meta.source || '')}`) };
         } catch {}
       }
     }
@@ -478,13 +499,12 @@ function createTermManager(hub) {
       const d = new Date(ms);
       return path.join(root, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
     };
-    let matchedId = null;
+    const records = [];
     for (const dir of new Set([dayDir(t.meta.spawnedAt), dayDir(t.meta.spawnedAt + 60_000)])) {
-      const match = matchCodexLaunch(t, walk(dir));
-      if (match) { matchedId = match.id; break; }
+      records.push(...walk(dir));
     }
-    t._codexSidCache = { at: now, val: matchedId };
-    return matchedId;
+    t._codexSidCache = { at: now, records };
+    return matchCodexLaunch(t, records)?.id || null;
   }
 
   function termSessionId(t) {
@@ -493,7 +513,7 @@ function createTermManager(hub) {
     if (isAgyTerm(t)) return agySessionOf(t) || null;
     if (isCodexTerm(t)) return codexSessionOf(t) || null;
     const args = t.args || t.meta?.args || [];
-    if (t.meta?.workspaceFolders && args.includes('--fork-session') && args.includes('--session-id')) {
+    if (agentOf(t) === 'claude' && args.includes('--session-id')) {
       return args[args.indexOf('--session-id') + 1] || null;
     }
     for (const flag of ['--resume', '--conversation']) {
@@ -523,6 +543,8 @@ function createTermManager(hub) {
     model: t.meta?.model || '', effort: t.meta?.effort || '', mode: t.meta?.mode || '',
     ...(isCodexTerm(t) ? { status: codexStatus(t) } : isAgyTerm(t) ? { status: agyStatus(t) } : /claude(\.exe)?$/i.test(t.meta?.cmd || '') ? { status: claudeStatus(t) } : {}),
     ...(isAgyTerm(t) ? { sessionId: agySessionOf(t) } : {}),
+    ...(agentOf(t) === 'claude' && (t.args || t.meta?.args || []).includes('--session-id') && !t.meta?.projectTask
+      ? { sessionId: termSessionId(t) } : {}),
     ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
     ...(t.meta?.projectTask ? {

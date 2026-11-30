@@ -18,6 +18,7 @@ const { createGitCheckpoints } = require('./git-checkpoints');
 const codeWorkspace = require('./code-workspace');
 const { diagramFile, saveDiagram, diagramSource } = require('./floorplan-diagram-store');
 const { serve: serveArtifact } = require('./artifacts');
+const { local } = require('./routes-workspace-folders');
 
 const projectAgents = ['codex', 'claude', 'agy', 'cursor'];
 
@@ -35,7 +36,7 @@ function createProjectRoutes(hub) {
   hub.fileRuns = createFileRuns(hub, VERSION_DIR);
   const gitCheckpoints = createGitCheckpoints({ dataDir: path.join(baseDir, 'data') });
   const codeOperations = require('./code-workspace-operations').createCodeOperations(path.join(baseDir, 'data'));
-  const { findFiles } = require('./code-workspace-file-search');
+  const everything = require('./workspace-everything').workspaceEverything(path.join(baseDir, 'data', 'workspace-search.json'));
   hub.gitCheckpoints = gitCheckpoints;
   hub.snapshotCodeTurn = (cwd) => require('./non-git-turn-snapshot').snapshotTurn(cwd, codeOperations.backup);
   const copyingVersions = new Set();
@@ -1086,6 +1087,12 @@ function createProjectRoutes(hub) {
         return '';
       };
       try {
+        if (p === '/api/code/search-settings' && ['GET', 'POST'].includes(req.method)) {
+          if (!local(req)) { send(res, 403, { error: 'Local access required' }); return true; }
+          const settings = req.method === 'POST' ? await everything.save((await body(req)).executable) : everything.settings();
+          send(res, 200, { ok: true, ...settings });
+          return true;
+        }
         if (p === '/api/code/tree' && req.method === 'GET') {
           const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
           send(res, 200, codeWorkspace.listTree(cwd, url.searchParams.get('dir') || ''));
@@ -1096,8 +1103,10 @@ function createProjectRoutes(hub) {
           const controller = new AbortController();
           res.once('close', () => controller.abort());
           try {
-            const files = await findFiles(cwd, url.searchParams.get('q') || '', controller.signal);
-            if (!controller.signal.aborted) send(res, 200, { ok: true, files });
+            const allowed = local(req) || [...(projects.list?.() || []), ...(hub.terms?.values?.() || [])]
+              .some((entry) => entry.cwd && cwd && path.relative(entry.cwd, cwd) === '');
+            const match = await everything.find(cwd, url.searchParams.get('q') || '', controller.signal, allowed);
+            if (!controller.signal.aborted) send(res, 200, { ok: true, ...match });
           } catch (error) {
             if (!controller.signal.aborted) throw error;
           }

@@ -90,6 +90,24 @@ async function mutateSessionGroups(body) {
   return r;
 }
 
+function openNewSessionInGroup(groupId) {
+  const sg = getSessionGroupsData();
+  const group = sg.groups.find((g) => g.id === groupId);
+  if (!group) return;
+  const belongs = (kind) => (item) => item.cwd && groupOfSessionKeys(sessionKeysForEntry({ kind, item }), sg)?.id === groupId;
+  const member = state.terms.find(belongs('term')) || state.recent.find(belongs('recent'));
+  return openNewTermDrawer(member?.cwd || currentViewCwd(), async (t) => {
+    try {
+      const keys = [`term:${t.id}`];
+      if (t.sessionId && !t.existing) keys.push(`sid:${t.sessionId}`);
+      await mutateSessionGroups({ action: 'assign', keys, groupId });
+      const foldKey = `sgrp:${groupId}`;
+      if (sideFolded().has(foldKey)) toggleSideFold(foldKey);
+    } catch (error) { toast(error.message, 5000, 'danger'); }
+    return select({ kind: 'term', id: t.id });
+  }, null, group.name);
+}
+
 function openSessionGroupAssignMenu(anchorBtn, dataKey) {
   const keys = sessionKeysForSidebarKey(dataKey);
   if (!keys.length) return;
@@ -762,7 +780,6 @@ function renderSide() {
       : entry.kind === 'console' ? consoleStateOf(entry.item) === 'busy'
         : (liveBySid.get(entry.item?.sessionId)?.status === 'busy' || (typeof isDirectCallRunning === 'function' && isDirectCallRunning(entry.item?.sessionId)))
   );
-  const SGRP_HIDE_ICO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
   const renderCustomGroupBlock = (g, items) => {
     const orderedItems = sortEntriesForBucket(items, g.id, sgData, recentMap);
     const gFoldKey = `sgrp:${g.id}`;
@@ -775,11 +792,7 @@ function renderSide() {
         <span class="sgrp-name" data-sec-fold="${esc(gFoldKey)}">${esc(g.name)}</span>
         <span class="srow-meta">${orderedItems.length}</span>
         ${gFolded && gBusy ? `<span class="srow-tag busy">실행 ${gBusy}</span>` : ''}
-        <span class="sgrp-acts">
-          <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-hide="${esc(g.id)}" title="그룹 숨기기" aria-label="그룹 숨기기">${SGRP_HIDE_ICO}</button>
-          <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-rename="${esc(g.id)}" title="그룹 이름 변경" aria-label="그룹 이름 변경">${ICO.edit}</button>
-          <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-del="${esc(g.id)}" title="그룹 삭제" aria-label="그룹 삭제">${ICO.trash}</button>
-        </span>
+        <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-new="${esc(g.id)}" title="그룹에서 새 세션 열기" aria-label="그룹에서 새 세션 열기">${ICO.plus}</button>
       </div>
       ${gFolded ? '' : `<div class="sgrp-body">${orderedItems.map((it) => renderUnifiedRow(it, g.id)).join('') || '<div class="srow-empty" style="padding-left:22px">여기로 세션을 드래그하세요</div>'}</div>`}
     </div>`;
@@ -788,7 +801,7 @@ function renderSide() {
   const recFolded = folded.has('recent') && !fTerms.length;
   let recentRows = '';
   if (!recFolded) {
-    if (!unifiedEntries.length) {
+    if (!unifiedEntries.length && !hasCustomGroups) {
       recentRows = `<div class="srow-empty">${rf === 'live' ? '활성 대화 · 터미널 없음' : '최근 기록 없음'}</div>`;
     } else if (state.termGroupByProject) {
       const pjGroups = new Map();
@@ -929,7 +942,20 @@ function renderSide() {
 }
 const renderTopNav = renderSide;
 
+$('#side')?.addEventListener('contextmenu', (e) => {
+  const header = e.target.closest('[data-sgrp-drag]');
+  const button = header?.querySelector('[data-sgrp-new]');
+  if (!button) return;
+  e.preventDefault();
+  openMoreMenu(button, [{ label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(button.dataset.sgrpNew) }]);
+});
+
 $('#side')?.addEventListener('click', async (e) => {
+  const groupNew = e.target.closest('[data-sgrp-new]');
+  if (groupNew) {
+    e.stopPropagation();
+    return openNewSessionInGroup(groupNew.dataset.sgrpNew);
+  }
   const grpBtn = e.target.closest('[data-side-group]');
   if (grpBtn) {
     e.stopPropagation();
@@ -941,44 +967,9 @@ $('#side')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     return openSessionGroupModal();
   }
-  const sgrpRen = e.target.closest('[data-sgrp-rename]');
-  if (sgrpRen) {
-    e.stopPropagation();
-    const id = sgrpRen.dataset.sgrpRename;
-    const g = getSessionGroupsData().groups.find((x) => x.id === id);
-    if (!g) return;
-    const next = prompt('새 그룹 이름:', g.name);
-    if (!next || !next.trim() || next.trim() === g.name) return;
-    mutateSessionGroups({ action: 'rename', id, name: next.trim() })
-      .then(() => toast('그룹 이름을 변경했습니다'))
-      .catch((er) => toast(er.message, 4000, 'danger'));
-    return;
-  }
-  const sgrpHide = e.target.closest('[data-sgrp-hide]');
-  if (sgrpHide) {
-    e.stopPropagation();
-    const id = sgrpHide.dataset.sgrpHide;
-    const g = getSessionGroupsData().groups.find((x) => x.id === id);
-    if (!g) return;
-    mutateSessionGroups({ action: 'toggle-hidden', id, hidden: true })
-      .then(() => toast(`“${g.name}” 그룹을 숨겼습니다 (일반 세션 그룹 관리에서 다시 표시)`))
-      .catch((er) => toast(er.message, 4000, 'danger'));
-    return;
-  }
   if (e.target.closest('[data-open-sgrp-mgr]')) {
     e.stopPropagation();
     return openSessionGroupManager();
-  }
-  const sgrpDel = e.target.closest('[data-sgrp-del]');
-  if (sgrpDel) {
-    e.stopPropagation();
-    const id = sgrpDel.dataset.sgrpDel;
-    const g = getSessionGroupsData().groups.find((x) => x.id === id);
-    if (!g || !confirm(`“${g.name}” 그룹을 삭제할까요? (포함된 세션은 미분류로 이동됩니다)`)) return;
-    mutateSessionGroups({ action: 'delete', id })
-      .then(() => toast('그룹을 삭제했습니다'))
-      .catch((er) => toast(er.message, 4000, 'danger'));
-    return;
   }
   const rename = e.target.closest('[data-side-rename]');
   if (rename) return renameSidebarItem(rename.closest('[data-key]'));
@@ -1161,7 +1152,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
 
   side.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.target.closest('.sgrp-acts, [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], input, select, textarea')) return;
+    if (e.target.closest('[data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], input, select, textarea')) return;
 
     const grpHd = e.target.closest('.sgrp-hd[data-sgrp-drag]');
     if (grpHd) {

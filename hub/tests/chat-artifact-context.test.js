@@ -67,3 +67,44 @@ test('a result follow-up attaches referenced files from the last response and sk
   assert.deepEqual(await setup({ items, output: 'raw.bin', pending: true }).infer('이 결과 설명해줘'), []);
   assert.deepEqual(await setup({ items, output: 'raw.bin', role: 'user' }).infer('이 결과 설명해줘'), []);
 });
+
+test('Markdown links preview registered outputs and require confirmation for new external files', async () => {
+  const outside = 'D:\\shared\\meeting notes.md';
+  const inside = 'D:\\project\\notes.md';
+  const item = { path: outside, kind: 'markdown' };
+  const calls = [];
+  const controls = { '#apPath': {}, '#apTitle': { value: '' }, '#apOk': {} };
+  let click, listed = false;
+  const ctx = vm.createContext({
+    document: { addEventListener: (type, handler) => { if (type === 'click') click = handler; } },
+    location: { hostname: '127.0.0.1' },
+    matchMedia: () => ({ matches: false }),
+    window: {
+      addEventListener() {},
+      HUB_CODE: { activeWorkspaceCwd: () => 'D:\\project', open: ({ path }) => calls.push(['code', path]) },
+      ACH_PREVIEW: { hasActive: () => true, openArtifact: (sid, it) => calls.push(['preview', sid, it.path]) },
+    },
+    state: { sel: { kind: 'recent', id: 's1' } }, viewGen: 1, AbortSignal,
+    $: (selector) => controls[selector],
+    openDrawer: () => { calls.push(['dialog']); return { close() {} }; },
+    api: async (url, options) => {
+      if (url !== '/api/artifacts/add') return { items: listed ? [item] : [] };
+      calls.push(['add', options.body.session, options.body.path]);
+      listed = true;
+      return { path: outside };
+    },
+  });
+  vm.runInContext(source, ctx);
+  ctx.attachFileInput = () => {};
+  ctx.toast = () => {};
+  const follow = (apath, fileUrl = '') => click({ target: { closest: () => ({ dataset: { apath, fileUrl, aline: '12' } }) }, preventDefault() {} });
+
+  await follow(inside);
+  await follow('/D:/shared/meeting%20notes.md', '1');
+  assert.deepEqual(calls, [['code', inside], ['dialog']]);
+  assert.equal(controls['#apPath'].value, outside);
+
+  await controls['#apOk'].onclick({ currentTarget: controls['#apOk'] });
+  await ctx.openLinkedFile(outside, 0, { cwd: 'D:\\project', workspaceDenied: true });
+  assert.deepEqual(calls.slice(2), [['add', 's1', outside], ['preview', 's1', outside], ['preview', 's1', outside]]);
+});

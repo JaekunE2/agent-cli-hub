@@ -221,16 +221,48 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
   }
 
   const cache = new Map(); // cacheKey -> { at, size, items }
+  function artifactKey(sid, termId) {
+    const term = termId ? terms?.get(String(termId)) : null;
+    sid ||= term && termSessionId?.(term);
+    if (!sid) {
+      if (!termId) return '';
+      const legacy = `term:${termId}`;
+      const startedAt = term?.meta?.spawnedAt;
+      if (!startedAt) return legacy;
+      const key = `${legacy}:${startedAt}`;
+      if (!store[key] && store[legacy]) {
+        const pinned = store[legacy].pinned.filter(x => x.addedAt >= startedAt);
+        if (pinned.length) entry(key).pinned = pinned;
+      }
+      return key;
+    }
+    for (const key of Object.keys(store)) {
+      const match = /^term:(\d+):(\d+)$/.exec(key);
+      if (!match) continue;
+      const owner = terms?.get(match[1]);
+      if (String(owner?.meta?.spawnedAt) !== match[2] || termSessionId?.(owner) !== sid) continue;
+      const saved = entry(sid);
+      const hidden = new Set(saved.hidden.map(p => p.toLowerCase()));
+      const pinned = new Set(saved.pinned.map(x => x.path.toLowerCase()));
+      saved.pinned.push(...store[key].pinned.filter(x => !pinned.has(x.path.toLowerCase()) && !hidden.has(x.path.toLowerCase())));
+      saved.hidden.push(...store[key].hidden.filter(p => !pinned.has(p.toLowerCase()) && !hidden.has(p.toLowerCase())));
+      delete store[key];
+      cache.delete(sid);
+      save();
+    }
+    return sid;
+  }
   async function list(sid, opts = {}) {
     const termId = opts.termId ? String(opts.termId) : '';
     const liveTerm = termId && terms ? terms.get(termId) : null;
     if (!sid && !liveTerm) return [];
+    sid ||= liveTerm && termSessionId?.(liveTerm);
     const d = sid ? index.get(sid) : null;
     if (d) await index.updateFile(d.file);
     const effCwd = opts.cwd || d?.cwd || liveTerm?.cwd || '';
     const firstMsgTs = d?.msgs?.[0]?.ts ? Date.parse(d.msgs[0].ts) : 0;
     const sinceMs = Number(opts.since) || Number(liveTerm?.meta?.spawnedAt) || (Number.isFinite(firstMsgTs) ? firstMsgTs : 0);
-    const storeKey = sid || `term:${termId}`;
+    const storeKey = artifactKey(sid, termId);
     const e = entry(storeKey);
     const c = cache.get(storeKey);
     const dOffset = d ? d.offset : 0;
@@ -281,7 +313,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     }
     if (p === '/api/artifacts/add' && req.method === 'POST') {
       const b = await body();
-      const key = b.session || (b.term ? `term:${b.term}` : '');
+      const key = artifactKey(b.session, b.term);
       if (!key || !b.path) return send(400, { error: 'session and path required' });
       const file = path.normalize(String(b.path).replace(/^"|"$/g, '').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`));
       try { if (!fs.statSync(file).isFile()) throw new Error('not a file'); } catch { return send(400, { error: `파일을 찾을 수 없음: ${file}` }); }
@@ -295,7 +327,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     }
     if (p === '/api/artifacts/hide' && req.method === 'POST') {
       const b = await body();
-      const key = b.session || (b.term ? `term:${b.term}` : '');
+      const key = artifactKey(b.session, b.term);
       if (!key || !b.path) return send(400, { error: 'session and path required' });
       const e = entry(key);
       e.pinned = e.pinned.filter((x) => x.path.toLowerCase() !== String(b.path).toLowerCase());

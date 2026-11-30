@@ -2,10 +2,12 @@
 // ccd commands of this plugin. ctx = the helpers ccd.js shares (see plugins.js).
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('node:child_process');
 module.exports = function cli(ctx) {
   const { api, die, flags, pos, DIR, BASE, PORT, token, usageDir, readTarget, overview, resolve, sessionIdOf, ago, termLabel, SELF_PID } = ctx;
   let { rest } = ctx;
   const { spawn } = require('child_process');
+  const sshArgsFor = (s) => ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4', ...(s.port ? ['-p', String(s.port)] : []), ...(s.key ? ['-i', s.key] : []), s.ssh];
   // ---- gpu run on a configured server (gpu.servers in config.json): ssh / Slurm, --sync/--fetch/--stage/--env ----
   // ---------- remote GPU job ----------
   // Optional --sync upload (tar over ssh), then the job starts detached on the server
@@ -14,6 +16,11 @@ module.exports = function cli(ctx) {
   // result folders at the end. If the wrapper dies, the lease follows the remote pid (gpu.js probe).
   async function runRemote(g, host, spawn) {
     const rinfo = await api(`/api/gpu/remote?host=${encodeURIComponent(host)}&key=${encodeURIComponent(g.gpu)}`);
+    if (rinfo.error || rinfo.canLaunch === false) {
+      const reason = rinfo.error || 'SSH key authentication is required to run jobs on this server';
+      await api('/api/gpu/release', { id: g.id, exitCode: 1, reason }).catch(() => {});
+      die(`[gpu] ${reason}`);
+    }
     const SL = rinfo.slurm || null; // Slurm cluster: the job goes through sbatch instead of nohup
     // slurm.local: no shared NAS — code/data are staged onto the worker's own disk and the job runs
     // through srun from the controller (log + exit code stay on the controller's local disk)
@@ -21,10 +28,9 @@ module.exports = function cli(ctx) {
     const DS = LOC ? require('./delta-stage') : null;
     const srvObj = { ssh: rinfo.ssh, key: rinfo.key, port: rinfo.port, slurm: SL };
     const SLN = SL && !LOC; // the sbatch + NFS job folder flavour
-    if (rinfo.error) die(rinfo.error);
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     const qd = (d) => (d === '~' ? '"$HOME"' : d.startsWith('~/') ? `"$HOME"/${q(d.slice(2))}` : q(d));
-    const sshArgs = ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4', ...(rinfo.port ? ['-p', String(rinfo.port)] : []), ...(rinfo.key ? ['-i', rinfo.key] : []), rinfo.ssh];
+    const sshArgs = sshArgsFor(rinfo);
     const sshOut = (cmd) => new Promise((res) => {
       const c = spawn('ssh', [...sshArgs, cmd], { stdio: ['ignore', 'pipe', 'inherit'] });
       let o = ''; c.stdout.on('data', (d) => (o += d)); c.on('exit', (code) => res({ code, out: o.trim() }));
@@ -350,12 +356,20 @@ module.exports = function cli(ctx) {
         console.error(`[gpu] ${path.basename(rest[0])} is Windows-only → placing on this PC's GPU (for a Linux server run python/ns-* directly)`);
         flags.gpu = 'any';
       }
-      if (/^gx10|^[a-z]\w*$/i.test(flags.gpu || '') && flags.gpu !== 'any' && flags.gpu !== 'auto' && winOnly) die(`${rest[0]} is Windows-only and cannot run on server ${flags.gpu}; run python / ns-* directly instead of a .bat`);
+      const remoteTarget = flags.gpu && !/^(any|auto|local(:\d+)?|0|[1-9]\d*)$/i.test(flags.gpu);
+      if (remoteTarget && winOnly) die(`${rest[0]} is Windows-only and cannot run on server ${flags.gpu}; run python / ns-* directly instead of a .bat`);
       if (flags.gpu === 'auto' && !flags.sync) die('--gpu auto may place the job on a server: add --sync <project folder> (and --fetch <results folder>)');
       // Optional guard: on a PC whose GPU also drives the desktop, LLM serving makes everything sluggish; with
       // gpu.blockLocalLlm such jobs must go to the LLM server (`ccd llm`) or to a remote server with --gpu <server>.
       const llmServe = /llama[-_.]?(server|cpp)|--backend[\s=]+(llamacpp|vllm|hf|transformers)\b|\bvllm\b|ollama\s+(serve|run)|text-generation-launcher|sglang/i.test(rest.join(' '));
-      const remoteTarget = flags.gpu && !/^(any|auto|local(:\d+)?|\d+)$/i.test(flags.gpu);
+      if (remoteTarget) {
+        const host = flags.gpu.split(':')[0];
+        const target = await api(`/api/gpu/remote?host=${encodeURIComponent(host)}&key=${encodeURIComponent(flags.gpu)}`);
+        if (target.error) die(`[gpu] ${target.error}`);
+        if (target.canLaunch === false) die(`[gpu] ${host} uses a password for monitoring. Configure an SSH key to run jobs.`);
+        const reachable = await new Promise((resolve) => execFile('ssh', ['-o', 'ConnectTimeout=5', ...sshArgsFor(target), 'true'], { timeout: 8000, windowsHide: true }, (err) => resolve(!err)));
+        if (!reachable) die(`[gpu] SSH key login failed for ${host}; no job was queued.`);
+      }
       if (llmServe && !remoteTarget && ctx.config?.gpu?.blockLocalLlm === true && process.env.CCD_ALLOW_LOCAL_LLM !== '1')
         die('[gpu] local LLM serving (llama.cpp / vLLM / Ollama / HF generation) is not allowed on this PC (config gpu.blockLocalLlm).\n'
           + '  Use the configured LLM server (`ccd llm`, config llm.url) or run it on a GPU server: --gpu <server-id> (--sync ... --fetch ...).\n'

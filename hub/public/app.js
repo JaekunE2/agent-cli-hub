@@ -236,7 +236,7 @@ function openArchivedSessions() {
 }
 window.openArchivedSessions = openArchivedSessions;
 
-function openCommandPalette(initialQuery = '') {
+function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
   if ($('.cmdk-backdrop')) return;
   const trigger = document.activeElement;
   const wrap = document.createElement('div');
@@ -250,7 +250,8 @@ function openCommandPalette(initialQuery = '') {
   const inp = $('#cmdkIn', wrap), listEl = $('#cmdkList', wrap);
   inp.value = typeof initialQuery === 'string' ? initialQuery : '';
   let items = [], idx = 0;
-  let fileHits = [], fileError = '', fileRequest = null, fileMode = false;
+  let fileHits = [], fileError = '', fileEngine = '', fileRequest = null, fileMode = false;
+  const searchCwd = () => fileCwd || window.HUB_CODE?.activeWorkspaceCwd();
   let timer;
   const close = () => {
     document.removeEventListener('keydown', onKey, true);
@@ -270,11 +271,11 @@ function openCommandPalette(initialQuery = '') {
       out.push({ grp });
       for (const x of arr) out.push(x);
     };
-    const cwd = window.HUB_CODE?.activeWorkspaceCwd();
+    const cwd = searchCwd();
     if (/^files?:\s*/i.test(q)) {
-      pushGrp('프로젝트 파일', fileHits.map(file => ({
+      pushGrp(fileEngine === 'everything' ? 'Everything 검색 결과' : '프로젝트 파일', fileHits.map(file => ({
         icon: ICO.folder, title: base(file), sub: file,
-        run: () => window.HUB_CODE.open({ cwd, file }),
+        run: () => openFile ? openFile(file) : window.HUB_CODE.open({ cwd, file }),
       })));
       return out;
     }
@@ -387,7 +388,7 @@ function openCommandPalette(initialQuery = '') {
     fileError = fileMode ? '파일을 찾는 중…' : '';
     render();
     if (!fileMode) return;
-    const cwd = window.HUB_CODE?.activeWorkspaceCwd();
+    const cwd = searchCwd();
     if (!cwd) { fileError = '작업 폴더가 있는 세션을 선택하세요.'; render(); return; }
     const request = fileRequest = new AbortController();
     const q = inp.value.trim().replace(/^files?:\s*/i, '');
@@ -396,6 +397,7 @@ function openCommandPalette(initialQuery = '') {
         const result = await api(`/api/code/find?${new URLSearchParams({ cwd, q })}`, { requireOk: true, signal: request.signal });
         if (request.signal.aborted) return;
         fileHits = result.files;
+        fileEngine = result.engine;
         fileError = '';
       } catch (e) {
         if (request.signal.aborted) return;
@@ -454,10 +456,11 @@ function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshOverview(); refreshGpu(); refreshResearch(); } });
 
 // ---------- new terminal drawer ----------
-function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null) {
+function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null, groupName = '') {
   let savedKind = 'claude';
   try { savedKind = localStorage.getItem('ach.lastNewTermKind') || 'claude'; } catch {}
-  const resolvedKind = initialKind || savedKind || 'claude';
+  const preferredKind = initialKind || savedKind || 'claude';
+  const resolvedKind = groupName && preferredKind === 'research' ? 'claude' : preferredKind;
   const cwds = [...new Set([...state.live.map((s) => s.cwd), ...state.recent.map((r) => r.cwd)].filter(Boolean))].slice(0, 15);
   const chk = (v) => (resolvedKind === v ? 'checked' : '');
   const agTile = (val, icoKind, name, sub, tip = '') => `<label class="nt-tile"${tip ? ` title="${esc(tip)}"` : ''}>
@@ -488,7 +491,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${shTile('cmd', 'cmd')}
         ${shTile('ubuntu', 'Ubuntu (WSL)')}
         ${shTile('gitbash', 'Git Bash')}
-        ${state.researchEnabled ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
+        ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
       </div>
     </div>
     <div id="nTerm" style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
@@ -503,7 +506,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}</div>
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
-      <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nAdmin"> 관리자 권한으로 실행 (Windows UAC · 외부 콘솔 창)</label>
+      ${groupName ? '' : '<label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nAdmin"> 관리자 권한으로 실행 (Windows UAC · 외부 콘솔 창)</label>'}
     </div>
     <div id="nRes" hidden style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
       <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">프로젝트 이름<input id="rName" style="width:100%;font-weight:400;color:var(--text)" placeholder="예: 조명 변화에 강한 DT 3DGS"></label>
@@ -512,7 +515,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">어디까지 진행할까요?<select id="rGoal" style="width:100%;font-weight:400;color:var(--text)">${Object.entries(GOAL_KO).map(([k, v]) => `<option value="${k}" ${k === 'P9_review' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <div class="rban ok" style="margin:0"><b>중간에 묻지 않고 목표까지 알아서 진행합니다.</b> 환경 설치·데이터 받기·테스트도 스스로 합니다. 진행할 수 없는 문제가 생겼을 때만 멈추고 알려드립니다.</div>
     </div>`;
-  const d = openDrawer({ title: '새 세션 · 터미널 열기', bodyHTML: body, footerHTML: '<button data-drw-close>취소</button><button id="nExt" title="이 PC의 새 Windows 콘솔 창(외부 터미널)에서 엽니다">외부 창으로 열기</button><button class="primary" id="nOk">대시보드에서 열기</button>', width: 520 });
+  const title = '새 세션 · 터미널 열기';
+  const d = openDrawer({ title: groupName ? `${title} · ${groupName}` : title, bodyHTML: body, footerHTML: '<button data-drw-close>취소</button><button id="nExt" title="이 PC의 새 Windows 콘솔 창(외부 터미널)에서 엽니다">외부 창으로 열기</button><button class="primary" id="nOk">대시보드에서 열기</button>', width: 520 });
   d.classList.add('drw-compact');
   const kindOf = () => $('input[name=k]:checked', d).value;
   const supportsME = (k) => k === 'claude' || k === 'codex' || k === 'agy';
@@ -540,7 +544,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (skipRow) skipRow.hidden = !isAgent;
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
-    if (extBtn) extBtn.style.display = isRes ? 'none' : '';
+    if (extBtn) extBtn.style.display = isRes || groupName ? 'none' : '';
     const okBtn = $('#nOk', d);
     if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
   };
@@ -602,8 +606,12 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     }
     okBtn.disabled = true;
     const p = launchParams(kind);
-    const t = await api('/api/term/new', { method: 'POST', body: p });
-    if (t.error) { okBtn.disabled = false; return toast(t.error, 6000, 'danger'); }
+    let t;
+    try {
+      t = await api('/api/term/new', { method: 'POST', body: p, requireOk: true });
+      if (t.error) throw new Error(t.error);
+    }
+    catch (error) { okBtn.disabled = false; return toast(error.message, 6000, 'danger'); }
     d.close();
     if (t.external) {
       toast(t.admin ? '관리자 권한 외부 Windows 콘솔 창에서 열었습니다' : '외부 Windows 콘솔 창에서 열었습니다');
@@ -665,8 +673,35 @@ function viewAppearance() {
           </select>
         </label>
       </div>
+      ${localFolderUI() ? `<form class="rcard" id="everythingSettings">
+        <h2>Everything 파일 검색</h2>
+        <p class="ums">설치된 es.exe를 연결해 작업 폴더의 파일명 검색에 사용합니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
+        <label for="everythingExe">es.exe 전체 경로</label>
+        <div class="fp-input-row"><input id="everythingExe" type="text" autocomplete="off" disabled><button type="submit" class="btn-sm" disabled>저장</button></div>
+        <p class="ums" role="status" data-everything-status></p>
+      </form>` : ''}
     </section></div></div>`;
   const font = $('#hubFont', view);
+  const searchForm = $('#everythingSettings', view);
+  if (searchForm) {
+    const input = $('#everythingExe', searchForm);
+    const button = $('button', searchForm);
+    const status = $('[data-everything-status]', searchForm);
+    api('/api/code/search-settings', { requireOk: true }).then((settings) => {
+      input.value = settings.executable;
+      input.disabled = button.disabled = false;
+    }).catch((error) => { status.textContent = error.message; });
+    searchForm.onsubmit = async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      try {
+        const settings = await api('/api/code/search-settings', { method: 'POST', body: { executable: input.value }, requireOk: true });
+        input.value = settings.executable;
+        status.textContent = settings.executable ? 'Everything 연결을 확인했습니다.' : '기본 파일 검색을 사용합니다.';
+      } catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+    };
+  }
   font.value = document.documentElement.dataset.font || 'jetbrains';
   font.onchange = () => {
     const value = font.value;

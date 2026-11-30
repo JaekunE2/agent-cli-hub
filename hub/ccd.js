@@ -7,13 +7,16 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const DIR = __dirname;
-const PORT = Number(process.env.CCD_PORT || 7777);
+const terminalPort = Number(process.env.ACH_HOOK_PORT || 7777);
+const PORT = Number(process.env.CCD_PORT || terminalPort);
 // CCD_BASE/CCD_TOKEN: drive a hub that runs elsewhere (e.g. another PC on your Tailscale network)
 const BASE = process.env.CCD_BASE || `http://127.0.0.1:${PORT}`;
 const tokenFile = path.join(DIR, '.token');
 // read lazily: on a fresh install the server creates .token only after `ccd up` starts it
 const token = () => process.env.CCD_TOKEN || (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, 'utf8').trim() : '');
-const SELF_PID = Number(process.env.CLAUDE_PID || 0);
+const isLocalSession = !process.env.CCD_BASE && PORT === terminalPort;
+const SELF_PID = isLocalSession ? Number(process.env.CLAUDE_PID || 0) : 0;
+const SELF_TERM_ID = isLocalSession ? String(process.env.ACH_TERM_ID || '') : '';
 // plugins (plugins.js): their value-taking flags and help lines, then their commands and hooks (see the end of this file)
 const PLUGIN_MANIFEST = require('./plugins').cliManifest();
 
@@ -26,7 +29,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
        [--no-enter]                  type only
   keys <target> <key...>           enter esc tab up down left right backspace ctrl+c (+ shift+tab for t:)
   wait <target> [--timeout 900]    wait until that Claude or Codex session finishes its turn, then print the screen
-  new <claude|codex|cursor|powershell|cmd> [--cwd DIR] [--resume SESSION_ID] [--no-skip-permissions] [--title T] [--model M]
+  new <claude|codex|agy|cursor|powershell|cmd> [--cwd DIR] [--group ID|NAME] [--resume SESSION_ID] [--no-skip-permissions] [--title T] [--model M]
                                    open a hub terminal (codex --resume = codex resume <id>)
   close t:<id>                     kill a hub terminal
   search <query...> [--agent claude|codex] [--role user|assistant] [--cwd DIR] [--auto] [--no-screens] [-n 20]
@@ -50,6 +53,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
                                    App Store: add-on apps for this hub from registries and app repositories
   schedule ls | add --name N --project P (--every M | --cron E [--tz TZ]) --prompt "..." [--cli codex|claude|agy] [--account ID] [--version V] [--task ID] [--model M] | rm <id|name> | pause <id|name> | resume <id|name> | run <id|name> | runs <id|name>
                                    manage scheduled CLI runs (add/remove/run/pause/resume by id or name)
+                                   other targets: --cwd DIR, --session ID, --app APP --action ACTION
   calendar ls [--date YYYY-MM-DD] | add "title" --date YYYY-MM-DD [--time HH:MM] [--end HH:MM] [--note TEXT] | task "title" --date YYYY-MM-DD [--tags tag1,tag2]
                                    list Hub calendar items, add an event, or add a todo.md task
   gpu [ls]                         GPUs (memory/util/procs) + lease queue
@@ -61,8 +65,10 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
   gpu est <ticket> <90m|HH:MM>     set/adjust the estimate of a waiting or running job
   gpu on|off <local:N>             allow / stop granting a GPU (running jobs are not touched)
   reload [--modules gpu,research,calendar]  apply updated modules without a restart (terminals stay open)
-  artifact add <path> [--title T]  pin a result file (video/PDF/image/...) as an output of this session ("산출물" tab)
-  artifact ls [--all]              outputs of this session (auto-detected from the conversation + pinned)
+  artifact add <path> [--title T] [--session ID|t:N]   pin a result file as a session output
+  artifact ls [--all] [--session ID|t:N]              show session outputs
+  files find [name] [--cwd DIR] [--json]   find files in a Hub workspace
+  harness status [--json] | sync           inspect or sync Hub-managed resources
   usage [--force]                  AI account usage (Claude 5h/weekly %, Codex, Cursor, ...) from the usage dashboard
   url                              print the browser URL
 
@@ -81,7 +87,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a === '-n') flags.n = Number(argv[++i]);
   else if (a.startsWith('--')) {
     const k = a.slice(2);
-    if (['to', 'cwd', 'resume', 'title', 'role', 'at', 'timeout', 'account', 'direction', 'venue', 'gpu', 'mem', 'ram', 'label', 'est', 'modules', 'model', 'session', 'sync', 'fetch', 'sync-exclude', 'file', 'system', 'url', 'image', 'env', 'cd', 'to', 'in', 'msg', 'rename', 'max', 'runtime', 'drive', 'stage', 'node', 'server', 'exclude', 'via', 'root', 'steps', 'name', 'project', 'version', 'task', 'every', 'cron', 'tz', 'prompt', 'overlap', 'misfire', 'effort', 'ref', 'limit', 'action', 'dir', 'q', 'older-than', 'cli', 'date', 'time', 'end', 'note', 'tags', 'set'].includes(k) || PLUGIN_MANIFEST.valueFlags.includes(k)) flags[k] = argv[++i];
+    if (['to', 'cwd', 'resume', 'title', 'role', 'at', 'timeout', 'account', 'direction', 'venue', 'gpu', 'mem', 'ram', 'label', 'est', 'modules', 'model', 'session', 'sync', 'fetch', 'sync-exclude', 'file', 'system', 'url', 'image', 'env', 'cd', 'to', 'in', 'msg', 'rename', 'max', 'runtime', 'drive', 'stage', 'node', 'server', 'exclude', 'via', 'root', 'steps', 'name', 'project', 'version', 'task', 'every', 'cron', 'tz', 'prompt', 'overlap', 'misfire', 'effort', 'ref', 'limit', 'action', 'dir', 'q', 'older-than', 'cli', 'date', 'time', 'end', 'note', 'tags', 'set', 'group', 'app'].includes(k) || PLUGIN_MANIFEST.valueFlags.includes(k)) flags[k] = argv[++i];
     else flags[k] = true;
   } else pos.push(a);
 }
@@ -139,7 +145,8 @@ async function ensureUp(start) {
 async function overview() {
   const o = await api('/api/overview');
   const selfCon = SELF_PID ? o.consoles.find((c) => c.pids.includes(SELF_PID)) : null;
-  const selfTerm = selfCon && selfCon.managed ? o.terms.find((t) => t.pid && selfCon.pids.includes(t.pid)) : null;
+  const selfTerm = o.terms.find((t) => String(t.id) === SELF_TERM_ID && t.exited === null)
+    || (selfCon && selfCon.managed ? o.terms.find((t) => t.pid && selfCon.pids.includes(t.pid)) : null);
   // the terminal's own Windows console title is fresher than the title captured from its output stream
   for (const t of o.terms) { const c = t.pid && o.consoles.find((x) => x.managed && x.pids.includes(t.pid)); if (c) t.conTitle = c.title; }
   return { ...o, selfCon, selfTerm };
@@ -172,6 +179,11 @@ function resolve(o, target) {
     return fromConsole(o, c);
   }
   const low = target.toLowerCase();
+  const managed = o.terms.filter((t) => t.exited === null && t.sessionId?.toLowerCase().startsWith(low));
+  const matched = managed.filter((t) => t.sessionId.toLowerCase() === low);
+  const candidates = matched.length ? matched : managed;
+  if (candidates.length > 1) die(`ambiguous session "${target}": use a terminal ID (t:N)`);
+  if (candidates.length === 1) return resolve(o, `t:${candidates[0].id}`);
   const s = o.live.find((x) => x.sessionId.startsWith(low) || (x.name || '').toLowerCase() === low);
   if (s) {
     const c = conOfPid(o, s.pid);
@@ -204,19 +216,27 @@ async function readTarget(r, n) {
   return lines.slice(-n);
 }
 
-// Accept a session id / prefix, or any <target> that maps to a live Claude session.
+// Accept a conversation ID, its prefix, or a target with a known conversation.
 async function sessionIdOf(arg) {
   if (!arg) die('missing session (id prefix or <target>)');
   const o = await overview();
-  const live = o.live.find((s) => s.sessionId.startsWith(arg));
-  if (live) return live.sessionId;
+  const matches = (items) => [...new Set(items.map(s => s.sessionId).filter(id => id?.toLowerCase().startsWith(arg.toLowerCase())))];
+  const byId = (ids) => {
+    const exact = ids.find(id => id.toLowerCase() === arg.toLowerCase());
+    if (exact) return exact;
+    if (ids.length > 1) die(`ambiguous session "${arg}": use the full session ID`);
+    return ids[0];
+  };
+  const live = byId(matches([...o.live, ...o.terms]));
+  if (live) return live;
   if (/^[0-9a-f-]{8,}$/i.test(arg)) {
-    const rec = (await api('/api/recent?n=300&auto=1')).sessions.find((s) => s.sessionId.startsWith(arg));
-    if (rec) return rec.sessionId;
+    const rec = byId(matches((await api('/api/recent?n=300&auto=1')).sessions || []));
+    if (rec) return rec;
   }
   const r = resolve(o, arg);
-  if (!r.session) die(`${r.label} is not a Claude session`);
-  return r.session.sessionId;
+  const sid = r.kind === 'term' ? o.terms.find(t => t.id === r.id)?.sessionId : r.session?.sessionId;
+  if (!sid) die(`${r.label} has no conversation ID yet`);
+  return sid;
 }
 
 // Screens where typed text would be taken as an answer rather than a prompt.
@@ -437,24 +457,30 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
   async gpu() {
     const sub = pos[1] || 'ls';
     const fmtMB = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)}G` : `${m}M`);
-    const who = (t) => t.requester?.title || (t.requester?.pid ? `pid ${t.requester.pid}` : '?');
+    const who = (t) => t.requester?.title || (t.requester?.term ? `t:${t.requester.term}` : t.requester?.pid ? `pid ${t.requester.pid}` : '?');
     if (sub === 'ls') {
       const q = await api('/api/gpu');
       if (flags.json) return console.log(JSON.stringify(q));
       const out = [];
       if (q.error) out.push(`! ${q.error}`);
       if (q.ram) out.push(`system RAM ${fmtMB(q.ram.totalMB - q.ram.freeMB)}/${fmtMB(q.ram.totalMB)} used (free ${fmtMB(q.ram.freeMB)}) · --ram reserved ${fmtMB(q.ram.reservedMB)}, not yet allocated ${fmtMB(q.ram.outstandingMB)}`);
-      for (const v of q.servers || []) out.push(`server ${v.id.padEnd(6)} ${v.enabled ? 'ON ' : 'OFF'}  ${v.reachable == null ? 'checking…' : v.reachable ? 'reachable' : 'UNREACHABLE'}  ${v.name}`);
+      for (const v of q.servers || []) out.push(`server ${v.id.padEnd(6)} ${v.enabled ? 'ON ' : 'OFF'}  ${v.reachable == null ? 'checking…' : v.reachable ? 'reachable' : 'UNREACHABLE'}  ${v.name}${v.canLaunch === false ? ' (monitoring only)' : ''}`);
       for (const g of q.gpus) out.push(`${g.enabled === false ? '[OFF] ' : ''}${g.key.padEnd(9)} ${g.name}  mem ${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)} (free ~${fmtMB(Math.max(0, g.totalMB - g.usedMB))})  util ${g.util}%${Number.isFinite(g.tempC) ? `  ${g.tempC}°C${Number.isFinite(g.cpuC) ? ` (CPU ${g.cpuC}°C)` : ''}` : ''}${Number.isFinite(g.cpuPct) ? `  CPU ${g.cpuPct}% (${g.cpuCores}c, load ${g.cpuLoad})` : ''}${Number.isFinite(g.ramTotalMB) && !g.unified ? `  RAM ${fmtMB(g.ramUsedMB)}/${fmtMB(g.ramTotalMB)}` : ''}${g.hot ? `  🔥HOT: 새 작업 보류 (${g.hotReason})` : ''}  leased ${fmtMB(g.leasedMB)}${g.exclusive ? ' EXCLUSIVE' : ''}${g.procs?.length ? '  procs: ' + g.procs.map((p) => `${p.name}(${p.pid})`).join(', ') : ''}`);
       out.push(`ACTIVE (${q.active.length})`);
-      for (const t of q.active) out.push(`  ${t.id}  ${t.gpu}  ${t.exclusive ? 'exclusive' : t.memMB == null ? 'mem ?' : fmtMB(t.memMB)}${t.ramMB ? ` ram ${fmtMB(t.ramMB)}${q.ramUse?.[t.id] != null ? ` (uses ${fmtMB(q.ramUse[t.id])})` : ''}` : ''}${t.adopted ? ' [auto]' : ''}${t.backfilled ? ' [backfill]' : ''}  ${t.label || ''}  by ${who(t)}  since ${new Date(t.grantedAt).toLocaleString()}${t.expectedEnd ? `  ETA ${new Date(t.expectedEnd).toLocaleTimeString()}${t.estSource === 'learned' ? ' (learned)' : ''}` : '  ETA ?'}`);
+      for (const t of q.active) {
+        const gpu = q.gpus.find(g => g.key === t.gpu);
+        const device = gpu ? `${t.gpu} (${gpu.name})` : t.gpu;
+        const mem = t.jobVramMB == null ? '?' : fmtMB(t.jobVramMB);
+        const reserved = t.exclusive ? 'exclusive' : t.memMB ? fmtMB(t.memMB) : '?';
+        out.push(`  ${t.id}  ${device}  VRAM ${mem} used / ${reserved} reserved${t.ramMB ? ` ram ${fmtMB(t.ramMB)}${q.ramUse?.[t.id] != null ? ` (uses ${fmtMB(q.ramUse[t.id])})` : ''}` : ''}${t.adopted ? ' [auto]' : ''}${t.backfilled ? ' [backfill]' : ''}  ${t.label || ''}  by ${who(t)}  since ${new Date(t.grantedAt).toLocaleString()}${t.expectedEnd ? `  ETA ${new Date(t.expectedEnd).toLocaleTimeString()}${t.estSource === 'learned' ? ' (learned)' : ''}` : '  ETA ?'}`);
+      }
       out.push(`WAITING (${q.waiting.length}) — one line per GPU`);
       for (const [k, ln] of Object.entries(q.lanes || {})) if (ln.waiting.length) out.push(`  ${k}: ${ln.waiting.length} waiting${ln.headStart ? `, next start ~${new Date(ln.headStart).toLocaleTimeString()}` : ''}`);
       for (const t of q.waiting) out.push(`  #${t.position} ${t.id}  ${t.gpu}  ${t.exclusive ? 'exclusive' : fmtMB(t.memMB)}${t.ramMB ? ` ram ${fmtMB(t.ramMB)}` : ''}  ${t.label || ''}  by ${who(t)}  waited ${Math.round(t.waitedMs / 60000)}m${t.expectedStart ? `  → expected start ${new Date(t.expectedStart).toLocaleTimeString()}` : ''}`);
       return console.log(out.join('\n'));
     }
     const request = async (heartbeat, holderPid) => {
-      const t = await api('/api/gpu/request', { gpu: flags.gpu || 'any', mem: flags.mem, ram: flags.ram, exclusive: !!flags.exclusive, label: flags.label || rest.join(' ').slice(0, 60), estMin: flags.est, holderPid, sessionPid: SELF_PID || null, heartbeat, cwd: process.cwd() });
+      const t = await api('/api/gpu/request', { gpu: flags.gpu || 'any', mem: flags.mem, ram: flags.ram, exclusive: !!flags.exclusive, label: flags.label || rest.join(' ').slice(0, 60), estMin: flags.est, holderPid, sessionPid: SELF_PID || null, termId: SELF_TERM_ID || null, heartbeat, cwd: process.cwd() });
       if (t.error) die(t.error);
       return t;
     };
@@ -521,6 +547,8 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     }
     if (sub === 'run') {
       if (!rest.length) die('usage: ccd gpu run [--mem 20G | --exclusive] [--gpu 0] [--label L] -- <command ...>');
+      if (!flags.exclusive && !/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\s*[gm]?(?:i?b)?$/i.test(String(flags.mem || '').trim())) die('[gpu] specify peak VRAM with --mem 8G, or use --exclusive');
+      if (!flags.exclusive && !(parseFloat(flags.mem) > 0)) die('[gpu] --mem must be greater than zero');
       for (const h of PLUGIN.hooks.gpuRunCheck || []) await h(); // plugins may adjust placement or refuse the job
       const t = await request(true, process.pid);
       const g = t.status === 'granted' ? t : await waitGrant(t.id);
@@ -597,19 +625,24 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
   },
   async artifact() {
     const sub = pos[1] || 'ls';
-    // default session = the calling Claude session
     const o = await overview();
     const self = o.live.find((x) => x.pid === SELF_PID);
-    const sid = flags.session ? await sessionIdOf(flags.session) : self?.sessionId;
-    if (!sid) die('no session: run inside a Claude session or pass --session <id|target>');
+    const namedTerm = /^t:(\d+)$/.exec(String(flags.session || ''));
+    const term = namedTerm ? o.terms.find(t => t.id === namedTerm[1]) : !flags.session ? o.selfTerm : null;
+    if (namedTerm && !term) die(`no dashboard terminal ${flags.session}`);
+    const sid = term?.sessionId || (flags.session && !term ? await sessionIdOf(flags.session) : self?.sessionId) || '';
+    const target = { session: sid, ...(term ? { term: term.id } : {}) };
+    if (!sid && !term) die('no session: use a Hub terminal or pass --session <id|t:N>');
     if (sub === 'add') {
       const file = pos.slice(2).join(' ');
       if (!file) die('usage: ccd artifact add <path> [--title T] [--session S]');
-      const r = await api('/api/artifacts/add', { session: sid, path: path.resolve(file), title: flags.title });
-      return console.log(r.ok ? `pinned as output of ${sid.slice(0, 8)}: ${r.path}` : r.error);
+      const r = await api('/api/artifacts/add', { ...target, path: path.resolve(file), title: flags.title });
+      if (!r.ok) die(r.error || 'could not register the output');
+      return console.log(`pinned as output of ${sid ? sid.slice(0, 8) : `t:${term.id}`}: ${r.path}`);
     }
     if (sub === 'ls') {
-      const r = await api(`/api/artifacts?session=${encodeURIComponent(sid)}`);
+      const r = await api(`/api/artifacts?${new URLSearchParams(target)}`);
+      if (r.error) die(r.error);
       const items = flags.all ? r.items : r.items.filter((x) => x.main);
       if (flags.json) return console.log(JSON.stringify(items));
       return console.log(items.map((x) => `${x.source === 'pinned' ? '*' : ' '} ${x.kind.padEnd(8)} ${x.path}`).join('\n') || '(none)');
@@ -618,12 +651,31 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       const files = pos.slice(2);
       if (!files.length) die('usage: ccd artifact hide <path> [<path> ...] [--session S]');
       for (const f of files) {
-        const r = await api('/api/artifacts/hide', { session: sid, path: path.resolve(f) });
+        const r = await api('/api/artifacts/hide', { ...target, path: path.resolve(f) });
         console.log(r.ok ? `hidden: ${path.resolve(f)}` : r.error);
       }
       return;
     }
     die('artifact subcommands: ls [--all] | add <path> [--title T] | hide <path...>');
+  },
+  async files() {
+    if (pos[1] !== 'find') die('usage: ccd files find [name] [--cwd DIR] [--json]');
+    const r = await api(`/api/code/find?${new URLSearchParams({ cwd: flags.cwd || process.cwd(), q: pos.slice(2).join(' ') })}`);
+    if (!r.ok) die(r.error || 'file search failed');
+    console.log(flags.json ? JSON.stringify(r) : r.files.join('\n') || '(none)');
+  },
+  async harness() {
+    const sub = pos[1] || 'status';
+    if (sub === 'sync') {
+      const r = await api('/api/vault/sync', { bundled: true });
+      if (!r.ok) die(r.error || 'harness sync failed');
+      return console.log(JSON.stringify(r.report));
+    }
+    if (sub !== 'status') die('usage: ccd harness status [--json] | sync');
+    const r = await api('/api/vault');
+    if (r.error) die(r.error);
+    const st = { vaultDir: r.vaultDir, autoLoad: r.autoLoad, skills: r.skills?.length || 0, lastSyncAt: r.lastSyncAt };
+    console.log(flags.json ? JSON.stringify(st) : `${st.vaultDir}\nAuto-load: ${st.autoLoad ? 'on' : 'off'} · ${st.skills} skills`);
   },
   async url() { console.log(fs.readFileSync(path.join(DIR, 'url.txt'), 'utf8').trim()); },
 
@@ -718,8 +770,24 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
 
   async new() {
     const kind = pos[1] || 'claude';
-    if (!['claude', 'codex', 'cursor', 'powershell', 'cmd'].includes(kind)) die('kind must be claude, codex (GPT), cursor, powershell or cmd');
+    if (!['claude', 'codex', 'agy', 'cursor', 'powershell', 'cmd'].includes(kind)) die('kind must be claude, codex (GPT), agy, cursor, powershell or cmd');
+    let group;
+    if (flags.group) {
+      if (flags.resume) die('--group is for a fresh session; omit --resume');
+      const result = await api('/api/session-groups');
+      const groups = result.sessionGroups?.groups || [];
+      const matched = groups.filter(g => g.id === flags.group || g.name === flags.group);
+      if (matched.length !== 1) die(matched.length ? 'ambiguous group name; use its ID' : 'session group not found');
+      group = matched[0];
+    }
     const t = await api('/api/term/new', { kind, cwd: flags.cwd || process.cwd(), resume: flags.resume, skipPermissions: !flags['no-skip-permissions'], title: flags.title, model: flags.model, parentTermId: flags.parent || process.env.ACH_HUB_PARENT_TERM });
+    if (!t.id) die(t.error || 'terminal launch failed');
+    if (group) {
+      const keys = [`term:${t.id}`, ...(t.sessionId && !t.existing ? [`sid:${t.sessionId}`] : [])];
+      const assigned = await api('/api/session-groups', { action: 'assign', keys, groupId: group.id });
+      if (!assigned.ok) console.error(`t:${t.id} opened; group assignment failed: ${assigned.error || 'unknown error'}`);
+    }
+    if (flags.json) return console.log(JSON.stringify(t));
     console.log(`t:${t.id}  ${t.title}  [${t.cwd}]`);
     if (kind === 'codex') {
       // codex is ready when its composer is up ("› …" / "send" hint) or it asks for a decision (trust, update, login)
@@ -971,7 +1039,12 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       if (!d.items?.length) return console.log('no schedules');
       for (const s of d.items) {
         const trig = s.trigger?.kind === 'interval' ? `every ${s.trigger.everyMinutes}m` : `${s.trigger?.expression || ''} (${s.trigger?.timeZone || ''})`;
-        console.log(`${s.id}  [${s.state}]  rev:${s.revision}  ${s.name}  (${trig})  next=${s.nextRunAt || '-'}  target=${s.target?.cli || 'codex'}/${s.target?.projectId ? `${s.target.projectId}/${s.target.version}` : (s.target?.cwd || '-')}`);
+        const t = s.target || {};
+        let target = `${t.cli || 'codex'}/${t.cwd || '-'}`;
+        if (t.appId) target = `app/${t.appId}/${t.actionId}`;
+        else if (t.sessionId) target = `session/${t.sessionId}`;
+        else if (t.projectId) target = `${t.cli || 'codex'}/${t.projectId}/${t.version}`;
+        console.log(`${s.id}  [${s.state}]  rev:${s.revision}  ${s.name}  (${trig})  next=${s.nextRunAt || '-'}  target=${target}`);
       }
       return;
     }
@@ -979,10 +1052,13 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       const name = flags.name || pos[2];
       const prompt = flags.prompt;
       const projRef = flags.project;
-      if (!name || !prompt) die('usage: ccd schedule add --name "..." [--project <id|name> | --cwd DIR] (--every <min> | --cron "<expr>" [--tz IANA]) --prompt "..." [--cli codex|claude|agy] [--account ID] [--version V] [--task ID] [--model M] [--effort E] [--overlap skip|queue|replace] [--misfire skip|run_once] [--timeout 900]');
+      if (!name || (flags.app ? !flags.action : !prompt)) die('usage: ccd schedule add --name NAME [--project ID | --cwd DIR | --session ID | --app APP --action ACTION] (--every MIN | --cron EXPR) [--prompt TEXT]');
+      if ([flags.project, flags.cwd, flags.session, flags.app].filter(Boolean).length > 1) die('choose one schedule target');
       if (!flags.every && !flags.cron) die('schedule add requires --every <minutes> or --cron "<expr>"');
       let target;
-      if (projRef) {
+      if (flags.app) target = { appId: flags.app, actionId: flags.action };
+      else if (flags.session) target = { sessionId: await sessionIdOf(flags.session) };
+      else if (projRef) {
         const pRes = await api('/api/projects');
         const projList = Array.isArray(pRes) ? pRes : (pRes.projects || pRes.items || []);
         const proj = projList.find((p) => p.id === projRef || p.name === projRef) || projList.find((p) => p.id.startsWith(projRef));
@@ -997,7 +1073,7 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       const trigger = flags.every
         ? { kind: 'interval', everyMinutes: Number(flags.every) }
         : { kind: 'cron', expression: flags.cron, timeZone: flags.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Seoul' };
-      Object.assign(target, {
+      if (!flags.app) Object.assign(target, {
         ...(flags.cli ? { cli: flags.cli } : {}),
         ...(flags.account ? { accountId: flags.account } : {}),
         ...(flags.task ? { taskId: flags.task } : {}),
@@ -1007,7 +1083,7 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       });
       const body = {
         name,
-        prompt,
+        ...(flags.app ? {} : { prompt }),
         trigger,
         target,
         ...(flags.overlap ? { overlap: flags.overlap } : {}),

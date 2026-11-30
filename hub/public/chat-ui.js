@@ -1329,8 +1329,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         button.onclick = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const p = button.dataset.toolJumpPath;
-          if (p && window.HUB_CODE?.open) window.HUB_CODE.open({ cwd: d.cwd || tCur?.cwd || '', path: p, mode: 'files' });
+          return window.HUB_UX?.openToolFile(button.dataset.toolJumpPath, d.cwd || tCur?.cwd || '');
         };
       }
       renderedThrough = b + d.messages.length - 1;
@@ -1451,7 +1450,7 @@ function md(src) {
         const cleanPath = rawPath.replace(/\//g, '\\');
         const lm = hash ? /L(\d+)/i.exec(hash) : null;
         const lineAttr = lm ? ` data-aline="${lm[1]}"` : '';
-        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
+        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}" data-file-url="1"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
         return `\u0000L${linkTokens.length - 1}\u0000`;
       })
       .replace(/\[([^\]]+)\]\(conversation:\/\/[^)\s]+\)/gi, (_, lbl) => {
@@ -1470,9 +1469,13 @@ function md(src) {
       .replace(/\u0000C(\d+)\u0000/g, (_, idx) => spans[Number(idx)] || '');
   };
   const out = [];
-  let i = 0, list = null, para = [];
+  const lists = [];
+  const listMarker = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)/;
+  let i = 0, para = [];
   const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; } };
-  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  const closeList = (depth = 0) => {
+    while (lists.length > depth) out.push(`</li></${lists.pop().type}>`);
+  };
   while (i < lines.length) {
     const l = lines[i];
     const fenceM = l.match(/^\s*```(.*)$/);
@@ -1506,16 +1509,33 @@ function md(src) {
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { flushPara(); closeList(); const n = Math.min(6, m[1].length + 1); out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
     if (/^\s*(---+|\*\*\*+)\s*$/.test(l)) { flushPara(); closeList(); out.push('<hr>'); i++; continue; }
     if ((m = l.match(/^\s*>\s?(.*)/))) { flushPara(); closeList(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); i++; continue; }
-    if ((m = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)/))) {
+    if ((m = l.match(listMarker))) {
       flushPara();
-      const type = /\d/.test(m[2]) ? 'ol' : 'ul';
-      if (list !== type) { closeList(); out.push(`<${type}>`); list = type; }
+      const indent = m[1].length;
+      const start = /^\d/.test(m[2]) ? Number(m[2].slice(0, -1)) : null;
+      const type = start === null ? 'ul' : 'ol';
+      while (lists.length && indent < lists.at(-1).indent) closeList(lists.length - 1);
+      if (lists.length && indent < lists.at(-1).contentIndent && lists.at(-1).type !== type) {
+        closeList(lists.length - 1);
+      }
+      const contentIndent = m[0].length - m[3].length;
+      if (!lists.length || indent >= lists.at(-1).contentIndent) {
+        out.push(`<${type}${start !== null && start !== 1 ? ` start="${start}"` : ''}>`);
+        lists.push({ type, indent, contentIndent });
+      } else {
+        out.push('</li>');
+        lists.at(-1).contentIndent = contentIndent;
+      }
       const task = m[3].match(/^\[( |x|X)\]\s+(.*)/);
-      out.push(`<li${m[1].length >= 2 ? ' class="sub"' : ''}>${task ? `${task[1].trim() ? '☑' : '☐'} ${inline(task[2])}` : inline(m[3])}</li>`);
+      out.push(`<li>${task ? `${task[1].trim() ? '☑' : '☐'} ${inline(task[2])}` : inline(m[3])}`);
       i++; continue;
     }
-    if (!l.trim()) { flushPara(); closeList(); i++; continue; }
-    closeList(); para.push(l.trim()); i++;
+    if (!l.trim()) { flushPara(); i++; continue; }
+    const indent = l.match(/^\s*/)[0].length;
+    while (lists.length && indent < lists.at(-1).contentIndent) closeList(lists.length - 1);
+    if (lists.length) out.push(`<p>${inline(l.trim())}</p>`);
+    else para.push(l.trim());
+    i++;
   }
   flushPara(); closeList();
   return `<div class="md">${out.join('\n')}</div>`;

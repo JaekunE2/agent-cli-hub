@@ -194,6 +194,37 @@ window.HUB_UX = (() => {
     } catch { return hit?.data || null; }
   }
 
+  async function openToolFile(file, cwd) {
+    if (!file) return;
+    const gen = viewGen;
+    const open = (root, path) => {
+      if (gen !== viewGen) return;
+      if (/\.md$/i.test(path)) return openLinkedFile(path, 0, { cwd: root });
+      return window.HUB_CODE?.open({ cwd: root, path, mode: 'files' });
+    };
+    const rel = file.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (!cwd || /^(?:[a-z]:|\/)/i.test(rel) || rel.split('/').includes('..')) return open(cwd, file);
+
+    const canRead = async (root) => {
+      const qs = new URLSearchParams({ cwd: root, path: rel });
+      const result = await api(`/api/code/file?${qs}`).catch(() => null);
+      return result?.ok === true;
+    };
+    if (await canRead(cwd)) return open(cwd, rel);
+    const git = await getGitReviewCached(cwd);
+    const root = git?.ok && git.root ? git.root : cwd;
+    if (root !== cwd && await canRead(root)) return open(root, rel);
+    if (!rel.includes('/')) {
+      const qs = new URLSearchParams({ cwd: root, q: rel });
+      const { files = [] } = await api(`/api/code/find?${qs}`).catch(() => ({}));
+      const matches = files.filter(path => path.split('/').at(-1).toLowerCase() === rel.toLowerCase());
+      if (matches.length === 1 && files.length < 12) return open(root, matches[0]);
+      if (matches.length > 1 && gen === viewGen) return toast('같은 이름의 파일이 여러 개입니다. 전체 경로로 열어 주세요.');
+    }
+    const missing = '파일을 찾을 수 없습니다.';
+    if (gen === viewGen) toast(`${missing} (${file})`, 5000, 'danger');
+  }
+
   async function hydrateTurnCheckpoints(msgsHost, cwd) {
     if (!msgsHost || !cwd) return;
     const footers = [...msgsHost.querySelectorAll('.turn-ux-foot')];
@@ -916,13 +947,15 @@ window.HUB_UX = (() => {
       document.body.append(peekPop);
     }
     const shortName = String(data.path || rawPath).split(/[\\/]/).pop();
+    const markdown = /\.md$/i.test(rawPath);
     peekPop.innerHTML = `<div class="peek-hd">
         <span class="peek-title">${safeEsc(shortName)}${lineNum ? `:${lineNum}` : ''}</span>
-        <button type="button" class="ghost btn-sm" data-peek-open>워크스페이스 열기</button>
+        <button type="button" class="ghost btn-sm" data-peek-open>${markdown ? '미리보기' : '워크스페이스 열기'}</button>
       </div>
       <div class="peek-body">${codeHtml}</div>`;
     peekPop.querySelector('[data-peek-open]').onclick = () => {
       hidePeek();
+      if (markdown) return openLinkedFile(rawPath, Number(lineNum) || 0, { cwd });
       window.HUB_CODE?.open({ cwd: cwd || '', path: rawPath, line: Number(lineNum) || 0, mode: 'files' });
     };
     peekPop.hidden = false;
@@ -1054,6 +1087,7 @@ window.HUB_UX = (() => {
     updateFloatingChip,
     summarizeLiveAction,
     buildToolGroupSummaryHTML,
+    openToolFile,
     buildTurnFooterHTML,
     hydrateTurnCheckpoints,
     invalidateGit: (cwd) => gitCache.delete(String(cwd).toLowerCase()),

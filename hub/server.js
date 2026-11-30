@@ -204,6 +204,11 @@ function makeGpuQ() {
   const config = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })();
   return require('./gpu')({
     dir: __dirname, file: PORT === 7777 ? 'gpu-queue.json' : `gpu-queue-${PORT}.json`, config, pidAlive: hub.pidAlive, describePid, readOnly: !INSTANCE.gpuGrant,
+    describeTerm(id) {
+      const t = hub.terms.get(id);
+      if (!t || t.exited !== null) return null;
+      return { term: id, pid: t.pid || null, session: hub.termSessionId(t) || null, title: t.liveTitle || t.title, cwd: t.cwd };
+    },
     procTable: async () => {
       const t = await procTable();
       if (t) {
