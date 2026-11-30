@@ -254,7 +254,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
   const fetchColabForAccount = async (email, row, accessToken, hasColabCli, colabCmd = 'colab') => {
     if (accessToken) {
       try {
-        const res = await fetcher('https://colab.research.google.com/tun/m/ccu-info', {
+        const res = await fetcher('https://colab.research.google.com/tun/m/ccu-info?authuser=0', {
           headers: {
             authorization: `Bearer ${accessToken}`,
             accept: 'application/json',
