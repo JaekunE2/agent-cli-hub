@@ -81,7 +81,7 @@ module.exports = function requestsPlugin(api) {
       `[관제 요청 ${it.id} · ${TYPE_LABEL[it.type] || it.type}] ${it.title}`,
       '',
       it.text,
-      ...(it.notes || []).filter((n) => n.text).slice(-5).map((n) => `- 메모(${n.at.slice(0, 16).replace('T', ' ')} ${n.by}): ${n.text}`),
+      ...(it.notes || []).filter((n) => n.text).slice(-5).map((n) => `- 메모(${new Date(n.at).toLocaleString('sv-SE').slice(0, 16)} ${n.by}): ${n.text}`),
       '',
       it.type === 'feature' ? '이 기능 요청을 구현하고, 실제로 동작하는지 확인해 주세요.' : '이 문제의 원인을 찾아 고치고, 고친 뒤 실제로 동작하는지 확인해 주세요.',
       `진행 메모: ${ccd} requests note ${it.id} "내용"`,
@@ -119,12 +119,19 @@ module.exports = function requestsPlugin(api) {
         return { it, target, sent: false, out: n.out };
       }
     }
-    const s = await ccd(['send', target, prompt(it)]);
-    if (s.code !== 0) throw Object.assign(new Error(`send to ${target} failed: ${s.out.split('\n').pop()}`), { code: 500 });
+    // record the hand-over first: a quick agent may report back before send returns
+    const before = { status: it.status, owner: it.owner };
+    const text = prompt(it);
     it.status = 'doing'; it.owner = target;
     note(it, 'hub', `${target} 에 맡김 (${agent})`, 'doing');
     save();
-    return { it, target, sent: true };
+    const s = await ccd(['send', target, text]);
+    if (s.code !== 0) {
+      const cur = find(it.id);
+      if (cur) { Object.assign(cur, before); note(cur, 'hub', `${target} 에 보내지 못함`, before.status); save(); }
+      throw Object.assign(new Error(`send to ${target} failed: ${s.out.split('\n').pop()}`), { code: 500 });
+    }
+    return { it: find(it.id) || it, target, sent: true };
   }
 
   const R = api.routeBase;
