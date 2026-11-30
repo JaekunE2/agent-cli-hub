@@ -447,6 +447,34 @@
 
   // ---------- my apps (FLIP on changes, slide-out on remove) ----------
   const UPD_POLICY = [['ask', '새 버전 알림'], ['auto', '자동 업데이트'], ['off', '업데이트 안 함']];
+  const RUNTIME_LABEL = {
+    inactive: '미실행', starting: '시작 중', available: '사용 가능', startFailed: '시작 실패', external: '실행 상태 확인 불가',
+  };
+  async function refreshMineRuntime(box) {
+    clearTimeout(box._runtimeTimer);
+    const generation = box._runtimePoll = (box._runtimePoll || 0) + 1;
+    const rows = [...box.querySelectorAll('[data-runtime]')];
+    await Promise.all(rows.map(async el => {
+      const result = await api(`/api/apps/${encodeURIComponent(el.dataset.runtime)}/runtime`).catch(() => null);
+      if (!el.isConnected || generation !== box._runtimePoll || !result?.state) return;
+      const detail = result.failureKind === 'port' ? ['포트 사용 중', result.port].filter(Boolean).join(' · ')
+        : result.failureKind === 'runtime' ? '필수 런타임 누락' : '';
+      const label = [RUNTIME_LABEL[result.state], result.runningVersion ? `실행 버전 ${result.runningVersion}`
+        : result.state === 'available' ? '실행 버전 확인 불가' : '', detail].filter(Boolean).join(' · ');
+      el.querySelector('[data-runtime-status]').textContent = label;
+      const update = result.update;
+      const updateLabel = update?.status === 'running' ? '업데이트 중' : update?.status === 'error' ? '업데이트 실패' : '';
+      el.querySelector('[data-runtime-update]').textContent = updateLabel;
+      const log = [result.log, result.setup?.status === 'error' ? result.setup : null, update]
+        .filter(Boolean).map(run => [run.actionId === '__setup__' ? '초기 설정 실패' : '', run.stderr, run.stdout].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const details = el.querySelector('details');
+      details.hidden = !log;
+      details.querySelector('pre').textContent = log;
+      const start = el.closest('[data-row]').querySelector('[data-m="start"]');
+      if (start) start.disabled = ['starting', 'available'].includes(result.state) || update?.status === 'running';
+    }));
+    if (generation === box._runtimePoll && rows.some(el => el.isConnected)) box._runtimeTimer = setTimeout(() => refreshMineRuntime(box), 5000);
+  }
   async function renderMine(box) {
     const [{ apps = [] }, upd] = await Promise.all([api('/api/apps').catch(() => ({ apps: [] })), api('/api/apps-store/updates').catch(() => ({ apps: [] }))]);
     const mine = apps.filter((a) => a.storeSource);
@@ -459,12 +487,18 @@
       <div class="ast-mine${before.size ? '' : ' ast-stagger'}">${mine.map((a, i) => {
       const e = data.entries.find((x) => x.key === a.storeSource.key) || {};
       const stop = a.actions?.find((x) => x.id === 'stop');
+      const start = a.type === 'url' && a.actions?.find((x) => x.id === 'start');
       const u = updOf(a.id);
       const newer = u.available && u.policy !== 'off' ? u.available : null;
       return `<article class="ast-mine-row" data-row="${esc(a.id)}" style="--i:${Math.min(i, 8)}">
         ${icon({ ...e, name: a.name })}
-        <div class="ast-mine-text"><strong>${esc(a.name)}</strong> ${H().statusBadge(a.status)}
-          <span class="ums">${esc(a.storeSource.version)} · <code>${esc(a.storeSource.repo)}</code></span>
+        <div class="ast-mine-text"><strong>${esc(a.name)}</strong>
+          <span class="ums">설치 버전 ${esc(a.version || a.storeSource.version)} · <code>${esc(a.storeSource.repo)}</code></span>
+          <div class="ums" data-runtime="${esc(a.id)}">
+            <span data-runtime-status role="status">상태 확인 중</span>
+            <span class="badge" data-runtime-update></span>
+            <details hidden><summary>실행 로그</summary><pre class="mdpre"></pre></details>
+          </div>
           ${a.pluginState ? `<span class="ums">플러그인 ${esc(a.pluginState.id || '')}: ${a.pluginState.installed ? '설치됨 (허브 재시작 후 사용)' : '없음'}</span>` : ''}
           ${newer ? `<span class="ast-upd-badge">새 버전 ${esc(newer.version || '')}${u.skip === newer.digest ? ' · 건너뜀' : ''}</span>` : ''}
           ${u.lastUpdate ? `<span class="ums">${esc(new Date(u.lastUpdate.at).toLocaleDateString())}에 ${esc(u.lastUpdate.version)}(으)로 업데이트${u.lastUpdate.restartRequired ? ' · 허브 재시작 후 적용' : ''}</span>` : ''}
@@ -473,6 +507,7 @@
         <div class="ast-mine-actions">
           ${newer && e.key ? `<button type="button" class="primary btn-sm" data-m="update" data-id="${esc(a.id)}" data-key="${esc(e.key)}">업데이트</button>` : ''}
           <button type="button" class="primary btn-sm" data-m="open" data-id="${esc(a.id)}">열기</button>
+          ${start ? `<button type="button" class="btn-sm" data-m="start" data-id="${esc(a.id)}">시작</button>` : ''}
           ${e.key ? `<button type="button" class="btn-sm" data-m="page" data-key="${esc(e.key)}">스토어 페이지</button>` : ''}
           ${stop ? `<button type="button" class="btn-sm" data-m="stop" data-id="${esc(a.id)}">중지</button>` : ''}
           ${a.settings?.length ? `<button type="button" class="btn-sm" data-m="settings" data-id="${esc(a.id)}">설정</button>` : ''}
@@ -480,6 +515,7 @@
         </div></article>`;
     }).join('')}</div>` : `<div class="ast-empty">${art('installed')}<p>스토어에서 설치한 앱이 없습니다.</p><button type="button" class="primary" data-m="browse">둘러보기</button></div>`;
     settleImages(box);
+    void refreshMineRuntime(box);
     if (before.size && !reduce()) {
       for (const el of box.querySelectorAll('[data-row]')) {
         const a = before.get(el.dataset.row), b = el.getBoundingClientRect();
@@ -517,11 +553,12 @@
         return go({ page: 'app', key: b.dataset.key }, { icon: r.querySelector('.ast-icon'), title: r.querySelector('strong') });
       }
       if (b.dataset.m === 'settings') return H().showAppSettings(a, () => renderMine(box));
-      if (b.dataset.m === 'stop') {
+      if (b.dataset.m === 'stop' || b.dataset.m === 'start') {
         b.disabled = true;
-        try { await api(`/api/apps/${encodeURIComponent(a.id)}/run`, { method: 'POST', body: { actionId: 'stop' }, requireOk: true }); toast(`${a.name} 중지를 요청했습니다`); }
+        try { await api(`/api/apps/${encodeURIComponent(a.id)}/run`, { method: 'POST', body: { actionId: b.dataset.m }, requireOk: true }); }
         catch (er) { toast(er.message, 5000, 'danger'); }
-        setTimeout(() => renderMine(box), 1500);
+        b.disabled = false;
+        await refreshMineRuntime(box);
         return;
       }
       if (b.dataset.m === 'remove') {

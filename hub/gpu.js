@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const os = require('os');
 const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
+const { createTransfers, planFor, finish: finishTransfer } = require('./gpu-transfers');
 
 function sumProcessVram(procs) {
   return procs.length && procs.every((p) => Number.isFinite(p.memMB))
@@ -51,6 +52,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   let gpus = [];        // [{ key, host, index, name, totalMB, usedMB, util, procs:[{pid,name}] }]
   let probeError = null;
   const save = () => { try { fs.writeFileSync(FILE + '.tmp', JSON.stringify(st, null, 1)); fs.renameSync(FILE + '.tmp', FILE); } catch {} };
+  const transfers = createTransfers({ dir, serverCfg: id => serverCfg(id), save });
 
   const run = (cmd, args, timeout = 8000) => new Promise((resolve) => {
     // keep exit code / signal / stderr in the error: "Command failed: <cmd>" alone hid why remote probes failed
@@ -477,6 +479,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         if (js === 'exit' || js === 'gone') {
           t.status = 'released'; t.endedAt = now; t.exitCode = t.remoteJob.exitCode ?? null;
           t.endReason = js === 'exit' ? `원격 작업 종료 (exit ${t.remoteJob.exitCode})` : '원격 작업이 사라짐';
+          finishTransfer(t, t.exitCode, null, now, true);
           recordDuration(t); changed = true;
         }
         continue;
@@ -493,12 +496,14 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       if (dead || silent) {
         t.status = t.status === 'granted' ? 'released' : 'cancelled';
         t.endedAt = now; t.endReason = dead ? (t.adopted ? '작업 종료 (자동 감지)' : '요청한 프로세스 종료') : '하트비트 끊김';
+        finishTransfer(t, null, null, now, true);
         if (t.status === 'released') recordDuration(t);
         changed = true;
       }
     }
     // keep history short
-    const done = st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status));
+    const done = st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status)
+      && !['pending', 'retained', 'cleanupFailed', 'unconfirmed'].includes(t.cleanupStatus) && t.fetchStatus !== 'fetching');
     if (done.length > 60) { const drop = new Set(done.sort((a, b) => a.endedAt - b.endedAt).slice(0, done.length - 60)); st.tickets = st.tickets.filter((t) => !drop.has(t)); changed = true; }
     return changed;
   }
@@ -623,6 +628,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   function grant(t, g, now, backfilled) {
     if (t.gpu !== g.key) t.asked = t.gpu; // what it asked for (auto, delta:* ...)
     t.status = 'granted'; t.gpu = g.key; t.gpuIndex = g.index; t.grantedAt = now;
+    t.device = { host: g.host, server: (g.host === 'local' ? '' : serverCfg(g.host)?.name) || g.host, name: g.name, index: g.index };
     if (backfilled) t.backfilled = true;
     delete t.expectedStart; delete t.lanes;
   }
@@ -704,7 +710,12 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (readOnly) return;
     const now = Date.now();
     const adopted = await adopt(now).catch(() => false);
+    for (const ticket of active()) {
+      const sample = measuredVram(ticket);
+      if (sample != null) ticket.lastVramMB = sample;
+    }
     if (reap(now) | schedule(now) | adopted) save();
+    transfers.sweep(st.tickets, now);
   }
   // Heartbeats live in memory only; after a reload/restart give every lease a fresh grace
   // period instead of judging it by the last value written to disk.
@@ -755,14 +766,19 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         envs: srv ? Object.keys(srv.envs || {}) : ['로컬 conda 그대로'], note: srv?.note || '', how: srv ? `--gpu ${srv.id}:*` : '--gpu ' + g.index };
     }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || (a.end ?? a.start ?? Infinity) - (b.end ?? b.start ?? Infinity));
   }
-  function publicTicket(t) {
-    const now2 = Date.now();
-    const exp = t.status === 'granted' ? expectedEnd(t, now2) : null;
-    const gpu = t.status === 'granted' ? gpus.find((g) => g.key === t.gpu) : null;
-    const jobVramMB = gpu?.host === 'local'
+  function measuredVram(t) {
+    const gpu = gpus.find(g => g.key === t.gpu);
+    return gpu?.host === 'local'
       ? sumProcessVram(gpu.procs.filter((p) => (t.holderPids || [t.childPid]).includes(p.pid)))
       : remote.get(gpu?.host)?.jobVram?.get(t.id) ?? null;
-    return { ...t, jobVramMB, expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
+  }
+  function publicTicket(t) {
+    const exp = t.status === 'granted' ? expectedEnd(t, Date.now()) : null;
+    const jobVramMB = t.status === 'granted' ? measuredVram(t) : t.lastVramMB ?? null;
+    const { transfer, ...view } = t;
+    return { ...view, jobVramMB, canRetryFetch: t.fetchStatus === 'failed' && !['pending', 'cleaned', 'cleanupFailed'].includes(t.cleanupStatus)
+      && (!t.retainUntil || t.retainUntil > Date.now()), retryFromHub: Boolean(transfer?.onHub),
+      expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
   }
   // "90" / "90m" / "2h" / "1h30m" → minutes
   function parseEst(v) {
@@ -780,7 +796,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   };
 
   async function handle(p, url, req, body, send) {
-    if (readOnly && req.method === 'POST' && /^\/api\/gpu\/(request|est|toggle|priority|heartbeat|release)$/.test(p))
+    if (readOnly && req.method === 'POST' && /^\/api\/gpu\/(request|est|toggle|priority|heartbeat|release|fetch)$/.test(p))
       return send(503, { error: 'this hub instance is read-only for the GPU queue (side/test instance) — use the main hub on port 7777' });
     if (p === '/api/gpu') {
       const now = Date.now();
@@ -802,7 +818,9 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         lanes: laneSummary(),
         heatLog: (st.heatLog || []).slice(-10),
         heatLimits: { hotC: cfg.hotC, hotTlimitC: cfg.hotTlimitC, hotCpuC: cfg.hotCpuC, hysteresisC: cfg.heatHysteresisC },
-        history: st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status)).sort((a, b) => b.endedAt - a.endedAt).slice(0, 12),
+        history: st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status))
+          .sort((a, b) => b.endedAt - a.endedAt).filter((t, index) => index < 12 || ['failed', 'fetching'].includes(t.fetchStatus)
+            || ['pending', 'retained', 'cleanupFailed'].includes(t.cleanupStatus)).map(publicTicket),
         cpu: cpuState,
         ram: { ...sysRam(), reservedMB: active().filter(onLocalRam).reduce((x, t) => x + (t.ramMB || 0), 0), outstandingMB: ramOutstanding(now), marginMB: cfg.ramMarginMB },
         ramUse: Object.fromEntries(ramUse),
@@ -963,27 +981,62 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id);
       if (!t) return send(404, { error: 'no such ticket' });
+      if (t.status !== 'granted') return send(200, { status: t.status });
       t.heartbeatAt = Date.now();
       if (b.childPid) t.childPid = b.childPid;
       if (b.log) t.log = b.log;
       if (b.detached !== undefined) t.detachedJob = !!b.detached;
       if (b.remoteJob && /^\d+$/.test(String(b.remoteJob.pid)) && /^[\w./-]+$/.test(String(b.remoteJob.dir))) {
         t.remoteJob = { pid: Number(b.remoteJob.pid), dir: String(b.remoteJob.dir), state: 'run', ...(b.remoteJob.slurm ? { slurmId: Number(b.remoteJob.pid) } : {}) };
+        t.phase = 'running';
+        t.startedAt ||= Date.now();
       }
+      if (b.phase === 'staging' && b.transfer && !t.transfer) {
+        try { t.transfer = planFor(t, b.transfer, serverCfg(t.gpu.split(':')[0]), gpus.find(g => g.key === t.gpu)); }
+        catch (error) { return send(400, { error: error.message }); }
+        t.phase = 'staging';
+      }
+      if (b.phase === 'launching' && !t.remoteJob) t.phase = 'launching';
+      if (b.phase === 'fetching' && t.remoteJob && Number.isInteger(b.processExit)) {
+        t.phase = 'fetching'; t.exitCode = b.processExit;
+        t.remoteJob.state = 'exit'; t.remoteJob.exitCode = b.processExit;
+      }
+      if (b.phase || b.remoteJob) save();
       return send(200, { status: t.status });
+    }
+    if (p === '/api/gpu/fetch' && req.method === 'POST') {
+      const b = await body();
+      const t = st.tickets.find(x => x.id === b.id);
+      if (!t) return send(404, { error: 'no such ticket' });
+      try { return send(200, transfers.retry(t, b)); }
+      catch (error) { return send(409, { error: error.message }); }
     }
     if (p === '/api/gpu/release' && req.method === 'POST') {
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id);
       if (!t) return send(404, { error: 'no such ticket' });
-      if (t.status === 'granted' || t.status === 'waiting') {
+      const finishingReleased = t.status === 'released' && t.releasedPhase && !b.byUser && Number.isInteger(b.exitCode);
+      if (t.status === 'granted' || t.status === 'waiting' || finishingReleased) {
+        const unconfirmed = b.byUser && t.transfer;
+        if (finishingReleased) {
+          t.phase = t.releasedPhase;
+          delete t.releasedPhase;
+        }
+        if (unconfirmed) t.releasedPhase = t.phase;
         t.status = t.status === 'granted' ? 'released' : 'cancelled';
+        if (finishingReleased) t.status = 'released';
         t.endedAt = Date.now(); t.endReason = b.reason || (b.byUser ? '대시보드에서 해제' : t.status === 'cancelled' ? '취소됨' : '작업 종료');
         if (typeof b.exitCode === 'number') t.exitCode = b.exitCode;
+        finishTransfer(t, t.exitCode, b.fetchError, t.endedAt, b.byUser || t.exitCode === 130 || t.exitCode === 254);
+        if (unconfirmed) {
+          t.cleanupStatus = t.transfer?.temporary ? 'unconfirmed' : 'unmanaged';
+          t.fetchStatus = t.transfer?.dirs.length ? 'skipped' : undefined;
+        }
         if (t.status === 'released' && !b.byUser) recordDuration(t);
         // releasing an auto-registered job only un-registers it (it keeps running); don't re-adopt it
         if (t.adopted) st.ignoredPids = [...(st.ignoredPids || []), ...(t.holderPids || [])].slice(-200);
         schedule(Date.now()); save();
+        transfers.sweep(st.tickets, Date.now());
       }
       return send(200, { ok: true, status: t.status });
     }

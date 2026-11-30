@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const { sshProcess } = require('./ssh-process');
+const transfer = require('./transfer');
+const { isLocalGpuHub } = require('../../gpu-server-store');
 module.exports = function cli(ctx) {
   const { api, die, flags, pos, DIR, BASE, PORT, token, usageDir, readTarget, overview, resolve, sessionIdOf, ago, termLabel, SELF_PID } = ctx;
   let { rest } = ctx;
@@ -30,7 +32,7 @@ module.exports = function cli(ctx) {
     // through srun from the controller (log + exit code stay on the controller's local disk)
     const LOC = !!(SL && SL.local);
     const DS = LOC ? require('./delta-stage') : null;
-    const srvObj = { remoteSpawn: ssh, slurm: SL };
+    const srvObj = { remoteSpawn: ssh, slurm: SL, workdir: rinfo.workdir };
     const SLN = SL && !LOC; // the sbatch + NFS job folder flavour
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     const qd = (d) => (d === '~' ? '"$HOME"' : d.startsWith('~/') ? `"$HOME"/${q(d.slice(2))}` : q(d));
@@ -50,7 +52,7 @@ module.exports = function cli(ctx) {
       a.on('error', () => {}); b.on('error', () => {});
       a.on('close', done('a')); b.on('close', done('b'));
     });
-    const release = (code, reason) => api('/api/gpu/release', { id: g.id, exitCode: code, reason }).catch(() => {});
+    const release = (code, reason, fetchError) => api('/api/gpu/release', { id: g.id, exitCode: code, reason, fetchError }).catch(() => {});
     const fail = async (msg) => { await release(1, msg); die(`[gpu] ${msg}`); };
     // heartbeat from the start: staging/uploads can take many minutes and a silent wrapper loses its lease
     const hb = setInterval(() => api('/api/gpu/heartbeat', { id: g.id }).catch(() => {}), 30000);
@@ -71,8 +73,22 @@ module.exports = function cli(ctx) {
     let rawDir = flags['remote-dir'] ? fwd(flags['remote-dir']) : null;
     if (rawDir && under(rawDir, gitRoot)) rawDir = rawDir.slice(gitRoot.length);
     if (rawDir && under(rawDir, localHome)) rawDir = rHome + rawDir.slice(localHome.length);
-    const workdir = LOC ? (rawDir || (syncDir ? DS.stagedPath(srvObj, syncDir) : DS.stageRoot(srvObj)))
+    const temporary = Boolean(flags['temporary-sync']);
+    if (temporary && (!syncDir || rawDir || flags['sync-clean'])) await fail('--temporary-sync requires --sync and uses its own remote directory');
+    if ((flags.fetch && !fetchDirs.length) || fetchDirs.length > 32 || fetchDirs.some(dir => !transfer.safeResult(dir))) {
+      await fail('--fetch expects relative result paths inside the remote job directory');
+    }
+    const scratchRoot = tilde(LOC ? DS.stageRoot(srvObj) : rinfo.workdir || '~');
+    const workdir = temporary ? `${scratchRoot.replace(/\/+$/, '')}/.ccd-transfer/${g.id}`
+      : LOC ? tilde(rawDir || (syncDir ? DS.stagedPath(srvObj, syncDir) : DS.stageRoot(srvObj)))
       : tilde(rawDir || (syncDir ? `${tilde(rinfo.workdir || '~')}/ccd-sync/${path.basename(syncDir).replace(/[^\w.-]/g, '_')}` : tilde(rinfo.workdir || '~')));
+    const plan = { workdir, dest: syncDir || process.cwd(), dirs: fetchDirs, node: LOC ? SL.node : null, temporary, onHub: isLocalGpuHub(BASE) };
+    if (temporary && !transfer.ownedWorkdir(g.id, workdir)) await fail('The managed transfer root must be an absolute remote path');
+    if (LOC && !SL.node) await fail(`Slurm node for ${g.gpu} is unknown — try again after probing`);
+    if (temporary || fetchDirs.length || syncDir || flags.stage) {
+      const phase = await api('/api/gpu/heartbeat', { id: g.id, phase: 'staging', transfer: plan });
+      if (phase.error || phase.status !== 'granted') await fail(phase.error || 'GPU reservation was released');
+    }
     const syncRoot = syncDir ? fwd(syncDir) : null;
     const unmapped = [];
     // config pathMap: local folders already copied to the server (big datasets), longest prefix first
@@ -118,12 +134,19 @@ module.exports = function cli(ctx) {
     const before = rest.join(' ');
     rest = rest.length === 1 ? [rest[0].replace(WINPATH, (m, pre, p) => pre + mapPath(p))] : rest.map(mapArg);
     if (rest.join(' ') !== before) console.error(`[gpu] paths translated for ${host}: ${rest.join(' ')}`);
+    if (temporary) {
+      const target = q(workdir);
+      const claim = `umask 077; mkdir -p -- ${q(path.posix.dirname(workdir))} && mkdir -- ${target} && printf '%s' ${q(g.id)} > ${target}/.ccd-owner`;
+      const created = LOC ? await DS.nodeRun(srvObj, SL.node, claim) : await sshOut(claim);
+      if (created.code !== 0) await fail('Could not create the managed transfer directory');
+    }
     if (LOC) {
       if (!SL.node) await fail(`Slurm node for ${g.gpu} unknown (re-probe pending) — try again`);
       // --stage a,b (and --sync): send these local folders to the node first (only new/changed files)
       const stageDirs = [...(syncDir ? [syncDir] : []), ...String(flags.stage || '').split(',').map((x) => x.trim()).filter(Boolean)];
       for (const d of stageDirs) {
-        try { await DS.stageDir(srvObj, SL.node, d, { exclude: syncDir && path.resolve(d) === syncDir ? fetchDirs : [] }); }
+        const isSync = syncDir && path.resolve(d) === syncDir;
+        try { await DS.stageDir(srvObj, SL.node, d, { remote: isSync ? workdir : undefined, exclude: isSync ? [...fetchDirs, '.ccd-owner'] : [], claimed: isSync && temporary }); }
         catch (e) { await fail(`staging ${d} to ${SL.node} failed: ${e.message}`); }
       }
       if (!flags['no-path-check']) {
@@ -154,7 +177,7 @@ module.exports = function cli(ctx) {
 
     if (syncDir && !LOC) {
       if (!fs.existsSync(syncDir)) await fail(`--sync folder not found: ${syncDir}`);
-      const ex = ['.git', '__pycache__', '.venv', 'venv', 'node_modules', 'wandb', 'checkpoints', ...fetchDirs,
+      const ex = ['.git', '__pycache__', '.venv', 'venv', 'node_modules', 'wandb', 'checkpoints', '.ccd-owner', ...fetchDirs,
         ...(flags['sync-exclude'] ? String(flags['sync-exclude']).split(',').map((s) => s.trim()).filter(Boolean) : [])];
       console.error(`[gpu] sync ${syncDir} → ${host}:${workdir}  (excluded: ${ex.join(', ')})`);
       const t0 = Date.now();
@@ -167,7 +190,7 @@ module.exports = function cli(ctx) {
         if (c.code !== 0) await fail('sync-clean failed');
       }
       const tar = spawn(TAR, ['-czf', '-', ...ex.flatMap((e) => ['--exclude', e]), '-C', syncDir, '.'], { stdio: ['ignore', 'pipe', 'inherit'] });
-      const up = ssh(`mkdir -p ${qd(workdir)} && tar -xzf - --warning=no-unknown-keyword -C ${qd(workdir)}`, ['pipe', 'inherit', 'inherit']);
+      const up = ssh(`${temporary ? '' : `mkdir -p ${qd(workdir)} && `}tar -xzf - --warning=no-unknown-keyword -C ${qd(workdir)}`, ['pipe', 'inherit', 'inherit']);
       const c = await pipeTo(tar, up);
       if (c.a !== 0 || c.b !== 0) await fail(`sync failed (tar ${c.a}, ssh ${c.b})`);
       console.error(`[gpu] sync done in ${Math.round((Date.now() - t0) / 1000)}s`);
@@ -177,6 +200,8 @@ module.exports = function cli(ctx) {
     const cmdline = rest.length === 1 ? rest[0] : rest.map((a) => (/^~?[\w@%+=:,./-]*$/.test(a) ? a : q(a))).join(' '); // leading ~ stays unquoted → expands remotely
     // Slurm: home folders are per node, so the job folder lives in the shared workdir
     const jdir = SLN ? `${tilde(rinfo.workdir || '~')}/.ccd-jobs/${g.id}` : `.ccd-jobs/${g.id}`;
+    const launching = await api('/api/gpu/heartbeat', { id: g.id, phase: 'launching' });
+    if (launching.status !== 'granted') await fail(launching.error || 'GPU reservation was released');
     let pid;
     if (LOC) {
       const exports = [`export CCD_GPU_TICKET=${g.id} PYTHONUNBUFFERED=1`, ...Object.entries(SL.env || {}).map(([k, v]) => `export ${k}=${q(v)}`), ...(venv ? [`export VIRTUAL_ENV=${venv} PATH=${venv}/bin:$PATH`, `[ -z "$CUDA_HOME" ] && [ -x ${venv}/cuda/bin/nvcc ] && export CUDA_HOME=${venv}/cuda`, `[ -z "$CUDA_HOME" ] && [ -x ${venv}/bin/nvcc ] && export CUDA_HOME=${venv}`] : [])];
@@ -245,22 +270,15 @@ module.exports = function cli(ctx) {
     if (tailLog.out) process.stdout.write(tailLog.out + '\n');
     if (code === 254) console.error('[gpu] the remote job disappeared without an exit code (killed?)');
 
-    for (const d of fetchDirs) {
-      const dest = syncDir || process.cwd();
-      if (LOC) {
-        console.error(`[gpu] fetch ${SL.node}:${workdir}/${d} → ${path.join(dest, d)}`);
-        try { await DS.fetchFrom(srvObj, SL.node, `${workdir}/${d}`, dest); } catch (e) { console.error(`[gpu] ${e.message}`); }
-        continue;
-      }
-      console.error(`[gpu] fetch ${host}:${workdir}/${d} → ${path.join(dest, d)}`);
-      const down = ssh(`cd ${qd(workdir)} && tar -czf - ${q(d)}`, ['ignore', 'pipe', 'inherit']);
-      const tar = spawn(TAR, ['-xzf', '-', '-C', dest], { stdio: ['pipe', 'inherit', 'inherit'] });
-      const c = await pipeTo(down, tar);
-      if (c.a !== 0 || c.b !== 0) console.error(`[gpu] fetch of ${d} failed (ssh ${c.a}, tar ${c.b})`);
+    let fetchError;
+    if (fetchDirs.length && !stopping) {
+      await api('/api/gpu/heartbeat', { id: g.id, phase: 'fetching', processExit: code }).catch(() => {});
+      fetchError = await transfer.fetchResults(ssh, SL, plan).catch(error => error.message);
+      if (fetchError) console.error(`[gpu] results pending: ${fetchError}\n[gpu] retry only the transfer: ccd gpu fetch ${g.id}`);
     }
     clearInterval(hb);
-    await release(code, `작업 종료 (exit ${code})`);
-    process.exit(code);
+    await release(stopping ? 130 : code, `remote process exited (${code})`, fetchError);
+    process.exit(stopping ? 130 : code || (fetchError ? 74 : 0));
   }
 
   return {
@@ -353,6 +371,31 @@ module.exports = function cli(ctx) {
   },
     },
     hooks: {
+      async gpuFetch(id) {
+        const r = await api('/api/gpu/fetch', { id, caller: !isLocalGpuHub(BASE) });
+        if (r.error) die(r.error);
+        if (r.complete) return console.log(`[gpu] ${id}: results already retrieved`);
+        if (r.transfer) {
+          let error;
+          try {
+            const server = await api(`/api/gpu/remote?host=${encodeURIComponent(r.host)}&key=${encodeURIComponent(r.gpu)}`);
+            if (server.error) throw new Error(server.error);
+            error = await transfer.fetchResults(connect(server), server.slurm, r.transfer);
+          } catch (e) { error = e.message; }
+          await api('/api/gpu/fetch', { id, retryKey: r.retryKey, error });
+          if (error) die(error, 74);
+          return console.log(`[gpu] ${id}: results retrieved`);
+        }
+        console.log(`[gpu] ${id}: retrieving results`);
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          const ticket = await api(`/api/gpu/ticket?id=${encodeURIComponent(id)}`);
+          if (ticket.error) die(ticket.error);
+          if (ticket.phase === 'fetching') continue;
+          if (ticket.fetchStatus === 'failed') die(ticket.fetchError, 74);
+          return console.log(`[gpu] ${id}: results retrieved`);
+        }
+      },
       // before `gpu run` asks the queue: keep Windows-only commands on this PC, --gpu auto needs --sync, and the
       // optional local-LLM-serving guard (config gpu.blockLocalLlm; CCD_ALLOW_LOCAL_LLM=1 overrides)
       async gpuRunCheck() {

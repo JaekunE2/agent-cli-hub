@@ -90,7 +90,7 @@ test('remote job VRAM counts only GPU processes in the job process group', async
       ].join('\n') : '';
       cb(null, out, '');
     },
-  } : require(name === './gpu-server-store' ? '../gpu-server-store' : name) });
+  } : require(name.startsWith('./') ? '../' + name.slice(2) : name) });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../gpu.js'), 'utf8'), ctx);
   const q = ctx.module.exports({ dir, file: 'queue.json', config: { gpu: { servers: [{ id: 'box1', ssh: 'u@h' }] } } });
   const call = async (method, route, body) => {

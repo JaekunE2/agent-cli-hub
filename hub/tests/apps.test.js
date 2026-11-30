@@ -625,3 +625,117 @@ test('private registry entry: release and asset fetched with the user token, red
   assert.ok(seen.filter((s) => s.url.startsWith('https://objects.githubusercontent.com/')).every((s) => !s.auth));
   assert.equal(h.mod.loadStore().apps.length, 1);
 });
+
+test('a store update keeps the old service through validation, restores it after failed startup, and switches one app entry', async t => {
+  const http = require('node:http');
+  const h = makeHarness({ storeFetch: async () => { throw new Error('offline'); } });
+  async function freePort() {
+    const server = http.createServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    await new Promise(resolve => server.close(resolve));
+    return port;
+  }
+  const port = await freePort(), nextPort = await freePort();
+  const events = path.join(h.tmp, 'events.txt');
+  const keyForControl = require('node:crypto').randomUUID();
+  const endpoint = number => `http://127.0.0.1:${number}`;
+  t.after(async () => {
+    for (const number of [port, nextPort]) {
+      await fetch(endpoint(number) + '/stop', { headers: { 'x-test-control': keyForControl }, signal: AbortSignal.timeout(1500) }).catch(() => {});
+    }
+    h.mod.stop();
+    await fs.promises.rm(h.tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  });
+  const repo = path.join(h.tmp, 'source', 'live-app');
+  fs.mkdirSync(repo, { recursive: true });
+  const catalog = path.join(h.tmp, 'runtime-catalog.json');
+  fs.writeFileSync(catalog, JSON.stringify({ apps: [{ repo }] }));
+  fs.writeFileSync(path.join(repo, 'control.js'), `
+    const fs = require('node:fs');
+    const { spawn } = require('node:child_process');
+    const app = require('./app.json');
+    const port = process.env.APP_PORT;
+    if (process.argv[2] === 'stop') {
+      fetch('http://127.0.0.1:' + port + '/stop', { headers: { 'x-test-control': ${JSON.stringify(keyForControl)} } })
+        .then(r => { if (!r.ok) process.exitCode = 1; })
+        .catch(() => { process.exitCode = 1; });
+    } else if (app.version === '2.0.0') {
+      console.error('Required runtime missing');
+      process.exitCode = 7;
+    } else {
+      spawn(process.execPath, ['service.js'], { stdio: 'ignore', detached: true, windowsHide: true }).unref();
+    }
+  `);
+  fs.writeFileSync(path.join(repo, 'service.js'), `
+    const { createServer } = require('node:http');
+    const { appendFileSync } = require('node:fs');
+    const { id, version } = require('./app.json');
+    const log = text => appendFileSync(${JSON.stringify(events)}, text + '\\n');
+    const server = createServer((req, res) => {
+      if (req.url === '/stop' && req.headers['x-test-control'] === ${JSON.stringify(keyForControl)}) {
+        log('stop ' + version);
+        res.setHeader('connection', 'close');
+        res.end('bye');
+        server.close();
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ app: id, version }));
+    }).listen(Number(process.env.APP_PORT), '127.0.0.1', () => log('start ' + version));
+  `);
+  function manifest(version) {
+    fs.writeFileSync(path.join(repo, 'app.json'), JSON.stringify({
+      id: 'live-app', name: 'Live app', type: 'url', version, entryUrl: 'http://127.0.0.1:{{APP_PORT}}/', healthPath: '/health',
+      settings: [{ key: 'APP_PORT', type: 'number', default: String(port) }],
+      actions: [{ id: 'start', cmd: 'node control.js start' }, { id: 'stop', cmd: 'node control.js stop' }],
+    }));
+  }
+  manifest('1.0.0');
+  assert.equal((await h.call('POST', '/api/apps-store/source', { source: catalog })).status, 200);
+  const key = (await h.call('GET', '/api/apps-store')).payload.entries[0].key;
+  const preview = async () => (await h.call('POST', '/api/apps-store/package', { key })).payload.package;
+  const install = (digest, update, settings) => h.call('POST', '/api/apps-store/package', { key, digest, update, settings });
+  const initial = await install((await preview()).digest, false);
+  assert.equal(initial.status, 200, initial.payload.error);
+  const app = h.mod.loadStore().apps[0];
+  fs.mkdirSync(path.join(app.cwd, 'data'));
+  fs.writeFileSync(path.join(app.cwd, 'data', 'settings.txt'), 'user-data');
+  const inspect = async () => (await h.call('GET', `/api/apps/${app.id}/runtime`)).payload;
+  const waitFor = async check => assert.equal(await require('../app-runtime').waitFor(check, Boolean, 6000), true);
+  assert.equal((await inspect()).state, 'inactive');
+  await h.call('POST', `/api/apps/${app.id}/run`, { actionId: 'start' });
+  await waitFor(async () => (await inspect()).runningVersion === '1.0.0');
+  await waitFor(async () => (await h.call('GET', `/api/apps/${app.id}/runs`)).payload.runs[0]?.status === 'ok');
+  assert.equal((await install('sha256:' + '0'.repeat(64), true)).status, 400);
+  assert.equal(fs.readFileSync(events, 'utf8'), 'start 1.0.0\n');
+
+  manifest('2.0.0');
+  if (process.platform === 'win32') {
+    const setup = path.join(repo, 'setup.ps1');
+    fs.writeFileSync(setup, 'Write-Output "fixture setup failed"\nexit 29\n');
+    const invalidSetup = await install((await preview()).digest, true);
+    assert.equal(invalidSetup.status, 400);
+    assert.match(invalidSetup.payload.error, /fixture setup failed/);
+    assert.equal((await inspect()).setup.status, 'error');
+    assert.equal(fs.readFileSync(events, 'utf8'), 'start 1.0.0\n');
+    fs.unlinkSync(setup);
+  }
+  const rejected = await install((await preview()).digest, true);
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.payload.error, /Required runtime missing/);
+  const restored = await inspect();
+  assert.equal(restored.runningVersion, '1.0.0');
+  assert.match(restored.update.stdout, /Previous version restored/);
+  assert.equal(fs.readFileSync(path.join(app.cwd, 'data', 'settings.txt'), 'utf8'), 'user-data');
+
+  manifest('3.0.0');
+  const updated = await install((await preview()).digest, true, { APP_PORT: String(nextPort) });
+  assert.equal(updated.status, 200, updated.payload.error);
+  assert.equal((await inspect()).runningVersion, '3.0.0');
+  const [current] = h.mod.loadStore().apps;
+  assert.deepEqual([current.id, current.version, current.env.APP_PORT], [app.id, '3.0.0', String(nextPort)]);
+  assert.equal(h.mod.loadStore().apps.length, 1);
+  assert.equal(fs.readFileSync(path.join(current.cwd, 'data', 'settings.txt'), 'utf8'), 'user-data');
+  assert.match(fs.readFileSync(events, 'utf8'), /start 3\.0\.0\nstop 1\.0\.0\n$/);
+});

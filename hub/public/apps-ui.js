@@ -924,14 +924,16 @@
             if (typeof onInstalled === 'function' && onInstalled.length) return onInstalled(res.package);
             if (res.package?.restartRequired) toast(`${pkg.name}: 허브 플러그인을 설치했습니다. 허브를 다시 시작하면 켜집니다.`, 7000);
             if (res.package?.setupRun) {
-              toast(`${pkg.name} 설치 완료 — 초기 환경 구성을 진행 중입니다…`, 5000);
+              toast(`${pkg.name} 설치 및 초기 환경 구성이 완료됐습니다`, 5000);
               document.querySelectorAll('.modal-bg').forEach((m) => m.remove());
               viewApps(res.package.id);
               return;
             }
             onInstalled(res.package || true);   // callers read id, setupRun, restartRequired
           } catch (error) {
-            $('p[role="alert"]', body).textContent = error.message;
+            const feedback = $('p[role="alert"]', body);
+            feedback.textContent = error.message;
+            feedback.style.whiteSpace = 'pre-wrap';
             install.disabled = false;
             install.textContent = update ? '업데이트' : '설치';
           }

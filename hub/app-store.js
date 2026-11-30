@@ -108,10 +108,13 @@ module.exports = function createAppStore({ dataFile, fetcher = fetch, python = p
       const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
       if (!/^[a-z0-9][a-z0-9_-]{1,47}$/.test(manifest.id)) throw new Error('패키지의 앱 ID가 올바르지 않습니다.');
       const id = `${entry.local ? 'loc' : 'gh'}-${createHash('sha256').update((entry.local ? entry.key : entry.repo) + '/' + manifest.id).digest('hex').slice(0, 20)}`;
-      const result = callback({ ...manifest, id, cwd, env: {}, secretRefs: [],
-        session: { autoMatchCwd: false, autoPinArtifacts: false }, schedule: { enabled: false } }, pkg);
+      const result = await callback({ ...manifest, id, cwd, env: {}, secretRefs: [],
+        session: { autoMatchCwd: false, autoPinArtifacts: false }, schedule: { enabled: false } }, { ...pkg, manifestId: manifest.id });
       keep = Boolean(expected);
       return result;
+    } catch (error) {
+      keep = error.keepStage === true;
+      throw error;
     } finally {
       if (!keep) {
         const realStage = await fs.realpath(stage), realRoot = await fs.realpath(root);

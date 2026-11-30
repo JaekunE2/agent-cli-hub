@@ -1,4 +1,4 @@
-// Web apps plugin UI: one sidebar entry per configured app, the app in an iframe (/app-<id>/<token>/).
+// Configured web apps have sidebar entries. Store apps open from My Apps.
 'use strict';
 let webAppList = [];
 function viewApp(sel) {
@@ -11,7 +11,8 @@ function viewApp(sel) {
 }
 HubPlugins.register({
   id: 'web-apps',
-  nav: () => (state.webApps ? webAppList.map((a) => ({ key: `app:${a.id}`, icon: a.icon || '🧩', label: a.label || a.id })) : []),
+  nav: () => (state.webApps ? webAppList.filter((a) => !a.storeApp)
+    .map((a) => ({ key: `app:${a.id}`, icon: a.icon || '🧩', label: a.label || a.id })) : []),
   views: { app: (sel) => viewApp(sel) },
   open(param) {
     if (!param.startsWith('app:')) return false;

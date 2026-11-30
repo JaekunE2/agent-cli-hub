@@ -19,11 +19,11 @@ function stagedPath(srv, local) {
   return `${stageRoot(srv)}/${m[1].toUpperCase()}/${m[2]}`.replace(/\/+$/, '');
 }
 // run a shell command on a worker node (a tiny CPU-only step; waits while the node's CPUs/RAM are all taken)
-function nodeSpawn(srv, node, cmd, stdio) {
+function nodeSpawn(srv, node, cmd, stdio, timeout) {
   const sl = srv.slurm || {};
   const part = (sl.nodePartition && sl.nodePartition[node]) || sl.partition || 'gpu';
   const ssh = srv.remoteSpawn || sshProcess(srv, {});
-  return ssh(`srun -p ${part} -w ${node} -c 1 --mem=1000 -t 240 --quiet -J ccd-stage bash -c ${q(cmd)}`, stdio);
+  return ssh(`srun -p ${q(part)} -w ${q(node)} -c 1 --mem=1000 -t 240 --quiet -J ccd-stage bash -c ${q(cmd)}`, stdio, timeout);
 }
 function nodeRun(srv, node, cmd) {
   return new Promise((ok) => {
@@ -43,7 +43,7 @@ function pipe(a, b) {
   });
 }
 // send a local folder to <node>:<remote>, only what is new or changed
-async function stageDir(srv, node, local, { remote, exclude = [], say = console.error, dry = false } = {}) {
+async function stageDir(srv, node, local, { remote, exclude = [], say = console.error, dry = false, claimed = false } = {}) {
   local = path.resolve(local);
   if (!fs.existsSync(local)) throw new Error(`not found: ${local}`);
   const isFile = fs.statSync(local).isFile();
@@ -77,7 +77,7 @@ async function stageDir(srv, node, local, { remote, exclude = [], say = console.
   const t0 = Date.now();
   try {
     const tar = spawn(TAR, ['-cf', '-', '-C', base, '-T', lst], { stdio: ['ignore', 'pipe', 'inherit'] });
-    const up = nodeSpawn(srv, node, `mkdir -p ${q(remote)} && tar -xf - -C ${q(remote)}`, ['pipe', 'inherit', 'inherit']);
+    const up = nodeSpawn(srv, node, `${claimed ? '' : `mkdir -p ${q(remote)} && `}tar -xf - -C ${q(remote)}`, ['pipe', 'inherit', 'inherit']);
     const c = await pipe(tar, up);
     if (c.a !== 0 || c.b !== 0) throw new Error(`upload to ${node} failed (tar ${c.a}, srun ${c.b})`);
   } finally { try { fs.unlinkSync(lst); } catch {} }

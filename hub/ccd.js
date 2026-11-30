@@ -457,6 +457,12 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
   },
   async gpu() {
     const sub = pos[1] || 'ls';
+    if (sub === 'fetch') {
+      if (!pos[2]) die('usage: ccd gpu fetch <ticket>');
+      const retry = PLUGIN.hooks.gpuFetch?.[0];
+      if (!retry) die('The remote-gpu plugin is required to retrieve results.');
+      return retry(pos[2]);
+    }
     const fmtMB = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)}G` : `${m}M`);
     const who = (t) => t.requester?.title || (t.requester?.term ? `t:${t.requester.term}` : t.requester?.pid ? `pid ${t.requester.pid}` : '?');
     if (sub === 'ls') {
@@ -618,7 +624,7 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       process.on('SIGINT', () => { try { child.kill(); } catch {} });
       return new Promise(() => {}); // stay alive until the child exits
     }
-    die('gpu subcommands: ls | plan | request | wait | release | est | on | off | run');
+    die('gpu subcommands: ls | plan | request | wait | release | est | on | off | run | fetch');
   },
   async reload() {
     const r = await api('/api/admin/reload', { modules: flags.modules ? String(flags.modules).split(',') : undefined });

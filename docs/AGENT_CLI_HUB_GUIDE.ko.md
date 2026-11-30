@@ -38,6 +38,8 @@ Agent CLI Hub는 Windows PC의 Claude Code, Codex CLI, Antigravity CLI, Cursor A
 | **Apps → 앱 스토어 → 앱 등록** | 상단에서 둘러보기·내 앱·앱 등록을 전환합니다. 등록 탭에서 저장소 주소를 입력하고 검사합니다. | [app-store.png](images/ko/current/app-store.png) |
 | **설정 → 공통 자원** | 스킬·MCP 서버·하네스/규칙을 전환합니다. 스킬을 펼치면 설명, 적용할 CLI, 수정·삭제가 표시됩니다. | [shared-resources.png](images/ko/current/shared-resources.png) |
 
+앱 스토어 **내 앱**에서 설치 버전, 실행 버전, 시작 상태와 로그를 확인할 수 있습니다. 실행 중인 로컬 웹 앱을 안전하게 업데이트하려면 패키지가 `start`와 `stop` 액션, 설치 버전을 반환하는 `healthPath`를 제공해야 합니다. Hub는 새 앱 검증에 실패하면 기존 앱을 복구합니다.
+
 세 파일은 `docs/images/ko/current/`에 있습니다.
 
 ## 기능별 갤러리
@@ -75,6 +77,8 @@ Agent CLI Hub는 Windows PC의 Claude Code, Codex CLI, Antigravity CLI, Cursor A
 | 설정 또는 사이드바 → **관제 세션** | 허브 운영과 환경 점검에 쓰는 세션 | [00-operator.png](images/ko/00-operator.png) |
 | 사이드바 → **자율 연구** | 연구 단계, 진행 상황과 산출물. 연구 데이터와 기능 설정에 따라 메뉴가 표시됩니다. | [08-research.png](images/ko/08-research.png) |
 | 사이드바 하단 → **다른 기기에서 열기** | 휴대폰 접속 안내와 모바일 터미널 예시 | [10-phone.png](images/ko/10-phone.png) · [11-phone-terminal.png](images/ko/11-phone-terminal.png) |
+
+**GPU 대기열 → 최근 기록**에서 실행·결과 회수·임시 폴더 정리 상태를 확인합니다. 회수에 실패하면 같은 작업에서 **결과 회수 재시도**를 누르거나 제출한 PC에서 `ccd gpu fetch <작업 ID>`를 실행합니다. `--sync <폴더> --temporary-sync`로 전송한 원격 임시 사본은 회수 완료 후 정리하고 회수에 실패하면 24시간 보관합니다.
 
 화면별 구성 요소와 검증 범위는 [전체 UI 점검표](UI_AUDIT_CHECKLIST.md)에서 볼 수 있습니다.
 

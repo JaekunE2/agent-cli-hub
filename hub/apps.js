@@ -8,6 +8,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { serve: serveFile } = require('./artifacts');
 const createAppStore = require('./app-store');
+const runtime = require('./app-runtime');
+const switchVersion = require('./app-update-switch');
 const { githubSource } = require('./app-store-github');
 const { localSource, assetFile, unmet } = require('./app-store-local');
 const HUB_VERSION = (() => { try { return require('./package.json').version; } catch { return '0.0.0'; } })();
@@ -494,7 +496,8 @@ module.exports = function appsModule(deps = {}) {
   }
 
   function saveStore(store) {
-    safeJsonWrite(dataFile, store);
+    safeJsonWrite(dataFile + '.tmp', store);
+    fs.renameSync(dataFile + '.tmp', dataFile);
   }
 
   // ---------- install-time settings and hub plugins of store apps ----------
@@ -547,21 +550,36 @@ module.exports = function appsModule(deps = {}) {
     if (p && ownedBy(p.dest) === app.id) safeJsonWrite(path.join(p.dest, 'settings.json'), settingValues(app));
   }
   /** copy the app's plugin folder into the hub's local plugins (loaded on the next hub start) */
-  function installPlugin(app) {
-    const p = pluginManifest(app);
-    if (!p) throw new Error('앱의 hubPlugin 폴더에 올바른 plugin.json이 없습니다');
+  function validatePlugin(app, p) {
     // a store plugin is written against a declared plugin API version (plugins.js): namespaced routes and commands
     if (p.man.apiVersion === undefined) throw new Error('스토어 앱의 플러그인은 plugin.json에 apiVersion을 선언해야 합니다');
     const why = require('./plugins').incompatible(p.man, platform().hubVersion);
     if (why) throw new Error(`이 허브에서 쓸 수 없는 플러그인입니다: ${why}`);
-    if (fs.existsSync(p.dest)) {
-      if (ownedBy(p.dest) !== app.id) throw new Error(`이미 같은 ID의 로컬 플러그인이 있습니다: ${p.dest}`);
-      fs.rmSync(p.dest, { recursive: true, force: true });
-    }
+    if (fs.existsSync(p.dest) && ownedBy(p.dest) !== app.id) throw new Error(`이미 같은 ID의 로컬 플러그인이 있습니다: ${p.dest}`);
+  }
+  function installPlugin(app, p, commit) {
+    validatePlugin(app, p);
     fs.mkdirSync(pluginsDir, { recursive: true });
-    fs.cpSync(p.src, p.dest, { recursive: true, filter: (f) => !/[\\/](?:\.git|node_modules|__pycache__)$/.test(f) && path.basename(f) !== 'settings.json' });
-    fs.writeFileSync(path.join(p.dest, MARK), app.id, 'utf8');
-    writePluginSettings(app);
+    const stage = fs.mkdtempSync(path.join(pluginsDir, '.install-'));
+    const candidate = path.join(stage, 'candidate'), previous = path.join(stage, 'previous');
+    let activated = false;
+    try {
+      fs.cpSync(p.src, candidate, { recursive: true, filter: f => !/[\\/](?:\.git|node_modules|__pycache__)$/.test(f) && path.basename(f) !== 'settings.json' });
+      fs.writeFileSync(path.join(candidate, MARK), app.id, 'utf8');
+      safeJsonWrite(path.join(candidate, 'settings.json'), settingValues(app));
+      if (fs.existsSync(p.dest)) fs.renameSync(p.dest, previous);
+      fs.renameSync(candidate, p.dest);
+      activated = true;
+      commit();
+    } catch (error) {
+      if (activated) fs.renameSync(p.dest, candidate);
+      if (fs.existsSync(previous)) fs.renameSync(previous, p.dest);
+      throw error;
+    } finally {
+      if (!fs.existsSync(previous) || activated && fs.existsSync(p.dest)) {
+        try { fs.rmSync(stage, { recursive: true, force: true }); } catch {}
+      }
+    }
     return p.id;
   }
   function removePlugin(app) {
@@ -599,11 +617,18 @@ module.exports = function appsModule(deps = {}) {
 
   /** run an optional lifecycle script of the app (uninstall.ps1) and wait for it */
   function runScript(app, file, timeoutSec = 120) {
-    return new Promise((resolve) => {
-      if (!app.cwd || !fs.existsSync(path.join(app.cwd, file))) return resolve(null);
-      const proc = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: app.cwd, env: buildEnv(app, {}), windowsHide: true });
+    if (!app.cwd || !fs.existsSync(path.join(app.cwd, file))) return Promise.resolve(null);
+    return runLifecycle(app, 'powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], timeoutSec);
+  }
+
+  function runLifecycle(app, program, args, timeoutSec, shell = false) {
+    return new Promise(resolve => {
+      const proc = spawn(program, args, { cwd: app.cwd, env: buildEnv(app, {}), windowsHide: true, shell });
       let out = '';
-      const timer = setTimeout(() => { try { proc.kill(); } catch {} }, timeoutSec * 1000);
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch {}
+        resolve({ code: -1, output: out + '\nTimed out' });
+      }, timeoutSec * 1000);
       proc.stdout.on('data', (c) => { out = (out + c).slice(-8000); });
       proc.stderr.on('data', (c) => { out = (out + c).slice(-8000); });
       proc.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, output: e.message }); });
@@ -689,6 +714,8 @@ module.exports = function appsModule(deps = {}) {
 
     const hubPlugin = String(input.hubPlugin ?? existing?.hubPlugin ?? '').trim();
     if (hubPlugin && (path.isAbsolute(hubPlugin) || !cwd || !resolveInside(cwd, hubPlugin))) throw new Error('hubPlugin은 앱 폴더 안의 폴더여야 합니다');
+    const healthPath = String(input.healthPath ?? existing?.healthPath ?? '').trim();
+    if (healthPath && (!/^\/[a-zA-Z0-9_./-]+$/.test(healthPath) || healthPath.startsWith('//'))) throw new Error('Invalid app healthPath');
     const now = new Date().toISOString();
     return {
       id,
@@ -700,6 +727,7 @@ module.exports = function appsModule(deps = {}) {
       type,
       cwd: cwd ? path.resolve(cwd) : '',
       entryUrl: String(input.entryUrl ?? existing?.entryUrl ?? '').trim(),
+      ...(healthPath && { healthPath }),
       env: input.env && typeof input.env === 'object' ? input.env : (existing?.env || {}),
       secretRefs: Array.isArray(input.secretRefs) ? input.secretRefs : (existing?.secretRefs || []),
       actions,
@@ -769,6 +797,33 @@ module.exports = function appsModule(deps = {}) {
       counts: { views: files.views.length, data: files.data.length },
       linkedSession: findLinkedSession(app),
       hasSchedulableActions: Boolean(app.actions?.some(canSchedule)),
+    };
+  }
+
+  function appEndpoint(app) {
+    return runtime.loopback(app.entryUrl && applyTemplate(app.entryUrl, { ...settingValues(app), ...(app.env || {}) }));
+  }
+
+  function checkRuntime(app) {
+    const name = app.storeSource?.manifestId || (app.cwd && safeJsonRead(path.join(app.cwd, 'app.json'), {})?.id);
+    return runtime.probe(appEndpoint(app), { healthPath: app.healthPath, name });
+  }
+
+  async function runtimeStatus(app) {
+    const recent = (loadRuns()[app.id] || []);
+    const start = recent.find(run => run.actionId === 'start');
+    const update = recent.find(run => run.actionId === '__update__');
+    const setup = recent.find(run => run.actionId === '__setup__' && (!update || run.startedAt >= update.startedAt));
+    const observed = app.type === 'url' ? await checkRuntime(app) : { state: 'inactive' };
+    const stopped = recent[0]?.actionId === 'stop' && recent[0]?.status === 'ok';
+    const failure = !stopped && start?.status === 'error' ? start : null;
+    const state = observed.state !== 'available' && start && activeProcs.get(app.id)?.runId === start.runId ? 'starting'
+      : observed.state === 'occupied' || (observed.state === 'inactive' && (failure || start?.status === 'running')) ? 'startFailed' : observed.state;
+    return {
+      state, runningVersion: observed.runningVersion || null, port: observed.port,
+      failureKind: observed.state === 'occupied' ? 'port' : state === 'startFailed' ? runtime.errorKind(failure?.stderr || failure?.stdout || '') : null,
+      log: state === 'startFailed' ? failure : state === 'starting' ? start : null,
+      update, setup,
     };
   }
 
@@ -916,6 +971,15 @@ module.exports = function appsModule(deps = {}) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      if (code === 0 && !entry.cancelRequested && action.id === 'start' && app.storeSource && appEndpoint(app)) {
+        const healthy = await runtime.waitFor(() => checkRuntime(app), status => status.state === 'available'
+          && (!status.verified || runtime.matches(status, app.version || app.storeSource.version)), 8000);
+        if (!healthy) {
+          const status = await checkRuntime(app);
+          code = 1;
+          runObj.stderr += status.state === 'occupied' ? `\nPort ${status.port} is already in use` : '\nApp did not become ready';
+        }
+      }
       if (activeProcs.get(app.id)?.runId === runId) activeProcs.delete(app.id);
       runObj.exitCode = code;
       runObj.finishedAt = new Date().toISOString();
@@ -1012,9 +1076,44 @@ module.exports = function appsModule(deps = {}) {
   };
 
   let recentCatalog = null, recentCatalogPending = null;
+  const installing = new Set();
+
+  function lifecycleRecord(app, actionId) {
+    const record = { runId: require('node:crypto').randomUUID(), appId: app.id, actionId, actionLabel: actionId,
+      kind: 'command', status: 'running', startedAt: new Date().toISOString(), stdout: '', stderr: '' };
+    appendRun(app.id, record);
+    return (error, output) => {
+      record.status = error ? 'error' : 'ok';
+      record.stderr = error?.message || '';
+      record.stdout = output;
+      record.finishedAt = new Date().toISOString();
+      appendRun(app.id, record);
+      return record;
+    };
+  }
+
+  function lifecycleAction(app, id) {
+    const action = app.actions.find(item => item.id === id && item.kind === 'command' && item.cmd);
+    if (action) return runLifecycle(app, applyTemplate(action.cmd, { cwd: app.cwd }), [], Math.min(180, action.timeoutSec), true);
+    return id === 'stop' ? runScript(app, 'stop.ps1') : Promise.resolve(null);
+  }
+
+  function canStop(app) {
+    return app.actions.some(item => item.id === 'stop' && item.kind === 'command' && item.cmd)
+      || fs.existsSync(path.join(app.cwd, 'stop.ps1'));
+  }
+
+  function dataSnapshot(root) {
+    const files = [root, ...fs.readdirSync(root, { recursive: true }).map(file => path.join(root, file))];
+    return files.sort().map(file => {
+      const stat = fs.lstatSync(file, { bigint: true });
+      return `${file}:${stat.size}:${stat.mtimeNs}`;
+    }).join('\n');
+  }
   // install / update / preview (no digest) one catalog package; the route below and the update checker use it
   async function storePackage({ key, digest, settings: settingInput, update }) {
     const store = loadStore();
+    let locked = false, appLock = '', recordUpdate, updateLog = '';
     try {
       if (digest && !/^sha256:[a-f\d]{64}$/.test(digest)) throw new Error('잘못된 패키지 SHA-256입니다.');
       const { entries } = await appStore.catalog(store.sources);
@@ -1022,17 +1121,24 @@ module.exports = function appsModule(deps = {}) {
       if (!entry) return { code: 404, body: { error: '카탈로그에 등록된 앱을 찾을 수 없습니다.' } };
       const previous = store.apps.find(item => item.storeSource?.key === entry.key) || null;
       if (update && !previous) throw new Error('업데이트할 설치본이 없습니다.');
-      if (digest && update) {
-        if (appBusy(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
-        await runScript(previous, 'stop.ps1'); // the old version's servers, before its folder is replaced
+      if (digest) {
+        if (installing.has(entry.key)) throw new Error('An installation or update is already in progress');
+        if (update && appBusy(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
+        installing.add(entry.key);
+        locked = true;
+        if (update) {
+          appLock = previous.id;
+          preparing.add(appLock);
+          recordUpdate = lifecycleRecord(previous, '__update__');
+        }
       }
-      const result = await appStore.withPackage(entry, digest, (manifest, pkg) => {
+      const result = await appStore.withPackage(entry, digest, async (manifest, pkg) => {
         const app = normalizeApp(manifest);
         if (app.type === 'url' && !/^https?:\/\//i.test(app.entryUrl)) throw new Error('앱 URL은 HTTP 또는 HTTPS여야 합니다.');
         for (const dir of [app.outputs.viewDir, app.outputs.dataDir]) {
           if (dir && (path.isAbsolute(dir) || !resolveInside(app.cwd, dir))) throw new Error('앱 산출물 경로는 앱 폴더 안에 있어야 합니다.');
         }
-        const source = { key: entry.key, repo: entry.repo, version: pkg.version, digest: pkg.digest,
+        const source = { key: entry.key, repo: entry.repo, version: pkg.version, digest: pkg.digest, manifestId: pkg.manifestId,
           ...(pkg.commit ? { commit: pkg.commit, dirty: Boolean(pkg.dirty) } : {}) };
         const hasSetup = Boolean(app.cwd && fs.existsSync(path.join(app.cwd, 'setup.ps1')));
         const plugin = app.hubPlugin ? pluginManifest(app) : null;
@@ -1051,60 +1157,94 @@ module.exports = function appsModule(deps = {}) {
         }
         const current = loadStore();
         const old = update ? current.apps.find(item => item.id === previous.id) : null;
+        if (update && !old) throw new Error('The installed app changed during the update');
         if (current.apps.some(item => item !== old && (item.id === app.id || item.storeSource?.key === entry.key))) throw new Error('이미 설치된 스토어 앱입니다.');
-        if (old) app.createdAt = old.createdAt;
+        if (old) {
+          const oldId = old.storeSource.manifestId || safeJsonRead(path.join(old.cwd, 'app.json'), {})?.id;
+          if (oldId && oldId !== pkg.manifestId) throw new Error('The package declares a different app ID');
+          app.id = old.id;
+          app.createdAt = old.createdAt;
+          app.session = old.session;
+          app.schedule = old.schedule;
+        }
         // upgrade: values of renamed settings follow them (app.json "renamedSettings": { "OLD": "NEW" })
         const renamed = manifest.renamedSettings && typeof manifest.renamedSettings === 'object' ? manifest.renamedSettings : {};
         const input = { ...(settingInput || old?.env || {}) };
         for (const [from, to] of Object.entries(renamed)) if (input[from] !== undefined && input[to] === undefined) { input[to] = input[from]; delete input[from]; }
         app.env = acceptSettings(app, input);
         app.storeSource = source;
-        if (old && old.hubPlugin && old.id !== app.id) removePlugin(old);
-        const pluginId = plugin ? installPlugin(app) : '';
-        current.apps = current.apps.filter(item => item !== old);
-        current.apps.push(app);
-        saveStore(current);
-        const setupTimeoutSec = Math.min(3600, Math.max(60, Number(manifest.setupTimeoutSec) || 300));
-        // folders an update carries over from the old package (app.json "keepOnUpdate": [".venv", "data"])
-        const keepOnUpdate = (Array.isArray(manifest.keepOnUpdate) ? manifest.keepOnUpdate : [])
-          .filter((k) => typeof k === 'string' && k && !path.isAbsolute(k) && !k.split(/[\\/]/).includes('..')).slice(0, 10);
-        return { id: app.id, hasSetup, app, hubPlugin: pluginId, restartRequired: Boolean(pluginId), setupTimeoutSec, keepOnUpdate, updated: Boolean(old), ...source };
-      });
-      // an update leaves the old package folder behind: carry over its keepOnUpdate folders, then remove it
-      // (skipped while files are still locked)
-      if (digest && update && previous.cwd && appStore.owns(previous.cwd) && appStore.packageDir(previous.cwd) !== appStore.packageDir(result.app.cwd)) {
-        const keepFailed = [];
-        for (const rel of result.keepOnUpdate || []) {
-          const from = resolveInside(previous.cwd, rel), to = resolveInside(result.app.cwd, rel);
-          if (!from || !to || !fs.existsSync(from) || fs.existsSync(to)) continue;
-          fs.mkdirSync(path.dirname(to), { recursive: true });
-          // a rename can fail while a scanner still holds a file: wait a little, then copy instead
-          let moved = false;
-          for (let i = 0; i < 5 && !moved; i++) {
-            try { fs.renameSync(from, to); moved = true; } catch { await new Promise((r) => setTimeout(r, 400)); }
-          }
-          if (!moved) {
-            try { fs.cpSync(from, to, { recursive: true }); moved = true; } catch (e) { keepFailed.push(`${rel}: ${e.code || e.message}`); }
+        if (app.type === 'url') {
+          const resolved = applyTemplate(app.entryUrl, { ...settingValues(app), ...app.env });
+          try { const url = new URL(resolved); if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol'); }
+          catch { throw new Error('Invalid app URL after applying settings'); }
+        }
+        if (plugin) validatePlugin(app, plugin);
+        const kept = [];
+        if (old) {
+          const folders = new Set([...(Array.isArray(manifest.keepOnUpdate) ? manifest.keepOnUpdate.slice(0, 10) : []),
+            'data', old.outputs?.dataDir, old.outputs?.viewDir]);
+          for (const rel of folders) {
+            if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).some(item => item === '..' || item === '.')) continue;
+            const from = resolveInside(old.cwd, rel), to = resolveInside(app.cwd, rel);
+            if (!from || !to || !fs.existsSync(from) || !fs.lstatSync(from).isDirectory()) continue;
+            kept.push({ from, snapshot: dataSnapshot(from) });
+            await fs.promises.cp(from, to, { recursive: true });
           }
         }
-        result.keepFailed = keepFailed;
-        // never delete a folder whose kept data could not be carried over
-        if (!keepFailed.length) { try { fs.rmSync(appStore.packageDir(previous.cwd), { recursive: true, force: true }); } catch {} }
+        const checkData = () => {
+          if (kept.some(item => dataSnapshot(item.from) !== item.snapshot)) throw new Error('App data changed during the update. Retry when the app is idle.');
+        };
+        let setupRun = null;
+        if (hasSetup) {
+          const timeout = Math.min(3600, Math.max(60, Number(manifest.setupTimeoutSec) || 300));
+          const setup = await runScript(app, 'setup.ps1', timeout);
+          const error = setup?.code !== 0 ? new Error(`setup.ps1 failed (exit ${setup?.code ?? '?'})`) : null;
+          if (old || !error) setupRun = lifecycleRecord(app, '__setup__')(error, setup?.output || '');
+          if (error) {
+            if (setup?.output) error.message += `\n${setup.output}`;
+            throw error;
+          }
+        }
+        let pluginId = '';
+        const commit = () => {
+          checkData();
+          const latest = loadStore();
+          if (latest.apps.some(item => item.id !== old?.id && (item.id === app.id || item.storeSource?.key === key))) throw new Error('The app is already installed');
+          latest.apps = old ? latest.apps.map(item => item.id === old.id ? app : item) : [...latest.apps, app];
+          if (plugin) pluginId = installPlugin(app, plugin, () => saveStore(latest));
+          else saveStore(latest);
+          if (old?.hubPlugin && pluginManifest(old)?.id !== pluginId) {
+            try { removePlugin(old); } catch (error) { updateLog += `Previous plugin cleanup: ${error.message}\n`; }
+          }
+        };
+        const log = text => { updateLog = (updateLog + text + '\n').slice(-16000); };
+        const action = async (item, id) => {
+          const run = await lifecycleAction(item, id);
+          log(`${id} ${item.version || item.storeSource.version} (${run?.code ?? '?'})\n${run?.output || ''}`);
+          if (run?.code !== 0) throw new Error(`${id} failed (exit ${run?.code ?? '?'}): ${run?.output || ''}`);
+        };
+        if (old && (appEndpoint(old) || appEndpoint(app))) {
+          checkData();
+          await switchVersion({ app, old, endpoint: appEndpoint, check: checkRuntime, action, canStop, commit, log });
+        } else commit();
+        return { id: app.id, hasSetup, app, setupRun, hubPlugin: pluginId, restartRequired: Boolean(pluginId), updated: Boolean(old), ...source };
+      });
+      recordUpdate?.(null, updateLog);
+      if (result.updated && previous?.cwd && appStore.owns(previous.cwd)) {
+        const previousDir = appStore.packageDir(previous.cwd);
+        if (previousDir !== appStore.packageDir(result.app.cwd)) {
+          try { fs.rmSync(previousDir, { recursive: true, force: true }); } catch {}
+        }
       }
-      let setupRun = null;
-      if (digest && result.hasSetup && result.app) {
-        setupRun = await runAction(result.app, {
-          id: '__setup__',
-          label: '초기 환경 구성 (setup.ps1)',
-          kind: 'command',
-          cmd: 'powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1',
-          timeoutSec: result.setupTimeoutSec || 300,
-        }).catch(() => null);
-      }
-      const { app: _installedApp, setupTimeoutSec: _t, keepOnUpdate: _k, ...pubResult } = result;
-      return { code: 200, body: { ok: true, package: { ...pubResult, setupRun } } };
-
-    } catch (e) { return { code: 400, body: { error: e.message } }; }
+      const { app: _installedApp, ...pubResult } = result;
+      return { code: 200, body: { ok: true, package: pubResult } };
+    } catch (e) {
+      recordUpdate?.(e, updateLog);
+      return { code: 400, body: { error: e.message } };
+    } finally {
+      if (appLock) preparing.delete(appLock);
+      if (locked) installing.delete(key);
+    }
   }
 
 
@@ -1120,6 +1260,7 @@ module.exports = function appsModule(deps = {}) {
   function noteUpdated(pkg) {
     const u = loadUpdates(); const a = appUpdate(u, pkg.id);
     a.available = null; a.skip = null; a.lastUpdate = { at: new Date().toISOString(), version: pkg.version || '', digest: pkg.digest || '', restartRequired: Boolean(pkg.restartRequired) };
+    delete a.autoError;
     saveUpdates(u);
   }
   // the newest installable package of a catalog entry: the registry pins ref + sha256; a discovered repo → its latest release
@@ -1343,8 +1484,10 @@ module.exports = function appsModule(deps = {}) {
     if (!app) return send(404, { error: `등록되지 않은 앱입니다: ${appId}` });
 
     if (!sub && req.method === 'GET') return send(200, { app: enrichApp(app) });
+    if (sub === 'runtime' && req.method === 'GET') return send(200, await runtimeStatus(app));
 
     if (!sub && req.method === 'PUT') {
+      if (app.storeSource && preparing.has(app.id)) return send(409, { error: 'App update in progress' });
       const b = await readBody();
       try {
         const updated = normalizeApp({ ...b, id: app.id }, app);

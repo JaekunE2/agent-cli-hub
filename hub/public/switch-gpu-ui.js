@@ -240,13 +240,40 @@ function gpuJobDevice(key, q) {
   return [name, /^\d+$/.test(index) ? `GPU ${index}` : '', device?.name].filter(Boolean).join(' · ');
 }
 
+function assignedGpu(t, q) {
+  const d = t.device;
+  return d ? [d.host === 'local' ? '이 PC' : d.server, `GPU ${d.index}`, d.name].filter(Boolean).join(' · ') : gpuJobDevice(t.gpu, q);
+}
+
+function gpuJobPhase(t) {
+  const phases = {
+    staging: '입력 전송', launching: '실행 준비', running: '실행', fetching: '결과 회수',
+    fetchFailed: '결과 회수 실패', completed: '완료', failed: '작업 실패',
+  };
+  return phases[t.phase] || (t.status === 'waiting' ? '대기' : t.status === 'granted' ? '실행' : t.status === 'cancelled' ? '취소됨' : '해제됨');
+}
+
+function gpuCleanup(t) {
+  switch (t.cleanupStatus) {
+    case 'retained': return `${'임시 데이터 보관 중'} · ${new Date(t.retainUntil).toLocaleString(uiLocale())}까지`;
+    case 'pending': return '임시 데이터 정리 대기';
+    case 'cleaned': return '임시 데이터 정리 완료';
+    case 'cleanupFailed': return `${'임시 데이터 정리 실패'} · ${t.cleanupError || ''}`;
+    case 'unconfirmed': return '원격 종료 미확인 · 임시 데이터 보관';
+    case 'unmanaged': return '원격 작업 폴더 유지';
+    default: return '';
+  }
+}
+
 function gpuJobMetricsHTML(t, isWaiting) {
   const q = state.gpu || {};
   const device = (q.gpus || []).find((g) => g.key === t.gpu);
   const keys = isWaiting && t.lanes?.length ? t.lanes : [t.gpu];
   const reservation = t.exclusive ? '전용 사용' : t.memMB > 0 ? fmtMB(t.memMB) : '미지정';
   const usage = Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정';
-  return `<div class="drw-kv"><span>${isWaiting ? '배정 후보' : '배정 GPU'}</span><b>${esc(keys.map((key) => gpuJobDevice(key, q)).join(' / '))}</b></div>
+  return `<div class="drw-kv"><span>요청한 장치</span><b>${esc(gpuJobDevice(t.asked || t.gpu, q))}</b></div>
+    <div class="drw-kv"><span>${isWaiting ? '배정 후보' : '배정 GPU'}</span><b>${esc(isWaiting ? keys.map(key => gpuJobDevice(key, q)).join(' / ') : assignedGpu(t, q))}</b></div>
+    <div class="drw-kv"><span>작업 단계</span><b>${esc(gpuJobPhase(t))}</b></div>
     <div class="drw-kv"><span>예약 VRAM</span><b>${reservation}</b></div>
     ${isWaiting ? '' : `<div class="drw-kv"><span>작업 실측 VRAM</span><b>${usage}</b></div>
       <div class="drw-kv"><span>GPU 전체 메모리</span><b>${device?.totalMB > 0 && Number.isFinite(device.usedMB) ? `${fmtMB(device.usedMB)} / ${fmtMB(device.totalMB)}` : '미측정'}</b></div>`}`;
@@ -272,7 +299,8 @@ function openGpuJobDrawer(t, isWaiting) {
       <div data-gpu-job-metrics="${esc(t.id)}">${gpuJobMetricsHTML(t, isWaiting)}</div>
       <div class="drw-kv"><span>요청 세션</span><b>${esc(who)}</b></div>
       ${t.expectedStart ? `<div class="drw-kv"><span>예상 시작</span><b>${esc(new Date(t.expectedStart).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))}</b></div>` : ''}
-      ${t.expectedEnd ? `<div class="drw-kv"><span>예상 종료</span><b>${esc(new Date(t.expectedEnd).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))}${t.estSource === 'learned' ? ' (학습됨)' : ''}</b></div>` : ''}
+      ${!isWaiting ? `<div class="drw-kv"><span>시작 시각</span><b>${t.startedAt || (!t.phase && t.grantedAt) ? esc(new Date(t.startedAt || t.grantedAt).toLocaleTimeString(uiLocale())) : '미측정'}</b></div>
+        <div class="drw-kv"><span>예상 종료</span><b>${t.expectedEnd ? esc(new Date(t.expectedEnd).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })) : '미측정'}${t.expectedEnd && t.estSource === 'learned' ? ' (학습됨)' : ''}</b></div>` : ''}
       ${t.adopted ? '<div class="drw-kv"><span>감지 방식</span><b>대기열 밖 프로세스 자동 등록</b></div>' : ''}
       ${t.backfilled ? '<div class="drw-kv"><span>배정</span><b>끼워넣기(Backfill)</b></div>' : ''}
     </div>
@@ -406,6 +434,13 @@ function viewGpu() {
     if (b) {
       e.stopPropagation();
       const { gact, id } = b.dataset;
+      if (gact === 'fetch') {
+        b.disabled = true;
+        const result = await api('/api/gpu/fetch', { method: 'POST', body: { id } }).catch(error => ({ error: error.message }));
+        toast(result.error || '결과 회수를 다시 시작했습니다', 4000, result.error ? 'danger' : 'default');
+        if (b.isConnected) b.disabled = false;
+        return refreshGpu();
+      }
       if (gact === 'est') {
         return openEstimateDialog({
           title: '예상 시간 설정',
@@ -465,7 +500,7 @@ function paintGpu() {
       <span class="dot ${isWaiting ? 'busy' : 'idle'}"></span>
       <div class="m-row-main">
         <div class="m-row-t">${esc(t.label || t.id)}</div>
-        <div class="m-row-s">${esc(isWaiting && t.lanes?.length ? t.lanes.map((key) => gpuJobDevice(key, q)).join(' / ') : gpuJobDevice(t.gpu, q))}</div>
+        <div class="m-row-s">${esc(gpuJobPhase(t))} · ${esc(isWaiting ? gpuJobDevice(t.gpu, q) : assignedGpu(t, q))}</div>
         <div class="m-row-s">${t.exclusive ? '전용' : t.memMB > 0 ? `${'예약 VRAM'} ${fmtMB(t.memMB)}` : 'VRAM 예약 미지정'}${!isWaiting ? ` · ${'작업 실측 VRAM'} ${Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정'}` : ''} · ${isWaiting ? `대기 ${mins(t.waitedMs)}` : `사용 ${mins(Date.now() - t.grantedAt)}`}</div>
       </div>
       <div class="m-row-end">
@@ -624,7 +659,16 @@ function paintGpu() {
   } else {
     const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
       <span class="dot ${t.status === 'released' ? 'idle' : 'dead'}"></span>
-      <div class="m-row-main"><div class="m-row-t">${esc(t.label || t.id)}</div>${t.grantedAt ? `<div class="m-row-s">${esc(gpuJobDevice(t.gpu, q))}</div>` : ''}<div class="m-row-s">${t.status === 'released' ? '해제됨' : '취소됨'}${t.endReason ? ` · ${esc(t.endReason)}` : ''}</div></div>
+      <div class="m-row-main">
+        <div class="m-row-t">${esc(t.label || t.id)} · ${esc(gpuJobPhase(t))}</div>
+        <div class="m-row-s">${'요청한 장치'} ${esc(gpuJobDevice(t.asked || t.gpu, q))}</div>
+        ${t.grantedAt ? `<div class="m-row-s">${esc(assignedGpu(t, q))} · ${'예약 VRAM'} ${t.exclusive ? '전용' : t.memMB > 0 ? fmtMB(t.memMB) : '미지정'} · ${'작업 실측 VRAM'} ${Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정'}</div>` : ''}
+        ${t.grantedAt ? `<div class="m-row-s">${'시작 시각'} ${t.startedAt || !t.phase ? esc(new Date(t.startedAt || t.grantedAt).toLocaleTimeString(uiLocale())) : '미측정'}</div>` : ''}
+        <div class="m-row-s">${esc(t.endReason || '')}${t.fetchStatus === 'ok' ? ` · ${'결과 회수 완료'}` : ''}${t.fetchError ? ` · ${esc(t.fetchError)}` : ''}</div>
+        ${t.cleanupStatus ? `<div class="m-row-s">${esc(gpuCleanup(t))}</div>` : ''}
+        ${t.canRetryFetch && !t.retryFromHub ? `<div class="m-row-s"><code>ccd gpu fetch ${esc(t.id)}</code></div>` : ''}
+      </div>
+      ${t.canRetryFetch && t.retryFromHub ? `<button type="button" class="btn-sm" data-gact="fetch" data-id="${esc(t.id)}">결과 회수 재시도</button>` : ''}
       <span class="ums" style="margin:0">${esc(new Date(t.endedAt).toLocaleTimeString(uiLocale()))}</span>
     </div>`).join('');
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
