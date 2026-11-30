@@ -473,57 +473,27 @@ function paintGpu() {
     const addRemoteRow = `<div class="row" style="justify-content:flex-end;margin:6px 0 12px"><button type="button" class="primary btn-sm" data-gpu-add-srv>${ICO.plus || '+'} 원격 GPU 서버 추가</button></div>`;
 
     const shortModel = (name) => String(name || 'GPU').replace(/NVIDIA |GeForce /gi, '').trim();
-    const gpuCardsHTML = (list, { includeHost = true } = {}) => {
-      const groups = [];
-      const byKey = new Map();
-      for (const g of list) {
-        const model = shortModel(g.name);
-        const gk = `${g.host || 'local'}::${model}`;
-        let grp = byKey.get(gk);
-        if (!grp) {
-          grp = { host: g.host || 'local', hostLabel: g.server || (g.host === 'local' ? '이 PC' : g.host), model, items: [] };
-          byKey.set(gk, grp);
-          groups.push(grp);
-        }
-        grp.items.push(g);
-      }
-      return groups.map((grp) => {
-        const titlePrefix = includeHost && grp.host !== 'local' ? `${grp.hostLabel} · ` : (includeHost && grp.host === 'local' ? '이 PC · ' : '');
-        if (grp.items.length === 1) {
-          const g = grp.items[0];
-          const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
-          return `<div class="ucard click" data-gdev="${esc(g.key || g.index)}">
-            <div class="uh">${ICO.gpu}<b>${esc(titlePrefix)}GPU ${g.index} · ${esc(grp.model)}</b>${g.host === 'local' ? sw(g.key, g.enabled !== false) : ''}</div>
-            ${g.error ? `<div class="err" style="padding:0">${esc(g.error)}</div>` : `
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <div><div class="umt"><span>코어</span><span class="up ${level(g.util)}">${g.util}%</span></div>${bar(g.util)}</div>
-              <div><div class="umt"><span>VRAM (${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)})</span><span class="up ${level(memPct)}">${memPct}%</span></div>${bar(memPct)}</div>
-            </div>
-            <div class="ucard-foot"><span>${Number.isFinite(g.tempC) ? `${g.tempC}°C${g.hot ? ' · 과열' : ''}` : '상세 보기'}</span><span class="ico">${ICO.chevRight}</span></div>`}
-          </div>`;
-        }
-        const rows = grp.items.map((g) => {
-          const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
-          const meta = `${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)}${Number.isFinite(g.tempC) ? ` · ${g.tempC}°C` : ''}`;
-          const coreTip = `코어 ${g.util}%`;
-          const vramTip = `VRAM ${memPct}%`;
-          return `<button type="button" class="gpu-subrow" data-gdev="${esc(g.key || g.index)}">
-            <div class="gpu-subrow-top">
-              <b>GPU ${g.index}</b>
-              <span class="ums" style="margin:0">${esc(meta)}</span>
-              <span class="up ${level(g.util)}" style="width:auto;font-weight:700">${g.util}%</span>
-            </div>
-            <div class="gpu-subrow-bars">
-              <span title="${coreTip}">${bar(g.util, true)}</span>
-              <span title="${vramTip}">${bar(memPct, true)}</span>
-            </div>
-          </button>`;
-        }).join('');
-        return `<div class="ucard gpu-group-card">
-          <div class="uh">${ICO.gpu}<b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titlePrefix)}${esc(grp.model)}</b><span class="badge c">×${grp.items.length}</span></div>
-          <div class="gpu-subrows">${rows}</div>
+    const gpuListHTML = (list) => {
+      if (!list.length) return '';
+      return `<div class="gpu-list">${list.map((g) => {
+        const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
+        const dotCls = g.error ? 'dead' : g.util >= 80 ? 'busy' : 'idle';
+        const sub = g.error
+          ? `<span class="ums" style="color:var(--danger);margin:0">${esc(g.error)}</span>`
+          : `<span class="ums" style="margin:0">VRAM ${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)}${Number.isFinite(g.tempC) ? ` · ${g.tempC}°C${g.hot ? ' · 과열' : ''}` : ''}</span>`;
+        const bars = g.error ? '' : `<div class="gpu-list-bars">
+          <div class="gpu-list-bar"><span class="gpu-list-lbl">코어</span>${bar(g.util, true)}<span class="up ${level(g.util)}">${g.util}%</span></div>
+          <div class="gpu-list-bar"><span class="gpu-list-lbl">VRAM</span>${bar(memPct, true)}<span class="up ${level(memPct)}">${memPct}%</span></div>
         </div>`;
-      }).join('');
+        return `<div class="gpu-list-row" data-gdev="${esc(g.key || g.index)}" role="button" tabindex="0">
+          <span class="dot ${dotCls}"></span>
+          <div class="gpu-list-main">
+            <div class="gpu-list-top"><b>GPU ${g.index} · ${esc(shortModel(g.name))}</b>${sub}</div>
+            ${bars}
+          </div>
+          <div class="gpu-list-end">${g.host === 'local' ? sw(g.key, g.enabled !== false) : ''}<span class="ico">${ICO.chevRight}</span></div>
+        </div>`;
+      }).join('')}</div>`;
     };
 
     if (activeHost === 'overview') {
@@ -543,10 +513,8 @@ function paintGpu() {
           <div><h2>이 PC <span class="badge c">로컬</span></h2></div>
           <span class="ums" style="margin:0">${localGpus.length ? `GPU ${localGpus.length}개` : '로컬 GPU 없음'}</span>
         </div>
-        <div style="padding:12px 16px;display:flex;flex-direction:column;gap:12px">
-          ${(cpuCard || ramCard) ? `<div class="ugrid-sys" style="margin:0">${cpuCard}${ramCard}</div>` : ''}
-          ${gpuCardsHTML(localGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(localGpus, { includeHost: false })}</div>` : `<div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div>`}
-        </div>
+        ${(cpuCard || ramCard) ? `<div style="padding:12px 16px"><div class="ugrid-sys" style="margin:0">${cpuCard}${ramCard}</div></div>` : ''}
+        ${gpuListHTML(localGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div></div>`}
       </section>`;
 
       const remoteGroups = serverList.map((v) => {
@@ -569,7 +537,7 @@ function paintGpu() {
               ${sw(v.id, v.enabled)}
             </div>
           </div>
-          <div style="padding:12px 16px">${gpuCardsHTML(srvGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(srvGpus, { includeHost: false })}</div>` : `<div class="empty" style="padding:8px 0">${v.reachable === false ? esc(v.error || '서버에 연결할 수 없습니다.') : '감지된 GPU가 없습니다.'}</div>`}</div>
+          ${gpuListHTML(srvGpus) || `<div class="empty" style="padding:12px 16px">${v.reachable === false ? esc(v.error || '서버에 연결할 수 없습니다.') : '감지된 GPU가 없습니다.'}</div>`}
         </section>`;
       }).join('');
 
@@ -624,7 +592,7 @@ function paintGpu() {
         </section>
         <section class="sheet">
           <div class="sheet-hd"><h2>GPU 장치 <span class="badge">${srvGpus.length}</span></h2></div>
-          <div style="padding:12px 16px">${gpuCardsHTML(srvGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(srvGpus, { includeHost: false })}</div>` : `<div class="err" style="margin:0">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div>`}</div>
+          ${gpuListHTML(srvGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div></div>`}
         </section>`;
     }
   } else {
