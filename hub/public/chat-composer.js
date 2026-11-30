@@ -13,12 +13,15 @@ window.HUB_DIRECT_CLI = (() => {
     } catch { return {}; }
   }
   function getPref(agent) {
-    const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
+    const ag = ['claude', 'codex', 'agy', 'gflow'].includes(agent) ? agent : 'claude';
     const all = loadPrefs();
-    return { account: 'auto', model: '', effort: 'low', ...(all[ag] || {}) };
+    const def = ag === 'gflow'
+      ? { account: 'auto', model: 'nano2', effort: '16:9' }
+      : { account: 'auto', model: '', effort: 'low' };
+    return { ...def, ...(all[ag] || {}) };
   }
   function setPref(agent, patch) {
-    const ag = ['claude', 'codex', 'agy'].includes(agent) ? agent : 'claude';
+    const ag = ['claude', 'codex', 'agy', 'gflow'].includes(agent) ? agent : 'claude';
     const all = loadPrefs();
     all[ag] = { ...getPref(ag), ...(patch || {}) };
     try { localStorage.setItem(PREF_KEY, JSON.stringify(all)); } catch {}
@@ -43,15 +46,18 @@ window.HUB_DIRECT_CLI = (() => {
     return inflightOpts;
   }
   function buildAccountOptionsHTML(agent, candidates, selectedAcc) {
-    const list = (candidates || []).filter((c) => c.agent === agent);
-    const opts = [
-      `<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>자동 추천 (여유 최대)</option>`,
-      `<option value="default"${selectedAcc === 'default' ? ' selected' : ''}>기본 로그인</option>`,
-    ];
+    const isFlow = agent === 'gflow';
+    const list = (candidates || []).filter((c) => isFlow ? (c.agent === 'agy' && String(c.id || '').startsWith('agyswap:')) : c.agent === agent);
+    const opts = isFlow
+      ? [`<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>현재 세션 계정 (자동)</option>`]
+      : [
+          `<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>자동 추천 (여유 최대)</option>`,
+          `<option value="default"${selectedAcc === 'default' ? ' selected' : ''}>기본 로그인</option>`,
+        ];
     for (const c of list) {
       if (!c.id || c.id === 'default') continue;
-      const pct = typeof c.fiveH === 'number' ? ` · 5h ${Math.max(0, 100 - Math.round(c.fiveH))}%` : '';
-      const tag = c.limited ? ' (제한)' : (c.current ? ' · 현재' : '');
+      const pct = !isFlow && typeof c.fiveH === 'number' ? ` · 5h ${Math.max(0, 100 - Math.round(c.fiveH))}%` : '';
+      const tag = !isFlow && c.limited ? ' (제한)' : (c.current || (isFlow && c.active) ? ' · 현재' : '');
       opts.push(`<option value="${esc(c.id)}"${selectedAcc === c.id ? ' selected' : ''}>${esc(c.label || c.id)}${esc(pct)}${esc(tag)}</option>`);
     }
     return opts.join('');
@@ -1074,7 +1080,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const isBusyNow = !!(lt && termStateOf(lt) === 'busy') || !!directRunning;
     const curCwd = lt?.cwd || cwd || '';
     const hasTyped = !!(repIn && repIn.value.trim());
-    const directMode = /^@(claude|codex|agy|compare)(?:\s|$)/i.test((repIn?.value || '').trimStart());
+    const directMode = /^@(claude|codex|agy|gflow|compare)(?:\s|$)/i.test((repIn?.value || '').trimStart());
     if (busyBarEl) busyBarEl.hidden = !(isBusyNow && hasTyped && !directMode);
     window.HUB_UX?.syncSmartFollowups?.(smartChipsEl, {
       cwd: curCwd,
@@ -1145,7 +1151,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   let directAgentShown = '';
   const syncDirectCliBar = async (forceRefresh = false) => {
     if (!directBar || !repIn) return;
-    const m = /^@(claude|codex|agy)(?:\s|$)/i.exec(repIn.value.trimStart());
+    const m = /^@(claude|codex|agy|gflow)(?:\s|$)/i.exec(repIn.value.trimStart());
     if (!m) {
       directBar.hidden = true;
       directAgentShown = '';
@@ -1155,13 +1161,18 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     directBar.hidden = false;
     if (!forceRefresh && directAgentShown === ag) return;
     directAgentShown = ag;
-    if (directBadge) directBadge.textContent = `@${providerName(ag)} 직접 호출`;
+    if (directBadge) directBadge.textContent = ag === 'gflow' ? '@gflow 이미지 · 영상 생성' : `@${providerName(ag)} 직접 호출`;
     const pref = window.HUB_DIRECT_CLI.getPref(ag);
     const [cands, cliOpts] = await Promise.all([
       window.HUB_DIRECT_CLI.getCandidates(),
       window.HUB_DIRECT_CLI.getCliOptions(),
     ]);
     if (!directBar.isConnected || directAgentShown !== ag) return;
+    if (ag === 'gflow' && !cliOpts?.gflowEnabled && !state.agyBenefitsCli?.gflow) {
+      directBar.hidden = true;
+      directAgentShown = '';
+      return;
+    }
     if (directAccSel) directAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands, pref.account);
     if (directModelSel) directModelSel.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts, pref.model);
     if (directEffSel) {
@@ -1223,19 +1234,21 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const q = m[1].toLowerCase();
     const cliOpts = await window.HUB_DIRECT_CLI.getCliOptions();
     if (!repIn.isConnected || document.activeElement !== repIn) return closeMention();
+    const hasGflow = Boolean(cliOpts?.gflowEnabled || state.agyBenefitsCli?.gflow);
     const cliList = [
       { grp: 'CLI 직접 호출', agent: 'claude', title: '@claude', desc: 'Claude Code 직접 호출 (기본/저장된 모델)' },
       { grp: 'CLI 직접 호출', agent: 'codex', title: '@codex', desc: 'Codex CLI 직접 호출 (기본/저장된 모델)' },
       ...(cliOpts?.agyDisabled ? [] : [{ grp: 'CLI 직접 호출', agent: 'agy', title: '@agy', desc: 'Antigravity CLI 직접 호출 (기본/저장된 모델)' }]),
+      ...(hasGflow ? [{ grp: 'CLI 직접 호출', agent: 'gflow', title: '@gflow', desc: 'Google Flow 이미지(Nano Banana) · 영상(Veo) 생성' }] : []),
     ];
     const modelEntries = [];
-    for (const ag of ['codex', 'claude', ...(cliOpts?.agyDisabled ? [] : ['agy'])]) {
+    for (const ag of ['codex', 'claude', ...(cliOpts?.agyDisabled ? [] : ['agy']), ...(hasGflow ? ['gflow'] : [])]) {
       const models = Array.isArray(cliOpts?.[ag]?.models) ? cliOpts[ag].models : [];
       for (const mod of models.slice(0, 12)) {
         const id = String(mod?.id || '').trim();
         if (!id) continue;
         modelEntries.push({
-          grp: `${providerName(ag)} 모델 바로 호출`,
+          grp: `${ag === 'gflow' ? 'Google Flow' : providerName(ag)} 모델 바로 호출`,
           agent: ag,
           model: id,
           title: `@${ag}`,
@@ -1604,7 +1617,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const explicitCompare = !areaReview && !retry ? /^@compare\s+@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(typed) : null;
     const pairMention = !areaReview && !retry && !explicitCompare ? /^@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(typed) : null;
     const shortCompare = !areaReview && !retry && !explicitCompare ? /^@compare\s+([\s\S]+)$/i.exec(typed) : null;
-    const mentionMatch = !areaReview && !retry && !pairMention ? /^@(claude|codex|agy)\s+([\s\S]+)$/i.exec(typed) : null;
+    const mentionMatch = !areaReview && !retry && !pairMention ? /^@(claude|codex|agy|gflow)\s+([\s\S]+)$/i.exec(typed) : null;
     let compareTargets = null;
     let compareQuestion = '';
     if (explicitCompare) {
@@ -1638,6 +1651,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const sessionKey = callSid || (curTermId ? `term:${curTermId}` : recoveryKey);
       const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
       const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
+      const directAttachments = (!compareTargets && targets[0] === 'gflow') ? chatAttCtl.takePaths() : [];
       const runDirect = async (targetAg) => {
         const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
         const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : pref.account;
@@ -1699,6 +1713,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             effort: chosenEff,
             fast: chosenEff === 'low',
             allowReadTools: !compareId,
+            ...(targetAg === 'gflow' && directAttachments.length ? { attachments: directAttachments } : {}),
           }, {
             signal: ac.signal,
             onMeta: (m) => {

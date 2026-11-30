@@ -515,6 +515,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
 
 module.exports = {
   createGoogleBenefitsService,
+  findPythonScriptExe,
   parseColabUsageText,
   parseGflowCreditsList,
   parseCcuInfoPayload,

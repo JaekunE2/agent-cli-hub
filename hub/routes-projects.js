@@ -484,7 +484,14 @@ function createProjectRoutes(hub) {
     }
 
     if (p === '/api/projects/cli-options' && req.method === 'GET') {
-      send(res, 200, { options: hub.projectCliOptions(), accountPrefs: accountPrefs.get() });
+      const { getGflowCliOptions } = require('./gflow-runner');
+      const { findPythonScriptExe } = require('./google-benefits');
+      const gflowExe = findPythonScriptExe('gflow');
+      const gflowEnabled = Boolean(hub.googleBenefits?.getFast?.().cli?.gflow || (gflowExe && gflowExe !== 'gflow' && fs.existsSync(gflowExe)));
+      send(res, 200, {
+        options: { ...hub.projectCliOptions(), ...(gflowEnabled ? { gflow: getGflowCliOptions(), gflowEnabled: true } : { gflowEnabled: false }) },
+        accountPrefs: accountPrefs.get(),
+      });
       return true;
     }
 

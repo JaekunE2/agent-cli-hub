@@ -1874,21 +1874,41 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const d = id ? index.get(id) : null;
       const fallback = (!d && id) ? transcript(id, 24) : null;
       const msgs = d?.msgs || fallback?.messages || [];
-      const agent = ['claude', 'codex', 'agy'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
+      const agent = ['claude', 'codex', 'agy', 'gflow'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
       const wantStream = b.stream === true;
       const allowReadTools = b.allowReadTools === true;
       const model = String(b.model || '').trim();
       const requestedEffort = String(b.effort || '').trim();
-      const effectiveEffort = requestedEffort || (b.fast === false ? '' : 'low');
+      const effectiveEffort = requestedEffort || (agent === 'gflow' ? '16:9' : (b.fast === false ? '' : 'low'));
 
       const fallbackCodexHome = agent === 'codex' ? inferCodexHomeFromFile?.(d?.file) : '';
-      const resolvedAcc = hub.resolveCliAccountEnv
-        ? await hub.resolveCliAccountEnv(agent, b.account || '', { fallbackCodexHome })
-        : { ok: true, agent, accountId: 'default', accountLabel: `${agent.toUpperCase()} (기본)`, env: fallbackCodexHome ? { CODEX_HOME: fallbackCodexHome } : {} };
+      let resolvedAcc;
+      if (agent === 'gflow') {
+        const rawAcc = String(b.account || '').trim();
+        const termIdHint = String(b.termId || '').trim();
+        const linkedTerm = termIdHint ? hub.terms.get(termIdHint) : null;
+        const swapAccounts = hub.agySwap?.getFast?.().accounts || [];
+        const activeSwap = swapAccounts.find((a) => a.active);
+        const rawEmail = rawAcc.startsWith('agyswap:') ? rawAcc.slice(8) : (rawAcc.includes('@') ? rawAcc : '');
+        const sessionEmail = linkedTerm?.account?.email || '';
+        const chosenEmail = rawEmail || sessionEmail || activeSwap?.email || swapAccounts[0]?.email || '';
+        resolvedAcc = {
+          ok: true,
+          agent: 'gflow',
+          accountId: chosenEmail ? `agyswap:${chosenEmail}` : 'default',
+          accountLabel: chosenEmail || 'gflow (기본)',
+          email: chosenEmail,
+          env: {},
+        };
+      } else {
+        resolvedAcc = hub.resolveCliAccountEnv
+          ? await hub.resolveCliAccountEnv(agent, b.account || '', { fallbackCodexHome })
+          : { ok: true, agent, accountId: 'default', accountLabel: `${agent.toUpperCase()} (기본)`, env: fallbackCodexHome ? { CODEX_HOME: fallbackCodexHome } : {} };
+      }
       if (!resolvedAcc.ok) { send(res, 400, { ok: false, error: resolvedAcc.error }); return true; }
       const cliEnv = { ...process.env, ...(resolvedAcc.env || {}) };
-      const meArgs = cliModelEffortArgs(agent, model, effectiveEffort);
+      const meArgs = agent === 'gflow' ? [] : cliModelEffortArgs(agent, model, effectiveEffort);
 
       // Direct @CLI calls get richer context + read-only workspace inspection; drag-select sidechat stays compact
       const normSel = selectedText.replace(/\s+/g, ' ').slice(0, 80);
@@ -2005,7 +2025,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       try {
         let reply = '';
         let native = false;
-        if (agent === 'codex') {
+        if (agent === 'gflow') {
+          const { runGflowDirect } = require('./gflow-runner');
+          const resFlow = await runGflowDirect({
+            prompt: question,
+            model: model || 'nano2',
+            aspect: effectiveEffort || '16:9',
+            profile: resolvedAcc.email || '',
+            refPaths: Array.isArray(b.attachments) ? b.attachments : [],
+            uploadsDir: path.join(baseDir || __dirname, 'uploads'),
+            signal: ac.signal,
+          });
+          reply = resFlow.reply;
+        } else if (agent === 'codex') {
           const outFile = path.join(os.tmpdir(), `sidechat-${crypto.randomUUID()}.txt`);
           try {
             const { args, cmd } = hub.codexLaunch(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--color', 'never', ...meArgs, '-o', outFile, '-']);
