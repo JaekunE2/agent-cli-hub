@@ -347,7 +347,7 @@ function resolvedFavs() {
   for (const fk of rawKeys) {
     if (fk.startsWith('term:')) {
       const t = (state.terms || []).find((x) => String(x.id) === fk.slice(5));
-      if (!t) continue;
+      if (!t?.agent) continue;
       if (t.sessionId) {
         (keysBySid.get(t.sessionId) || keysBySid.set(t.sessionId, []).get(t.sessionId)).push(fk);
         const cur = bestTermBySid.get(t.sessionId);
@@ -356,7 +356,7 @@ function resolvedFavs() {
     } else if (fk.startsWith('sid:')) {
       const sid = fk.slice(4);
       (keysBySid.get(sid) || keysBySid.set(sid, []).get(sid)).push(fk);
-      const liveT = (state.terms || []).find((x) => x.sessionId === sid && x.exited === null);
+      const liveT = (state.terms || []).find((x) => x.agent && x.sessionId === sid && x.exited === null);
       if (liveT) {
         const cur = bestTermBySid.get(sid);
         if (!cur || (cur.exited !== null && liveT.exited === null)) bestTermBySid.set(sid, liveT);
@@ -377,7 +377,7 @@ function resolvedFavs() {
       out.push({ key: fk, allKeys: [fk], kind: 'proj', item: p });
     } else if (fk.startsWith('term:')) {
       const t = (state.terms || []).find((x) => String(x.id) === fk.slice(5));
-      if (!t) continue;
+      if (!t?.agent) continue;
       if (t.sessionId) {
         if (seenSid.has(t.sessionId)) continue;
         const best = bestTermBySid.get(t.sessionId) || t;
@@ -506,6 +506,7 @@ function renderSide() {
   const navigation = `<nav class="snav" aria-label="주요 메뉴">
     <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home">${ICO.home}<span class="snav-lbl">홈</span></button>
     <button type="button" class="snav-item${curKind === 'search' ? ' sel' : ''}" data-key="cmdk" aria-haspopup="dialog">${ICO.search}<span class="snav-lbl">빠른 이동 · 검색</span><span class="snav-kbd">Ctrl K</span></button>
+    <button type="button" class="snav-item" data-key="file-search" aria-haspopup="dialog">${ICO.folder}<span class="snav-lbl">파일 검색</span><span class="snav-kbd">Ctrl P</span></button>
     <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
     <button type="button" class="snav-item${curKind === 'calendar' ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">캘린더</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
     <button type="button" class="snav-item${curKind === 'schedules' ? ' sel' : ''}" data-key="schedules">${ICO.clock || ICO.calendar}<span class="snav-lbl">스케줄</span></button>
@@ -626,9 +627,9 @@ function renderSide() {
 
   // Unified Recent Conversations & Active Terminals
   const showProjTerms = !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
-  const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => matchSide(consoleLabel(c), '콘솔'));
+  const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
   const allTerms = sortTermsForSide(state.terms || [])
-    .filter((t) => !isEphemeralTerm(t))
+    .filter((t) => t.agent && !isEphemeralTerm(t))
     .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || ''));
   const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => isProjectSubSession(t)).length;
   const cons = allCons;
@@ -638,7 +639,11 @@ function renderSide() {
 
   const busyCount = terms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
   const exitedCount = terms.filter((t) => termStateOf(t) === 'exited').length;
-  const activeTermCount = terms.filter((t) => termStateOf(t) !== 'exited').length + cons.length;
+  const activeTerms = terms.filter((t) => {
+    const meta = termStatusMeta(t, now);
+    return meta.state !== 'exited' && !meta.dormant;
+  });
+  const activeTermCount = activeTerms.length + cons.length;
 
   const seenSids = new Set();
   for (const t of state.terms || []) {
@@ -649,8 +654,7 @@ function renderSide() {
     if (cs?.sessionId) seenSids.add(cs.sessionId);
   }
 
-  const shownTerms = terms.filter((t) => {
-    if (rf === 'live') return termStateOf(t) !== 'exited';
+  const shownTerms = rf === 'live' ? activeTerms : terms.filter((t) => {
     if (rf === 'claude' || rf === 'codex' || rf === 'agy') return (t.agent || '') === rf;
     return true;
   });
@@ -775,6 +779,16 @@ function renderSide() {
 
   const sgData = getSessionGroupsData();
   const hasCustomGroups = sgData.groups.length > 0;
+  const parentOf = (entry) => {
+    const owner = entry.kind === 'term' && entry.item.windowParent;
+    if (!owner) return null;
+    return (state.terms || []).find(t => String(t.id) === owner.termId || (owner.sessionId && t.sessionId === owner.sessionId)) || owner;
+  };
+  const groupForEntry = (entry) => {
+    const parent = parentOf(entry);
+    return groupOfSessionKeys(sessionKeysForEntry(entry), sgData)
+      || (parent && groupOfSessionKeys([parent.sessionId && `sid:${parent.sessionId}`, (parent.id || parent.termId) && `term:${parent.id || parent.termId}`].filter(Boolean), sgData));
+  };
   const entryBusy = (entry) => (
     entry.kind === 'term' ? termStateOf(entry.item) === 'busy'
       : entry.kind === 'console' ? consoleStateOf(entry.item) === 'busy'
@@ -808,7 +822,8 @@ function renderSide() {
       const customBuckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
       for (const entry of unifiedEntries) {
-        const pj = entry.kind === 'term' ? projectOfTerm(entry.item)
+        const parent = parentOf(entry);
+        const pj = entry.kind === 'term' ? projectOfTerm(entry.item) || (parent && (parent.id ? projectOfTerm(parent) : projectOfSession(parent.sessionId)))
           : entry.kind === 'console' ? projectOfSession(sessionOfConsole(entry.item)?.sessionId)
             : (state.projects || []).find((p) => p.id === entry.item.projectId)
               || projectOfSession(entry.item.sessionId) || projectOfSession(entry.item.branch?.parentSessionId);
@@ -817,7 +832,7 @@ function renderSide() {
           if (!pjGroups.has(gKey)) pjGroups.set(gKey, { label: pj.name, items: [] });
           pjGroups.get(gKey).items.push(entry);
         } else {
-          const cg = groupOfSessionKeys(sessionKeysForEntry(entry), sgData);
+          const cg = groupForEntry(entry);
           if (cg && customBuckets.has(cg.id)) customBuckets.get(cg.id).push(entry);
           else ungrouped.push(entry);
         }
@@ -841,7 +856,7 @@ function renderSide() {
       const buckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
       for (const entry of unifiedEntries) {
-        const cg = groupOfSessionKeys(sessionKeysForEntry(entry), sgData);
+        const cg = groupForEntry(entry);
         if (cg && buckets.has(cg.id)) buckets.get(cg.id).push(entry);
         else ungrouped.push(entry);
       }
@@ -884,8 +899,7 @@ function renderSide() {
     recentRows += `<button type="button" class="srow-empty" data-open-archive="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">보관된 대화 보기 · 정리</button>`;
   }
 
-  const cleanExitedAria = '종료된 터미널 정리';
-  const cleanExitedTitle = `종료된 터미널 정리 (${exitedCount})`;
+  const cleanExitedAria = '터미널 정리';
   const groupProjLbl = 'Project별 묶어보기';
   const manageGroupsLbl = '일반 세션 그룹 관리';
   const sideOrderLbl = sideOrderMode() === 'stable' ? '순서 고정 (연 순서) · 눌러서 최근 활동순으로' : '최근 활동순 · 눌러서 순서 고정';
@@ -893,7 +907,7 @@ function renderSide() {
     <div class="ssec-hd">
       ${foldBtnHTML('recent', recFolded, isEnUI() ? 'Sessions' : '목록')}
       <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}</span>
-      ${exitedCount ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedTitle}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}
+      ${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}
       <button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button>
       <button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button>
       <button class="ghost icon-btn ssec-act${sideOrderMode() === 'stable' ? ' on' : ''}" data-side-order="1" title="${sideOrderLbl}" aria-pressed="${sideOrderMode() === 'stable'}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button>
@@ -994,13 +1008,7 @@ $('#side')?.addEventListener('click', async (e) => {
   }
   if (e.target.closest('[data-side-clean-exited]')) {
     e.stopPropagation();
-    const exitedIds = state.terms.filter((t) => t.exited !== null).map((t) => t.id);
-    if (!exitedIds.length) return;
-    if (!confirm(`종료된 터미널 ${exitedIds.length}개를 목록에서 모두 정리할까요?`)) return;
-    for (const id of exitedIds) await api('/api/term/close', { method: 'POST', body: { id } }).catch(() => {});
-    await refreshOverview();
-    toast(`종료된 터미널 ${exitedIds.length}개를 정리했습니다`);
-    return;
+    return openTerminalCleanup();
   }
   const closeTerm = e.target.closest('[data-close-term]');
   if (closeTerm) {
@@ -1067,6 +1075,7 @@ $('#side')?.addEventListener('click', async (e) => {
   const k = it.dataset.key;
   if (k === 'home') return select({ kind: 'home' });
   if (k === 'cmdk') return openCommandPalette();
+  if (k === 'file-search') return openHubFileSearch();
   if (k === 'search') return select({ kind: 'search' });
   if (k === 'system') return select({ kind: state.sysTab });
   if (k === 'calendar') return select({ kind: 'calendar' });

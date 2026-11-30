@@ -54,7 +54,7 @@ ccd log <that session's id> -n 10
 ```
 Codex works the same way: `ccd new codex --cwd …`, then `send` / `wait` / `log`.
 
-**Remote GPU work**: `ccd gpu` shows server IDs and `ccd gpu plan --mem 8G --est 30m` shows capacity. Use `ccd gpu run --gpu <server-id> --mem 8G --est 30m --label job -- python train.py` for a project already on the remote server. Remote execution requires SSH key authentication. Passwords are used only for monitoring. `--gpu auto` requires `--sync <project directory>` unless the command is Windows-only and stays local.
+**Remote GPU work**: `ccd gpu` shows server IDs and `ccd gpu plan --mem 8G --est 30m` shows capacity. Use `ccd gpu run --gpu <server-id> --mem 8G --est 30m --label job -- python train.py` for a project already on the remote server. Remote execution uses an SSH key or the password saved in Hub. Run password-based jobs from the Hub PC. `--gpu auto` requires `--sync <project directory>` unless the command is Windows-only and stays local.
 
 **Continue an old conversation in place**: `ccd new claude --resume <id>` or `ccd new codex --resume <id>` (the hub opens it in the conversation's own folder). `ccd search <id prefix>` finds it.
 

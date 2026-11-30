@@ -44,7 +44,7 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
     assert.equal(snap.servers[0].port, 2222);
     assert.equal(snap.servers[0].auto, true);
     assert.equal(snap.servers[0].hasPassword, true);
-    assert.equal(snap.servers[0].canLaunch, false);
+    assert.equal(snap.servers[0].canLaunch, true);
     assert.doesNotMatch(JSON.stringify(snap), /super-secret-pw/);
 
     const blocked = await (async () => {
@@ -54,7 +54,16 @@ test('gpuQueue persists UI-added remote servers in gpu-servers.json and validate
       return response;
     })();
     assert.equal(blocked.code, 400);
-    assert.match(blocked.data.error, /SSH key authentication/);
+    assert.match(blocked.data.error, /updated ccd on the Hub PC/);
+    let remote, accepted;
+    await q2.handle('/api/gpu/remote', new URL('http://127.0.0.1/api/gpu/remote?host=box1'), { method: 'GET' },
+      async () => ({}), (_, data) => { remote = data; });
+    assert.equal(remote.authMode, 'password');
+    assert.doesNotMatch(JSON.stringify(remote), /super-secret-pw/);
+    await q2.handle('/api/gpu/request', new URL('http://127.0.0.1/api/gpu/request'), { method: 'POST' },
+      async () => ({ gpu: 'box1', heartbeat: true, passwordSsh: true, mem: '8G' }), (code, data) => { accepted = { code, data }; });
+    assert.equal(accepted.code, 200);
+    assert.equal(accepted.data.status, 'waiting');
 
     await q2.handle('/api/gpu/servers', new URL('http://127.0.0.1/api/gpu/servers'), { method: 'POST' }, async () => ({ action: 'delete', id: 'box1' }), () => {});
     let snapAfter = null;
@@ -81,7 +90,7 @@ test('remote job VRAM counts only GPU processes in the job process group', async
       ].join('\n') : '';
       cb(null, out, '');
     },
-  } : require(name) });
+  } : require(name === './gpu-server-store' ? '../gpu-server-store' : name) });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../gpu.js'), 'utf8'), ctx);
   const q = ctx.module.exports({ dir, file: 'queue.json', config: { gpu: { servers: [{ id: 'box1', ssh: 'u@h' }] } } });
   const call = async (method, route, body) => {

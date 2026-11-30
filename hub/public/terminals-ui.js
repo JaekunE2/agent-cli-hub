@@ -12,13 +12,12 @@ function applyTerminalFont(term, refit) {
 
 // Read-only mirror: the xterm keeps the pty's exact cols/rows and is scaled down
 // with CSS to fit the card, so full-screen TUIs like claude lay out correctly.
-function mountMini(t) {
-  const host = $(`#mini-${t.id}`);
+function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   if (!host) return;
   const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
     scrollback: 0, fontFamily: terminalFallbackFont, theme: { background: '#0e0e11' } });
   term.open($('.mini-in', host));
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&t=${TOKEN}`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1&t=${TOKEN}`);
   const m = { id: String(t.id), term, ws, host };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
@@ -26,15 +25,17 @@ function mountMini(t) {
     if (msg.type === 'resize') { term.resize(msg.cols, msg.rows); requestAnimationFrame(() => fitMini(m)); }
     if (msg.type === 'exit') term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`);
   };
-  minis.push(m);
+  if (track) minis.push(m);
   requestAnimationFrame(() => fitMini(m));
   applyTerminalFont(term, () => fitMini(m));
+  return m;
 }
 function unmountMini(m) {
   try { m.ws.close(); } catch {}
   try { m.term.dispose(); } catch {}
   const inner = $('.mini-in', m.host); if (inner) inner.innerHTML = '';
-  minis.splice(minis.indexOf(m), 1);
+  const index = minis.indexOf(m);
+  if (index >= 0) minis.splice(index, 1);
 }
 let miniObserver = null;
 // back to a visible home page: re-mount the cards that are on screen
@@ -46,6 +47,12 @@ function fitMini(m) {
   const inner = $('.mini-in', m.host);
   const el = $('.xterm-screen', inner) || inner;
   const w = el.offsetWidth || 1, h = el.offsetHeight || 1;
+  if (m.host.classList.contains('win-term-preview')) {
+    const width = m.host.clientWidth, height = m.host.clientHeight;
+    const scale = Math.min(1, width / w, height / h);
+    inner.style.transform = `translate(${(width - w * scale) / 2}px, ${(height - h * scale) / 2}px) scale(${scale})`;
+    return;
+  }
   const s = Math.min(1, m.host.clientWidth / w);
   inner.style.transform = `scale(${s})`;
   m.host.style.height = Math.ceil(h * s) + 12 + 'px';
@@ -305,6 +312,8 @@ function viewConsole() {
   winCtl = window.ACH_DOCK.mountWindowsPane({
     rootEl: dock.getBody('windows'),
     consolePid: pid,
+    sessionId: sid || '',
+    cwd: s?.cwd || '',
     gen,
     isOpen: () => !!dock?.isOpen('windows'),
     onCount: (n) => { const c = $('#bar [data-dock-win-cnt]'); if (c) c.textContent = n > 0 ? String(n) : ''; },
@@ -337,7 +346,7 @@ function getTuiKeysOpen() {
   return IS_MOBILE;
 }
 
-function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = null }) {
+function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = null, embedded = false }) {
   if (!hostEl) return;
   const termId = t?.id || state.sel.id;
   let dockCollapsed = chatHost ? true : termInputCollapsed;
@@ -386,31 +395,32 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  xterm = new Terminal({ fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 10000, theme: { background: '#0e0e11' } });
+  const screen = new Terminal({ fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 10000, theme: { background: '#0e0e11' } });
+  if (!embedded) xterm = screen;
   const fit = new FitAddon.FitAddon();
-  xterm.loadAddon(fit);
-  xterm.open(wrapEl);
+  screen.loadAddon(fit);
+  screen.open(wrapEl);
   const termFloatBtn = $('#btnTermFloatBottom', fullEl);
   const syncTermBottom = () => {
-    if (!termFloatBtn || !xterm) return;
-    const buf = xterm.buffer?.active;
+    if (!termFloatBtn || !screen) return;
+    const buf = screen.buffer?.active;
     const up = buf ? (buf.baseY - buf.viewportY) > 1 : false;
     termFloatBtn.hidden = !up;
   };
   const scrollTermBottom = () => {
-    if (!xterm) return;
-    xterm.scrollToBottom();
+    if (!screen) return;
+    screen.scrollToBottom();
     syncTermBottom();
-    if (!IS_MOBILE) xterm.focus();
+    if (!IS_MOBILE) screen.focus();
   };
   if ($('#btnTermBottom', fullEl)) $('#btnTermBottom', fullEl).onclick = scrollTermBottom;
   if (termFloatBtn) termFloatBtn.onclick = scrollTermBottom;
-  xterm.onScroll(syncTermBottom);
-  xterm.onWriteParsed(syncTermBottom);
+  screen.onScroll(syncTermBottom);
+  screen.onWriteParsed(syncTermBottom);
 
   let hintAt = 0;
   wrapEl.addEventListener('wheel', (e) => {
-    if (e.deltaY >= 0 || xterm.buffer.active.viewportY > 0 || Date.now() - hintAt < 8000) return;
+    if (e.deltaY >= 0 || screen.buffer.active.viewportY > 0 || Date.now() - hintAt < 8000) return;
     hintAt = Date.now();
     const h = document.createElement('div');
     h.className = 'termhint';
@@ -425,11 +435,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     connectionNote.textContent = message;
     connectionNote.hidden = !message;
   };
-  let ws, connected = false, exited = t?.exited != null;
+  let ws, disposed = false, connected = false, exited = t?.exited != null;
   let polling = false, httpReady = false, cursor = '', inputChain = Promise.resolve();
   let pendingInput = '', inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
   let lastHttpInputAt = 0;
-  const current = () => gen === viewGen && wrapEl.isConnected;
+  const current = () => !disposed && gen === viewGen && wrapEl.isConnected;
   const streamPath = '/api/term/stream';
   const refreshOutput = () => {
     clearTimeout(pollTimer);
@@ -492,16 +502,18 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       return;
     }
     try { fit.fit(); } catch {}
-    if (ws?.readyState === WebSocket.OPEN && xterm) ws.send(JSON.stringify({ type: 'resize', cols: xterm.cols, rows: xterm.rows }));
-    else if (httpReady && xterm) {
+    if (ws?.readyState === WebSocket.OPEN && screen) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
+    else if (httpReady && screen) {
       flushInput();
-      sendHttp({ cols: xterm.cols, rows: xterm.rows });
+      sendHttp({ cols: screen.cols, rows: screen.rows });
     }
   };
-  applyTerminalFont(xterm, resize);
+  applyTerminalFont(screen, resize);
+  const layoutObserver = embedded ? new ResizeObserver(resize) : null;
+  layoutObserver?.observe(wrapEl);
   const showExit = (code) => {
     exited = true;
-    xterm?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
+    screen?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
   };
   const poll = async () => {
     if (!current() || exited || !polling || pollInFlight) return;
@@ -513,9 +525,9 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       const needsResize = !httpReady;
       httpReady = true;
       cursor = reply.cursor;
-      if (reply.reset && connected) xterm?.write('\x1bc');
+      if (reply.reset && connected) screen?.write('\x1bc');
       connected = true;
-      if (reply.data) xterm?.write(reply.data);
+      if (reply.data) screen?.write(reply.data);
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
       if (needsResize) resize();
@@ -534,7 +546,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const connect = () => {
     if (!current() || exited || httpReady) return;
-    const socket = ws = xws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}&t=${TOKEN}`);
+    const socket = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}&t=${TOKEN}`);
+    if (!embedded) xws = socket;
     const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
     let opened = false;
     socket.onopen = () => {
@@ -544,7 +557,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       polling = false;
       httpReady = false;
       clearTimeout(pollTimer);
-      if (connected) xterm?.write('\x1bc');
+      if (connected) screen?.write('\x1bc');
       connected = true;
       showConnection('');
       resize();
@@ -553,7 +566,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       if (!current()) return;
       const msg = JSON.parse(m.data);
       if (msg.type === 'data') {
-        xterm?.write(msg.data);
+        screen?.write(msg.data);
         chatHost?._notifyOutput?.();
       }
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
@@ -572,18 +585,18 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     };
   };
   connect();
-  xterm.onData(send);
+  screen.onData(send);
   let pasteWithShift = false;
-  xterm.attachCustomKeyEventHandler((e) => {
+  screen.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
     if (t?.agent === 'codex' && e.ctrlKey && !e.altKey && !e.shiftKey && k === 'r') { e.preventDefault(); return false; }
-    if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || xterm.hasSelection())) { copyText(xterm.getSelection()); xterm.clearSelection(); return false; }
+    if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || screen.hasSelection())) { copyText(screen.getSelection()); screen.clearSelection(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'v') { pasteWithShift = !!e.shiftKey; return false; }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && k === 'j') return false;
     return true;
   });
-  wrapEl.addEventListener('contextmenu', (e) => { if (xterm?.hasSelection()) { e.preventDefault(); copyText(xterm.getSelection()); xterm.clearSelection(); } });
+  wrapEl.addEventListener('contextmenu', (e) => { if (screen?.hasSelection()) { e.preventDefault(); copyText(screen.getSelection()); screen.clearSelection(); } });
 
   const tin = $('#tin', fullEl);
   const comp = $('#tDockComp', fullEl);
@@ -606,7 +619,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   tin.addEventListener('input', () => { if (dockCollapsed && tin.value) setInputCollapsed(false); fitTin(); });
   dockToggle.onclick = () => {
     setInputCollapsed(!dockCollapsed);
-    setTimeout(() => { resize(); if (dockCollapsed && !IS_MOBILE) xterm?.focus(); else if (!dockCollapsed) tin.focus(); }, 30);
+    setTimeout(() => { resize(); if (dockCollapsed && !IS_MOBILE) screen?.focus(); else if (!dockCollapsed) tin.focus(); }, 30);
   };
   const tkBtn = $('#btnTuiKeys', fullEl), tkBox = $('#tuiKeysBox', fullEl);
   if (tkBtn && tkBox) tkBtn.onclick = () => {
@@ -620,7 +633,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const insert = (txt) => {
     if (dockCollapsed) {
       if (!send(txt.endsWith(' ') ? txt : txt + ' ')) return;
-      if (!IS_MOBILE) xterm?.focus();
+      if (!IS_MOBILE) screen?.focus();
       toast('터미널에 파일 경로를 입력했습니다');
       return;
     }
@@ -690,7 +703,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       termSubmitting = false;
       submitBtn.disabled = false;
     }
-    if (nativeCommand?.tui && !IS_MOBILE) xterm?.focus();
+    if (nativeCommand?.tui && !IS_MOBILE) screen?.focus();
     if (chatHost && v.trim() && !nativeCommand) {
       chatHost._liveChatHint = { termId: String(termId), pendingText: v.trim(), sentAt: Date.now(), until: Date.now() + 30000 };
       chatHost._triggerPoll?.();
@@ -716,7 +729,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(tin, submit);
   tin.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) return;
-    if (e.key === 'Escape') { e.preventDefault(); send(PTY_KEYS.esc); if (!IS_MOBILE) xterm?.focus(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); send(PTY_KEYS.esc); if (!IS_MOBILE) screen?.focus(); return; }
     if (!tin.value) {
       if (e.key === 'ArrowUp' && !e.altKey && !e.shiftKey) { e.preventDefault(); send(PTY_KEYS.up); return; }
       if (e.key === 'ArrowDown' && !e.altKey && !e.shiftKey) { e.preventDefault(); send(PTY_KEYS.down); return; }
@@ -730,14 +743,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   fullEl.addEventListener('click', (e) => {
     if (e.target.closest('[data-copy]')) {
-      if (xterm?.hasSelection()) { copyText(xterm.getSelection()); xterm.clearSelection(); return; }
-      const b = xterm.buffer.active, lines = [];
+      if (screen?.hasSelection()) { copyText(screen.getSelection()); screen.clearSelection(); return; }
+      const b = screen.buffer.active, lines = [];
       for (let i = 0; i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? '');
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       return copyText(lines.join('\n'));
     }
     const k = e.target.closest('[data-key]')?.dataset.key;
-    if (k) { send(PTY_KEYS[k]); if (!IS_MOBILE) xterm?.focus(); }
+    if (k) { send(PTY_KEYS[k]); if (!IS_MOBILE) screen?.focus(); }
   });
   bindFilePick(fullEl, insert, t?.cwd, { onFiles: onTermFiles });
   const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
@@ -762,9 +775,19 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     resize();
     if (IS_MOBILE || document.querySelector('.drw-backdrop, dialog[open]')) return;
     if (chatHost) $('textarea', chatHost.parentElement)?.focus();
-    else xterm?.focus();
+    else screen?.focus();
   }, 60);
-  return { resize, syncChatPane };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    layoutObserver?.disconnect();
+    cleanupTermListeners();
+    clearTimeout(inputTimer);
+    clearTimeout(pollTimer);
+    ws?.close();
+    screen.dispose();
+  };
+  return { resize, syncChatPane, dispose, focus: () => screen.focus() };
 }
 
 function viewTerm() {
@@ -915,6 +938,15 @@ function viewTerm() {
   let codeMounted = false;
   let chatScrollEl = null;
 
+  const ensureTermMounted = () => {
+    if (termCtl || !dock) return;
+    termCtl = mountManagedTermScreen(dock.getBody('term'), {
+      t,
+      gen,
+      chatHost: dock.isOpen('chat') ? chatScrollEl : null,
+      onHintTab: () => dock?.togglePanel('chat', true),
+    });
+  };
   const ensureChatMounted = () => {
     if (chatMounted || !dock) return;
     chatMounted = true;
@@ -936,7 +968,10 @@ function viewTerm() {
     mode: 'term',
     openPanels: initialPanels,
     panelsMeta: {
-      term: { title: '터미널', icon: ICO.terminal, onShow: () => setTimeout(() => termCtl?.resize(), 30) },
+      term: { title: '터미널', icon: ICO.terminal, onShow: () => {
+        ensureTermMounted();
+        setTimeout(() => termCtl?.resize(), 30);
+      } },
       chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted },
       code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
       windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
@@ -951,15 +986,11 @@ function viewTerm() {
 
   if (dock.isOpen('chat')) ensureChatMounted();
   if (dock.isOpen('code')) ensureCodeMounted();
-  termCtl = mountManagedTermScreen(dock.getBody('term'), {
-    t,
-    gen,
-    chatHost: chatScrollEl,
-    onHintTab: () => dock?.togglePanel('chat', true),
-  });
+  if (dock.isOpen('term')) ensureTermMounted();
   winCtl = window.ACH_DOCK.mountWindowsPane({
     rootEl: dock.getBody('windows'),
     termId: t?.id || state.sel.id,
+    sessionId: t?.sessionId || '',
     cwd: t?.cwd || pj?.cwd || '',
     gen,
     isOpen: () => !!dock?.isOpen('windows'),

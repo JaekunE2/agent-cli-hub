@@ -2,12 +2,12 @@
 // ccd commands of this plugin. ctx = the helpers ccd.js shares (see plugins.js).
 const fs = require('fs');
 const path = require('path');
-const { execFile } = require('node:child_process');
+const { sshProcess } = require('./ssh-process');
 module.exports = function cli(ctx) {
   const { api, die, flags, pos, DIR, BASE, PORT, token, usageDir, readTarget, overview, resolve, sessionIdOf, ago, termLabel, SELF_PID } = ctx;
   let { rest } = ctx;
   const { spawn } = require('child_process');
-  const sshArgsFor = (s) => ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4', ...(s.port ? ['-p', String(s.port)] : []), ...(s.key ? ['-i', s.key] : []), s.ssh];
+  const connect = server => sshProcess(server, { dir: DIR, base: BASE });
   // ---- gpu run on a configured server (gpu.servers in config.json): ssh / Slurm, --sync/--fetch/--stage/--env ----
   // ---------- remote GPU job ----------
   // Optional --sync upload (tar over ssh), then the job starts detached on the server
@@ -16,8 +16,12 @@ module.exports = function cli(ctx) {
   // result folders at the end. If the wrapper dies, the lease follows the remote pid (gpu.js probe).
   async function runRemote(g, host, spawn) {
     const rinfo = await api(`/api/gpu/remote?host=${encodeURIComponent(host)}&key=${encodeURIComponent(g.gpu)}`);
-    if (rinfo.error || rinfo.canLaunch === false) {
-      const reason = rinfo.error || 'SSH key authentication is required to run jobs on this server';
+    let ssh;
+    try {
+      if (rinfo.error || rinfo.canLaunch === false) throw new Error(rinfo.error || 'Reload the Hub GPU module to enable password SSH.');
+      ssh = connect(rinfo);
+    } catch (error) {
+      const reason = error.message;
       await api('/api/gpu/release', { id: g.id, exitCode: 1, reason }).catch(() => {});
       die(`[gpu] ${reason}`);
     }
@@ -26,14 +30,15 @@ module.exports = function cli(ctx) {
     // through srun from the controller (log + exit code stay on the controller's local disk)
     const LOC = !!(SL && SL.local);
     const DS = LOC ? require('./delta-stage') : null;
-    const srvObj = { ssh: rinfo.ssh, key: rinfo.key, port: rinfo.port, slurm: SL };
+    const srvObj = { remoteSpawn: ssh, slurm: SL };
     const SLN = SL && !LOC; // the sbatch + NFS job folder flavour
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     const qd = (d) => (d === '~' ? '"$HOME"' : d.startsWith('~/') ? `"$HOME"/${q(d.slice(2))}` : q(d));
-    const sshArgs = sshArgsFor(rinfo);
     const sshOut = (cmd) => new Promise((res) => {
-      const c = spawn('ssh', [...sshArgs, cmd], { stdio: ['ignore', 'pipe', 'inherit'] });
-      let o = ''; c.stdout.on('data', (d) => (o += d)); c.on('exit', (code) => res({ code, out: o.trim() }));
+      const c = ssh(cmd, ['ignore', 'pipe', 'inherit']);
+      let o = ''; c.stdout.on('data', (d) => (o += d));
+      c.on('error', () => {});
+      c.on('close', (code) => res({ code, out: o.trim() }));
     });
     // Windows' own bsdtar understands G:\ paths (Git's GNU tar would read "G:" as a remote host)
     const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
@@ -41,7 +46,9 @@ module.exports = function cli(ctx) {
       let left = 2, codes = {};
       const done = (k) => (code) => { codes[k] = code; if (--left === 0) res(codes); };
       a.stdout.pipe(b.stdin);
-      a.on('exit', done('a')); b.on('exit', done('b'));
+      b.stdin.on('error', () => {});
+      a.on('error', () => {}); b.on('error', () => {});
+      a.on('close', done('a')); b.on('close', done('b'));
     });
     const release = (code, reason) => api('/api/gpu/release', { id: g.id, exitCode: code, reason }).catch(() => {});
     const fail = async (msg) => { await release(1, msg); die(`[gpu] ${msg}`); };
@@ -160,7 +167,7 @@ module.exports = function cli(ctx) {
         if (c.code !== 0) await fail('sync-clean failed');
       }
       const tar = spawn(TAR, ['-czf', '-', ...ex.flatMap((e) => ['--exclude', e]), '-C', syncDir, '.'], { stdio: ['ignore', 'pipe', 'inherit'] });
-      const up = spawn('ssh', [...sshArgs, `mkdir -p ${qd(workdir)} && tar -xzf - --warning=no-unknown-keyword -C ${qd(workdir)}`], { stdio: ['pipe', 'inherit', 'inherit'] });
+      const up = ssh(`mkdir -p ${qd(workdir)} && tar -xzf - --warning=no-unknown-keyword -C ${qd(workdir)}`, ['pipe', 'inherit', 'inherit']);
       const c = await pipeTo(tar, up);
       if (c.a !== 0 || c.b !== 0) await fail(`sync failed (tar ${c.a}, ssh ${c.b})`);
       console.error(`[gpu] sync done in ${Math.round((Date.now() - t0) / 1000)}s`);
@@ -215,11 +222,12 @@ module.exports = function cli(ctx) {
 
     let shown = 0;
     const follow = () => new Promise((res) => {
-      const c = spawn('ssh', [...sshArgs, `J=${jdir}; tail -c +${shown + 1} -F "$J/log" 2>/dev/null & T=$!; `
+      const c = ssh(`J=${jdir}; tail -c +${shown + 1} -F "$J/log" 2>/dev/null & T=$!; `
         + `while [ ! -f "$J/exit" ] && ${aliveSh}; do sleep ${SLN ? 5 : 2}; done; for i in $(seq ${SLN ? 45 : 5}); do ls "$J" >/dev/null 2>&1; [ -f "$J/exit" ] && break; sleep 2; done; kill $T 2>/dev/null; `
-        + `if [ -f "$J/exit" ]; then exit $(cat "$J/exit"); else exit 254; fi`], { stdio: ['ignore', 'pipe', 'inherit'] });
+        + `if [ -f "$J/exit" ]; then exit $(cat "$J/exit"); else exit 254; fi`, ['ignore', 'pipe', 'inherit']);
       c.stdout.on('data', (d) => { shown += d.length; process.stdout.write(d); });
-      c.on('exit', (code) => res(code));
+      c.on('error', () => {});
+      c.on('close', (code) => res(code ?? 255));
     });
     let code;
     for (;;) {
@@ -245,7 +253,7 @@ module.exports = function cli(ctx) {
         continue;
       }
       console.error(`[gpu] fetch ${host}:${workdir}/${d} → ${path.join(dest, d)}`);
-      const down = spawn('ssh', [...sshArgs, `cd ${qd(workdir)} && tar -czf - ${q(d)}`], { stdio: ['ignore', 'pipe', 'inherit'] });
+      const down = ssh(`cd ${qd(workdir)} && tar -czf - ${q(d)}`, ['ignore', 'pipe', 'inherit']);
       const tar = spawn(TAR, ['-xzf', '-', '-C', dest], { stdio: ['pipe', 'inherit', 'inherit'] });
       const c = await pipeTo(down, tar);
       if (c.a !== 0 || c.b !== 0) console.error(`[gpu] fetch of ${d} failed (ssh ${c.a}, tar ${c.b})`);
@@ -366,9 +374,15 @@ module.exports = function cli(ctx) {
         const host = flags.gpu.split(':')[0];
         const target = await api(`/api/gpu/remote?host=${encodeURIComponent(host)}&key=${encodeURIComponent(flags.gpu)}`);
         if (target.error) die(`[gpu] ${target.error}`);
-        if (target.canLaunch === false) die(`[gpu] ${host} uses a password for monitoring. Configure an SSH key to run jobs.`);
-        const reachable = await new Promise((resolve) => execFile('ssh', ['-o', 'ConnectTimeout=5', ...sshArgsFor(target), 'true'], { timeout: 8000, windowsHide: true }, (err) => resolve(!err)));
-        if (!reachable) die(`[gpu] SSH key login failed for ${host}; no job was queued.`);
+        if (target.canLaunch === false) die('[gpu] Reload the Hub GPU module to enable password SSH.');
+        let ssh;
+        try { ssh = connect(target); } catch (error) { die(`[gpu] ${error.message}`); }
+        const reachable = await new Promise((resolve) => {
+          const child = ssh('true', ['ignore', 'ignore', 'inherit'], 16000);
+          child.on('error', () => resolve(false));
+          child.on('close', code => resolve(code === 0));
+        });
+        if (!reachable) die(`[gpu] SSH login failed for ${host}; no job was queued.`);
       }
       if (llmServe && !remoteTarget && ctx.config?.gpu?.blockLocalLlm === true && process.env.CCD_ALLOW_LOCAL_LLM !== '1')
         die('[gpu] local LLM serving (llama.cpp / vLLM / Ollama / HF generation) is not allowed on this PC (config gpu.blockLocalLlm).\n'

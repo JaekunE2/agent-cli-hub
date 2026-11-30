@@ -7,18 +7,26 @@ const PASTE_MARKER = /^\[+pasted (?:content|text) \d+ chars?\]+/i;
 const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
+const CODEX_SHORTCUT_ROW = /^\s*← for agents(?:\s*·\s*\? for shortcuts)?(?:\s+⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?\s*$/i;
 
 function composerText(screen, cursorLine) {
   const lines = screen.trimEnd().split('\n');
   const start = lines.findLastIndex((line) => /^\s*[›❯>](?:\s|$)/.test(line));
   if (start < 0) return null;
-  const draft = lines.slice(start).join('\n').replace(/^[ \t]*[›❯>][ \t]*/, '').split(
+  let footer = lines.length;
+  // At narrow widths Codex can put the path separator on the row after the drive letter.
+  if (CODEX_SHORTCUT_ROW.test(lines.at(-1))) {
+    const wrappedDrive = lines.findLastIndex((line, i) => i > start + 1 && i < lines.length - 2
+      && !lines[i - 1].trim() && / · [A-Z]:\s*$/i.test(line) && /^\s*[\\/]/.test(lines[i + 1]));
+    if (wrappedDrive !== -1) footer = wrappedDrive;
+  }
+  const draft = lines.slice(start, footer).join('\n').replace(/^[ \t]*[›❯>][ \t]*/, '').split(
     /\n\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer))/i, 1
   )[0].replace(/[ \t]{2,}(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts)[ \t]*$/gim, '');
   const draftLines = draft.split('\n').length;
   if (Number.isFinite(cursorLine)) {
-    const trailing = lines.slice(start + draftLines).filter((l) => l.trim().length > 0);
-    const onlyFooterBelow = trailing.every((l) => FOOTER_LINE_RE.test(l));
+    const trailing = lines.slice(start + draftLines, footer).filter((l) => l.trim().length > 0);
+    const onlyFooterBelow = trailing.every((l) => FOOTER_LINE_RE.test(l) || CODEX_SHORTCUT_ROW.test(l));
     // Reject stale › prompts in scrollback when non-footer UI (menus/dialogs) sits below or cursor is outside a non-bottom prompt.
     if (!onlyFooterBelow && (cursorLine < start || cursorLine >= start + draftLines)) return null;
     // Even at the bottom composer, reject if cursor moved far above the prompt into an overlay/menu.
@@ -32,7 +40,7 @@ const hasCodexPasteDraft = (screen, cursorLine) => PASTE_MARKER.test(composerTex
 const isPlaceholder = (text) => /^(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message|Message Claude|Try\s+"[^"\n]+")(?:[.…]+)?$/i.test((text || '').trim());
 
 async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 350,
-  started, paste = text, explicitDraft = false, clearDraft = false, queueKey, pasteMarker, flushQueue, previousDraft, onDraft, resend = false, nativeSlash = false }) {
+  started, confirmed, paste = text, explicitDraft = false, clearDraft = false, queueKey, pasteMarker, flushQueue, previousDraft, onDraft, resend = false, nativeSlash = false }) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw new Error('CLI 메시지에 제어 문자를 보낼 수 없습니다.');
   const expected = unwrap(text);
   const matched = (draft) => draft != null && unwrap(draft) === expected;
@@ -170,6 +178,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   const since = Date.now();
   const key = queueKey?.(view) || '\r';
   const accepted = async () => {
+    if (await confirmed?.(since)) return true;
     view = await current();
     return !sameDraft(view.draft) && (key !== '\r' || await flushQueue?.(view, baseline, write) || await started(view, baseline, since));
   };

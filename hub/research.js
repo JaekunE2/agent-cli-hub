@@ -8,6 +8,7 @@ const path = require('path');
 const P = require('./harness').lib('project');
 const RG = require('./harness').lib('reviewgate');
 const { serve: serveFile, kindOf } = require('./artifacts');
+const { windowParentOf } = require('./window-parent');
 
 module.exports = function research(d) {
   const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl } = d;
@@ -45,7 +46,7 @@ module.exports = function research(d) {
     return !/trust this folder|Do you trust/i.test(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|^\s*[>❯]\s*$/m.test(s);
   };
 
-  function spawnDirector(dir, st, { resume, message }) {
+  function spawnDirector(dir, st, { resume, message, windowParent }) {
     const cap = String(hc().autopilot?.stop_hook_block_cap ?? 200);
     const args = [...(resume && st.director_session_id ? ['--resume', st.director_session_id] : []), '--dangerously-skip-permissions'];
     const env = { RESEARCH_ROLE: 'director', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: cap };
@@ -54,7 +55,7 @@ module.exports = function research(d) {
       const acc = tokenAccounts().find((a) => a.id === st.director_account);
       if (acc) { try { env.CLAUDE_CODE_OAUTH_TOKEN = acc.token(); account = { id: acc.id, label: acc.label }; } catch {} }
     }
-    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir });
+    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir, windowParent });
     t.research = dir;
     (async () => {
       let trusted = false;
@@ -364,7 +365,7 @@ module.exports = function research(d) {
       try { pr = P.createProject({ name: b.name, direction: b.direction, venue: b.venue, approvalGates: b.approvalGates || [], goal: b.goal, root, kind: b.kind, parents: b.parents || [] }); } catch (e) { return send(400, { error: e.message }); }
       const kick = pr.state.lineage?.kind === 'derived' ? ' 이 프로젝트는 파생 연구입니다 — BRIEF.md의 "기반 연구"를 먼저 읽으세요.'
         : pr.state.lineage?.kind === 'synthesis' ? ' 이 프로젝트는 여러 연구를 분석하는 종합 논문입니다 — BRIEF.md의 "기반 연구들"과 CLAUDE.md의 Project types를 먼저 읽으세요.' : '';
-      const t = spawnDirector(pr.dir, pr.state, { resume: false,
+      const t = spawnDirector(pr.dir, pr.state, { resume: false, windowParent: windowParentOf(d, b.windowParent),
         message: `[KICKOFF] 자율 연구를 시작합니다. CLAUDE.md(운영 매뉴얼)와 research/BRIEF.md를 읽고 P1부터 진행하세요.${kick} 사용자 입력을 기다리지 말고 계속 진행합니다.` });
       return send(200, { ok: true, slug: pr.slug, dir: pr.dir, term: termInfo(t) });
     }

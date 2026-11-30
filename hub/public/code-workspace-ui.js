@@ -2,6 +2,11 @@
 'use strict';
 
 (function () {
+  function workspacePath(root, relative) {
+    const sep = root.includes('\\') ? '\\' : '/';
+    return root.replace(/[\\/]$/, '') + sep + relative.replaceAll('/', sep);
+  }
+
   function activeWorkspaceCwd() {
     const sel = state?.sel || {};
     if (sel.kind === 'term') {
@@ -33,9 +38,12 @@
             <button type="button" class="ghost icon-btn btn-sm" data-cw-tree-refresh title="새로고침" aria-label="새로고침">${ICO.refresh || '↻'}</button>
             <button type="button" class="ghost icon-btn btn-sm" data-cw-quick-open title="파일 빠른 열기" aria-label="파일 빠른 열기">${ICO.search || ''}</button>
           </div>
-          <div class="cw-root" data-cw-root hidden>
-            <span>파일 목록 기준 폴더</span>
-            <code data-cw-root-path></code>
+          <div class="cw-root">
+            <div class="row cw-root-actions">
+              <span>파일 목록 기준 폴더</span>
+              <button type="button" class="ghost btn-sm" data-cw-change-root>폴더 변경</button>
+            </div>
+            <code data-cw-root-path aria-live="polite"></code>
           </div>
           <div class="cw-pane" data-cw-files-pane ${leftTab === 'files' ? '' : 'hidden'}>
             <div class="cw-actions row">
@@ -99,11 +107,7 @@
     const initialPath = file || absOrRel || '';
     const isAbsInitial = /^(?:[A-Za-z]:[\\/]|\/)/.test(initialPath);
     let curCwd = cwd || (isAbsInitial ? '' : activeWorkspaceCwd());
-    if (!curCwd && !initialPath) {
-      if (containerEl) containerEl.innerHTML = '<div class="empty">열려 있는 작업 폴더를 찾을 수 없습니다.</div>';
-      return null;
-    }
-
+    let changedRoot = false;
     let leftTab = mode === 'search' ? 'search' : 'files';
     let curFile = null; // { root, path, content, savedContent, mtimeMs, lineCount }
     let dirty = false;
@@ -123,7 +127,9 @@
     };
     let targetLine = Number(line) || 0;
     const expandedDirs = new Set(['']);
-    const dirCache = new Map();
+    let dirCache = new Map();
+    let folderChange = 0;
+    let searchRun = 0;
 
     if (containerEl) {
       containerEl.innerHTML = buildCodeWorkspaceHTML(leftTab, query, !drw);
@@ -133,7 +139,6 @@
     window.addEventListener('beforeunload', beforeUnload);
 
     const treeEl = host.querySelector('[data-cw-tree]');
-    const rootEl = host.querySelector('[data-cw-root]');
     const rootPathEl = host.querySelector('[data-cw-root-path]');
     const filesPane = host.querySelector('[data-cw-files-pane]');
     const searchPane = host.querySelector('[data-cw-search-pane]');
@@ -160,8 +165,8 @@
 
     const renderTabs = () => {
       tabsEl.innerHTML = [...tabs.values()].map(tab => `<span class="cw-file-tab">
-        <button type="button" class="btn-sm${tab === curFile ? ' primary' : ''}" aria-pressed="${tab === curFile}" data-cw-switch="${esc(tab.path)}" title="${esc(tab.path)}">${esc(base(tab.path))}${tab.value !== tab.savedContent ? ' ●' : ''}</button>
-        <button type="button" class="ghost btn-sm" data-cw-close-tab="${esc(tab.path)}" aria-label="${esc(base(tab.path))} · ${closeLabel}">×</button>
+        <button type="button" class="btn-sm${tab === curFile ? ' primary' : ''}" aria-pressed="${tab === curFile}" data-cw-switch="${esc(tab.abs)}" title="${esc(tab.abs)}">${esc(base(tab.path))}${tab.value !== tab.savedContent ? ' ●' : ''}</button>
+        <button type="button" class="ghost btn-sm" data-cw-close-tab="${esc(tab.abs)}" aria-label="${esc(base(tab.path))} · ${closeLabel}">×</button>
       </span>`).join('');
     };
     const syncScroll = () => {
@@ -217,9 +222,11 @@
 
     const loadDir = async (relDir = '') => {
       if (!curCwd) return [];
-      if (dirCache.has(relDir)) return dirCache.get(relDir);
+      const cache = dirCache;
+      if (cache.has(relDir)) return cache.get(relDir);
       const qs = new URLSearchParams({ cwd: curCwd, dir: relDir });
       const r = await api(`/api/code/tree?${qs}`);
+      if (cache !== dirCache) return [];
       if (!relDir && r?.ok && r.root) rootPathEl.textContent = r.root;
       const items = r?.ok && Array.isArray(r.items) ? r.items : [];
       dirCache.set(relDir, items);
@@ -239,7 +246,7 @@
             ${open ? renderTreeHTML(it.path, depth + 1) : ''}
           </div>`;
         }
-        const isSel = curFile?.path === it.path;
+        const isSel = curFile?.root === rootPathEl.textContent && curFile.path === it.path;
         return `<div class="cw-tree-item"><button type="button" class="cw-row cw-file${isSel ? ' on' : ''}" draggable="true" style="padding-left:${pad + 12}px" data-cw-open="${esc(it.path)}" title="${esc(it.path)}">
           <span class="cw-fname">${esc(it.name)}</span>
         </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">⋯</button></div>`;
@@ -249,7 +256,6 @@
     const paintTree = async () => {
       if (!curCwd) { treeEl.innerHTML = '<div class="ums">작업 폴더가 지정되지 않았습니다.</div>'; return; }
       if (!dirCache.has('')) rootPathEl.textContent = curCwd;
-      rootEl.hidden = false;
       await loadDir('');
       if (!treeEl.isConnected) return;
       treeEl.innerHTML = renderTreeHTML('') || '<div class="ums">표시할 파일이 없습니다.</div>';
@@ -259,14 +265,14 @@
       if (curFile) curFile.scroll = { top: ta.scrollTop, left: ta.scrollLeft };
       curFile = tab;
       pathEl.textContent = tab?.path || '파일을 선택하세요';
-      pathEl.title = tab?.path || '';
+      pathEl.title = tab?.abs || '';
       ta.disabled = !tab;
       ta.value = tab?.value || '';
       selectionEl.hidden = true;
       updateGutter();
       syncDirtyUI();
       treeEl.querySelectorAll('.cw-file.on').forEach(el => el.classList.remove('on'));
-      if (tab) treeEl.querySelector(`.cw-file[data-cw-open="${CSS.escape(tab.path)}"]`)?.classList.add('on');
+      if (tab?.root === rootPathEl.textContent) treeEl.querySelector(`.cw-file[data-cw-open="${CSS.escape(tab.path)}"]`)?.classList.add('on');
       lineBadge.hidden = true;
       if (goLine > 0) jumpToLine(goLine);
       else {
@@ -275,11 +281,11 @@
         syncScroll();
       }
     };
-    const openFile = async (relOrAbsPath, goLine = 0, reload = false) => {
+    const openFile = async (relOrAbsPath, goLine = 0, reload = false, cwd = curCwd) => {
       const ticket = ++opening;
       if (!reload && tabs.has(relOrAbsPath)) return selectFile(tabs.get(relOrAbsPath), goLine);
       const qs = new URLSearchParams({ path: relOrAbsPath });
-      if (curCwd) qs.set('cwd', curCwd);
+      if (cwd) qs.set('cwd', cwd);
       try {
         const r = await api(`/api/code/file?${qs}`, { requireOk: true });
         if (!ta.isConnected || ticket !== opening) return;
@@ -287,10 +293,10 @@
           curCwd = r.root;
           paintTree();
         }
-        if (!reload && tabs.has(r.path)) return selectFile(tabs.get(r.path), goLine);
+        if (!reload && tabs.has(r.abs)) return selectFile(tabs.get(r.abs), goLine);
         const value = r.content.replace(/\r\n?/g, '\n');
-        const tab = { root: r.root, path: r.path, savedContent: value, value, hash: r.hash || '', mtimeMs: r.mtimeMs, crlf: /\r\n/.test(r.content) };
-        tabs.set(r.path, tab);
+        const tab = { root: r.root, path: r.path, abs: r.abs, savedContent: value, value, hash: r.hash || '', mtimeMs: r.mtimeMs, crlf: /\r\n/.test(r.content) };
+        tabs.set(r.abs, tab);
         selectFile(tab, goLine);
       } catch (err) {
         if (!ta.isConnected || ticket !== opening) return;
@@ -343,13 +349,14 @@
     const runCodeSearch = async () => {
       const q = (qIn?.value || '').trim();
       if (!q || !curCwd) return;
+      const ticket = ++searchRun;
       resultsEl.innerHTML = '<div class="ums">검색 중…</div>';
       try {
         const qs = new URLSearchParams({ cwd: curCwd, q });
         if (regexChk?.checked) qs.set('regex', '1');
         if (csChk?.checked) qs.set('cs', '1');
         const r = await api(`/api/code/search?${qs}`, { requireOk: true });
-        if (!resultsEl.isConnected) return;
+        if (!resultsEl.isConnected || ticket !== searchRun) return;
         const list = r.matches || [];
         if (!list.length) {
           resultsEl.innerHTML = '<div class="ums">일치하는 코드가 없습니다.</div>';
@@ -360,6 +367,7 @@
           <div class="cw-hit-txt">${esc(m.text.trim())}</div>
         </button>`).join('')}${r.truncated ? '<div class="ums" style="padding:6px">상위 결과만 표시됩니다.</div>' : ''}`;
       } catch (err) {
+        if (!resultsEl.isConnected || ticket !== searchRun) return;
         resultsEl.innerHTML = `<div class="err">${esc(err.message || '검색 실패')}</div>`;
       }
     };
@@ -386,13 +394,35 @@
       } else renderTabs();
     };
     const refreshTree = async () => {
-      dirCache.clear();
+      dirCache = new Map();
       await Promise.all([...expandedDirs].map(dir => loadDir(dir)));
       return paintTree();
     };
+    const changeFolder = async (chosen) => {
+      const ticket = ++folderChange;
+      try {
+        const r = await api(`/api/code/tree?${new URLSearchParams({ cwd: chosen })}`, { requireOk: true });
+        if (!host.isConnected || ticket !== folderChange) return;
+        curCwd = r.root;
+        changedRoot = true;
+        ++opening;
+        ++searchRun;
+        expandedDirs.clear();
+        expandedDirs.add('');
+        dirCache = new Map([['', r.items]]);
+        rootPathEl.textContent = r.root;
+        treeEl.innerHTML = renderTreeHTML('') || '<div class="ums">표시할 파일이 없습니다.</div>';
+        resultsEl.textContent = '';
+        if (leftTab === 'search' && qIn.value.trim()) runCodeSearch();
+      } catch (err) {
+        if (host.isConnected && ticket === folderChange) toast(err.message, 5000, 'danger');
+      }
+    };
     const fileOperation = async (action, source = '') => {
       if (!curCwd || saving) return;
-      const affected = [...tabs.values()].filter(tab => tab.path === source || tab.path.startsWith(source + '/'));
+      const cwd = curCwd;
+      const root = rootPathEl.textContent;
+      const affected = [...tabs.values()].filter(tab => tab.root === root && (tab.path === source || tab.path.startsWith(source + '/')));
       if (affected.some(tab => tab.value !== tab.savedContent)) return toast('먼저 수정 중인 파일을 저장하세요.');
       const field = action === 'rename' ? '새 경로' : '작업 폴더 기준 경로';
       const name = action === 'trash'
@@ -402,27 +432,30 @@
       try {
         const result = await api('/api/code/operation', {
           method: 'POST', requireOk: true,
-          body: { cwd: curCwd, action, path: action === 'rename' ? source : name, destination: name },
+          body: { cwd, action, path: action === 'rename' ? source : name, destination: name },
         });
-        ++opening;
+        if (cwd === curCwd) ++opening;
         if (action === 'rename') {
           for (const tab of affected) {
-            tabs.delete(tab.path);
+            tabs.delete(tab.abs);
             tab.path = result.path + tab.path.slice(source.length);
-            tabs.set(tab.path, tab);
+            tab.abs = workspacePath(tab.root, tab.path);
+            tabs.set(tab.abs, tab);
           }
-          if (curFile) selectFile(curFile);
+          if (affected.includes(curFile)) selectFile(curFile);
+          else renderTabs();
         } else if (action === 'trash') {
-          for (const tab of affected) closeTab(tab.path);
+          for (const tab of affected) closeTab(tab.abs);
           toast('백업 폴더로 옮겼습니다.', 12000, 'default', { label: '되돌리기', onClick: async () => {
             try {
               await api('/api/code/operation', { method: 'POST', requireOk: true,
-                body: { cwd: curCwd, action: 'untrash', path: result.path, id: result.id } });
-              if (host.isConnected) await refreshTree();
+                body: { cwd, action: 'untrash', path: result.path, id: result.id } });
+              if (host.isConnected && cwd === curCwd) await refreshTree();
               toast('원래 위치로 복구했습니다.');
             } catch (err) { toast(err.message, 5000, 'danger'); }
           } });
         }
+        if (cwd !== curCwd) return;
         const parent = result.path.split('/').slice(0, -1);
         for (let i = 1; i <= parent.length; i++) expandedDirs.add(parent.slice(0, i).join('/'));
         if (source) for (const dir of expandedDirs) {
@@ -487,7 +520,7 @@
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && ['f', 'h', 'w'].includes(key)) {
         e.preventDefault();
-        if (key === 'w' && curFile) closeTab(curFile.path);
+        if (key === 'w' && curFile) closeTab(curFile.abs);
         else showFind(key === 'h');
         return;
       }
@@ -534,7 +567,8 @@
     treeEl.addEventListener('dragstart', (e) => {
       const node = e.target.closest('[data-cw-dir], [data-cw-open]');
       if (node) {
-        e.dataTransfer.setData('text/plain', node.dataset.cwDir || node.dataset.cwOpen);
+        const path = node.dataset.cwDir || node.dataset.cwOpen;
+        e.dataTransfer.setData('text/plain', changedRoot ? workspacePath(curCwd, path) : path);
         host.querySelector('[data-cw-chat-drop]').hidden = false;
       }
     });
@@ -559,6 +593,7 @@
       if (!button) return;
       if (button.hasAttribute('data-cw-switch')) return openFile(button.dataset.cwSwitch);
       if (button.hasAttribute('data-cw-close-tab')) return closeTab(button.dataset.cwCloseTab);
+      if (button.hasAttribute('data-cw-change-root')) return openFolderPickerDialog(curCwd, changeFolder);
       if (button.hasAttribute('data-cw-op')) return fileOperation(button.dataset.cwOp);
       if (button.hasAttribute('data-cw-menu')) return openTreeMenu(button.previousElementSibling);
       if (button.hasAttribute('data-cw-find-btn')) return showFind();
@@ -575,7 +610,8 @@
         if (!code) return;
         const fence = '`'.repeat((code.match(/`+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 3));
         const action = button.dataset.cwAsk === 'refactor' ? '이 코드를 리팩터링해줘.' : '이 코드가 어떻게 동작하는지 설명해줘.';
-        return appendToChat(`${action}\n${curFile.path}:L${start}-L${end}\n${fence}\n${code}\n${fence}`);
+        const path = changedRoot ? curFile.abs : curFile.path;
+        return appendToChat(`${action}\n${path}:L${start}-L${end}\n${fence}\n${code}\n${fence}`);
       }
       const tabBtn = e.target.closest('[data-cw-tab]');
       if (tabBtn) {
@@ -604,10 +640,13 @@
       if (e.target.closest('[data-cw-go]')) return runCodeSearch();
       if (e.target.closest('[data-cw-save]')) return saveCurrentFile();
       if (e.target.closest('[data-cw-reload]') && curFile && !saving &&
-          (!dirty || confirm('저장하지 않은 변경사항을 버릴까요?'))) return openFile(curFile.path, targetLine, true);
+          (!dirty || confirm('저장하지 않은 변경사항을 버릴까요?'))) return openFile(curFile.path, targetLine, true, curFile.root);
     });
 
-    const quickOpen = () => { if (curCwd) openCommandPalette('file: ', { fileCwd: curCwd, openFile }); };
+    const quickOpen = () => {
+      const cwd = curCwd;
+      if (cwd) openCommandPalette('file: ', { fileCwd: cwd, openFile: (file, line) => openFile(file, line, false, cwd) });
+    };
     host.querySelector('[data-cw-quick-open]').onclick = quickOpen;
     host.addEventListener('keydown', (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p') return;
@@ -632,13 +671,9 @@
     const initialPath = opts.file || opts.path || '';
     const isAbsInitial = /^(?:[A-Za-z]:[\\/]|\/)/.test(initialPath);
     const curCwd = opts.cwd || (isAbsInitial ? '' : activeWorkspaceCwd());
-    if (!curCwd && !initialPath) {
-      toast('열려 있는 작업 폴더를 찾을 수 없습니다.');
-      return;
-    }
     let ctl = null;
     const drw = openDrawer({
-      title: `코드 워크스페이스${curCwd ? ` · ${base(curCwd)}` : ''}`,
+      title: '코드 워크스페이스',
       width: 1060,
       beforeClose: () => !ctl?.hasUnsaved?.() || confirm('저장하지 않은 탭의 변경사항을 버릴까요?'),
       onClose: () => ctl?.destroy?.(),

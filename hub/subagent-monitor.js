@@ -208,7 +208,7 @@ function listCalls(hub, params) {
   const project = task && hub.projects?.list?.().find(item => item.id === task.projectId);
   const parentTask = project?.tasks.find(item => item.id === task.taskId);
   if (parent) for (const child of hub.terms.values()) {
-    if (child === parent) continue;
+    if (child === parent || child.meta?.windowParent) continue;
     const childLink = child.meta?.parentTermId ?? child.meta?.projectTask?.parentTermId;
     if (childLink != null) {
       if (String(childLink) !== String(parent.id)) continue;

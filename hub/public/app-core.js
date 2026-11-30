@@ -732,6 +732,54 @@ function termStatusMeta(t, now = Date.now()) {
 function termStatusLabel(t) {
   return termStatusMeta(t).label;
 }
+
+function canOfferDormantCleanup(t) {
+  return !!t.pid && !t.operator && !t.restoring && !t.projectTask && !t.projectMerge && !t.research
+    && termStatusMeta(t).dormant && !window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
+}
+
+function openTerminalCleanup(afterCleanup) {
+  const exited = state.terms.filter(t => t.exited !== null);
+  const dormant = state.terms.filter(canOfferDormantCleanup);
+  if (!exited.length && !dormant.length) return;
+  const d = openDrawer({
+    title: '터미널 정리',
+    bodyHTML: `<p>종료된 터미널 <strong>${exited.length}</strong></p>
+      <label class="row"><input type="checkbox" data-clean-dormant ${dormant.length ? '' : 'disabled'}> 유휴 터미널도 종료 <strong>${dormant.length}</strong></label>
+      <p class="ums">1시간 이상 입출력이 없는 터미널을 종료합니다. 저장된 대화는 전체 목록에서 볼 수 있습니다.</p>
+      <p class="ums" role="status" data-clean-status></p>`,
+    footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="danger" data-clean-confirm>정리</button>',
+    focus: true,
+  });
+  const include = $('[data-clean-dormant]', d), submit = $('[data-clean-confirm]', d);
+  const status = $('[data-clean-status]', d);
+  submit.disabled = !exited.length;
+  include.onchange = () => { submit.disabled = !exited.length && !include.checked; };
+  submit.onclick = async () => {
+    const targets = [...exited.map(t => ({ id: t.id, cleanup: 'exited' }))];
+    if (include.checked) targets.push(...dormant.filter(canOfferDormantCleanup)
+      .map(t => ({ id: t.id, startedAt: t.startedAt, cleanup: 'dormant' })));
+    include.disabled = submit.disabled = true;
+    let cleaned = 0, skipped = 0;
+    for (const body of targets) {
+      let result;
+      try { result = await api('/api/term/cleanup', { method: 'POST', body }); }
+      catch (error) { status.textContent = error.message; return; }
+      if (result.ok) cleaned++;
+      else if (result.skipped) skipped++;
+      else {
+        status.textContent = result.error === 'unknown api'
+          ? 'Hub 서버를 다시 시작하면 터미널 정리를 사용할 수 있습니다.'
+          : result.error || '터미널 정리에 실패했습니다.';
+        return;
+      }
+    }
+    d.close();
+    await refreshOverview();
+    toast(`터미널 ${cleaned}개를 정리했습니다${skipped ? ` · 건너뜀 ${skipped}개` : ''}`);
+    afterCleanup?.();
+  };
+}
 const STATE_RANK = { busy: 0, idle: 1, exited: 2 };
 const SIDE_LIVE_RANK = { busy: 0, idle: 0, exited: 2 };
 function termActivityTs(t, recentMap = null) {

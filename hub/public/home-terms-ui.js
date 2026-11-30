@@ -1,10 +1,11 @@
 // ---------- Home: Minimal, Airy, Scannable Overview (Zero Sidebar Clutter) ----------
 const terminalAttentionSince = new Map();
 let activeTerminalListKey = '';
+const sessionListTerms = () => state.terms.filter(t => t.agent || !t.windowParent);
 
 function syncTerminalAttention() {
   const pending = new Set();
-  for (const term of state.terms) {
+  for (const term of sessionListTerms()) {
     const reason = sideAttentionReason(term);
     if (!reason) continue;
     pending.add(term.id);
@@ -30,7 +31,7 @@ function termAttentionBadge(term) {
 
 function activeTerminalsKey() {
   return JSON.stringify([
-    state.terms.map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
+    sessionListTerms().map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
     visibleConsoles().map(c => [c.id, consoleStateOf(c)]),
   ]);
 }
@@ -69,7 +70,7 @@ function updateHomeWidget(id, html) {
 
 function homeStatsHTML() {
   const cons = visibleConsoles();
-  const runTerms = state.terms.filter((t) => t.exited === null && !isProjectSubSession(t));
+  const runTerms = sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t));
   const busyN = runTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
 
   const u = state.usage;
@@ -132,7 +133,7 @@ function homeStatsHTML() {
 
 function homeListsHTML() {
   const cons = sortConsolesByState(visibleConsoles());
-  const terms = sortTermsByState(state.terms.filter((t) => t.exited === null && !isProjectSubSession(t)));
+  const terms = sortTermsByState(sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t)));
   const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
   const merged = [
     ...terms.map((t) => ({ kind: 'term', rank: STATE_RANK[termStateOf(t)] ?? 9, item: t })),
@@ -403,7 +404,7 @@ function paintTermsBody() {
 
   const tab = state.termsTab || 'active';
   const cons = sortConsolesByState(visibleConsoles());
-  const terms = sortTermsByState(state.terms);
+  const terms = sortTermsByState(sessionListTerms());
 
   if (tab === 'active') {
     activeTerminalListKey = activeTerminalsKey();
@@ -430,7 +431,7 @@ function paintTermsBody() {
         ${segBtn('exited', '종료됨', counts.exited)}
       </div>
       <div class="row" style="gap:8px">
-        ${counts.exited ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 종료됨 정리 (${counts.exited})</button>` : ''}
+        ${counts.exited || state.terms.some(canOfferDormantCleanup) ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 터미널 정리</button>` : ''}
         <div class="seg" role="tablist" aria-label="보기 방식">
           <button data-tview-mode="list" class="${state.termsView === 'list' ? 'on' : ''}">목록</button>
           <button data-tview-mode="cards" class="${state.termsView !== 'list' ? 'on' : ''}">미리보기</button>
@@ -568,7 +569,7 @@ function viewTerms() {
   homeKey = homeKeyOf();
   setBar('');
   const cons = visibleConsoles();
-  const activeN = state.terms.length + cons.length;
+  const activeN = sessionListTerms().length + cons.length;
   const favN = resolvedFavs().length;
   const tab = state.termsTab || 'active';
   const tbtn = (id, label, cnt = 0) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
@@ -612,12 +613,7 @@ function viewTerms() {
       return $(`[data-tview-mode="${state.termsView}"]`)?.focus({ preventScroll: true });
     }
     if (e.target.closest('#btnCleanExited')) {
-      const exitedIds = state.terms.filter((t) => t.exited !== null).map((t) => t.id);
-      if (!exitedIds.length) return;
-      for (const id of exitedIds) await api('/api/term/close', { method: 'POST', body: { id } }).catch(() => {});
-      await refreshOverview();
-      toast(`종료된 터미널 ${exitedIds.length}개를 정리했습니다`);
-      return viewTerms();
+      return openTerminalCleanup(() => { if (state.sel.kind === 'terms') viewTerms(); });
     }
     const closeBtn = e.target.closest('[data-term-close]');
     if (closeBtn) {

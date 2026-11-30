@@ -17,8 +17,10 @@ const { inspectGit } = require('./git-inspector');
 const { createGitCheckpoints } = require('./git-checkpoints');
 const codeWorkspace = require('./code-workspace');
 const { diagramFile, saveDiagram, diagramSource } = require('./floorplan-diagram-store');
-const { serve: serveArtifact } = require('./artifacts');
+const { serve: serveArtifact, kindOf: artifactKind } = require('./artifacts');
 const { local } = require('./routes-workspace-folders');
+const { discoverEverything, detectEverything } = require('./everything-discovery');
+const { everythingDownload } = require('./everything-download');
 
 const projectAgents = ['codex', 'claude', 'agy', 'cursor'];
 
@@ -37,6 +39,14 @@ function createProjectRoutes(hub) {
   const gitCheckpoints = createGitCheckpoints({ dataDir: path.join(baseDir, 'data') });
   const codeOperations = require('./code-workspace-operations').createCodeOperations(path.join(baseDir, 'data'));
   const everything = require('./workspace-everything').workspaceEverything(path.join(baseDir, 'data', 'workspace-search.json'));
+  const esDownload = everythingDownload(path.join(baseDir, 'data'));
+  const findEs = () => {
+    const saved = everything.settings().executable;
+    if (typeof saved === 'string' && path.isAbsolute(saved) && !/^[/\\]{2}/.test(saved) && path.basename(saved).toLowerCase() === 'es.exe') {
+      try { if (fs.statSync(saved).isFile()) return saved; } catch {}
+    }
+    return discoverEverything(undefined, undefined, 'es.exe', esDownload.dir);
+  };
   hub.gitCheckpoints = gitCheckpoints;
   hub.snapshotCodeTurn = (cwd) => require('./non-git-turn-snapshot').snapshotTurn(cwd, codeOperations.backup);
   const copyingVersions = new Set();
@@ -1086,10 +1096,28 @@ function createProjectRoutes(hub) {
         }
         return '';
       };
+      const workspaceAllowed = cwd => local(req) || [...(projects.list?.() || []), ...(hub.terms?.values?.() || [])]
+        .some(entry => entry.cwd && cwd && path.relative(entry.cwd, cwd) === '');
       try {
         if (p === '/api/code/search-settings' && ['GET', 'POST'].includes(req.method)) {
           if (!local(req)) { send(res, 403, { error: 'Local access required' }); return true; }
-          const settings = req.method === 'POST' ? await everything.save((await body(req)).executable) : everything.settings();
+          if (req.method === 'GET' && url.searchParams.get('discover') === '1') {
+            const desktop = await detectEverything();
+            const candidate = desktop.running ? findEs() : '';
+            send(res, 200, { ok: true, ...everything.settings(), desktop, candidate, canDownload: desktop.running === true && !candidate && esDownload.available });
+            return true;
+          }
+          const input = req.method === 'POST' ? await body(req) : null;
+          if (input?.action === 'download') {
+            if (!(await detectEverything()).running) {
+              send(res, 409, { ok: false, error: 'Everything must be running before downloading ES.' });
+              return true;
+            }
+            const candidate = findEs() || await esDownload.fetch();
+            send(res, 200, { ok: true, candidate });
+            return true;
+          }
+          const settings = req.method === 'POST' ? await everything.save(input?.executable) : everything.settings();
           send(res, 200, { ok: true, ...settings });
           return true;
         }
@@ -1103,9 +1131,7 @@ function createProjectRoutes(hub) {
           const controller = new AbortController();
           res.once('close', () => controller.abort());
           try {
-            const allowed = local(req) || [...(projects.list?.() || []), ...(hub.terms?.values?.() || [])]
-              .some((entry) => entry.cwd && cwd && path.relative(entry.cwd, cwd) === '');
-            const match = await everything.find(cwd, url.searchParams.get('q') || '', controller.signal, allowed);
+            const match = await everything.find(cwd, url.searchParams.get('q') || '', controller.signal, workspaceAllowed(cwd));
             if (!controller.signal.aborted) send(res, 200, { ok: true, ...match });
           } catch (error) {
             if (!controller.signal.aborted) throw error;
@@ -1120,6 +1146,22 @@ function createProjectRoutes(hub) {
         if (p === '/api/code/operation' && req.method === 'POST') {
           const b = await body(req);
           send(res, 200, codeOperations.mutate(resolveCwd(b.id, b.cwd), b));
+          return true;
+        }
+        if (p === '/api/code/preview' && ['GET', 'HEAD'].includes(req.method)) {
+          const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+          if (!workspaceAllowed(cwd)) { send(res, 403, { error: 'Workspace access required' }); return true; }
+          const root = codeWorkspace.normalizeRoot(cwd);
+          const { rel, full } = codeWorkspace.assertInsideRoot(root, url.searchParams.get('path'));
+          const stat = fs.statSync(full);
+          if (!rel || !stat.isFile()) throw new Error('일반 파일만 열 수 있습니다.');
+          if (url.searchParams.get('raw') === '1') { await serveArtifact(req, res, full); return true; }
+          const ext = path.extname(full).slice(1).toLowerCase();
+          let kind = artifactKind(full);
+          if (kind === 'file') {
+            try { codeWorkspace.readWorkspaceFile(root, rel); kind = 'text'; } catch {}
+          }
+          send(res, 200, { ok: true, kind, ext, name: path.basename(full), path: full, size: stat.size });
           return true;
         }
         if (p === '/api/code/file' && req.method === 'GET') {

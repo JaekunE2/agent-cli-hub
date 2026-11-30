@@ -40,7 +40,8 @@ test('different quota readings cannot change the token equivalent or infer a dev
   assert.equal(first.costUsd, 10);
   assert.equal(first.percent, null);
   rows.push(reading(5, 42));
-  assert.deepEqual(estimatesFor([group], new Map([[account, rows]]))[0], first);
+  assert.deepEqual(estimatesFor([group], new Map([[account, rows]]))[0],
+    { ...first, accountUsed: 42, anchorAt: 5 });
   const next = estimatesFor([{ ...group, uncached_input_tokens: 10_000_000 }])[0];
   assert.equal(next.costUsd, 20);
   assert.equal(next.percent, null);

@@ -19,6 +19,6 @@ function paintWorkspaceDetail(host, folders, editable) {
     <h3>${'참조 폴더 ' + folders.referenceDirs.length}</h3>
     ${folders.referenceDirs.length ? `<ul>${folders.referenceDirs.map((path, i) => row(path, summary.refs[i])).join('')}</ul>` : '<p>참조 폴더 없음</p>'}
     ${folders.observedDirs?.length ? `<h3>감지된 폴더</h3><ul>${folders.observedDirs.map((path) => row(path)).join('')}</ul>` : ''}
-    ${folders.managed && folders.applied?.revision !== folders.revision ? '<p>현재 실행에 적용된 폴더는 확인할 수 없습니다.</p>' : ''}
+    ${folders.managed && folders.applied?.revision !== folders.revision ? '<p>저장한 폴더 설정은 다음 실행부터 적용됩니다.</p>' : ''}
     ${editable ? '' : '<p>읽기 전용 세션입니다.</p>'}</fieldset>`;
 }

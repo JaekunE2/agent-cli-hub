@@ -3,6 +3,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { setTimeout: wait } = require('node:timers/promises');
 const { tokenEvent, WEEK } = require('./codex-token-events');
 
 async function readAppend(file, saved, onEvent) {
@@ -49,7 +50,15 @@ async function saveState(file, state) {
   const tmp = file + '.' + process.pid + '.tmp';
   try {
     await fsp.writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
-    await fsp.rename(tmp, file);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fsp.rename(tmp, file);
+        break;
+      } catch (error) {
+        if (process.platform !== 'win32' || attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+        await wait(25 * (attempt + 1));
+      }
+    }
   } finally {
     await fsp.unlink(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; });
   }

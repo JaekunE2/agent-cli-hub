@@ -36,7 +36,7 @@ function accountFor(state, row) {
 
 const { estimatesFor } = require('./codex-token-estimate');
 
-function reportTokens(state, { account, week = false, now = Date.now(), usage, quotaStates = {} } = {}) {
+function reportTokens(state, { account, week = false, now = Date.now(), usage, quotaStates = {}, plans = {} } = {}) {
   const needle = account?.toLowerCase();
   const groups = new Map();
   const rows = new Map();
@@ -96,7 +96,7 @@ function reportTokens(state, { account, week = false, now = Date.now(), usage, q
       .map(([account, end]) => ({ account, startAt: (end - WEEK) * 1000, resetAt: end * 1000 })),
     estimates: estimatesFor(groups.values(), rows,
       new Map([...snapshots].filter(([owner, s]) => (!needle || owner === needle || owner.split('@')[0] === needle) && s.ts <= now &&
-        Math.abs(s.reset - latestReset.get(owner)) <= 1)), quotaStates),
+        Math.abs(s.reset - latestReset.get(owner)) <= 1)), quotaStates, plans),
   }), groups: [...groups.values()]
     .sort((a, b) => String(a.account || '~').localeCompare(b.account || '~') || b.total_tokens - a.total_tokens),
     observations: [...observations.values()]

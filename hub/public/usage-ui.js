@@ -612,18 +612,24 @@ async function loadCodexTokenDetail(host, account) {
     const usd = value => Number(value).toLocaleString(uiLocale(), { style: 'currency', currency: 'USD' });
     const estimate = estimates.find(row => row.account === codexAccountKey(account));
     const period = periods.find(p => p.account === codexAccountKey(account));
+    const monthly = estimate?.subscription?.monthlyListUsd;
+    const pricing = Number.isFinite(monthly) ? `<div class="drw-kv"><span>월 구독료 (공식 USD 기준)</span><b>${usd(monthly)}</b></div>` : '';
+    const observed = Number.isFinite(estimate?.accountUsed)
+      ? `<div class="drw-kv"><span>계정 주간 사용률 (최근 관측)</span><b>${point(estimate.accountUsed)}%</b></div>` : '';
     const hubPercent = estimate?.scope === 'hub-collected-cli' && Number.isFinite(estimate.percent)
       ? estimate.percent : null;
-    const quotaHTML = hubPercent != null ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${point(hubPercent)}%</b></div>` : '';
+    const quotaHTML = hubPercent != null
+      ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${point(hubPercent)}%</b></div>`
+      : estimate?.costUsd != null ? '<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>주간 기준액 미설정</b></div>' : '';
     const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
-    host.innerHTML = bounds + quotaHTML + (groups.length ? `
+    host.innerHTML = bounds + pricing + observed + quotaHTML + (groups.length ? `
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
       <div class="drw-kv"><span>출력</span><b>${codexCount(codexSum(groups, 'output_tokens'))}</b></div>
       ${estimate?.costUsd != null ? `<div class="drw-kv"><span>API 환산액 추정</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
         ${estimate?.costUsd != null ? '<div class="ums">모델별 표준 API 단가로 환산한 처리량입니다.</div>' : ''}
-        ${estimate?.basisUsd != null ? `<div class="ums">주간 기준액 ${usd(estimate.basisUsd)} · 보정 관측 ${point(estimate.calibrationPoints)}%p${estimate.tierAssumed ? ' · Pro 10배 가정' : ''}</div>` : ''}
-        ${estimate?.externalPercent != null ? `<div class="drw-kv"><span>외부 사용 추정</span><b>${point(estimate.externalPercent)}%p</b></div>
+        ${estimate?.basisUsd != null ? `<div class="ums">주간 추정 기준액 ${usd(estimate.basisUsd)}${estimate.basisSource === 'configured' ? ' · 계정에 설정한 가정값' : ` · 보정 관측 ${point(estimate.calibrationPoints)}%p`}</div>` : ''}
+        ${estimate?.externalPercent != null ? `<div class="drw-kv"><span>계정 전체와 Hub 수집분 차이</span><b>${point(estimate.externalPercent)}%p</b></div>
           <div class="drw-kv"><span>전체 사용률 추정</span><b>${point(estimate.accountPercent)}%</b></div>
           <div class="drw-kv"><span>계정 남은 가용량 추정</span><b>${point(estimate.remainingPercent)}%</b></div>` : ''}
         ${estimate?.fallbackModels?.length ? `<div class="ums">기본 단가 적용 ${esc(estimate.fallbackModels.join(', '))}</div>` : ''}

@@ -93,6 +93,55 @@ test('chat from history waits for the resumed CLI before writing and leaves logi
   assert.equal(writes.length, 2);
 });
 
+test('chat reports a missing Codex branch source before sending a prompt', async () => {
+  for (const alreadyExited of [false, true]) {
+    const term = { id: '1', exited: alreadyExited ? 1 : null };
+    const { handleSessionRoutes } = createSessionRoutes({
+      terms: new Map([[term.id, term]]),
+      readTerm: () => [
+        'Error: Failed to resume session from rollout.jsonl: thread/resume failed: invalid paginate',
+        'd history lineage for 01a00000-0000-7000-8000-000000000000: missing source rollout (code -32600)',
+      ],
+      waitFor: async (check) => { term.exited = 1; return check(); },
+      ptyPost: () => assert.fail('Prompt must remain unsent'),
+    });
+    await handleSessionRoutes('/api/term/send', null, { method: 'POST' }, null,
+      async () => ({ id: term.id, text: 'unsent draft', submit: true, waitForReady: true }),
+      (_res, status, payload) => {
+        assert.equal(status, 409);
+        assert.equal(payload.delivery, 'not-sent');
+        assert.match(payload.error, /원본 대화 파일/);
+      }, () => true);
+  }
+});
+
+test('first chat prompt is accepted from its recorded turn even while the startup screen stays stale', async () => {
+  const text = 'First message in this session';
+  const term = { id: '1', exited: null };
+  const writes = [];
+  let recorded = null;
+  let lines = ['› Ask Codex to do anything'];
+  const { handleSessionRoutes } = createSessionRoutes({
+    terms: new Map([[term.id, term]]), isCodexTerm: () => true, agentOf: () => 'codex',
+    touchUserInput() {}, inputReady: () => true, codexStatus: () => 'idle',
+    readTerm: () => lines, termSessionId: () => writes.includes('\r') ? 'new-session' : '',
+    index: {
+      get: () => ({ file: 'rollout.jsonl', msgs: recorded ? [recorded] : [] }),
+      updateFile: async () => { recorded = { role: 'user', text, ts: Date.now() }; },
+    },
+    waitFor: async check => check(), sleep: noopSleep,
+    ptyPost: async (_id, _route, { data }) => {
+      writes.push(data);
+      if (data !== '\r') lines = ['› ' + text];
+      return { ok: true };
+    },
+  });
+  await handleSessionRoutes('/api/term/send', null, { method: 'POST' }, null,
+    async () => ({ id: term.id, text, submit: true, waitForReady: true, clearDraft: true }),
+    (_res, status, payload) => assert.equal(status, 200, payload.error), () => true);
+  assert.deepEqual(writes, [`\x1b[200~${text}\x1b[201~`, '\r']);
+});
+
 test('project restart waits for explicit CLI confirmation and resumes the same task', async () => {
   const prompts = {
     codex: ['Do you trust the files in this folder?'],

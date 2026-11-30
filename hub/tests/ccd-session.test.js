@@ -40,7 +40,7 @@ test('ccd scopes its identity to the current Hub and checks SSH eligibility befo
   assert.equal(pinned.session, '');
   await assert.rejects(run('send', 't:7', 'hello'), err => /own session|yourself/i.test(err.stderr));
   await assert.rejects(run('gpu', 'run', '--gpu', '03', '--mem', '8G', '--', 'python', 'train.py'),
-    err => /Configure an SSH key/.test(err.stderr));
+    err => /Reload the Hub GPU module/.test(err.stderr));
   assert.ok(routes.some(route => route.startsWith('/api/gpu/remote?host=03')));
   assert.ok(!routes.some(route => route.startsWith('/api/gpu/request') || route.startsWith('/api/term/write')));
 });

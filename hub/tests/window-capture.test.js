@@ -37,6 +37,9 @@ try:
   assert cap["ok"] is True, f"capture failed: {cap}"
   raw = base64.b64decode(cap["png"])
   assert raw[:8] == b"\\x89PNG\\r\\n\\x1a\\n"
+  assert ch.cmd_close_window({"hwnd": w["hwnd"], "pid": p.pid, "term_pids": []})["ok"] is False
+  assert ch.cmd_close_window({"hwnd": w["hwnd"], "pid": p.pid + 1, "term_pids": [p.pid]})["ok"] is False
+  assert ch.cmd_close_window({"hwnd": w["hwnd"], "pid": p.pid, "term_pids": [p.pid]})["ok"] is True
 finally:
   p.wait(timeout=6)
 print("PY_WIN_TEST_OK")

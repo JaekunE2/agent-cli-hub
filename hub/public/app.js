@@ -236,22 +236,94 @@ function openArchivedSessions() {
 }
 window.openArchivedSessions = openArchivedSessions;
 
-function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
+function fileSearchWorkspaces() {
+  const roots = new Map();
+  const active = window.HUB_CODE?.activeWorkspaceCwd();
+  const paths = [active, ...(state.projects || []).map(p => p.cwd), ...(state.terms || []).map(t => t.cwd)];
+  for (const cwd of paths) {
+    if (!cwd) continue;
+    const key = cwd.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    if (!roots.has(key)) roots.set(key, cwd);
+  }
+  return [...roots.values()];
+}
+
+function fileSearchSessionTargets() {
+  const current = artifactChatTarget();
+  const targets = [];
+  const seen = new Set();
+  const add = (kind, id, label, sid) => {
+    if (!id || (sid && seen.has(sid)) || targets.some(item => item.kind === kind && String(item.id) === String(id))) return;
+    targets.push({ kind, id, label });
+    if (sid) seen.add(sid);
+  };
+  if (current?.kind === 'recent' || current?.kind === 'console' && currentSessionId()) {
+    const sid = currentSessionId();
+    add(current.kind, current.id, sid ? sessionLabel(recentSession(sid) || { sessionId: sid }) : current.id, sid);
+  }
+  const terms = (state.terms || []).filter(t => t.exited === null && t.agent && !t.operator);
+  if (current?.kind === 'term') {
+    const term = terms.find(t => String(t.id) === String(current.id));
+    if (term) add('term', term.id, termLabel(term), term.sessionId);
+  }
+  for (const t of terms) add('term', t.id, termLabel(t), t.sessionId);
+  for (const r of state.recent || []) add('recent', r.sessionId, sessionLabel(r), r.sessionId);
+  return targets;
+}
+
+function openFileSearchActions(cwd, file) {
+  const targets = fileSearchSessionTargets();
+  const drawer = openDrawer({
+    title: base(file),
+    bodyHTML: `<p class="ums mono file-search-path">${esc(cwd)} / ${esc(file)}</p>
+      ${targets.length ? `<label class="row"><span>대상 세션</span><select data-file-target>${targets.map((t, i) => `<option value="${i}">${esc(t.label)}</option>`).join('')}</select></label>` : '<p class="ums">파일을 가져오려면 세션을 먼저 여세요.</p>'}
+      <p class="ums" role="status" data-file-action-status></p>`,
+    footerHTML: `<button type="button" data-file-preview>미리보기</button><button type="button" data-file-code>코드로 가져오기</button><button type="button" class="primary" data-file-session ${targets.length ? '' : 'disabled'}>세션으로 가져오기</button>`,
+    focus: true,
+  });
+  const qs = new URLSearchParams({ cwd, path: file });
+  const open = async preview => {
+    const selected = targets[Number($('[data-file-target]', drawer)?.value)];
+    const status = $('[data-file-action-status]', drawer);
+    try {
+      const item = await api(`/api/code/preview?${qs}`, { requireOk: true });
+      if (!drawer.isConnected) return;
+      drawer.close();
+      if (preview) return openArtifact(null, item, `/api/code/preview?${qs}&raw=1&t=${encodeURIComponent(TOKEN)}`);
+      if (selected) stageReviewInChat('', [item.path], selected, { navigate: true });
+    } catch (error) { status.textContent = error.message; }
+  };
+  $('[data-file-preview]', drawer).onclick = () => open(true);
+  $('[data-file-session]', drawer).onclick = () => open(false);
+  $('[data-file-code]', drawer).onclick = () => {
+    drawer.close();
+    window.HUB_CODE?.open({ cwd, file });
+  };
+}
+
+function openHubFileSearch() {
+  return openCommandPalette('', { fileOnly: true });
+}
+
+function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = false } = {}) {
   if ($('.cmdk-backdrop')) return;
   const trigger = document.activeElement;
+  const workspaces = fileOnly ? fileSearchWorkspaces() : [];
   const wrap = document.createElement('div');
   wrap.className = 'cmdk-backdrop';
-  wrap.innerHTML = `<div class="cmdk-box" role="dialog" aria-modal="true" aria-label="빠른 이동 및 검색">
-    <div class="cmdk-top">${ICO.search}<input id="cmdkIn" type="search" placeholder="터미널 · Project · 최근 대화 · 메뉴로 즉시 이동…" autocomplete="off"><span class="snav-kbd">Esc</span></div>
+  wrap.innerHTML = `<div class="cmdk-box" role="dialog" aria-modal="true" aria-label="${fileOnly ? '파일 검색' : '빠른 이동 및 검색'}">
+    <div class="cmdk-top">${ICO.search}<input id="cmdkIn" type="search" aria-label="${fileOnly ? '파일 검색' : '빠른 이동 및 검색'}" placeholder="${fileOnly ? '파일 이름 검색…' : '터미널 · Project · 최근 대화 · 메뉴로 즉시 이동…'}" autocomplete="off"><span class="snav-kbd">Esc</span></div>
+    ${fileOnly && workspaces.length ? `<label class="cmdk-workspace"><span>작업 폴더</span><select data-file-workspace>${workspaces.map(cwd => `<option value="${esc(cwd)}">${esc(cwd)}</option>`).join('')}</select></label>` : ''}
     <div class="cmdk-list" id="cmdkList" role="listbox"></div>
-    <div class="cmdk-foot"><span>↑↓ 이동 · Enter 실행</span><span>전체 대화 검색도 여기서 바로 가능</span></div>
+    <div class="cmdk-foot"><span>↑↓ 이동 · Enter 실행</span>${fileOnly ? '' : '<span>전체 대화 검색도 여기서 바로 가능</span>'}</div>
   </div>`;
   document.body.appendChild(wrap);
   const inp = $('#cmdkIn', wrap), listEl = $('#cmdkList', wrap);
   inp.value = typeof initialQuery === 'string' ? initialQuery : '';
   let items = [], idx = 0;
   let fileHits = [], fileError = '', fileEngine = '', fileRequest = null, fileMode = false;
-  const searchCwd = () => fileCwd || window.HUB_CODE?.activeWorkspaceCwd();
+  const workspace = $('[data-file-workspace]', wrap);
+  const searchCwd = () => workspace?.value || fileCwd || window.HUB_CODE?.activeWorkspaceCwd();
   let timer;
   const close = () => {
     document.removeEventListener('keydown', onKey, true);
@@ -272,10 +344,10 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
       for (const x of arr) out.push(x);
     };
     const cwd = searchCwd();
-    if (/^files?:\s*/i.test(q)) {
+    if (fileOnly || /^files?:\s*/i.test(q)) {
       pushGrp(fileEngine === 'everything' ? 'Everything 검색 결과' : '프로젝트 파일', fileHits.map(file => ({
         icon: ICO.folder, title: base(file), sub: file,
-        run: () => openFile ? openFile(file) : window.HUB_CODE.open({ cwd, file }),
+        run: () => openFile ? openFile(file) : openFileSearchActions(cwd, file),
       })));
       return out;
     }
@@ -335,7 +407,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
       { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
       { icon: ICO.grid, title: '멀티 세션 관제 & 병렬 비교', sub: '2~4개 세션 동시 감시 · 프롬프트 비교 전송 (Ctrl+Shift+M)', keys: 'monitor compare multi 멀티 세션 관제 비교 브로드캐스트', run: () => window.HUB_OPS?.openMultiMonitor() },
       { icon: ICO.folder, title: '코드 워크스페이스 (파일 트리 · 편집)', sub: '작업 폴더 파일 탐색 · 줄 번호 편집 (Ctrl+S)', keys: 'code editor files tree 코드 편집기 파일 트리', run: () => window.HUB_CODE?.open({ mode: 'files' }) },
-      { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일 (Ctrl+P)', keys: 'files quick open 파일 검색', run: () => openCommandPalette('file: ') },
+      { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일 (Ctrl+P)', keys: 'files quick open 파일 검색', run: openHubFileSearch },
       { icon: ICO.folder, title: '보관된 대화', sub: '보관함 열기 · 복원', keys: 'archive 보관함 아카이브', run: () => openArchivedSessions() },
       { icon: ICO.search, title: '워크스페이스 코드 검색', sub: '프로젝트 전체 파일 텍스트 · 정규식 검색 (Ctrl+Shift+F)', keys: 'code search grep find 코드 검색 찾기', run: () => window.HUB_CODE?.open({ mode: 'search' }) },
       { icon: ICO.monitor, title: '단축키 & 레이아웃 프리셋', sub: '코딩 · 리뷰 · 터미널 집중 프리셋 (?)', keys: 'shortcuts presets layout 단축키 프리셋 레이아웃', run: () => window.HUB_OPS?.openShortcutsModal() },
@@ -369,6 +441,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
   const runIdx = (i) => { const it = items[i]; if (!it) return; close(); it.run(); };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.target === workspace) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); if (items.length) { idx = (idx + 1) % items.length; render(); } return; }
     if (e.key === 'ArrowUp') { e.preventDefault(); if (items.length) { idx = (idx - 1 + items.length) % items.length; render(); } return; }
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runIdx(idx); }
@@ -384,7 +457,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
     fileRequest?.abort();
     idx = 0;
     fileHits = [];
-    fileMode = /^files?:/i.test(inp.value.trim());
+    fileMode = fileOnly || /^files?:/i.test(inp.value.trim());
     fileError = fileMode ? '파일을 찾는 중…' : '';
     render();
     if (!fileMode) return;
@@ -406,6 +479,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile } = {}) {
       render();
     }, 180);
   };
+  if (workspace) workspace.onchange = () => { inp.oninput(); inp.focus(); };
   inp.oninput();
   inp.focus();
 }
@@ -415,7 +489,8 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if ((k === 'k' || k === 'p') && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg')) {
     e.preventDefault();
-    openCommandPalette(k === 'p' ? 'file: ' : '');
+    if (k === 'p') openHubFileSearch();
+    else openCommandPalette();
   } else if (k === 'b' && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg') && !e.target?.closest?.('input, textarea, [contenteditable]')) {
     e.preventDefault();
     setSideCollapsed(!document.body.classList.contains('side-collapsed'));
@@ -456,11 +531,12 @@ function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshOverview(); refreshGpu(); refreshResearch(); } });
 
 // ---------- new terminal drawer ----------
-function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null, groupName = '') {
+function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null, groupName = '', windowParent = null) {
   let savedKind = 'claude';
   try { savedKind = localStorage.getItem('ach.lastNewTermKind') || 'claude'; } catch {}
   const preferredKind = initialKind || savedKind || 'claude';
-  const resolvedKind = groupName && preferredKind === 'research' ? 'claude' : preferredKind;
+  const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor'].includes(kind);
+  const resolvedKind = groupName && !agentKind(preferredKind) ? 'claude' : preferredKind;
   const cwds = [...new Set([...state.live.map((s) => s.cwd), ...state.recent.map((r) => r.cwd)].filter(Boolean))].slice(0, 15);
   const chk = (v) => (resolvedKind === v ? 'checked' : '');
   const agTile = (val, icoKind, name, sub, tip = '') => `<label class="nt-tile"${tip ? ` title="${esc(tip)}"` : ''}>
@@ -483,7 +559,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${agTile('cursor', 'cursor', 'Cursor', 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (처음 한 번 cursor-agent login 필요)')}
       </div>
     </div>
-    <div class="nt-sec">
+    ${groupName ? '' : `<div class="nt-sec">
       <div class="drw-lbl">시스템 터미널 셸${state.researchEnabled ? ' · 자율 연구' : ''}</div>
       <div class="nt-grid shells">
         ${shTile('powershell', 'PowerShell')}
@@ -493,7 +569,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${shTile('gitbash', 'Git Bash')}
         ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
       </div>
-    </div>
+    </div>`}
     <div id="nTerm" style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
       <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">작업 폴더
         <div class="fp-input-row">
@@ -544,7 +620,13 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (skipRow) skipRow.hidden = !isAgent;
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
-    if (extBtn) extBtn.style.display = isRes || groupName ? 'none' : '';
+    const ownedShell = !!windowParent && !isRes && !agentKind(k);
+    if (extBtn) extBtn.style.display = isRes || groupName || ownedShell ? 'none' : '';
+    const adminBox = $('#nAdmin', d);
+    if (adminBox) {
+      adminBox.closest('label').hidden = ownedShell;
+      if (ownedShell) adminBox.checked = false;
+    }
     const okBtn = $('#nOk', d);
     if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
   };
@@ -596,19 +678,22 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const kind = kindOf();
     if (kind === 'research') {
       const payload = { name: $('#rName', d).value.trim(), direction: $('#rDir', d).value.trim(), venue: $('#rVenue', d).value.trim(), goal: $('#rGoal', d).value };
+      if (windowParent) payload.windowParent = windowParent;
       if (!payload.name || !payload.direction) return toast('프로젝트 이름과 연구 방향을 입력하세요', 4000, 'danger');
       okBtn.disabled = true;
       const r = await api('/api/research/new', { method: 'POST', body: payload });
       if (r.error) { okBtn.disabled = false; return toast(r.error, 6000, 'danger'); }
       d.close();
       await Promise.all([refreshOverview(), refreshResearch()]);
+      if (windowParent && onCreated && r.term?.id) return onCreated(r.term);
       return select({ kind: 'research', id: r.slug });
     }
     okBtn.disabled = true;
     const p = launchParams(kind);
     let t;
     try {
-      t = await api('/api/term/new', { method: 'POST', body: p, requireOk: true });
+      const body = windowParent && !p.admin ? { ...p, parentTermId: windowParent.termId, windowParent } : p;
+      t = await api('/api/term/new', { method: 'POST', body, requireOk: true });
       if (t.error) throw new Error(t.error);
     }
     catch (error) { okBtn.disabled = false; return toast(error.message, 6000, 'danger'); }
@@ -675,31 +760,71 @@ function viewAppearance() {
       </div>
       ${localFolderUI() ? `<form class="rcard" id="everythingSettings">
         <h2>Everything 파일 검색</h2>
-        <p class="ums">설치된 es.exe를 연결해 작업 폴더의 파일명 검색에 사용합니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
+        <p class="ums">코드창에서 Ctrl+P로 작업 폴더의 파일을 이름으로 찾고 엽니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
         <label for="everythingExe">es.exe 전체 경로</label>
-        <div class="fp-input-row"><input id="everythingExe" type="text" autocomplete="off" disabled><button type="submit" class="btn-sm" disabled>저장</button></div>
+        <div class="fp-input-row"><input id="everythingExe" type="text" autocomplete="off" disabled><button type="button" class="btn-sm" data-everything-find disabled>찾기</button><button type="submit" class="btn-sm" disabled>저장</button></div>
         <p class="ums" role="status" data-everything-status></p>
+        <button type="button" class="btn-sm" data-everything-download hidden>es.exe 다운로드</button>
+        <a href="https://www.voidtools.com/downloads/" target="_blank" rel="noopener noreferrer" data-everything-official hidden>Everything 공식 다운로드</a>
       </form>` : ''}
     </section></div></div>`;
   const font = $('#hubFont', view);
   const searchForm = $('#everythingSettings', view);
   if (searchForm) {
     const input = $('#everythingExe', searchForm);
-    const button = $('button', searchForm);
+    const button = $('button[type="submit"]', searchForm);
+    const findButton = $('[data-everything-find]', searchForm);
+    const download = $('[data-everything-download]', searchForm);
+    const official = $('[data-everything-official]', searchForm);
     const status = $('[data-everything-status]', searchForm);
-    api('/api/code/search-settings', { requireOk: true }).then((settings) => {
-      input.value = settings.executable;
-      input.disabled = button.disabled = false;
-    }).catch((error) => { status.textContent = error.message; });
+    const lock = busy => { input.disabled = button.disabled = findButton.disabled = download.disabled = busy; };
+    const inspect = async initial => {
+      lock(true);
+      download.hidden = official.hidden = true;
+      status.textContent = 'Everything 실행 상태를 확인하는 중…';
+      try {
+        const result = await api('/api/code/search-settings?discover=1', { requireOk: true });
+        if (initial) input.value = result.executable || '';
+        if (!result.desktop) status.textContent = 'Hub 서버를 다시 시작하면 자동 찾기를 사용할 수 있습니다.';
+        else if (result.desktop.running === null) status.textContent = 'Everything 실행 상태를 확인하지 못했습니다. 다시 찾아보세요.';
+        else if (!result.desktop.running && result.desktop.executable) status.textContent = 'Everything이 설치되어 있습니다. Everything을 실행한 뒤 다시 찾으세요.';
+        else if (!result.desktop.running) {
+          status.textContent = 'Everything 본체를 찾지 못했습니다. Everything을 설치하거나 실행한 뒤 다시 찾으세요.';
+          official.hidden = false;
+        } else if (result.candidate) {
+          if (!initial || !input.value) input.value = result.candidate;
+          status.textContent = 'Everything이 실행 중입니다. 저장하면 연결을 확인합니다.';
+        } else {
+          status.textContent = 'Everything이 실행 중입니다. es.exe를 내려받거나 경로를 직접 입력할 수 있습니다.';
+          download.hidden = !result.canDownload;
+          official.hidden = result.canDownload;
+        }
+      } catch (error) { status.textContent = error.message; }
+      finally { lock(false); }
+    };
+    findButton.onclick = () => inspect(false);
+    download.onclick = async () => {
+      lock(true);
+      status.textContent = '공식 es.exe를 내려받는 중…';
+      try {
+        const result = await api('/api/code/search-settings', { method: 'POST', body: { action: 'download' }, requireOk: true });
+        if (!result.candidate) throw new Error('Hub 서버를 다시 시작하면 자동 찾기를 사용할 수 있습니다.');
+        input.value = result.candidate;
+        download.hidden = true;
+        status.textContent = 'es.exe 준비가 끝났습니다. 저장하면 연결을 확인합니다.';
+      } catch (error) { status.textContent = error.message; official.hidden = false; }
+      finally { lock(false); }
+    };
+    inspect(true);
     searchForm.onsubmit = async (event) => {
       event.preventDefault();
-      button.disabled = true;
+      lock(true);
       try {
         const settings = await api('/api/code/search-settings', { method: 'POST', body: { executable: input.value }, requireOk: true });
         input.value = settings.executable;
         status.textContent = settings.executable ? 'Everything 연결을 확인했습니다.' : '기본 파일 검색을 사용합니다.';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { lock(false); }
     };
   }
   font.value = document.documentElement.dataset.font || 'jetbrains';

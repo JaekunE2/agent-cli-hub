@@ -384,6 +384,32 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .win-tabs button.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); font-weight: 600; }
 .win-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
 .win-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; align-items: start; }
+.win-grid > :is([data-w-terminals], [data-w-body]) { display: contents; }
+.win-empty, .win-grid > :is([data-w-terminals], [data-w-body]) > .win-single { grid-column: 1 / -1; }
+.win-term-preview { position: absolute; inset: 0; padding: 0; min-height: 0; pointer-events: none; }
+.pj-dialog.win-term-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--sp-2);
+  width: min(1040px, calc(100dvw - 16px));
+  height: min(720px, calc(100dvh - 24px));
+  max-height: none;
+  overflow: hidden;
+}
+.win-term-dialog .dlg-head h3 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win-term-dialog .dlg-head button { flex: none; }
+.win-term-dialog [data-win-term-screen] { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.win-term-dialog #termwrap { padding: 0; overflow: hidden; }
+.win-term-dialog #termwrap > .xterm { padding: var(--sp-2); }
+.win-term-dialog .tdock-bar :is(button, .filebtn) { white-space: nowrap; }
+.win-term-dialog .tdock-tools .filebtn { flex-direction: row; }
+.win-term-dialog .tdock-comp textarea { min-width: 0; }
+@media (max-width: 560px) {
+  .pj-dialog.win-term-dialog[open] { padding: var(--sp-2); }
+  .win-term-dialog .tdock-bar { padding-inline: var(--sp-1); }
+  .win-term-dialog .tdock-comp { padding-inline: var(--sp-1); }
+  .win-term-dialog .tdock-comp #tsend { min-height: 44px; }
+}
 .win-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
 .win-card-hd { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
 .win-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -959,6 +985,7 @@ body.remote .desk { display: none; }
 .cw-side { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); min-height: 0; overflow: hidden; }
 .cw-side-hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--panel2); flex: none; }
 .cw-root { flex: none; padding: 6px 8px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+.cw-root-actions { justify-content: space-between; flex-wrap: wrap; gap: 4px; }
 .cw-root code { display: block; color: var(--text); overflow-wrap: anywhere; }
 .cw-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .cw-pane[hidden] { display: none; }

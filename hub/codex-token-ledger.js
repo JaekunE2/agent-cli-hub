@@ -57,7 +57,10 @@ async function readTokens(options, file = FILE) {
   try {
     const stored = await readState(quotaFile);
     const quotas = stored.quotas || {};
-    const report = reportTokens(await readState(file), { ...options, quotaStates: quotas });
+    const profiles = await readState(path.join(path.dirname(file), 'codex-subscription-profiles.json'));
+    const plans = Object.fromEntries(Object.entries(profiles?.plans || {}).map(([account, plan]) =>
+      [account, { plan, weeklyBasisUsd: profiles?.weeklyBasisUsd?.[account] }]));
+    const report = reportTokens(await readState(file), { ...options, quotaStates: quotas, plans });
     await saveState(quotaFile, { quotas });
     return report;
   } finally { await unlock(); }

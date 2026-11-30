@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const recover = require('../terminal-recovery');
-const { createTermManager, sessionStartupBlock, dispatchTerminalPrompt } = require('../term-manager');
+const { createTermManager, sessionStartupBlock, dispatchTerminalPrompt, waitForTerminalInput } = require('../term-manager');
 const id = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
 
 test('managed PTY launch replaces TERM=dumb and keeps valid terminal types', async (t) => {
@@ -22,6 +22,39 @@ test('managed PTY launch replaces TERM=dumb and keeps valid terminal types', asy
   assert.deepEqual(sent, ['xterm-256color', 'xterm-256color', 'xterm']);
 });
 
+test('new PTY answers CLI startup queries before a terminal viewer or PID is available', async (t) => {
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    if (url.endsWith('/write')) writes.push(JSON.parse(request.body).data);
+    return { json: async () => ({ ok: true }) };
+  });
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}) });
+  const term = hub.createTerm({ cmd: 'codex.exe' });
+  assert.equal(term.pid, 0);
+  assert.equal(term.clients.size, 0);
+  await new Promise((resolve) => term.vt.write('\x1b[5n', resolve));
+  await term.spawnResult;
+  assert.deepEqual(writes, ['\x1b[0n']);
+});
+
+test('a read-only preview leaves terminal startup replies to the Hub', async (t) => {
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (url, request) => {
+    if (url.endsWith('/write')) writes.push(JSON.parse(request.body).data);
+    return { json: async () => ({ ok: true }) };
+  });
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}) });
+  const term = hub.createTerm({ cmd: 'codex.exe' });
+  await term.spawnResult;
+  term.clients.add({ readOnlyTermViewer: true });
+  const parse = (data) => new Promise(resolve => term.vt.write(data, () => setImmediate(resolve)));
+  await parse('\x1b[5n\x1b[18t\x1b]11;?\x07');
+  assert.deepEqual(writes, ['\x1b[0n', '\x1b[8;32;120t', '\x1b]11;rgb:0e0e/0e0e/1111\x1b\\']);
+  term.clients.add({ readOnlyTermViewer: false });
+  await parse('\x1b[5n\x1b[18t\x1b]11;?\x07');
+  assert.equal(writes.length, 3);
+});
+
 test('Codex hook settings are not mistaken for a ready prompt', () => {
   const cwd = os.tmpdir();
   const manager = createTermManager({ baseDir: cwd, CA: { MAIN: cwd }, index: { docs: new Map() }, stripAnsi: (text) => text });
@@ -32,6 +65,26 @@ test('Codex hook settings are not mistaken for a ready prompt', () => {
   assert.equal(sessionStartupBlock('Running SessionStart hooks…'), 'hooks-running');
   lines.push('› Ask anything');
   assert.equal(manager.inputReady(term), true);
+});
+
+test('chat-only send recovers the composer omitted by a Hub restart snapshot', async (t) => {
+  const partial = ('\x1b[1;1H'.repeat(70_000) + '\x1b[30;3H').slice(-400_000);
+  const full = '\x1b[30;3H› Ask Codex to do anything' + partial;
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(new URL(url).pathname);
+    return { json: async () => url.includes('/buf?') ? { buf: full } : { ok: true } };
+  });
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: s => s });
+  const term = hub.createTerm({ cmd: 'codex.exe' });
+  await term.spawnResult;
+  term.buf = partial;
+  term.restoredAt = Date.now();
+  await new Promise(resolve => term.vt.write(partial, resolve));
+  assert.equal(hub.inputReady(term), false);
+  await waitForTerminalInput(hub, term);
+  assert.equal(hub.inputReady(term), true);
+  assert.deepEqual(requests, ['/spawn', '/buf']);
 });
 
 test('termInfo reports a Codex project draft only while the paste badge is in the composer', async (t) => {

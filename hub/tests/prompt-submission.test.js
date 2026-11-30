@@ -273,6 +273,22 @@ test('Codex right-aligned warnings badge on the prompt line is not mistaken for 
   }
 });
 
+test('Codex wrapped Windows path and short shortcuts footer leave the real composer intact', async () => {
+  const { composerText } = require('../prompt-submission');
+  const footer = ['', '  GPT-6.2-Sol medium · D:', '\\work\\repo-with-a-long-folder-name', '  ← for agents       ⚠ 4 warnings · f2 to view'];
+  const ready = ['› Ask Codex to do anything', ...footer];
+  const draft = [`› ${message}`, ...footer];
+  for (const cursor of [0, 3, 4]) {
+    assert.equal(composerText(ready.join('\n'), cursor), 'Ask Codex to do anything');
+    assert.equal(composerText(draft.join('\n'), cursor), message);
+  }
+  const multiline = ['› keep this draft', '', '  review · D:', '\\work\\sample', ...footer];
+  assert.match(composerText(multiline.join('\n'), 3), /\\work\\sample/);
+  for (const target of ['term', 'automatic', 'console']) {
+    assert.deepEqual(await replay(target, [ready, draft, running]), { ok: true, writes: [message, PTY_KEYS.enter] }, target);
+  }
+});
+
 test('composerText still reads idle/pasted Codex prompt when ConPTY parks cursor on the footer line', () => {
   const { composerText } = require('../prompt-submission');
   const screen = [

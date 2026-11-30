@@ -4,14 +4,12 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { sshProcess } = require('./ssh-process');
 
 const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 const EX = new Set(['.git', '__pycache__', '.venv', 'venv', 'node_modules', '.ipynb_checkpoints', '.pytest_cache', '.mypy_cache', 'wandb', '.cache']);
 const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
 
-function sshArgs(srv) {
-  return ['-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4', ...(srv.port ? ['-p', String(srv.port)] : []), ...(srv.key ? ['-i', srv.key] : []), srv.ssh];
-}
 const stageRoot = (srv) => String(srv.slurm?.stageRoot || srv.workdir || '/tmp/ccd-stage').replace(/\/+$/, '');
 // local path → its staged copy on a node
 function stagedPath(srv, local) {
@@ -24,20 +22,24 @@ function stagedPath(srv, local) {
 function nodeSpawn(srv, node, cmd, stdio) {
   const sl = srv.slurm || {};
   const part = (sl.nodePartition && sl.nodePartition[node]) || sl.partition || 'gpu';
-  return spawn('ssh', [...sshArgs(srv), `srun -p ${part} -w ${node} -c 1 --mem=1000 -t 240 --quiet -J ccd-stage bash -c ${q(cmd)}`], { stdio });
+  const ssh = srv.remoteSpawn || sshProcess(srv, {});
+  return ssh(`srun -p ${part} -w ${node} -c 1 --mem=1000 -t 240 --quiet -J ccd-stage bash -c ${q(cmd)}`, stdio);
 }
 function nodeRun(srv, node, cmd) {
   return new Promise((ok) => {
     const c = nodeSpawn(srv, node, cmd, ['ignore', 'pipe', 'pipe']);
     let o = '', e = ''; c.stdout.on('data', (d) => (o += d)); c.stderr.on('data', (d) => (e += d));
-    c.on('exit', (code) => ok({ code, out: o, err: e }));
+    c.on('error', () => {});
+    c.on('close', (code) => ok({ code, out: o, err: e }));
   });
 }
 function pipe(a, b) {
   return new Promise((res) => {
     let left = 2; const codes = {};
     const done = (k) => (code) => { codes[k] = code; if (--left === 0) res(codes); };
-    a.stdout.pipe(b.stdin); a.on('exit', done('a')); b.on('exit', done('b'));
+    a.stdout.pipe(b.stdin); b.stdin.on('error', () => {});
+    a.on('error', () => {}); b.on('error', () => {});
+    a.on('close', done('a')); b.on('close', done('b'));
   });
 }
 // send a local folder to <node>:<remote>, only what is new or changed

@@ -75,12 +75,16 @@
     if (valid.length) saveJson(key, valid);
   }
 
-  function mountWindowsPane({ rootEl, termId = null, consolePid = null, cwd = '', gen, isOpen = () => true, onCount = null }) {
+  function mountWindowsPane({ rootEl, termId = null, sessionId = '', consolePid = null, cwd = '', gen, isOpen = () => true, onCount = null }) {
     if (!rootEl) return;
     let winList = [];
+    let managedTerms = [];
     let selectedHwnd = 'all';
+    let termDialog = null;
+    let closingWindow = false;
+    let previews = [];
+    const previewSizes = new ResizeObserver(() => previews.forEach(fitMini));
     let winAuto = true;
-    let winShowAll = false;
     let snapNonce = Date.now();
     let winPollTimer = null;
     let snapTimer = null;
@@ -89,12 +93,38 @@
         <div class="win-tabs" data-w-tabs></div>
         <div class="row" style="gap:6px;flex:none">
           <button type="button" class="btn-sm primary" data-w-new title="새 창 · 터미널 · PowerShell · cmd · Ubuntu 열기">${UI_ICO.plus}<span>새 창 열기</span></button>
-          <label class="win-auto-lbl" title="현재 세션이 제어하는 창 외에 PC의 모든 열린 창 표시"><input type="checkbox" data-w-all> 전체 창</label>
           <label class="win-auto-lbl"><input type="checkbox" data-w-auto checked> 자동 갱신</label>
           <button type="button" class="btn-sm" data-w-refresh title="창 목록 · 스냅샷 새로고침">${UI_ICO.refresh}<span>새로고침</span></button>
         </div>
       </div>
-      <div class="win-body" data-w-body><div class="empty">열린 창을 확인하는 중…</div></div>`;
+      <div class="win-body"><div class="win-grid">
+        <div data-w-terminals></div>
+        <div data-w-body><div class="empty">열린 창을 확인하는 중…</div></div>
+      </div></div>`;
+
+    const clearPreviews = () => {
+      previewSizes.disconnect();
+      previews.forEach(unmountMini);
+      previews = [];
+    };
+
+    const openShell = (term) => {
+      const title = termLabel(term);
+      const dlg = document.createElement('dialog');
+      dlg.className = 'pj-dialog win-term-dialog';
+      dlg.setAttribute('aria-label', title);
+      dlg.innerHTML = `<div class="dlg-head">
+        <h3>${esc(title)}</h3>
+        <button type="button" class="ghost icon-btn btn-sm" data-win-close aria-label="닫기">${UI_ICO.close}</button>
+      </div><div data-win-term-screen></div>`;
+      document.body.append(dlg);
+      termDialog = dlg;
+      $('[data-win-close]', dlg).onclick = () => dlg.close();
+      dlg.showModal();
+      const screen = mountManagedTermScreen($('[data-win-term-screen]', dlg), { t: term, gen, embedded: true });
+      if (!IS_MOBILE) screen.focus();
+      dlg.onclose = () => { screen.dispose(); dlg.remove(); if (termDialog === dlg) termDialog = null; };
+    };
 
     const openLightbox = (w) => {
       const dlg = document.createElement('dialog');
@@ -123,8 +153,31 @@
     };
 
     const renderWindows = () => {
-      onCount?.(winList.length);
+      onCount?.(winList.length + managedTerms.length);
       if (!isOpen()) return;
+      const managed = $('[data-w-terminals]', rootEl);
+      const onlyTerminal = managedTerms.length === 1 && !winList.length;
+      const termRows = managedTerms.map(t =>
+        `<article class="win-card${onlyTerminal ? ' win-single' : ''}">
+          <div class="win-card-hd"><span class="badge">터미널</span><span class="win-card-title" title="${esc(t.cwd || '')}">${esc(termLabel(t))}</span>
+            <button type="button" class="ghost icon-btn btn-sm" data-win-end-term="${esc(t.id)}" title="터미널 종료" aria-label="터미널 종료">${UI_ICO.close}</button>
+          </div>
+          <div class="win-shot" data-win-term="${esc(t.id)}">
+            <div class="mini win-term-preview" data-win-term-preview="${esc(t.id)}" aria-hidden="true"><div class="mini-in"></div></div>
+          </div>
+          <div class="win-card-ft"><span></span><button type="button" class="btn-sm" data-win-term="${esc(t.id)}">크게 보기</button></div>
+        </article>`
+      ).join('');
+      if (managed._markup !== termRows) {
+        clearPreviews();
+        managed.innerHTML = termRows;
+        managed._markup = termRows;
+        for (const host of managed.querySelectorAll('[data-win-term-preview]')) {
+          const term = managedTerms.find(t => String(t.id) === host.dataset.winTermPreview);
+          previews.push(mountMini(term, host, false));
+          previewSizes.observe(host);
+        }
+      }
       const tabsEl = $('[data-w-tabs]', rootEl);
       const bodyEl = $('[data-w-body]', rootEl);
       if (!tabsEl || !bodyEl) return;
@@ -138,21 +191,19 @@
       } else {
         tabsEl.innerHTML = winList.length
           ? `<span class="badge">${esc(winList[0].exe)}</span><span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(winList[0].title)}</span>`
-          : `<span class="ums" style="margin:0">감지된 창 없음</span>`;
+          : '';
       }
 
       if (!winList.length) {
-        bodyEl.innerHTML = `<div class="h-empty-card" style="margin:12px auto">
-          <b>${winShowAll ? '감지된 열린 창이 없습니다' : '이 세션에서 제어 중인 창이 없습니다'}</b>
-          <span class="ums">${winShowAll
-            ? '실행 중인 데스크톱 창이나 브라우저가 열리면 여기에 미리보기가 표시됩니다.'
-            : '에이전트가 브라우저(Playwright·AGY), GUI 앱 또는 새 창을 실행하면 자동으로 표시됩니다. PC의 다른 창을 보려면 우측 상단 "전체 창"을 켜세요.'}</span>
+        if (managedTerms.length) { bodyEl.innerHTML = ''; return; }
+        bodyEl.innerHTML = `<div class="h-empty-card win-empty" style="margin:12px auto">
+          <b>이 세션에서 제어 중인 창이 없습니다</b>
         </div>`;
         return;
       }
 
       const targets = selectedHwnd === 'all' ? winList : winList.filter((w) => String(w.hwnd) === String(selectedHwnd));
-      const singleMode = targets.length === 1;
+      const singleMode = targets.length === 1 && !managedTerms.length;
       const widthParam = singleMode ? 1080 : 620;
       const cardsHTML = targets.map((w) => {
         const originBadge = w.linked ? '<span class="badge c">세션 제어</span>'
@@ -167,33 +218,59 @@
           ? `<div class="win-shot-empty"><span>창이 최소화되어 있어 화면을 캡처할 수 없습니다.</span><button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}">${UI_ICO.external} 창 복원 · 앞으로</button></div>`
           : `<img src="/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=${widthParam}&t=${encodeURIComponent(authTok)}&ts=${snapNonce}" alt="${esc(w.title)}" loading="lazy">`;
         return `<article class="win-card${singleMode ? ' win-single' : ''}">
-          <div class="win-card-hd">${originBadge}<span class="win-card-title" title="${esc(w.title)}">${esc(w.title)}</span><span class="badge">${esc(w.exe)}</span></div>
+          <div class="win-card-hd">${originBadge}<span class="win-card-title" title="${esc(w.title)}">${esc(w.title)}</span><span class="badge">${esc(w.exe)}</span>
+            ${w.closable ? `<button type="button" class="ghost icon-btn btn-sm" data-win-end-hwnd="${esc(w.hwnd)}" title="창 종료" aria-label="창 종료">${UI_ICO.close}</button>` : ''}
+          </div>
           <div class="win-shot" data-win-zoom="${esc(w.hwnd)}">${shotHtml}</div>
           <div class="win-card-ft">
             <span>${esc(sz)}</span>
             <div class="row" style="gap:4px">
-              ${singleMode && winList.length > 1 ? `<button type="button" class="ghost btn-sm" data-win-sel="all">전체 보기</button>` : ''}
+              ${targets.length === 1 && winList.length > 1 ? `<button type="button" class="ghost btn-sm" data-win-sel="all">전체 보기</button>` : ''}
               <button type="button" class="btn-sm" data-win-zoom="${esc(w.hwnd)}">크게 보기</button>
               <button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}" title="이 창을 화면 맨 앞으로 가져오기">${UI_ICO.external} 앞으로</button>
             </div>
           </div>
         </article>`;
       }).join('');
-      bodyEl.innerHTML = singleMode ? cardsHTML : `<div class="win-grid">${cardsHTML}</div>`;
+      bodyEl.innerHTML = cardsHTML;
     };
 
     const currentViewGen = () => (typeof viewGen === 'number' ? viewGen : window.viewGen);
+    const windowsUrl = () => `/api/term/windows?${new URLSearchParams({ id: termId || '', sid: sessionId, pid: consolePid || '' })}`;
     const refreshWindows = async (refreshSnaps = true) => {
       if (gen !== currentViewGen() || !rootEl.isConnected) return;
-      const qs = `${termId ? `id=${encodeURIComponent(termId)}` : `pid=${encodeURIComponent(consolePid || 0)}`}&all=${winShowAll ? '1' : '0'}`;
-      const r = await api(`/api/term/windows?${qs}`).catch(() => ({ windows: [] }));
-      if (gen !== currentViewGen() || !rootEl.isConnected) return;
+      const r = await api(windowsUrl()).catch(() => null);
+      if (!r || r.ok === false || gen !== currentViewGen() || !rootEl.isConnected) return;
       winList = r.windows || [];
+      managedTerms = r.terminals || [];
       if (refreshSnaps) snapNonce = Date.now();
       renderWindows();
     };
 
     rootEl.addEventListener('click', async (e) => {
+      const endButton = e.target.closest('[data-win-end-term], [data-win-end-hwnd]');
+      if (endButton) {
+        if (closingWindow) return;
+        const term = managedTerms.find(t => String(t.id) === endButton.dataset.winEndTerm);
+        const win = winList.find(w => w.closable && String(w.hwnd) === endButton.dataset.winEndHwnd);
+        if ((!term && !win) || !confirm(`“${term ? termLabel(term) : win.title}”을(를) 종료할까요?`)) return;
+        closingWindow = true;
+        endButton.disabled = true;
+        try {
+          const result = await api(windowsUrl(), { method: 'POST', requireOk: true,
+            body: term ? { termId: term.id } : { hwnd: win.hwnd, pid: win.pid } });
+          if (!result.closeRequested) throw new Error('Hub 서버를 다시 시작하면 창 종료를 사용할 수 있습니다.');
+          await refreshWindows(false);
+        } catch (error) { toast(error.message, 5000, 'danger'); }
+        finally { closingWindow = false; endButton.disabled = false; }
+        return;
+      }
+      const termButton = e.target.closest('[data-win-term]');
+      if (termButton) {
+        const term = managedTerms.find(t => String(t.id) === termButton.dataset.winTerm);
+        if (term) openShell(term);
+        return;
+      }
       const selBtn = e.target.closest('[data-win-sel]');
       if (selBtn) {
         selectedHwnd = selBtn.dataset.winSel;
@@ -214,18 +291,26 @@
       }
     });
 
-    $('[data-w-new]', rootEl).onclick = () => { if (typeof openNewTermDrawer === 'function') openNewTermDrawer(cwd || ''); };
+    $('[data-w-new]', rootEl).onclick = () => {
+      const owner = termId || sessionId ? { termId: termId ? String(termId) : '', sessionId } : null;
+      openNewTermDrawer(cwd, owner ? () => refreshWindows(false) : null, null, '', owner);
+    };
     $('[data-w-refresh]', rootEl).onclick = () => refreshWindows(true);
     $('[data-w-auto]', rootEl).onchange = (e) => { winAuto = !!e.target.checked; };
-    $('[data-w-all]', rootEl).onchange = (e) => { winShowAll = !!e.target.checked; refreshWindows(true); };
 
     if (isOpen()) refreshWindows(false);
     winPollTimer = setInterval(() => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) { clearInterval(winPollTimer); clearInterval(snapTimer); return; }
+      if (gen !== currentViewGen() || !rootEl.isConnected) {
+        clearInterval(winPollTimer);
+        clearInterval(snapTimer);
+        clearPreviews();
+        termDialog?.close();
+        return;
+      }
       if (isOpen()) refreshWindows(false);
     }, 5000);
     snapTimer = setInterval(() => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) { clearInterval(winPollTimer); clearInterval(snapTimer); return; }
+      if (gen !== currentViewGen() || !rootEl.isConnected) return;
       if (isOpen() && winAuto && winList.some((w) => !w.minimized)) {
         snapNonce = Date.now();
         const imgs = [...rootEl.querySelectorAll('[data-w-body] img[src*="/api/window/shot"]')];

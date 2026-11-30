@@ -324,6 +324,9 @@ CLI_APP_EXES = {
     "code.exe", "cursor.exe", "antigravity.exe", "java.exe", "javaw.exe", "dotnet.exe",
     "pwsh.exe", "powershell.exe", "cmd.exe", "msedgewebview2.exe",
 }
+PROTECTED_WINDOW_EXES = {"chatgpt.exe", "codex.exe", "electron.exe", "msedgewebview2.exe",
+                         "conhost.exe", "openconsole.exe", "wt.exe", "windowsterminal.exe", "agent-cli-hub.exe"}
+WM_CLOSE = 0x0010
 SKIP_WINDOW_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow", "Shell_SecondaryTrayWnd"}
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
@@ -353,6 +356,8 @@ u32.EnumWindows.argtypes = [_WNDENUMPROC, wt.LPARAM]
 u32.EnumWindows.restype = wt.BOOL
 u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 u32.GetWindowThreadProcessId.restype = wt.DWORD
+u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u32.PostMessageW.restype = wt.BOOL
 u32.GetWindowTextLengthW.argtypes = [wt.HWND]
 u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
@@ -447,6 +452,8 @@ def cmd_list_windows(req):
     term_desc = _descendant_pids(procs, term_roots)
     hub_desc = _descendant_pids(procs, hub_roots)
     include_all = bool(req.get("all"))
+    include_browsers = bool(req.get("include_browsers"))
+    linked_only = bool(req.get("linked_only"))
     found = []
 
     def enum_cb(hwnd, _lp):
@@ -475,11 +482,13 @@ def cmd_list_windows(req):
         exe = procs.get(pid_val, ("", 0))[0]
         exe_low = exe.lower()
         linked = pid_val in term_desc
+        if linked_only and not linked:
+            return True
         hub_child = (not linked) and (pid_val in hub_desc)
         is_browser = exe_low in BROWSER_EXES
         controlled = linked or (is_browser and _is_automated_browser(pid_val))
         is_cli_app = exe_low in CLI_APP_EXES or cls_buf.value == "ConsoleWindowClass"
-        if not (include_all or linked or controlled):
+        if not (include_all or linked or controlled or (include_browsers and is_browser)):
             return True
         rect = wt.RECT()
         u32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -494,6 +503,8 @@ def cmd_list_windows(req):
             "exe": exe or "app",
             "title": title[:160],
             "linked": linked,
+            "closable": linked and bool(exe) and exe_low not in PROTECTED_WINDOW_EXES
+                        and not any(name in title.lower() for name in ("chatgpt", "codex")),
             "controlled": controlled,
             "hubChild": hub_child,
             "browser": is_browser,
@@ -587,6 +598,22 @@ def cmd_focus_window(req):
     return {"ok": True}
 
 
+def cmd_close_window(req):
+    expected_pid, hwnd = int(req["pid"]), int(req["hwnd"])
+    windows = cmd_list_windows({"term_pids": req.get("term_pids", []), "linked_only": True})["windows"]
+    target = next((w for w in windows if w["hwnd"] == hwnd and w["pid"] == expected_pid), None)
+    if not target or not target["closable"]:
+        return {"ok": False, "error": "이 세션에서 종료할 수 있는 창을 찾지 못했습니다."}
+    command = _proc_cmdline(expected_pid).lower()
+    if not command or any(marker in command for marker in ("openai.codex", "openai.chatgpt", "chatgpt.exe", "codex.exe")):
+        return {"ok": False, "error": "이 창의 종료 대상 프로세스를 확인할 수 없습니다."}
+    pid = wt.DWORD()
+    u32.GetWindowThreadProcessId(wt.HWND(hwnd), ctypes.byref(pid))
+    if pid.value != expected_pid or not u32.PostMessageW(wt.HWND(hwnd), WM_CLOSE, 0, 0):
+        return {"ok": False, "error": "창에 종료 요청을 전달하지 못했습니다."}
+    return {"ok": True}
+
+
 HANDLERS = {
     "list": cmd_list,
     "read": cmd_read,
@@ -596,6 +623,7 @@ HANDLERS = {
     "list_windows": cmd_list_windows,
     "capture_window": cmd_capture_window,
     "focus_window": cmd_focus_window,
+    "close_window": cmd_close_window,
 }
 
 for line in sys.stdin:

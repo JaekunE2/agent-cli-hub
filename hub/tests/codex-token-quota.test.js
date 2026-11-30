@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { estimateQuota } = require('../codex-token-quota');
 const { syncQuota } = require('../codex-token-quota-state');
 const { effectiveBudget, calibrate } = require('../codex-token-calibration');
+const { estimatesFor } = require('../codex-token-estimate');
 const state = tier => ({ tier, hasAnchor: false, weightedBudgetSum: 0, weightPoints: 0,
   pendingCostUsd: 0, pendingPoints: 0 });
 const row = (ts, weeklyUsed, costUsd) => ({ ts, weeklyUsed, costUsd });
@@ -21,19 +22,47 @@ test('flat micro-polls retain cost and accumulate ten points of calibration', ()
   assert.equal(s.weightPoints, 10);
 });
 
-test('Pro mid-cycle attachment separates local and external usage', () => {
-  const first = estimateQuota([row(1, 50, 74.982)], 'pro', null, 2000);
+test('an explicitly identified 10x quota retains the existing estimation behavior', () => {
+  const first = estimateQuota([row(1, 50, 74.982)], 'pro_200_10x', null, 2000);
   assert.equal(first.priorUsd, 500);
   assert.equal(first.percent.toFixed(1), '15.0');
   assert.equal(first.externalPercent.toFixed(1), '35.0');
-  const outside = estimateQuota([row(1, 50, 74.982), row(2, 60, 5)], 'pro', first.tracker, 2000);
+  const outside = estimateQuota([row(1, 50, 74.982), row(2, 60, 5)], 'pro_200_10x', first.tracker, 2000);
   assert.equal(outside.basisUsd, 500);
   assert.equal(outside.percent.toFixed(1), '16.0');
   assert.equal(outside.note, 'skipped_external_auto');
   const clean = estimateQuota([row(1, 50, 74.982), row(2, 60, 5), row(3, 70, 52)],
-    'pro', outside.tracker, 2000);
+    'pro_200_10x', outside.tracker, 2000);
   assert.equal(clean.basisUsd.toFixed(2), '505.71');
   assert.equal(clean.percent.toFixed(1), '26.1');
+});
+
+test('monthly Pro 200 pricing and observed weekly percent do not imply a weekly USD basis', () => {
+  const snapshots = new Map([
+    ['pro@example.test', { ts: 1, reset: 2000, plan: 'pro', weeklyUsed: 66 }],
+    ['plus@example.test', { ts: 1, reset: 2000, plan: 'plus', weeklyUsed: 56 }],
+  ]);
+  const [pro, plus] = estimatesFor([], new Map(), snapshots, {}, { 'pro@example.test': 'pro_200' });
+  assert.deepEqual(pro.subscription, { plan: 'pro_200', monthlyListUsd: 200 });
+  assert.equal(pro.accountUsed, 66);
+  assert.equal(pro.percent, null);
+  assert.equal(pro.basisUsd, undefined);
+  assert.equal(estimateQuota([row(1, 66, 119.98)], 'pro', null, 2000).percent, null);
+  assert.deepEqual(plus.subscription, { plan: 'plus', monthlyListUsd: 20 });
+  assert.equal(plus.basisUsd, 50);
+});
+
+test('an account setting enables a Pro local estimate using a separate USD basis', () => {
+  const account = 'pro@example.test';
+  const rows = new Map([[account, [{ ...row(1, 66, 0), model: 'gpt-6.2-sol', tokens: [60_000_000, 0, 0, 0] }]]]);
+  const snapshots = new Map([[account, { ts: 2, reset: 2000, plan: 'pro', weeklyUsed: 66 }]]);
+  const [pro] = estimatesFor([], rows, snapshots, {}, { [account]: { plan: 'pro_200', weeklyBasisUsd: 300 } });
+  assert.equal(pro.subscription.monthlyListUsd, 200);
+  assert.equal(pro.percent, 40);
+  assert.equal(pro.basisUsd, 300);
+  assert.equal(pro.basisSource, 'configured');
+  assert.equal(pro.accountUsed, 66);
+  assert.equal(pro.externalPercent, undefined);
 });
 
 test('external-only jumps, cached observations and repeated reads add no local usage', () => {

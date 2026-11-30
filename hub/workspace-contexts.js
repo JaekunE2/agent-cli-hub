@@ -34,11 +34,6 @@ function requireTrusted(state, inspector, row) {
   }
 }
 
-function sameContext(a, b) {
-  return a.revision === b.revision && sameFolder(a.primary, b.primary) && a.refs.length === b.refs.length
-    && a.refs.every((ref, index) => sameFolder(ref, b.refs[index]));
-}
-
 function createWorkspaceContexts(file) {
   function read() {
     let text;
@@ -83,7 +78,11 @@ function createWorkspaceContexts(file) {
     const term = termEntry?.alias ? null : termEntry;
     const key = nativeKey || termEntry?.alias || termKey;
     const native = key !== termKey && rows[key];
-    const conflict = ambiguous || (term && native) || (nativeKey && termEntry?.alias && nativeKey !== termEntry.alias);
+    const sameClosedSession = ambiguous && native && session.candidates?.every((candidate) => {
+      const entry = rows[candidate.termKey];
+      return candidate.term.exited !== null && (entry?.termGeneration !== candidate.generation || entry.alias === key);
+    });
+    const conflict = (ambiguous && !sameClosedSession) || (term && native) || (nativeKey && termEntry?.alias && nativeKey !== termEntry.alias);
     return { key, row: conflict ? null : native || term, conflict };
   }
 
@@ -152,13 +151,13 @@ function createWorkspaceContexts(file) {
         if (key !== termKey) state.sessionFolders[termKey] = { termGeneration: generation, alias: key };
       });
     },
-    guardInput(session, applied, inspector) {
+    guardInput(session, applied, inspector, { linkedTerminal = false } = {}) {
       const state = read();
       const { row, conflict } = locate(state, session);
-      if (applied) requireTrusted(state, inspector, applied);
       if (conflict) throw new WorkspaceError(409, 'SESSION_AMBIGUOUS', 'Session linkage is ambiguous');
-      if (row) requireTrusted(state, inspector, row);
-      if ((row || applied) && (!row || !applied || !sameContext(row, applied))) {
+      // Saved edits apply on the next launch. Check trust against the folders this terminal actually uses.
+      if (applied) requireTrusted(state, inspector, applied);
+      if (row && !linkedTerminal) {
         throw new WorkspaceError(409, 'FOLDERS_PENDING_RESTART', 'Restart the session to apply the folder settings');
       }
     },

@@ -1,8 +1,9 @@
 'use strict';
 
 const multipliers = { plus: 1, pro_100: 5, pro_200_10x: 10, pro_200_20x: 20 };
-const tierFor = plan => plan === 'pro' ? 'pro_200_10x' : plan;
+const monthly = { plus: 20, pro_100: 100, pro_200: 200, pro_200_10x: 200, pro_200_20x: 200, pro_500: 500 };
 const priorFor = tier => multipliers[tier] ? 50 * multipliers[tier] : null;
+const monthlyFor = tier => Object.hasOwn(monthly, tier) ? monthly[tier] : null;
 
 function effectiveBudget(state) {
   const prior = priorFor(state.tier);
@@ -28,4 +29,4 @@ function calibrate(state, cost, points, clean = false) {
   state.note = 'calibrated';
 }
 
-module.exports = { tierFor, priorFor, effectiveBudget, calibrate };
+module.exports = { priorFor, monthlyFor, effectiveBudget, calibrate };

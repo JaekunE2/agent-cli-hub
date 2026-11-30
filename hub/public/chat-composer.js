@@ -792,6 +792,7 @@ function viewTranscript() {
   winCtl = window.ACH_DOCK.mountWindowsPane({
     rootEl: dock.getBody('windows'),
     termId: linkedTerm?.id || null,
+    sessionId: sid,
     consolePid: linkedConPid || null,
     cwd: cwdPath,
     gen,
@@ -805,11 +806,13 @@ const chatLaunchPrefs = new Map();
 const chatSendRecovery = new Map();
 let pendingReviewDraft;
 
-function stageReviewInChat(text, attachment, target = null) {
-  const sel = state.sel;
+function stageReviewInChat(text, attachment, target = null, { navigate = false } = {}) {
+  const active = state.sel;
+  const matches = !target || (active.kind === target.kind && String(active.id) === String(target.id));
+  const sel = navigate && !matches ? { kind: target.kind, id: target.id } : active;
   if (!['term', 'recent', 'console'].includes(sel.kind)) return false;
   if (target && (sel.kind !== target.kind || String(sel.id) !== String(target.id))) return false;
-  const activeComposer = $('.chat-comp-host', $('#view'));
+  const activeComposer = sel.kind === active.kind && String(sel.id) === String(active.id) ? $('.chat-comp-host', $('#view')) : null;
   if (activeComposer?.getClientRects().length && activeComposer._stageChatDraft) {
     activeComposer._stageChatDraft(text, attachment);
     return true;
@@ -874,8 +877,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="att-strip" data-chat-atts hidden></div>
     <div class="chat-quote-bar" data-chat-send-error hidden>
       <span role="status" data-chat-send-note></span>
-      <button type="button" class="btn-sm" data-chat-retry>다시 전송</button>
-      <button type="button" class="ghost btn-sm" data-chat-dismiss>닫기</button>
+      <div class="chat-send-error-actions">
+        <button type="button" class="btn-sm" data-chat-retry>다시 전송</button>
+        <button type="button" class="ghost btn-sm" data-chat-dismiss>닫기</button>
+      </div>
     </div>
     <div class="chat-quote-bar" data-chat-quote hidden>
       <span class="chat-quote-lbl" data-chat-quote-txt></span>
@@ -1385,7 +1390,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
   const sendToTerm = async (id, text, waitForReady = false, resendIfMissing = false, nativeCommand = null, immediate = false) => {
     const result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady, resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand, ...(immediate ? { immediate: true } : {}) } });
-    if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: result.delivery });
+    if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'), {
+      delivery: result.delivery, code: result.code, failedTermId: id,
+    });
     if (!nativeCommand) notifySent(id, text, result.submittedText);
     if (nativeCommand?.tui && barHost.isConnected) {
       const term = findLiveTerm();
@@ -1418,7 +1425,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         openMode: 'dashboard',
       };
       const res = await runSwitchRequest(payload);
-      if (!res?.ok) throw new Error(res?.error || '설정 변경 적용에 실패했습니다');
+      if (!res?.ok) throw Object.assign(new Error(res?.error || '설정 변경 적용에 실패했습니다'),
+        { delivery: payload.followUp ? res?.delivery : 'not-sent' });
       if (res.term) {
         activeTermId = String(res.term.id);
         baselineAccId = cfg.account;
@@ -1430,7 +1438,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (res.term && !state.terms.some((x) => String(x.id) === String(res.term.id))) {
         state.terms = [res.term, ...state.terms];
       }
-      if (pendingText && !res.term?.id) throw new Error('터미널을 열 수 없습니다.');
+      if (pendingText && !res.term?.id) throw Object.assign(new Error('터미널을 열 수 없습니다.'),
+        { delivery: payload.followUp ? undefined : 'not-sent' });
       if (pendingText && res.term?.id) {
         if (res.deliveryError) throw new Error(res.deliveryError);
         if (!res.followUpSubmitted) await sendToTerm(res.term.id, pendingText, true);
@@ -1460,7 +1469,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       ...(cfg.agent === 'claude' ? { skipPermissions: true, fork: !!liveDesktop } : {}),
     };
     const t = await api('/api/term/new', { method: 'POST', body });
-    if (t.error || !t.id) throw new Error(t.error || '터미널을 열 수 없습니다.');
+    if (t.error || !t.id) throw Object.assign(new Error(t.error || '터미널을 열 수 없습니다.'), { delivery: 'not-sent', code: t.code });
     activeTermId = String(t.id);
     if (!state.terms.some((term) => String(term.id) === activeTermId)) state.terms = [t, ...state.terms];
     if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
@@ -1595,7 +1604,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const showSendError = () => {
     const record = chatSendRecovery.get(recoveryKey);
     sendError.hidden = !record?.error;
-    sendNote.textContent = record?.error ? (record.uncertain ? `전달 여부 확인 필요 · ${record.error}` : record.error) : '';
+    sendNote.textContent = record?.error ? `${record.uncertain ? '전달 여부 확인 필요' : '전송 실패'} · ${record.error}` : '';
     $('[data-chat-retry]', barHost).disabled = Boolean(record?.sending);
   };
   const recovered = chatSendRecovery.get(recoveryKey);
@@ -1857,7 +1866,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             busyModeBtn.setAttribute('aria-pressed', 'false');
             busyModeBtn.textContent = '작업 중 · 대기 전송';
           }
-          await sendToTerm(existing.id, text, false, retry, nativeCommand, useImm);
+          await sendToTerm(existing.id, text, !useImm && existing.status !== 'busy', retry, nativeCommand, useImm);
           syncConn();
           return;
         } catch (sendErr) {
@@ -1888,6 +1897,23 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const t = await launchAndSend();
       if (t) toast(`터미널 t:${t.id}을(를) 연결해 메시지를 전송했습니다`);
     } catch (er) {
+      if (!nativeCommand && sid && getConfig().agent === 'codex' && er.code === 'CODEX_SOURCE_MISSING' && er.delivery === 'not-sent') {
+        try {
+          const cfg = getConfig();
+          const recovered = await api('/api/term/new', { method: 'POST', body: {
+            kind: 'codex', resume: sid, recoverFollowUp: text, failedTermId: er.failedTermId, cwd,
+            model: cfg.model || undefined, effort: cfg.effort || undefined, account: cfg.account || undefined,
+          } });
+          if (!recovered.recovered || !recovered.id) throw Object.assign(
+            new Error(recovered.error || '복구 세션으로 전송하지 못했습니다.'), { delivery: recovered.delivery });
+          await refreshOverview();
+          if (barHost.isConnected) openResumedTerm(recovered, { kind: 'codex' }, 'chat');
+          toast('남아 있는 대화 이력과 메시지를 새 Codex 세션에 전달했습니다.');
+          return;
+        } catch (recoveryError) {
+          er = recoveryError;
+        }
+      }
       if (areaReview) throw er;
       record.error = er.message;
       record.uncertain = er.delivery !== 'not-sent';

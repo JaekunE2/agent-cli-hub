@@ -17,7 +17,7 @@ const { spawnCli } = require('./project-plan');
 const { listSubagents, readSubagentDetail } = require('./subagent-monitor');
 const { parentSession, transcriptFile } = require('./subagent-files');
 const { isGitWorkspace } = require('./non-git-turn-snapshot');
-const { sessionStartupBlock, waitForTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
+const { sessionStartupBlock, waitForTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
 const { hasAgyCliConversation } = require('./agy-session');
 const { collectSessionTraces } = require('./session-traces');
 const { readTurnTokens } = require('./codex-token-ledger');
@@ -27,6 +27,10 @@ const { unsupported } = require('./workspace-launch');
 const { WorkspaceError } = require('./workspace-paths');
 const { createFolderListSummaries, local, workspaceFailure } = require('./routes-workspace-folders');
 const { discoverSlashCommands } = require('./slash-discovery');
+const { systemShell } = require('./system-shells');
+const { windowParentOf } = require('./window-parent');
+const { canCloseDormantTerm } = require('./dormant-term-cleanup');
+const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSource } = require('./codex-resume');
 
 const OV_TTL = 2500;
 const isNativeSlash = b => b.nativeSlash === true && typeof b.text === 'string'
@@ -411,11 +415,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (parentTermId && (!/^\d+$/.test(parentTermId) || !hub.terms.has(parentTermId))) {
       return send(res, 400, { error: '터미널 ID가 올바르지 않습니다.' });
     }
+    const windowParent = p === '/api/term/new' && windowParentOf(hub, b.windowParent);
     const retry = p === '/api/projects/start' && b.retry === true;
     const submitDraft = retry && b.submitDraft === true;
     let projectTask, projectPrompt, launchAccount, projectRefsBlock = '';
     let reuseTerm, agentSource, preparedVault, mcpFallback;
     let projectRoot, projectSource;
+    let recovery;
     const sourceOf = (cli, resume) => {
       const native = execution?.native(nativeFolderKey(index?.get(resume)?.agent || cli, resume));
       if (execution?.hasContext(native)) return native;
@@ -423,12 +429,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     };
     const plan = (cli, cwd, resume) => execution?.plan({
       source: sourceOf(cli, resume), folders, cwd, matchCwd: !!projectTask, projectRoot,
-      resumeKey: !b.fork && (cli !== 'agy' || hasAgyCliConversation(resume)) ? nativeFolderKey(cli, resume) : '',
+      resumeKey: !recovery && !b.fork && (cli !== 'agy' || hasAgyCliConversation(resume)) ? nativeFolderKey(cli, resume) : '',
       skipPermissions, external: !projectTask && b.admin,
     });
     const existingInfo = async (t) => {
       await execution?.guardTerm(t);
-      if (folders !== undefined) throw new WorkspaceError(409, 'FOLDERS_PENDING_RESTART', 'Restart the session to apply the folder settings');
+      if (folders !== undefined) throw new WorkspaceError(409, 'FOLDERS_ALREADY_RUNNING', 'Folder settings can be applied when starting a new terminal');
       const context = local(req) && await execution?.describe(t);
       return { ...hub.termInfo(t), ...(context ? { folders: context } : {}), existing: true };
     };
@@ -472,7 +478,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (folders !== undefined && requestedCwd) {
         await execution.plan({ folders, cwd: requestedCwd, projectRoot, skipPermissions });
       }
-      await plan(kind, plannedCwd, b.resume);
+      if (!existing || folders !== undefined) await plan(kind, plannedCwd, b.resume);
       if (retry && last && task.reviewPaused && deliveryError(task.reviewNote) && projectDeliveryResult(hub, last)) {
         return send(res, 200, { ...hub.termInfo(last), existing: true, resultReceived: true });
       }
@@ -579,14 +585,27 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const version = project.versions?.find((item) => item.number === task.version);
       if (version) b._rawPrompt = `[Project version: v${version.number}]\n${version.goal}\n\n${b._rawPrompt}`;
     }
-    if (b.resume && !b.fork && !projectTask) {
+    if (b.resume && !b.fork && !projectTask && !b.recoverFollowUp) {
       const existingTerm = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === b.resume);
       if (existingTerm) {
-        await plan(b.kind, requestedCwd, b.resume);
+        if (folders !== undefined) await plan(b.kind, requestedCwd, b.resume);
         return send(res, 200, await existingInfo(existingTerm));
       }
     }
-    let workspaceLaunch = await plan(b.kind, projectTask ? b.cwd : requestedCwd, b.resume);
+    if (p === '/api/term/new' && b.kind === 'codex' && b.resume) {
+      const doc = index.get(b.resume);
+      const failed = hub.terms.get(String(b.failedTermId || ''));
+      const args = failed?.meta?.args || [];
+      const broken = (args[args.indexOf('resume') + 1] === b.resume && args.includes('resume') && codexResumeFailure(hub, failed))
+        || await missingCodexSource(doc?.file);
+      const followUp = typeof b.recoverFollowUp === 'string' ? b.recoverFollowUp.trim() : '';
+      if (broken && (!followUp || b.admin)) return send(res, 409, { error: MISSING_SOURCE_MESSAGE, code: MISSING_SOURCE, delivery: 'not-sent' });
+      if (followUp) {
+        if (!broken) return send(res, 409, { error: 'Codex 복구에 필요한 원본 누락을 확인할 수 없습니다.', delivery: 'not-sent' });
+        recovery = { doc, followUp };
+      }
+    }
+    let workspaceLaunch = reuseTerm ? null : await plan(b.kind, projectTask ? b.cwd : requestedCwd, b.resume);
     const yolo = !workspaceLaunch && b.skipPermissions !== false;
     let cmd, args = [], title;
     if (b.kind === 'claude') {
@@ -605,9 +624,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (projectTask) extra.push('-c', `shell_environment_policy.set.HUB_PROJECT_RUN_ID="${crypto.randomUUID()}"`);
       if (yolo) extra.push('--dangerously-bypass-approvals-and-sandbox');
       extra.push(...cliModelEffortArgs('codex', b.model, b.effort));
-      if (b.resume && /^[\w-]+$/.test(b.resume)) extra.push('resume', b.resume);
+      if (!recovery && b.resume && /^[\w-]+$/.test(b.resume)) extra.push('resume', b.resume);
       ({ cmd, args } = hub.codexLaunch(extra));
-      title = b.resume ? `codex resume ${b.resume.slice(0, 8)}` : 'codex';
+      title = recovery ? `(복구) ${String(recovery.doc?.title || 'Codex').split('\n')[0].slice(0, 60)}`
+        : b.resume ? `codex resume ${b.resume.slice(0, 8)}` : 'codex';
     } else if (b.kind === 'cursor') {
       const ca = [config.cursorAgent, path.join(os.homedir(), 'AppData', 'Local', 'cursor-agent', 'cursor-agent.cmd')].find((f) => f && fs.existsSync(f)) || 'cursor-agent.cmd';
       cmd = 'cmd.exe'; args = ['/c', ca];
@@ -621,16 +641,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (yolo) args.push('--dangerously-skip-permissions');
       args.push(...cliModelEffortArgs('agy', b.model, b.effort));
       title = b.resume ? `agy ${b.resume.slice(0, 8)}` : 'agy';
-    } else if (b.kind === 'cmd') { cmd = 'cmd.exe'; title = 'cmd'; }
-    else if (b.kind === 'pwsh') {
-      const pwshExe = ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'pwsh.exe'].find((f) => f === 'pwsh.exe' || fs.existsSync(f));
-      cmd = pwshExe; args = ['-NoLogo']; title = 'pwsh';
-    } else if (b.kind === 'ubuntu') {
-      cmd = 'wsl.exe'; args = []; title = 'Ubuntu (WSL)';
-    } else if (b.kind === 'gitbash') {
-      const bashExe = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe', 'bash.exe'].find((f) => f === 'bash.exe' || fs.existsSync(f));
-      cmd = bashExe; args = ['--login', '-i']; title = 'Git Bash';
-    } else { cmd = 'powershell.exe'; args = ['-NoLogo']; title = 'powershell'; }
+    } else {
+      try { ({ cmd, args, title } = await systemShell(b.kind) || await systemShell('powershell')); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
 
     let cwd = b.cwd;
     if (!projectTask && b.admin) {
@@ -691,7 +705,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (!!current !== !!workspaceLaunch) throw new WorkspaceError(409, 'REVISION_CONFLICT', 'Folder settings changed during launch');
       workspaceLaunch = current;
     }
-    const t = reuseTerm || hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind });
+    const t = reuseTerm || hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind });
     const result = await t.spawnResult;
     if (result?.error || (!result && !reuseTerm)) {
       if (!reuseTerm) hub.terms.delete(t.id);
@@ -701,6 +715,29 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     if (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
       accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: b.kind, model: b.model || '', effort: b.effort || '' });
+    }
+    if (recovery) {
+      const messages = recovery.doc?.msgs || transcript(b.resume, 80)?.messages || [];
+      const { file, instruction } = writeBranchContextFile({
+        uploadsDir: path.join(baseDir, 'data', 'project-prompts'), sourceSessionId: b.resume,
+        sourceTitle: recovery.doc?.title, sourceAgent: 'codex', targetAgent: 'codex',
+        cwd, messages, atIndex: messages.length - 1, followUp: recovery.followUp,
+      });
+      conversationBranches?.addBranch({
+        parentSessionId: b.resume, childSessionId: null, termId: t.id, sourceAgent: 'codex', targetAgent: 'codex',
+        mode: 'handoff', atIndex: Math.max(0, messages.length - 1), branchTitle: title,
+        anchorText: path.basename(file), native: false,
+      });
+      overviewStale();
+      let ready = false;
+      try {
+        await waitForTerminalInput(hub, t);
+        ready = true;
+        await dispatchTerminalPrompt(hub, t, instruction, { cli: 'codex' });
+      } catch (error) {
+        return send(res, 409, { error: error.message, delivery: ready ? error.delivery : 'not-sent', term: hub.termInfo(t) });
+      }
+      return send(res, 200, { ...hub.termInfo(t), recovered: true, submittedText: instruction });
     }
     if (projectTask) {
       if (reuseTerm && projectPrompt && !t.meta.projectPrompt && !hub.termSessionId?.(t)) {
@@ -2321,17 +2358,50 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     if (p === '/api/term/windows') {
       const id = url.searchParams.get('id') || '', pidParam = Number(url.searchParams.get('pid') || 0);
+      const sid = url.searchParams.get('sid') || '';
       const showAll = url.searchParams.get('all') === '1';
+      const scoped = !!(id || sid || pidParam > 0);
       const t = id ? hub.terms.get(id) : null;
       const termPidSet = new Set();
-      if (t?.pid) termPidSet.add(t.pid);
-      if (t?.proc?.pid) termPidSet.add(t.proc.pid);
-      if (pidParam > 0) termPidSet.add(pidParam);
-      const tSid = t ? hub.termSessionId?.(t) : null;
+      if (t?.exited === null) {
+        if (t.pid) termPidSet.add(t.pid);
+        if (t.proc?.pid) termPidSet.add(t.proc.pid);
+      }
+      if (pidParam > 0 && req.method !== 'POST') termPidSet.add(pidParam);
+      const tSid = (t && hub.termSessionId?.(t)) || sid;
       if (tSid) {
         for (const ls of hub.liveSessions?.() || []) {
           if (ls?.sessionId === tSid && ls?.pid) termPidSet.add(ls.pid);
         }
+      }
+      const children = [...hub.terms.values()].filter((child) => {
+        if (child === t || child.exited !== null || hub.agentOf?.(child)) return false;
+        const owner = child.meta?.windowParent;
+        return owner ? (id && owner.termId === id) || (tSid && owner.sessionId === tSid)
+          : id && String(child.meta?.parentTermId || '') === id;
+      });
+      for (const child of children) {
+        if (child.pid) termPidSet.add(child.pid);
+        if (child.proc?.pid) termPidSet.add(child.proc.pid);
+      }
+      if (req.method === 'POST') {
+        const b = await body(req);
+        if (b.termId != null) {
+          const child = children.find(term => String(term.id) === String(b.termId));
+          if (!child) { send(res, 404, { ok: false, error: '이 세션에 연결된 터미널을 찾을 수 없습니다.' }); return true; }
+          hub.forgetTerm(child);
+          overviewStale();
+          send(res, 200, { ok: true, closeRequested: true });
+          return true;
+        }
+        if (!termPidSet.size || !Number.isSafeInteger(b.hwnd) || b.hwnd <= 0
+          || !Number.isSafeInteger(b.pid) || b.pid <= 0) {
+          send(res, 400, { ok: false, error: '종료할 창의 세션과 창 정보를 확인할 수 없습니다.' });
+          return true;
+        }
+        const r = await hub.helperCall({ op: 'close_window', hwnd: b.hwnd, pid: b.pid, term_pids: [...termPidSet] });
+        send(res, r.ok ? 200 : 409, { ...r, closeRequested: !!r.ok });
+        return true;
       }
       const pidSet = new Set(termPidSet);
       const ptyHostPid = hub.getPtyHostPid?.();
@@ -2343,8 +2413,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           if (tm.proc?.pid) pidSet.add(tm.proc.pid);
         }
       }
-      const r = await hub.helperCall({ op: 'list_windows', term_pids: [...termPidSet], pids: [...pidSet], all: showAll });
-      send(res, 200, { ok: r.ok !== false, windows: r.windows || [], error: r.error || null });
+      const r = await hub.helperCall({ op: 'list_windows', term_pids: [...termPidSet], pids: [...pidSet], all: !scoped && showAll, include_browsers: !scoped, linked_only: scoped });
+      const terminals = children.map(hub.termInfo);
+      const windows = (r.windows || []).filter(w => !scoped || w.linked);
+      send(res, 200, { ok: r.ok !== false, windows, terminals, error: r.error || null });
       return true;
     }
     if (p === '/api/window/shot') {
@@ -2364,8 +2436,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     if (p === '/api/term/send' && req.method === 'POST') {
       const b = await body(req); const t = hub.terms.get(String(b.id));
-      if (!t || t.exited !== null) { send(res, 404, { ok: false, error: 'no such running terminal', delivery: 'not-sent' }); return true; }
-      await hub.workspaceExecution?.guardTerm(t);
+      if (!t || t.exited !== null) {
+        const failure = t && codexResumeFailure(hub, t);
+        send(res, failure ? 409 : 404, { ok: false, error: failure || 'no such running terminal', delivery: 'not-sent', ...(failure ? { code: MISSING_SOURCE } : {}) });
+        return true;
+      }
+      try { await hub.workspaceExecution?.guardTerm(t); }
+      catch (error) {
+        if (!(error instanceof WorkspaceError)) throw error;
+        send(res, error.status, { ...workspaceFailure(error, req), delivery: 'not-sent' });
+        return true;
+      }
       if ((t._promptSubmission || t._projectDispatchPending) && (b.text || b.immediate || b.submit)) {
         send(res, 409, { ok: false, error: '터미널 입력을 전송 중입니다.', delivery: 'not-sent' }); return true;
       }
@@ -2373,7 +2454,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         try { await waitForTerminalInput(hub, t); }
         catch (error) {
           if (error instanceof WorkspaceError) throw error;
-          send(res, 409, { ok: false, error: error.message, delivery: 'not-sent' }); return true;
+          send(res, 409, { ok: false, error: error.message, delivery: 'not-sent', code: error.code }); return true;
         }
       }
       if (b.submit || b.immediate || b.text) {
@@ -2454,7 +2535,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
         } catch (e) {
           if (e instanceof WorkspaceError) throw e;
-          send(res, 409, { ok: false, error: e.message });
+          send(res, 409, { ok: false, error: e.message, code: e.code, ...(e.delivery ? { delivery: e.delivery } : {}) });
         }
         return true;
       }
@@ -2496,12 +2577,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (kind === 'codex') ({ cmd, args } = hub.codexLaunch([...(yolo ? ['--dangerously-bypass-approvals-and-sandbox'] : []), ...cliModelEffortArgs('codex', b.model, b.effort), ...(b.resume ? ['resume', b.resume] : [])]));
       else if (kind === 'agy') { cmd = hub.agyExe(); if (b.resume) args.push('--conversation', b.resume); if (yolo) args.push('--dangerously-skip-permissions'); args.push(...cliModelEffortArgs('agy', b.model, b.effort)); }
       else if (kind === 'cursor') { const ca = [config.cursorAgent, path.join(os.homedir(), 'AppData', 'Local', 'cursor-agent', 'cursor-agent.cmd')].find((f) => f && fs.existsSync(f)) || 'cursor-agent.cmd'; cmd = 'cmd.exe'; args = ['/c', ca, ...(b.resume ? ['--resume', b.resume] : [])]; }
-      else if (kind === 'cmd') { cmd = 'cmd.exe'; }
-      else if (kind === 'powershell') { cmd = 'powershell.exe'; args = ['-NoLogo']; }
-      else if (kind === 'pwsh') { cmd = ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'pwsh.exe'].find((f) => f === 'pwsh.exe' || fs.existsSync(f)); args = ['-NoLogo']; }
-      else if (kind === 'ubuntu') { cmd = 'wsl.exe'; args = []; }
-      else if (kind === 'gitbash') { cmd = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files (x86)\\Git\\bin\\bash.exe', 'bash.exe'].find((f) => f === 'bash.exe' || fs.existsSync(f)); args = ['--login', '-i']; }
-      else { cmd = 'claude.exe'; if (b.resume) args.push('--resume', b.resume); if (yolo) args.push('--dangerously-skip-permissions'); args.push(...cliModelEffortArgs('claude', b.model, b.effort)); }
+      else {
+        let shell;
+        try { shell = await systemShell(kind); }
+        catch (e) { send(res, 400, { error: e.message }); return true; }
+        if (shell) ({ cmd, args } = shell);
+        else { cmd = 'claude.exe'; if (b.resume) args.push('--resume', b.resume); if (yolo) args.push('--dangerously-skip-permissions'); args.push(...cliModelEffortArgs('claude', b.model, b.effort)); }
+      }
       send(res, 200, hub.launchExternalWindow({ cwd, title: `${kind} ${b.resume ? b.resume.slice(0, 8) : ''}`.trim(), cmd, args, openMode: b.openMode || 'external', admin: !!b.admin }));
       return true;
     }
@@ -2522,8 +2604,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { ok: true, removed: discardUnusedProjectTerm(hub.terms.get(String(b.id))) });
       return true;
     }
-    if (p === '/api/term/close' && req.method === 'POST') {
+    if ((p === '/api/term/close' || p === '/api/term/cleanup') && req.method === 'POST') {
       const b = await body(req); const t = hub.terms.get(String(b.id));
+      if (p === '/api/term/cleanup') {
+        const allowed = b.cleanup === 'dormant' ? await canCloseDormantTerm(hub, t, b.startedAt).catch(() => false)
+          : b.cleanup === 'exited' && t && t.exited !== null;
+        if (!allowed) { send(res, 409, { ok: false, skipped: true }); return true; }
+      }
       if (t) {
         const pt = t.meta?.projectTask;
         if (pt && ![...hub.terms.values()].some((other) => other !== t && other.exited === null
@@ -2584,7 +2671,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     try { return await handleSessionRoutes(p, url, req, res, body, send, authed); }
     catch (error) {
       if (!(error instanceof WorkspaceError)) throw error;
-      send(res, error.status, workspaceFailure(error, req));
+      send(res, error.status, { ...workspaceFailure(error, req), ...(error.delivery ? { delivery: error.delivery } : {}) });
       return true;
     }
   };

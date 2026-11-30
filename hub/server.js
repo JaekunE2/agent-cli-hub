@@ -223,7 +223,7 @@ function makeGpuQ() {
 function makeResearch() {
   try {
     return require('./research')({
-      terms: hub.terms, createTerm: hub.createTerm, liveSessions: () => hub.liveSessions(), helperCall, index, aiUsage: hub.aiUsage,
+      terms: hub.terms, createTerm: hub.createTerm, termSessionId: hub.termSessionId, liveSessions: () => hub.liveSessions(), helperCall, index, aiUsage: hub.aiUsage,
       readTerm: hub.readTerm, sleep: hub.sleep, SUBMIT_DELAY: hub.SUBMIT_DELAY, termInfo: hub.termInfo, tokenAccounts: hub.tokenAccounts,
       notify: notifier.send, switchCandidates: hub.switchCandidates, publicUrl: () => { try { return remoteInfo().urls[0]; } catch { return null; } },
     });
@@ -685,11 +685,14 @@ server.on('upgrade', (req, sock, head) => {
   const t = hub.terms.get(url.searchParams.get('id') || '');
   if (url.pathname !== '/ws/term' || !authed(req, url) || !t) return sock.destroy();
   wss.handleUpgrade(req, sock, head, (ws) => {
+    ws.readOnlyTermViewer = url.searchParams.get('preview') === '1';
     ws.on('error', () => t.clients.delete(ws));
+    ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
     ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
     ws.send(JSON.stringify({ type: 'data', data: t.buf }));
     if (t.exited !== null) ws.send(JSON.stringify({ type: 'exit', code: t.exited }));
+    if (ws.readOnlyTermViewer) return;
     ws.on('message', (m) => {
       let msg; try { msg = JSON.parse(m); } catch { return; }
       if (!msg) return;
@@ -706,7 +709,6 @@ server.on('upgrade', (req, sock, head) => {
         for (const c of t.clients) if (c !== ws) c.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
       }
     });
-    ws.on('close', () => t.clients.delete(ws));
   });
 });
 

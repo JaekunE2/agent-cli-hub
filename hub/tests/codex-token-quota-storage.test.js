@@ -31,7 +31,11 @@ test('Hub shares persist across concurrent readers, accounts and quota resets', 
     const next = reports[0].estimates[0];
     assert.equal(next.percent, first.percent + 100 * 2 / first.basisUsd);
     assert.ok(reports.every(r => r.estimates[0].percent === next.percent));
-    const b = await readTokens({ account: other, week: true, now: 1000 }, file);
+    const optionsB = { account: other, week: true, now: 1000 };
+    assert.equal((await readTokens(optionsB, file)).estimates[0].percent, null);
+    await fs.writeFile(path.join(dir, 'codex-subscription-profiles.json'),
+      JSON.stringify({ plans: { [other]: 'pro_200_10x' } }));
+    const b = await readTokens(optionsB, file);
     assert.equal(b.estimates[0].percent, .4);
     state.events.reset = event(50, 4000, 10);
     await fs.writeFile(file, JSON.stringify(state));

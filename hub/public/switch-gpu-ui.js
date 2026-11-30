@@ -645,7 +645,7 @@ function openGpuServerDrawer(existing = null) {
     focus: true,
     bodyHTML: `<div class="ops-stack">
       <p class="ums" style="margin:0">SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
-      <p class="ums">비밀번호는 모니터링에 사용합니다. 대기열에서 작업을 실행하려면 SSH 키를 설정하세요.</p>
+      <p class="ums">Hub PC에서 대기열 작업을 실행할 때 등록한 비밀번호나 SSH 키를 사용할 수 있습니다.</p>
       <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
         <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
       </label>

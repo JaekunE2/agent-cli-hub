@@ -74,7 +74,26 @@ test('term start, resume and input honor saved folders and current trust', async
     return { consoles: [{ id: 64, pids: [64, term.pid] }] };
   };
   assert.equal((await call('/api/term/send', { id: term.id, text: 'allowed' })).status, 200);
-  store.putFolders(routes.folderSession(`term:${term.id}`), { ...folders, referenceDirs: [], revision: 1 }, inspector);
-  assert.equal((await call('/api/term/send', { id: term.id, text: 'pending' })).code, 'FOLDERS_PENDING_RESTART');
-  assert.deepEqual(writes, ['allowed']);
+  const changed = store.putFolders(routes.folderSession(`term:${term.id}`), {
+    primaryCwd: secondRef, referenceDirs: [], revision: 1,
+  }, inspector);
+  assert.equal(changed.applied.revision, 1);
+  assert.equal(changed.revision, 2);
+  assert.equal((await start({ resume: sessionId })).id, term.id);
+  assert.equal((await call('/api/term/send', { id: term.id, text: 'while settings are pending' })).status, 200);
+  assert.deepEqual(writes, ['allowed', 'while settings are pending']);
+
+  fs.renameSync(ref, ref + '-moved');
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 2100);
+  const rejected = await call('/api/term/send', { id: term.id, text: 'invalid applied path' });
+  assert.equal(rejected.code, 'FOLDER_UNTRUSTED');
+  assert.equal(rejected.delivery, 'not-sent');
+  assert.equal(writes.length, 2);
+
+  term.exited = 0;
+  const reopened = await start({ resume: sessionId });
+  assert.equal(reopened.status, 200, reopened.error);
+  assert.equal(reopened.folders.applied.primaryCwd, inspector.inspect(secondRef).path);
+  assert.deepEqual(reopened.folders.applied.referenceDirs, []);
 });

@@ -40,7 +40,7 @@ function createWorkspaceExecution(store, sessionLookup, inspect = folderInspecto
       const active = term.meta?.workspaceFolders;
       const session = forTerm(term);
       if (!session.nativeKey && active?.nativeKey) session.nativeKey = active.nativeKey;
-      if (active || store.hasContext(session)) store.guardInput(session, active?.row, await inspector());
+      if (active || store.hasContext(session)) store.guardInput(session, active?.row, await inspector(), { linkedTerminal: true });
     },
     async guardNative(key) {
       const session = native(key);

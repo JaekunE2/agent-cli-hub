@@ -5,6 +5,7 @@ if (require('./i18n').takeOver(module)) return; // English mode: messages in Eng
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { isLocalGpuHub } = require('./gpu-server-store');
 
 const DIR = __dirname;
 const terminalPort = Number(process.env.ACH_HOOK_PORT || 7777);
@@ -480,7 +481,7 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       return console.log(out.join('\n'));
     }
     const request = async (heartbeat, holderPid) => {
-      const t = await api('/api/gpu/request', { gpu: flags.gpu || 'any', mem: flags.mem, ram: flags.ram, exclusive: !!flags.exclusive, label: flags.label || rest.join(' ').slice(0, 60), estMin: flags.est, holderPid, sessionPid: SELF_PID || null, termId: SELF_TERM_ID || null, heartbeat, cwd: process.cwd() });
+      const t = await api('/api/gpu/request', { gpu: flags.gpu || 'any', mem: flags.mem, ram: flags.ram, exclusive: !!flags.exclusive, label: flags.label || rest.join(' ').slice(0, 60), estMin: flags.est, holderPid, sessionPid: SELF_PID || null, termId: SELF_TERM_ID || null, heartbeat, passwordSsh: isLocalGpuHub(BASE), cwd: process.cwd() });
       if (t.error) die(t.error);
       return t;
     };

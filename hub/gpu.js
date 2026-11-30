@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const os = require('os');
+const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
 
 function sumProcessVram(procs) {
   return procs.length && procs.every((p) => Number.isFinite(p.memMB))
@@ -20,16 +21,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   const FILE = path.join(dir, file);
   const SERVERS_FILE = path.join(dir, 'gpu-servers.json');
   const staticServers = Array.isArray(config.gpu?.servers) ? config.gpu.servers : [];
-  let serverStore = { servers: [], removedIds: [] };
-  try {
-    const raw = JSON.parse(fs.readFileSync(SERVERS_FILE, 'utf8'));
-    if (raw && typeof raw === 'object') {
-      serverStore = {
-        servers: Array.isArray(raw.servers) ? raw.servers : [],
-        removedIds: Array.isArray(raw.removedIds) ? raw.removedIds : [],
-      };
-    }
-  } catch {}
+  let serverStore = readGpuServerStore(dir);
   const saveServerStore = () => {
     try {
       fs.mkdirSync(path.dirname(SERVERS_FILE), { recursive: true });
@@ -37,17 +29,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       fs.renameSync(SERVERS_FILE + '.tmp', SERVERS_FILE);
     } catch {}
   };
-  const mergeServers = () => {
-    const removed = new Set(serverStore.removedIds || []);
-    const byId = new Map();
-    for (const s of staticServers) {
-      if (s?.id && !removed.has(s.id)) byId.set(s.id, { ...s, source: 'config' });
-    }
-    for (const s of (serverStore.servers || [])) {
-      if (s?.id) byId.set(s.id, { ...s, source: 'ui' });
-    }
-    return [...byId.values()];
-  };
+  const mergeServers = () => mergeGpuServers(config, serverStore);
   const cfg = {
     pollMs: 5000,
     marginMB: 1024,          // keep this much free on top of a request
@@ -437,8 +419,8 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   }
   // "auto": this PC's GPUs or any server marked auto:true (e.g. the big-memory, slower GX10)
   const serverCfg = (host) => cfg.servers.find((x) => x.id === host);
-  const sshLaunchAllowed = (s) => !s?.password || !!s.key;
-  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || (!!serverCfg(g.host)?.auto && sshLaunchAllowed(serverCfg(g.host)))
+  const passwordOnly = (s) => Boolean(s?.password && !s.key);
+  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || (!!serverCfg(g.host)?.auto && (!passwordOnly(serverCfg(g.host)) || t.passwordSsh))
     : !t.gpu || t.gpu === 'any' ? g.host === 'local' : t.gpu.endsWith(':*') ? g.host === t.gpu.slice(0, -2) : t.gpu === g.key;
   // Speed-aware choice for "auto" on a slower server (config speed, e.g. 0.35 = 35% of the local GPU):
   // take it now only if finishing there beats waiting for a local GPU. Unknown estimate or
@@ -757,7 +739,6 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const ahead = ln ? ln.waiting.length : 0;
       let start = null, why = '';
       if (g.error) why = g.error;
-      else if (!sshLaunchAllowed(srv)) why = 'SSH key authentication required';
       else if (!hyp.exclusive && hyp.memMB > cap) why = `메모리 부족 (최대 ~${Math.round(cap / 1024)}G)`;
       else if (g.hot) why = '과열로 새 작업 보류 중';
       else if (!ahead && fits({ ...hyp, gpu: g.key }, g, now)) start = now;
@@ -808,7 +789,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
           const r = remote.get(x.id);
           return {
             id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
-            key: x.key || '', hasPassword: Boolean(x.password), canLaunch: sshLaunchAllowed(x), workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            key: x.key || '', hasPassword: Boolean(x.password), canLaunch: true, workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
             enabled: isEnabled(x.id),
             reachable: r ? !r.list[0]?.error : null,
             error: r?.list[0]?.error || null,
@@ -930,7 +911,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (p === '/api/gpu/remote') {
       const s = cfg.servers.find((x) => x.id === url.searchParams.get('host'));
       const node = s?.slurm ? gpus.find((g) => g.key === url.searchParams.get('key'))?.node || null : null;
-      return s ? send(200, { id: s.id, canLaunch: sshLaunchAllowed(s), ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
+      return s ? send(200, { id: s.id, canLaunch: true, authMode: passwordOnly(s) ? 'password' : 'key', ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
         ...(s.slurm ? { slurm: { ...s.slurm, node } } : {}) }) : send(404, { error: 'no such server' });
     }
     if (p === '/api/gpu/ticket') {
@@ -948,11 +929,13 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       // "0" → local:0 · "spp" → any GPU on server spp · "spp:1" → that GPU · "auto" → local or auto servers · default: any local GPU
       const gpuKey = !b.gpu || b.gpu === 'any' ? 'any' : b.gpu === 'auto' ? 'auto' : /^(?:0|[1-9]\d*)$/.test(String(b.gpu)) ? `local:${b.gpu}` : String(b.gpu).includes(':') ? String(b.gpu) : `${b.gpu}:*`;
       const host = gpuKey.split(':')[0];
-      if (b.heartbeat && !sshLaunchAllowed(serverCfg(host))) return send(400, { error: 'SSH key authentication required to run GPU jobs' });
+      const passwordSsh = b.passwordSsh === true;
+      if (b.heartbeat && passwordOnly(serverCfg(host)) && !passwordSsh) return send(400, { error: 'Run password-based GPU jobs from an updated ccd on the Hub PC' });
       if (ramMB && ['any', 'local'].includes(host) && ramMB > sysRam().totalMB - cfg.ramMarginMB) return send(400, { error: `--ram ${ramMB}MB는 시스템 RAM(${sysRam().totalMB}MB)보다 큽니다` });
       // the request must fit at least one GPU it may run on (else it would wait forever)
-      const total = Math.max(0, ...gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).map((g) => g.totalMB || 0));
-      const slurmOnly = gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).every((g) => serverCfg(g.host)?.slurm);
+      const candidates = gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey, passwordSsh }, g));
+      const total = Math.max(0, ...candidates.map((g) => g.totalMB || 0));
+      const slurmOnly = candidates.every((g) => serverCfg(g.host)?.slurm);
       if (!b.exclusive && total && memMB > total - (slurmOnly ? 0 : cfg.idleMB)) {
         const big = cfg.servers.filter((s) => s.auto).map((s) => s.id);
         const syncArg = require('./i18n').language() === 'en' ? '<dir>' : '<폴더>';
@@ -961,7 +944,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const holderPid = Number(b.holderPid) || null;
       const t = {
         id: `g${++st.seq}-${crypto.randomBytes(2).toString('hex')}`, status: 'waiting', createdAt: Date.now(),
-        gpu: gpuKey,
+        gpu: gpuKey, passwordSsh,
         memMB, ramMB: ramMB || null, exclusive: !!b.exclusive, label: String(b.label || '').slice(0, 80), estMin: parseEst(b.estMin ?? b.est),
         holderPid, heartbeat: !!b.heartbeat, heartbeatAt: Date.now(),
         requester: (() => {
