@@ -3,11 +3,12 @@
 // issue as a request (R<n>), adds later comments as notes, and reports status changes back as an issue comment
 // (closing the issue on done/dropped, reopening it on reopen).
 //
-//   config requests.github: "owner/repo" | { repo, label?: "request", authors?: "collaborators" | "all", every?: 300 }
+//   config requests.github: "owner/repo" | { repo, label?: "request", authors?: "collaborators" | "all", every?: 300, user? }
 //   - authors "collaborators" (default): only issues and comments from the owner, members and collaborators.
 //     A public repository lets anyone open an issue; those are not turned into agent prompts.
 //   - label: only issues carrying this label.
-//   - token: CCD_GITHUB_TOKEN | GITHUB_TOKEN | secrets/github-token.txt | `gh auth token` | git credential (github.com).
+//   - token: CCD_GITHUB_TOKEN | GITHUB_TOKEN | secrets/github-token.txt | `gh auth token` | git credential for the
+//     repo owner's login (or config user: "login" when your login differs, e.g. a collaborator's hub).
 //     Reading a public repo works without one; comments, close and reopen need it.
 const fs = require('fs');
 const path = require('path');
@@ -32,19 +33,23 @@ module.exports = function githubSync({ conf, api, store, fetcher = globalThis.fe
   const anyone = cfg.authors === 'all';
   const log = (...a) => { try { api.log?.('[requests/github]', ...a); } catch {} };
 
-  let token = null;
+  let token = null, tokenAt = 0;
   const run = (cmd, args, input) => new Promise((ok) => {
     const c = execFile(cmd, args, { windowsHide: true, timeout: 8000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } },
       (err, out) => ok(err ? '' : String(out)));
     if (input) c.stdin.end(input);
   });
   async function githubToken() {
-    if (token !== null) return token;
+    if (token !== null && (token || Date.now() - tokenAt < 600e3)) return token;   // retry a missing token every 10 min
     let t = process.env.CCD_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '';
     if (!t && api.secretsDir) { try { t = fs.readFileSync(path.join(api.secretsDir, 'github-token.txt'), 'utf8').trim(); } catch {} }
     if (!t) t = (await run('gh', ['auth', 'token'])).trim();
-    if (!t) t = (/^password=(.+)$/m.exec(await run('git', ['credential', 'fill'], 'protocol=https\nhost=github.com\n\n')) || [])[1]?.trim() || '';
-    token = t;
+    // git credential: ask for the repository owner's login first — with several GitHub logins stored, Git Credential
+    // Manager otherwise waits on an account picker nobody sees
+    const fill = async (user) => (/^password=(.+)$/m.exec(await run('git', ['credential', 'fill'], `protocol=https\nhost=github.com\n${user ? `username=${user}\n` : ''}\n`)) || [])[1]?.trim() || '';
+    if (!t) t = await fill(cfg.repo.split('/')[0]);
+    if (!t && cfg.user) t = await fill(cfg.user);
+    token = t; tokenAt = Date.now();
     return t;
   }
   async function gh(method, p, body) {
