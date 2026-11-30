@@ -1,12 +1,17 @@
 // ---------- AI usage (relayed from ai-usage-dashboard :4777) ----------
 let agyPollTimer = null;
 async function refreshUsage(force) {
-  const [uRes, aRes] = await Promise.allSettled([
+  const [uRes, aRes, bRes] = await Promise.allSettled([
     api('/api/usage' + (force ? '?force=1' : '')),
     state.features?.agy === false ? Promise.resolve(null) : api('/api/agy/quota' + (force ? '?force=1' : '')),
+    state.features?.agy === false ? Promise.resolve(null) : api('/api/agy/benefits' + (force ? '?force=1' : '')),
   ]);
   state.usage = uRes.status === 'fulfilled' ? uRes.value : { available: false, error: uRes.reason?.message || '오류' };
   if (state.usage?.accounts) state.usage.accounts = state.usage.accounts.filter((a) => a.id !== 'agy-cli');
+  if (bRes.status === 'fulfilled' && bRes.value?.accounts) {
+    state.agyBenefits = bRes.value.accounts;
+    state.agyBenefitsCli = bRes.value.cli || null;
+  }
   if (aRes.status === 'fulfilled' && aRes.value) {
     if (aRes.value.quota) state.agyQuota = aRes.value.quota;
     state.agySwapAvailable = !!aRes.value.swapAvailable;
@@ -229,6 +234,75 @@ async function switchAgyAccount(email, btn = null) {
     return false;
   }
 }
+function agyBenefitOf(email) {
+  const k = String(email || '').trim().toLowerCase();
+  return k && state.agyBenefits ? (state.agyBenefits[k] || null) : null;
+}
+function agyBenefitsStripHTML(email) {
+  const b = agyBenefitOf(email);
+  if (!b) return '';
+  const fmtUsd = (n) => `$${Number(n || 0).toFixed(2).replace(/\.00$/, '')}`;
+  const colabVal = b.colab?.ok ? `${b.colab.balance} CCU` : '미연결';
+  const flowVal = b.flow?.ok ? `${Number(b.flow.balance).toLocaleString(uiLocale())}점` : '미연결';
+  const dev = b.devCredits || {};
+  const devVal = dev.ok
+    ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} / ${fmtUsd(dev.monthlyUsd)}` : `${fmtUsd(dev.usedUsd)} 사용`)
+    : (dev.monthlyUsd > 0 ? `${fmtUsd(dev.monthlyUsd)}/월` : '미설정');
+  return `<div class="agy-ben-strip" aria-label="Google 구독 혜택 사용량">
+    <div class="agy-ben-item"><span>Colab</span><b class="${b.colab?.ok ? 'ok' : 'muted'}">${esc(colabVal)}</b></div>
+    <div class="agy-ben-item"><span>Flow</span><b class="${b.flow?.ok ? 'ok' : 'muted'}">${esc(flowVal)}</b></div>
+    <div class="agy-ben-item"><span>Cloud 크레딧</span><b class="${dev.ok ? 'ok' : 'muted'}">${esc(devVal)}</b></div>
+  </div>`;
+}
+function agyBenefitsDrawerHTML(email) {
+  if (!email) return '';
+  const b = agyBenefitOf(email) || {};
+  const cfg = b.config || {};
+  const cli = state.agyBenefitsCli || {};
+  const fmtUsd = (n) => `$${Number(n || 0).toFixed(2).replace(/\.00$/, '')}`;
+  const colab = b.colab || {};
+  const flow = b.flow || {};
+  const dev = b.devCredits || {};
+  const colabTxt = colab.ok
+    ? `${colab.balance} CCU${colab.burnRate != null ? ` (${colab.burnRate}/h)` : ''}`
+    : (colab.error || '미연결 (ADC 파일 필요)');
+  const flowTxt = flow.ok
+    ? `${Number(flow.balance).toLocaleString(uiLocale())}점`
+    : (cli.gflow ? '미로그인 (gflow auth login)' : '미설치 (gflow-cli)');
+  const devTxt = dev.ok
+    ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} 남음 / ${fmtUsd(dev.monthlyUsd)} (사용 ${fmtUsd(dev.usedUsd)})` : `이번 달 ${fmtUsd(dev.usedUsd)} 사용`)
+    : (dev.error || (dev.monthlyUsd > 0 ? `월 ${fmtUsd(dev.monthlyUsd)} · BigQuery Export 미연결` : '미설정'));
+  return `<div class="ugrp agy-ben-box">
+    <div class="ugrp-title">Google 구독 혜택 잔량</div>
+    <div class="drw-kv"><span>Colab CCU</span><b>${esc(colabTxt)}</b></div>
+    <div class="drw-kv"><span>Flow 크레딧</span><b>${esc(flowTxt)}</b></div>
+    <div class="drw-kv"><span>Cloud 크레딧</span><b>${esc(devTxt)}</b></div>
+    <details class="agy-ben-cfg">
+      <summary>계정별 수치 연동 설정</summary>
+      <div class="agy-ben-form" data-ben-form="${esc(email)}">
+        <label>구독 플랜 (월 Cloud 크레딧)
+          <select data-ben-in="tier">
+            <option value=""${!cfg.tier ? ' selected' : ''}>선택 안 함</option>
+            <option value="pro"${cfg.tier === 'pro' ? ' selected' : ''}>Google AI Pro ($10/월)</option>
+            <option value="ultra5"${cfg.tier === 'ultra5' ? ' selected' : ''}>Google AI Ultra 5x ($40/월)</option>
+            <option value="ultra20"${cfg.tier === 'ultra20' ? ' selected' : ''}>Google AI Ultra 20x ($100/월)</option>
+          </select>
+        </label>
+        <label>BigQuery 프로젝트 ID (Cloud 크레딧 집계)
+          <input type="text" data-ben-in="bqProject" value="${esc(cfg.bqProject || '')}" placeholder="my-gcp-project">
+        </label>
+        <label>BigQuery Billing Export 테이블
+          <input type="text" data-ben-in="bqTable" value="${esc(cfg.bqTable || '')}" placeholder="my-gcp-project.billing.gcp_billing_export_v1_...">
+        </label>
+        <label>gflow 프로필 이름 (비워두면 이메일 사용)
+          <input type="text" data-ben-in="gflowProfile" value="${esc(cfg.gflowProfile || '')}" placeholder="${esc(email)}">
+        </label>
+        <div class="ums">ADC 자격증명 위치: <code>hub/data/${esc(cfg.adcPathHint || `google-profiles/${email}/adc.json`)}</code> (${cfg.adcConfigured ? '연결됨' : '미등록'})</div>
+        <button type="button" class="primary btn-sm" data-ben-save="${esc(email)}">설정 저장 및 조회</button>
+      </div>
+    </details>
+  </div>`;
+}
 function agyCardHTML(swapAcc) {
   const q = swapAcc
     ? { ...swapAcc, account: swapAcc.email, fetchedAt: state.agyQuota?.fetchedAt || Date.now() }
@@ -260,6 +334,7 @@ function agyCardHTML(swapAcc) {
       ${usageWindowHTML('5시간', { usedPercent: g.fiveH, resetsAt: g.fiveHResetAt, detail: g.fiveHReset })}
       ${usageWindowHTML('주간', { usedPercent: g.weekly, resetsAt: g.weeklyResetAt, detail: g.weeklyReset })}
     </div>`).join('')}</div>
+    ${agyBenefitsStripHTML(swapAcc?.email || q?.account)}
     <div class="ucard-foot"><span>${refreshing ? '갱신 중…' : '상세 보기'}</span><span class="ico">${ICO.chevRight}</span></div>
   </div>`;
 }
@@ -278,6 +353,7 @@ function agyDrawerBodyHTML(q, swapAcc) {
         ${remainingBar(g.fiveH, g.fiveHRem)}<div class="ums">${esc(agyResetDetail(g.fiveHResetAt, g.fiveHReset))}</div></div>` : ''}
       ${g.weekly != null ? `<div class="um"><div class="umt"><span>주간 한도</span><span class="up ${level(g.weekly)}"><b>${g.weeklyRem}% 남음</b> <span style="font-weight:400;color:var(--muted)">(${pctTxt(g.weekly)}% 사용)</span></span></div>
         ${remainingBar(g.weekly, g.weeklyRem)}<div class="ums">${esc(agyResetDetail(g.weeklyResetAt, g.weeklyReset))}</div></div>` : ''}</div>`).join('')}
+    ${agyBenefitsDrawerHTML(swapAcc?.email || q?.account)}
     ${q?.fetchedAt ? `<div class="ums">마지막 조회: ${esc(new Date(q.fetchedAt).toLocaleTimeString(uiLocale()))} (${esc(ago(Date.parse(q.fetchedAt)))})</div>` : ''}`;
 }
 function openAgyDetailDrawer(cardId = 'agy') {
@@ -295,11 +371,42 @@ function openAgyDetailDrawer(cardId = 'agy') {
     const refBtn = $('#drwAgyRef', d);
     const swapBtn = $('#drwAgySwap', d);
     const runRefresh = async () => {
-      await openAgyUsage(refBtn);
+      await Promise.all([
+        openAgyUsage(refBtn),
+        api('/api/agy/benefits?force=1').then((b) => {
+          if (b?.accounts) { state.agyBenefits = b.accounts; state.agyBenefitsCli = b.cli || null; }
+        }).catch(() => {}),
+      ]);
       swapAcc = findSwap();
       const bodyEl = $('.drw-body', d);
       if (bodyEl && d.isConnected) bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, swapAcc);
     };
+    const bodyEl = $('.drw-body', d);
+    if (bodyEl && !bodyEl._benBound) {
+      bodyEl._benBound = true;
+      bodyEl.addEventListener('click', async (ev) => {
+        const saveBtn = ev.target.closest('[data-ben-save]');
+        if (!saveBtn) return;
+        const email = saveBtn.dataset.benSave;
+        const form = bodyEl.querySelector(`[data-ben-form="${CSS.escape(email)}"]`);
+        if (!form) return;
+        saveBtn.disabled = true;
+        const payload = { email };
+        form.querySelectorAll('[data-ben-in]').forEach((el) => { payload[el.dataset.benIn] = el.value; });
+        try {
+          const r = await api('/api/agy/benefits/config', { method: 'POST', requireOk: true, body: payload });
+          if (!state.agyBenefits) state.agyBenefits = {};
+          if (r.benefit) state.agyBenefits[email.toLowerCase()] = r.benefit;
+          if (r.cli) state.agyBenefitsCli = r.cli;
+          toast('Google 혜택 연동 설정을 저장했습니다.');
+          bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
+          if (state.sel.kind === 'usage') paintUsage();
+        } catch (err) {
+          saveBtn.disabled = false;
+          toast(err.message, 4500, 'danger');
+        }
+      });
+    }
     if (refBtn) refBtn.onclick = runRefresh;
     if (swapBtn) {
       swapBtn.onclick = async () => {

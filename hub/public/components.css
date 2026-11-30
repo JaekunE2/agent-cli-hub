@@ -1130,3 +1130,15 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .cw-shell.cw-dock { height: 100%; min-height: 0; border: none; border-radius: 0; grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); }
 .dock-pane[data-dock-pane="code"] > .dock-body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .dock-pane[data-dock-pane="code"] .cw-shell.cw-dock { flex: 1; }
+
+/* AGY per-account Google benefits numeric strip & settings */
+.agy-ben-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); margin-top: 4px; }
+.agy-ben-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 5px 7px; border-radius: var(--radius-sm); background: var(--panel2); }
+.agy-ben-item > span { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agy-ben-item > b { font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agy-ben-item > b.ok { color: var(--text); }
+.agy-ben-item > b.muted { color: var(--muted); font-weight: 500; }
+.agy-ben-cfg { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.agy-ben-cfg > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); }
+.agy-ben-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.agy-ben-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

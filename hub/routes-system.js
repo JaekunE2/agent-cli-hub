@@ -324,6 +324,31 @@ function createSystemRoutes(hub) {
       send(res, 200, { ...qRes, swapAvailable: hub.agySwap.available(), swapAccounts: sRes.accounts || [], swapRefreshing: !!sRes.refreshing, swapError: sRes.error || sRes.lastError || null });
       return true;
     }
+    if (p === '/api/agy/benefits' && req.method === 'GET') {
+      const gb = hub.googleBenefits;
+      if (!gb) { send(res, 503, { ok: false, error: 'Google 혜택 조회가 초기화되지 않았습니다.' }); return true; }
+      const emails = [
+        ...(hub.agySwap?.getFast?.().accounts || []).map((a) => a.email),
+        hub.agyQuota?.get?.()?.account,
+        url.searchParams.get('email'),
+      ].filter(Boolean);
+      const data = await gb.refresh(emails, { force: url.searchParams.has('force') });
+      send(res, 200, data);
+      return true;
+    }
+    if (p === '/api/agy/benefits/config' && req.method === 'POST') {
+      const gb = hub.googleBenefits;
+      if (!gb) { send(res, 503, { ok: false, error: 'Google 혜택 조회가 초기화되지 않았습니다.' }); return true; }
+      try {
+        const b = await body(req);
+        const saved = gb.updateAccountConfig(b?.email, b || {});
+        const refreshed = await gb.refresh([saved.email], { force: true });
+        send(res, 200, { ok: true, config: saved, benefit: refreshed.accounts?.[saved.email] || null, cli: refreshed.cli });
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message });
+      }
+      return true;
+    }
     if (p.startsWith('/api/artifact')) {
       const handled = await hub.artifactsMod.handle(p, url, req, res, () => body(req), (code, obj) => send(res, code, obj));
       if (handled !== false) return true;
