@@ -235,7 +235,7 @@ function createGoogleBenefitsService({ baseDir, fetcher = fetch, execFn = execFi
     const colabCmd = findPythonScriptExe('colab');
     const gflowCmd = findPythonScriptExe('gflow');
     const [colab, gflow] = await Promise.all([
-      execFn(colabCmd, ['--version']),
+      execFn(colabCmd, ['--help']),
       execFn(gflowCmd, ['--version']),
     ]);
     return { colab: colab.ok, gflow: gflow.ok, colabCmd, gflowCmd };
