@@ -228,16 +228,40 @@
     return [...(target.closest('[data-keyboard-tabs]')?.querySelectorAll('[role="tab"]:not(:disabled)') || [])];
   }
   window.replaceTabbedContent = (root, html) => {
+    const prevSysBody = root.querySelector('.sys-body');
+    const savedScrolls = {
+      rootTop: root.scrollTop,
+      rootLeft: root.scrollLeft,
+      sysTop: prevSysBody ? prevSysBody.scrollTop : 0,
+      sysLeft: prevSysBody ? prevSysBody.scrollLeft : 0,
+    };
     const active = document.activeElement;
-    const attr = root.contains(active) && active.closest('[data-keyboard-tabs]') && active.matches('[role="tab"]')
+    let restoreSel = '';
+    if (active && root.contains(active)) {
+      if (active.id) restoreSel = `#${CSS.escape(active.id)}`;
+      else {
+        const attr = active.getAttributeNames().find((name) => /^data-(?:systab|gtab|ghost-tab|gdev|gtoggle|gpu-edit-srv|gpu-probe-srv|gjob)$/.test(name));
+        if (attr) restoreSel = `[${attr}="${CSS.escape(active.getAttribute(attr) || '')}"]`;
+      }
+    }
+    const tabAttr = root.contains(active) && active.closest('[data-keyboard-tabs]') && active.matches('[role="tab"]')
       ? active.getAttributeNames().find(name => name.startsWith('data-')) : '';
-    const selected = attr ? active.getAttribute(attr) : '';
+    const selected = tabAttr ? active.getAttribute(tabAttr) : '';
     root.innerHTML = html;
-    if (!attr) return;
-    const replacement = root.querySelector(`[role="tab"][${attr}="${CSS.escape(selected)}"]`);
-    if (!replacement) return;
-    keyboardTabs(replacement).forEach(tab => { tab.tabIndex = tab === replacement ? 0 : -1; });
-    replacement.focus({ preventScroll: true });
+    const nextSysBody = root.querySelector('.sys-body');
+    if (nextSysBody && savedScrolls.sysTop) nextSysBody.scrollTop = savedScrolls.sysTop;
+    if (nextSysBody && savedScrolls.sysLeft) nextSysBody.scrollLeft = savedScrolls.sysLeft;
+    if (savedScrolls.rootTop) root.scrollTop = savedScrolls.rootTop;
+    if (savedScrolls.rootLeft) root.scrollLeft = savedScrolls.rootLeft;
+    if (tabAttr) {
+      const replacement = root.querySelector(`[role="tab"][${tabAttr}="${CSS.escape(selected)}"]`);
+      if (replacement) {
+        keyboardTabs(replacement).forEach(tab => { tab.tabIndex = tab === replacement ? 0 : -1; });
+        replacement.focus({ preventScroll: true });
+      }
+    } else if (restoreSel) {
+      root.querySelector(restoreSel)?.focus?.({ preventScroll: true });
+    }
   };
   document.addEventListener('keydown', e => {
     if (!e.target.matches?.('[role="tab"]') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;

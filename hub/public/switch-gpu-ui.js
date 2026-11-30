@@ -528,31 +528,53 @@ function paintGpu() {
 
     if (activeHost === 'overview') {
       const cpuCard = q.cpu ? `<div class="ucard compact">
-        <div class="uh">${ICO.gpu}<b>이 PC CPU</b><span class="up ${level(cpuUtil)}" style="width:auto;font-size:14px;font-weight:700">${cpuUtil}%</span></div>
+        <div class="uh">${ICO.gpu}<b>CPU</b><span class="up ${level(cpuUtil)}" style="width:auto;font-size:14px;font-weight:700">${cpuUtil}%</span></div>
         ${bar(cpuUtil)}
         <div class="ums">${esc(q.cpu.model || '로컬 프로세서')}</div>
       </div>` : '';
       const ramCard = ram ? `<div class="ucard compact">
-        <div class="uh">${ICO.gpu}<b>이 PC RAM</b><span class="up ${level(ramPct)}" style="width:auto;font-size:14px;font-weight:700">${ramPct}%</span></div>
+        <div class="uh">${ICO.gpu}<b>RAM</b><span class="up ${level(ramPct)}" style="width:auto;font-size:14px;font-weight:700">${ramPct}%</span></div>
         ${bar(ramPct)}
         <div class="ums">${fmtMB(ramUsed)} / ${fmtMB(ram.totalMB)} (여유 ${fmtMB(ram.freeMB)})</div>
       </div>` : '';
-      const cards = gpuCardsHTML(validGpus);
-      const servers = serverList.map((v) => `<div class="m-row" data-ghost-tab="${esc(v.id)}" style="cursor:pointer">
-        <span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>
-        <div class="m-row-main">
-          <div class="m-row-t">${esc(v.name)} <span class="badge">${esc(v.id)}</span></div>
-          <div class="m-row-s">${esc(v.ssh || '')} · ${v.reachable == null ? '확인 중' : v.reachable ? '연결됨 (눌러서 CPU·RAM·GPU 상세 보기)' : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
+      const localGpus = validGpus.filter((g) => g.host === 'local');
+      const localGroup = `<section class="sheet" style="margin-bottom:14px">
+        <div class="sheet-hd">
+          <div><h2>이 PC <span class="badge c">로컬</span></h2></div>
+          <span class="ums" style="margin:0">${localGpus.length ? `GPU ${localGpus.length}개` : '로컬 GPU 없음'}</span>
         </div>
-        <div class="m-row-end">
-          <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(v.id)}">수정</button>
-          ${sw(v.id, v.enabled)}
+        <div style="padding:12px 16px;display:flex;flex-direction:column;gap:12px">
+          ${(cpuCard || ramCard) ? `<div class="ugrid-sys" style="margin:0">${cpuCard}${ramCard}</div>` : ''}
+          ${gpuCardsHTML(localGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(localGpus, { includeHost: false })}</div>` : `<div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div>`}
         </div>
-      </div>`).join('');
-      content = `<h1 class="sr-only">GPU · 서버 장치</h1>${hostTabs}
-        ${(cpuCard || ramCard) ? `<div class="ugrid-sys">${cpuCard}${ramCard}</div>` : ''}
-        <div class="ugrid">${cards || `<div class="err">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div>`}</div>
-        <section class="sheet"><div class="sheet-hd"><h2>원격 SSH 서버</h2><span class="ums" style="margin:0">서버를 선택하면 해당 PC의 CPU·RAM·GPU 상세 탭으로 이동합니다</span></div>${servers || '<div class="empty" style="padding:16px">등록된 원격 GPU 서버가 없습니다. 상단 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.</div>'}</section>`;
+      </section>`;
+
+      const remoteGroups = serverList.map((v) => {
+        const srvGpus = validGpus.filter((g) => g.host === v.id);
+        const hs = v.hostStats || srvGpus[0] || {};
+        const quickStats = [
+          Number.isFinite(hs.cpuPct) ? `CPU ${hs.cpuPct}%` : '',
+          hs.ramTotalMB ? `RAM ${fmtMB(hs.ramUsedMB)}/${fmtMB(hs.ramTotalMB)}` : '',
+          srvGpus.length ? `GPU ${srvGpus.length}개` : '',
+        ].filter(Boolean).join(' · ');
+        return `<section class="sheet" style="margin-bottom:14px">
+          <div class="sheet-hd">
+            <div style="min-width:0">
+              <h2 style="display:flex;align-items:center;gap:7px"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span></h2>
+              <div class="ums" style="margin:3px 0 0">${v.reachable == null ? '확인 중' : v.reachable ? (quickStats || '연결됨') : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="ghost btn-sm" data-ghost-tab="${esc(v.id)}">상세</button>
+              <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(v.id)}">수정</button>
+              ${sw(v.id, v.enabled)}
+            </div>
+          </div>
+          <div style="padding:12px 16px">${gpuCardsHTML(srvGpus, { includeHost: false }) ? `<div class="ugrid" style="margin:0">${gpuCardsHTML(srvGpus, { includeHost: false })}</div>` : `<div class="empty" style="padding:8px 0">${v.reachable === false ? esc(v.error || '서버에 연결할 수 없습니다.') : '감지된 GPU가 없습니다.'}</div>`}</div>
+        </section>`;
+      }).join('');
+
+      const emptyRemote = !serverList.length ? `<section class="sheet"><div class="sheet-hd"><h2>원격 SSH 서버</h2></div><div class="empty" style="padding:16px">등록된 원격 GPU 서버가 없습니다. 상단 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.</div></section>` : '';
+      content = `<h1 class="sr-only">GPU · 서버 장치</h1>${hostTabs}${localGroup}${remoteGroups}${emptyRemote}`;
     } else {
       const srv = serverList.find((s) => s.id === activeHost);
       const srvGpus = validGpus.filter((g) => g.host === srv.id);
@@ -613,7 +635,11 @@ function paintGpu() {
     </div>`).join('');
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
   }
-  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`);
+  const fullHtml = `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`;
+  const viewEl = $('#view');
+  if (viewEl._lastGpuHtml === fullHtml && viewEl.querySelector('.sys-shell')) return;
+  viewEl._lastGpuHtml = fullHtml;
+  replaceTabbedContent(viewEl, fullHtml);
 }
 
 function openGpuServerDrawer(existing = null) {
