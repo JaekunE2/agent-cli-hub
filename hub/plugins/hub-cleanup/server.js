@@ -115,6 +115,14 @@ module.exports = function hubCleanupPlugin(api) {
     if (b.protect_ext !== undefined) {
       h.protect_ext = [...new Set(String(b.protect_ext).split(/[;,\s]+/).map((x) => x.trim().replace(/^\*?\.?/, '.').toLowerCase()).filter((x) => /^\.[\w.-]{1,20}$/.test(x)))];
     }
+    if (b.schedule !== undefined) {   // "" = off, or { weekday: 0-6, at: "HH:MM" }
+      if (!b.schedule) delete h.schedule;
+      else {
+        const wd = Number(b.schedule.weekday), at = String(b.schedule.at || '');
+        if (!(wd >= 0 && wd <= 6) || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(at)) throw Object.assign(new Error('schedule: weekday 0-6 and HH:MM'), { code: 400 });
+        h.schedule = { weekday: wd, at };
+      }
+    }
     for (const r of Array.isArray(b.rules) ? b.rules : []) {
       const rule = h.rules[Number(r.index)];
       if (!rule || rule.name !== r.name) throw Object.assign(new Error(`rule ${r.index} changed meanwhile; reload`), { code: 409 });
@@ -124,7 +132,7 @@ module.exports = function hubCleanupPlugin(api) {
     fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
     fs.renameSync(tmp, CONFIG_FILE);
     refresh();
-    note(`settings changed: min_age ${h.min_age_days}, trash ${h.stage1_days}+${h.stage2_days} days, protect_ext ${(h.protect_ext || []).join(' ') || '-'}`);
+    note(`settings changed: min_age ${h.min_age_days}, trash ${h.stage1_days}+${h.stage2_days} days, protect_ext ${(h.protect_ext || []).join(' ') || '-'}, schedule ${h.schedule ? `${h.schedule.weekday} ${h.schedule.at}` : 'off'}`);
   }
   let timer = null;
   function tick() {

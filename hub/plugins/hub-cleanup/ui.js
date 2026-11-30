@@ -22,6 +22,7 @@ async function viewCleanup() {
     <div id="clReport"></div>
     <div class="rcard"><b>기간·보호 설정</b>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><span>최근</span>${num('clMinAge', st.minAgeDays)}<span>일 안에 바뀐 파일은 제외 · 복구 가능한 휴지통</span>${num('clS1', st.stage1Days)}<span>일 → 삭제 대기</span>${num('clS2', st.stage2Days)}<span>일 → 완전삭제는 승인 후</span></div>
+      <div class="row" style="gap:6px;margin-top:6px"><span>정기 검사</span><select id="clWd"><option value="">끔</option>${['일', '월', '화', '수', '목', '금', '토'].map((d, i) => `<option value="${i}"${r.schedule && Number(r.schedule.weekday ?? 0) === i ? ' selected' : ''}>매주 ${d}요일</option>`).join('')}</select><input id="clAt" type="time" value="${esc(r.schedule?.at || '03:00')}"></div>
       <div class="row" style="gap:6px;margin-top:6px"><span>삭제 방지 확장자</span><input id="clExt" style="flex:1" placeholder=".hwp .docx .pdf .pt" value="${esc((st.protectExt || []).join(' '))}"></div>
       <div class="empty" style="padding:0;font-size:12px">이 확장자 파일은 옮기거나 지우지 않고, 이런 파일이 든 폴더도 통째로 옮기지 않습니다. 제외 경로: ${esc((st.protect || []).join(' ; ') || '없음')}</div>
       <div style="margin-top:6px"><b style="font-size:13px">규칙별 기간</b>${(st.rules || []).map(ruleRow).join('')}</div>
@@ -45,7 +46,8 @@ async function viewCleanup() {
     if (e.target.closest('[data-close-rep]')) { $('#clReport').innerHTML = ''; return; }
     if (e.target.id === 'clSave') {
       const rules = (st.rules || []).filter((x) => x.days !== null).map((x) => ({ index: x.index, name: x.name, days: $(`#clRule${x.index}`).value }));
-      const x = await post('/api/cleanup/settings', { min_age_days: $('#clMinAge').value, stage1_days: $('#clS1').value, stage2_days: $('#clS2').value, protect_ext: $('#clExt').value, rules });
+      const x = await post('/api/cleanup/settings', { min_age_days: $('#clMinAge').value, stage1_days: $('#clS1').value, stage2_days: $('#clS2').value, protect_ext: $('#clExt').value, rules,
+        schedule: $('#clWd').value === '' ? '' : { weekday: Number($('#clWd').value), at: $('#clAt').value || '03:00' } });
       toast(x.error || '저장했습니다 (다음 검사부터 적용)', 5000); return viewCleanup();
     }
     const ap = e.target.closest('[data-ap]'), dn = e.target.closest('[data-deny]');

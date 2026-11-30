@@ -44,11 +44,13 @@ test('scan writes a content report, the approval names it, protected extensions 
   assert.match(approval.detail, /내용: .*보고서: /s);
 
   assert.equal((await call('POST', '/api/cleanup/settings', { min_age_days: 5, stage1_days: 20, stage2_days: 10, protect_ext: 'hwp, .PDF *.pt',
-    rules: [{ index: 1, name: 'logs', days: 60 }] })).code, 200);
+    rules: [{ index: 1, name: 'logs', days: 60 }], schedule: { weekday: 0, at: '03:30' } })).code, 200);
   const saved = JSON.parse(fs.readFileSync(path.join(hub, 'config.json'), 'utf8'));
   assert.equal(saved.other, 1);
   assert.deepEqual(saved.hubCleanup.protect_ext, ['.hwp', '.pdf', '.pt']);
   assert.equal(saved.hubCleanup.rules[1].days, 60);
+  assert.deepEqual(saved.hubCleanup.schedule, { weekday: 0, at: '03:30' });
+  assert.equal((await call('POST', '/api/cleanup/settings', { schedule: { weekday: 9, at: '3' } })).code, 400);
   assert.equal((await call('POST', '/api/cleanup/settings', { stage1_days: -1 })).code, 400);
   assert.equal((await call('POST', '/api/cleanup/settings', { rules: [{ index: 1, name: 'renamed', days: 3 }] })).code, 409);
   assert.equal((await call('GET', '/api/cleanup')).json.settings.stage1Days, 20);

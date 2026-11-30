@@ -5461,5 +5461,8 @@
   "저장했습니다 (다음 검사부터 적용)": "Saved (applies from the next scan)",
   "중복 파일": "Duplicates",
   "최근": "Files changed in the last",
-  "캐시·임시 폴더": "Cache / temp folders"
+  "캐시·임시 폴더": "Cache / temp folders",
+  "끔": "Off",
+  "매주": "Every",
+  "정기 검사": "Scheduled scan"
 }
