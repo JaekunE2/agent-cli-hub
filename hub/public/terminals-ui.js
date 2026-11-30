@@ -440,6 +440,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   let pendingInput = '', inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
   let lastHttpInputAt = 0;
   const current = () => !disposed && gen === viewGen && wrapEl.isConnected;
+  const visible = () => !document.hidden && wrapEl.offsetParent !== null;
+  let wasVisible;
   const streamPath = '/api/term/stream';
   const refreshOutput = () => {
     clearTimeout(pollTimer);
@@ -471,7 +473,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     });
   };
   const send = (data) => {
-    if (!current()) return false;
+    if (!current() || !visible()) return false;
     if (!exited && httpReady) {
       if (pendingInput.length + data.length > 400_000) flushInput();
       pendingInput += data;
@@ -487,20 +489,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     return true;
   };
   const resize = () => {
-    if (gen !== viewGen || !wrapEl.isConnected) return;
-    if (wrapEl.offsetParent === null) {
-      const hostBox = hostEl.closest('.dock-ws') || $('#view');
-      const w = Math.max(640, (hostBox?.clientWidth || 960) - 32);
-      const h = Math.max(400, (hostBox?.clientHeight || 600) - 96);
-      const estCols = Math.max(80, Math.min(200, Math.floor(w / 8)));
-      const estRows = Math.max(24, Math.min(60, Math.floor(h / 17)));
-      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: estCols, rows: estRows }));
-      else if (httpReady) {
-        flushInput();
-        sendHttp({ cols: estCols, rows: estRows });
-      }
-      return;
+    if (!current()) return;
+    const show = visible();
+    if (show !== wasVisible) {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'viewer', visible: show }));
+      if (show) screen.scrollToBottom();
+      wasVisible = show;
     }
+    if (!show) return;
     try { fit.fit(); } catch {}
     if (ws?.readyState === WebSocket.OPEN && screen) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
     else if (httpReady && screen) {
@@ -509,8 +505,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     }
   };
   applyTerminalFont(screen, resize);
-  const layoutObserver = embedded ? new ResizeObserver(resize) : null;
-  layoutObserver?.observe(wrapEl);
+  const layoutObserver = new ResizeObserver(resize);
+  layoutObserver.observe(wrapEl);
   const showExit = (code) => {
     exited = true;
     screen?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
@@ -519,7 +515,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!current() || exited || !polling || pollInFlight) return;
     pollInFlight = true;
     try {
-      const qs = new URLSearchParams({ id: termId, cursor });
+      const qs = new URLSearchParams({ id: termId, cursor, ...(visible() ? {} : { hidden: '1' }) });
       const reply = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.timeout(5000) });
       if (!current() || !polling) return;
       const needsResize = !httpReady;
@@ -546,7 +542,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const connect = () => {
     if (!current() || exited || httpReady) return;
-    const socket = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}&t=${TOKEN}`);
+    const socket = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}&t=${TOKEN}`);
     if (!embedded) xws = socket;
     const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
     let opened = false;
@@ -559,6 +555,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       clearTimeout(pollTimer);
       if (connected) screen?.write('\x1bc');
       connected = true;
+      wasVisible = undefined;
       showConnection('');
       resize();
     };
@@ -754,8 +751,9 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   });
   bindFilePick(fullEl, insert, t?.cwd, { onFiles: onTermFiles });
   const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
-  const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); if (!document.hidden) resize(); };
+  const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
   const cleanupTermListeners = () => {
+    layoutObserver.disconnect();
     window.removeEventListener('resize', onResizeEv);
     window.removeEventListener('focus', onResizeEv);
     document.removeEventListener('visibilitychange', onVisEv);
@@ -780,7 +778,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const dispose = () => {
     if (disposed) return;
     disposed = true;
-    layoutObserver?.disconnect();
     cleanupTermListeners();
     clearTimeout(inputTimer);
     clearTimeout(pollTimer);

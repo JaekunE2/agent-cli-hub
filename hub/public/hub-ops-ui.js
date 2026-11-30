@@ -39,6 +39,7 @@
       const reason = typeof sideAttentionReason === 'function' ? sideAttentionReason(t) : '';
       if (reason) {
         events.push({
+          key: `reply:${t.id}:${reason}`,
           cat: 'reply',
           severity: 'warn',
           title: typeof termLabel === 'function' ? termLabel(t) : `t:${t.id}`,
@@ -52,6 +53,7 @@
       for (const [key, rec] of chatSendRecovery) {
         if (!rec?.error || key === 'console:null') continue;
         events.push({
+          key: `send-error:${key}`,
           cat: 'error',
           severity: 'danger',
           title: key,
@@ -68,6 +70,7 @@
     for (const item of (state.attention || [])) {
       if (window.isAttentionAcked?.(item)) continue;
       events.push({
+        key: `attention:${item.kind}:${item.id}:${item.task || ''}:${item.at ?? ''}:${item.reason || ''}`,
         cat: 'error',
         severity: 'danger',
         title: item.title || `${item.kind}:${item.id}`,
@@ -88,6 +91,7 @@
       const worst = Math.max(w5, ww);
       if (worst >= 90) {
         events.push({
+          key: `quota:${a.id || a.email || a.label}`,
           cat: 'quota',
           severity: 'warn',
           title: a.label || a.email || a.id || 'AI 계정',
@@ -100,10 +104,17 @@
     return events;
   }
 
+  let previousInboxKeys = null;
+  let bellMotion;
+  let badgeMotion;
   function syncInboxBadge() {
     const btn = document.getElementById('btnEventInbox');
     if (!btn) return;
-    const count = collectInboxEvents().length;
+    const events = collectInboxEvents();
+    const keys = new Set(events.map(event => event.key));
+    const hasNew = booted && previousInboxKeys && [...keys].some(key => !previousInboxKeys.has(key));
+    previousInboxKeys = booted ? keys : null;
+    const count = events.length;
     let badge = btn.querySelector('.ops-inbox-dot');
     if (count > 0) {
       if (!badge) {
@@ -111,9 +122,23 @@
         badge.className = 'ops-inbox-dot';
         btn.appendChild(badge);
       }
-      badge.textContent = count > 9 ? '9+' : String(count);
+      const label = count > 9 ? '9+' : String(count);
+      if (badge.textContent !== label) badge.textContent = label;
     } else if (badge) {
       badge.remove();
+    }
+    if (!hasNew || document.hidden || !badge?.isConnected || !btn.getClientRects().length) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const easing = getComputedStyle(btn).getPropertyValue('--ease-out').trim() || 'ease-out';
+    if (!reduceMotion && bellMotion?.playState !== 'running') {
+      bellMotion = btn.querySelector('svg')?.animate(
+        [0, -12, 9, -5, 0].map(angle => ({ transform: `rotate(${angle}deg)` })),
+        { duration: 260, easing },
+      );
+    }
+    if (badgeMotion?.playState !== 'running') {
+      badgeMotion = badge.animate(reduceMotion ? [{ opacity: 0.72 }, { opacity: 1 }]
+        : [1, 1.15, 1].map(scale => ({ transform: `scale(${scale})` })), { duration: 180, easing });
     }
   }
 

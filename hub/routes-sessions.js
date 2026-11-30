@@ -31,6 +31,7 @@ const { systemShell } = require('./system-shells');
 const { windowParentOf } = require('./window-parent');
 const { canCloseDormantTerm } = require('./dormant-term-cleanup');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSource } = require('./codex-resume');
+const { createQueuedChat } = require('./queued-chat');
 
 const OV_TTL = 2500;
 const isNativeSlash = b => b.nativeSlash === true && typeof b.text === 'string'
@@ -56,7 +57,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const sid = hub.termSessionId?.(t);
     if (status?.(t) !== 'idle' || (sid && (agent !== 'claude' || hub.index?.get?.(sid)?.msgs?.length))) return false;
     const rows = Math.max(40, t.rows || 0);
-    const raw = hub.readTerm(t, rows).join('\n');
+    const raw = (hub.readTermForInput || hub.readTerm)(t, rows).join('\n');
     const screen = stripAnsi?.(raw) || raw;
     if (sessionStartupBlock(screen)) return false;
     const draft = composerText(screen, agent === 'codex' ? hub.termCursorLine?.(t, rows) : undefined);
@@ -69,6 +70,21 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   let diskLow = null;
 
   const overviewStale = () => { ovAt = 0; };
+  const queuedChat = createQueuedChat(hub, overviewStale, savePromptCheckpoint);
+  async function savePromptCheckpoint(term, text) {
+    if (!term.cwd) return;
+    if (isGitWorkspace(term.cwd)) {
+      hub.gitCheckpoints?.createCheckpoint(term.cwd, {
+        label: text.trim().replace(/\s+/g, ' ').slice(0, 80),
+        source: 'turn',
+        termId: term.id,
+        dedupe: true,
+      }).catch(() => {});
+    } else {
+      try { await hub.snapshotCodeTurn?.(term.cwd); }
+      catch (failure) { console.warn('Hub workspace snapshot failed:', failure.code || failure.name); }
+    }
+  }
 
   function checkDisk() {
     try {
@@ -503,7 +519,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           return send(res, 200, { ...info, existing: true, alreadyRunning: true });
         }
         const rows = Math.max(40, existing.rows || 0);
-        const raw = hub.readTerm(existing, rows).join('\n');
+        const raw = (hub.readTermForInput || hub.readTerm)(existing, rows).join('\n');
         const cursor = hub.isCodexTerm?.(existing) ? hub.termCursorLine?.(existing, rows) : undefined;
         const draft = composerText(stripAnsi?.(raw) || raw, cursor);
         const pending = existing._pendingPromptDraft;
@@ -2334,7 +2350,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/term/stream' && req.method === 'GET') {
       const t = hub.terms.get(url.searchParams.get('id') || '');
       if (!t) { send(res, 404, { ok: false, error: 'no such terminal' }); return true; }
-      t.lastHttpViewerAt = Date.now();
+      if (url.searchParams.get('hidden') !== '1') t.lastHttpViewerAt = Date.now();
       const end = t.outputEnd ?? t.buf.length;
       const start = end - t.buf.length;
       const [generation, savedOffset] = (url.searchParams.get('cursor') || '').split(':');
@@ -2447,6 +2463,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         send(res, error.status, { ...workspaceFailure(error, req), delivery: 'not-sent' });
         return true;
       }
+      if (b.queueIfBusy === true && !b.immediate && b.submit && !isNativeSlash(b) && !b.keys?.length
+        && typeof b.text === 'string' && b.text.trim() && hub.isCodexTerm?.(t)
+        && (queuedChat.items(t).length || hub.codexStatus?.(t) === 'busy')) {
+        const prompt = prepareProjectPrompt(baseDir, b.text, t.meta?.cmd, true);
+        try {
+          await queuedChat.enqueue(t, prompt);
+          send(res, 200, { ok: true, queued: true });
+        } catch (error) {
+          send(res, 409, { ok: false, error: error.message, delivery: 'not-sent' });
+        }
+        return true;
+      }
       if ((t._promptSubmission || t._projectDispatchPending) && (b.text || b.immediate || b.submit)) {
         send(res, 409, { ok: false, error: '터미널 입력을 전송 중입니다.', delivery: 'not-sent' }); return true;
       }
@@ -2517,19 +2545,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
       }
       if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent) {
-        if (!nativeSlash && t.cwd) {
-          if (isGitWorkspace(t.cwd)) {
-            hub.gitCheckpoints?.createCheckpoint(t.cwd, {
-              label: b.text.trim().replace(/\s+/g, ' ').slice(0, 80),
-              source: 'turn',
-              termId: t.id,
-              dedupe: true,
-            }).catch(() => {});
-          } else {
-            try { await hub.snapshotCodeTurn?.(t.cwd); }
-            catch (failure) { console.warn('Hub workspace snapshot failed:', failure.code || failure.name); }
-          }
-        }
+        if (!nativeSlash) await savePromptCheckpoint(t, b.text);
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate, resend: b.resendIfMissing, clearDraft: !!b.clearDraft });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
@@ -2675,7 +2691,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return true;
     }
   };
-  return { liveSessions, transcript, overviewStale, overviewSnapshot, handleSessionRoutes: handle,
+  return { liveSessions, transcript, overviewStale, overviewSnapshot, handleSessionRoutes: handle, drainQueuedChat: queuedChat.tick,
     folderSession: workspaceSessions.resolve, folderSessionLinks: workspaceSessions.sessionLinks };
 }
 

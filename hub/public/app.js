@@ -725,23 +725,36 @@ async function toggleLang() {
   setTimeout(() => location.reload(), 4000);
 }
 async function openPhoneDrawer() {
-  const d = openDrawer({ title: '다른 기기에서 열기 (휴대폰 · 다른 PC)', bodyHTML: '<div id="phoneBody">확인 중…</div>', footerHTML: '<button data-drw-close>닫기</button>', width: 460 });
+  const d = openDrawer({ title: '다른 기기에서 열기', bodyHTML: '<div class="remote-share" data-remote-share aria-busy="true">확인 중…</div>', width: 360, focus: true });
+  d.classList.add('drw-compact', 'remote-share-drawer');
   const r = await api('/api/remote').catch((e) => ({ error: e.message }));
-  const body = $('#phoneBody', d);
-  if (r.qr) {
-    body.innerHTML = `<div class="qr">${r.qr}</div>
-      <p class="empty" style="text-align:center;margin-top:6px">QR 주소: <span class="mono">${esc(r.urls[0] || '')}</span></p>
-      <p>휴대폰에서도 Tailscale에 <b>같은 계정</b>으로 로그인한 뒤 QR을 찍으세요. 첫 접속 후에는 토큰 없이 주소만 열어도 됩니다.</p>
-      <p><b>다른 PC·노트북</b>: 그 PC에도 Tailscale을 같은 계정으로 켠 뒤, 아래 링크를 복사해 브라우저에서 여세요 (한 번 열면 그 브라우저는 토큰을 기억합니다).</p>
-      ${r.urls.map((u) => `<div class="row" style="gap:6px"><span class="mono" style="flex:1;word-break:break-all">${esc(u)}</span><button data-copyurl="${esc(u + '?t=' + TOKEN)}">토큰 포함 링크 복사</button></div>`).join('')}
-      <p class="empty">QR과 복사한 링크에는 접속 토큰이 들어 있습니다. 다른 사람에게 보내지 마세요.</p>`;
-    body.querySelectorAll('[data-copyurl]').forEach((b) => { b.onclick = () => { copyText(b.dataset.copyurl); toast('링크를 복사했습니다'); }; });
-  } else {
-    body.innerHTML = `<p>${r.tailscaleInstalled ? 'Tailscale은 설치됐지만 아직 연결되지 않았습니다. 트레이 아이콘에서 로그인/Connect 하세요.' : 'Tailscale이 아직 설치되지 않았습니다.'}</p>
-      <ol><li>PC: <b>tailscale.com/download</b>에서 Windows용 설치 → 로그인</li>
-      <li>휴대폰: 앱스토어에서 Tailscale 설치 → 같은 계정으로 로그인</li>
-      <li>이 창을 다시 열면 QR이 나옵니다 (서버가 15초마다 Tailscale 주소를 자동 감지)</li></ol>`;
+  if (!d.isConnected) return;
+  const body = $('[data-remote-share]', d);
+  body.removeAttribute('aria-busy');
+  const links = Array.isArray(r.urls) ? r.urls.flatMap(url => {
+    try {
+      const link = new URL(url);
+      return ['http:', 'https:'].includes(link.protocol) ? [link] : [];
+    } catch { return []; }
+  }) : [];
+  if (r.error || !links.length) {
+    body.textContent = r.error || (r.tailscaleInstalled
+      ? 'Tailscale은 설치됐지만 아직 연결되지 않았습니다. 트레이 아이콘에서 로그인/Connect 하세요.'
+      : 'Tailscale이 아직 설치되지 않았습니다.');
+    return;
   }
+  body.innerHTML = `<p>Tailscale에 같은 계정으로 연결된 기기에서 여세요.</p>
+    ${r.qr ? `<div class="qr" role="img" aria-label="접속 QR 코드">${r.qr}</div>` : ''}
+    <div class="remote-share-links">${links.map((link, index) => `<button type="button" class="${index === 0 ? 'primary' : ''}" data-remote-copy="${index}">${ICO.copy}
+      <span>토큰 포함 링크 복사</span>${links.length > 1 ? `<small>${esc(link.host)}</small>` : ''}</button>`).join('')}</div>
+    <small class="remote-share-note">QR과 복사한 링크에는 접속 토큰이 들어 있습니다. 다른 사람에게 보내지 마세요.</small>`;
+  body.querySelectorAll('[data-remote-copy]').forEach((button) => {
+    button.onclick = () => {
+      const link = links[Number(button.dataset.remoteCopy)];
+      link.searchParams.set('t', TOKEN);
+      void copyText(link.href);
+    };
+  });
 }
 function viewAppearance() {
   setBar('');
@@ -996,6 +1009,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   setInterval(whenShown(loadCalendar), 60000);
   booted = true;
   bootedAt = Date.now();
+  window.HUB_OPS?.syncInboxBadge?.();
   setInterval(whenShown(refreshResearch), 10000);
   setInterval(whenShown(refreshUsage), 120000);
   const open = qs.get('open') || '';

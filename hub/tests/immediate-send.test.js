@@ -115,6 +115,57 @@ test('chat reports a missing Codex branch source before sending a prompt', async
   }
 });
 
+test('busy Codex without a composer defers chat in order and leaves a manual draft alone', async () => {
+  const term = { id: '1', exited: null, meta: {} };
+  const terms = new Map([[term.id, term]]);
+  const writes = [];
+  let stored;
+  let busy = true;
+  let screen = 'Working (esc to interrupt)';
+  const hub = {
+    terms, isCodexTerm: () => true, codexStatus: () => busy ? 'busy' : 'idle',
+    readTerm: () => [screen], touchUserInput() {}, sleep: noopSleep, waitFor: async check => check(),
+    ptyPost: async (_id, route, b) => {
+      if (route === '/meta') stored = b.meta.queuedChat;
+      else {
+        writes.push(b.data);
+        if (b.data === '\r') { busy = true; screen = 'Working (esc to interrupt)'; }
+        else screen = '› ' + b.data.replace(/^\x1b\[200~|\x1b\[201~$/g, '');
+      }
+      return { ok: true };
+    },
+  };
+  const routes = createSessionRoutes(hub);
+  async function send(text) {
+    const url = new URL('http://localhost/api/term/send');
+    await routes.handleSessionRoutes(url.pathname, url, { method: 'POST' }, null,
+      async () => ({ id: term.id, text, submit: true, queueIfBusy: true }),
+      (_res, status, payload) => {
+        assert.equal(status, 200, payload.error);
+        assert.equal(payload.queued, true);
+      }, () => true);
+  }
+  await Promise.all([send('First'), send('Second')]);
+  // A new Hub uses the queue metadata kept by the running PTY host.
+  term.meta = { queuedChat: stored };
+  const resumed = createSessionRoutes(hub);
+  await resumed.drainQueuedChat();
+  assert.deepEqual(writes, []);
+  busy = false;
+  screen = '› manual draft';
+  await resumed.drainQueuedChat();
+  assert.deepEqual(writes, []);
+  screen = '› Ask Codex to do anything';
+  await resumed.drainQueuedChat();
+  assert.deepEqual(writes, ['\x1b[200~First\x1b[201~', '\r']);
+  assert.deepEqual(stored, [{ text: 'Second' }]);
+  busy = false;
+  screen = '› Ask Codex to do anything';
+  await resumed.drainQueuedChat();
+  assert.deepEqual(writes.slice(2), ['\x1b[200~Second\x1b[201~', '\r']);
+  assert.deepEqual(stored, []);
+});
+
 test('first chat prompt is accepted from its recorded turn even while the startup screen stays stale', async () => {
   const text = 'First message in this session';
   const term = { id: '1', exited: null };

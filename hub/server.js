@@ -272,6 +272,7 @@ hub.artifacts = artifactsMod;
 hub.verificationRuns = require('./verification-runs').createVerificationRuns(path.join(__dirname, 'data', 'verification-runs.json'));
 const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', 'workspace-contexts.json'));
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
+setInterval(sessionRoutes.drainQueuedChat, 1000).unref();
 hub.workspaceExecution = createWorkspaceExecution(workspaceContexts, sessionRoutes.folderSession);
 hub.verifyProjectBehavior = require('./project-verification').createProjectVerification(hub.verificationRuns,
   cwd => hub.workspaceExecution.plan({ folders: { primaryCwd: cwd, referenceDirs: [] }, cwd }));
@@ -686,6 +687,7 @@ server.on('upgrade', (req, sock, head) => {
   if (url.pathname !== '/ws/term' || !authed(req, url) || !t) return sock.destroy();
   wss.handleUpgrade(req, sock, head, (ws) => {
     ws.readOnlyTermViewer = url.searchParams.get('preview') === '1';
+    ws.hiddenTermViewer = url.searchParams.get('hidden') === '1';
     ws.on('error', () => t.clients.delete(ws));
     ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
@@ -696,6 +698,8 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('message', (m) => {
       let msg; try { msg = JSON.parse(m); } catch { return; }
       if (!msg) return;
+      if (msg.type === 'viewer' && typeof msg.visible === 'boolean') ws.hiddenTermViewer = !msg.visible;
+      if (ws.hiddenTermViewer) return;
       if (msg.type === 'input' && typeof msg.data === 'string' && msg.data) {
         const inputError = (err) => {
           if (err && !(err instanceof WorkspaceError)) logServerError('workspace-terminal-input', err);

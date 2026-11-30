@@ -7,7 +7,7 @@ const PASTE_MARKER = /^\[+pasted (?:content|text) \d+ chars?\]+/i;
 const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
-const CODEX_SHORTCUT_ROW = /^\s*← for agents(?:\s*·\s*\? for shortcuts)?(?:\s+⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?\s*$/i;
+const CODEX_SHORTCUT_ROW = /^\s*(?:← for agents\b|⚠\s+\d+\s+warnings?\s*·\s*f2 to view\s*$)/i;
 
 function composerText(screen, cursorLine) {
   const lines = screen.trimEnd().split('\n');

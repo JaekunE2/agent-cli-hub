@@ -546,6 +546,7 @@ async function refreshOverview() {
   updateDocTitle();
   paintActiveTermStatus();
   renderSide();
+  window.HUB_OPS?.syncInboxBadge?.();
   updateFolderBadges();
   window.HUB_UX?.syncNetStatus?.(state.hubDown && !state.hubAuthRequired);
   window.HUB_UX?.syncFloatingDirectPill?.();

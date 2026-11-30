@@ -289,6 +289,18 @@ test('Codex wrapped Windows path and short shortcuts footer leave the real compo
   }
 });
 
+test('Codex status rows with only warnings or an active goal do not contaminate pasted text', async () => {
+  const { composerText } = require('../prompt-submission');
+  for (const end of ['  ⚠ 4 warnings · f2 to view', '  ← for agents      Pursuing goal (4h 33m) · ⚠ 3 · f2']) {
+    const footer = ['', '  GPT-6.2-Sol medium · D:', '\\work\\repo-with-long-directory-name', end];
+    const ready = ['› Ask Codex to do anything', ...footer];
+    const draft = [`› ${message}`, ...footer];
+    assert.equal(composerText(ready.join('\n'), 4), 'Ask Codex to do anything');
+    assert.equal(composerText(draft.join('\n'), 0), message);
+    assert.deepEqual(await replay('term', [ready, draft, running]), { ok: true, writes: [message, PTY_KEYS.enter] });
+  }
+});
+
 test('composerText still reads idle/pasted Codex prompt when ConPTY parks cursor on the footer line', () => {
   const { composerText } = require('../prompt-submission');
   const screen = [

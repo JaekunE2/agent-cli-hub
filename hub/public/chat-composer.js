@@ -1091,7 +1091,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const dotCls = meta ? meta.dot : (st === 'busy' ? 'busy' : 'idle');
       const stTxt = meta ? meta.shortLabel : (st === 'busy' ? '실행 중' : '대기');
       const meBadge = [lt.model, lt.effort].filter(Boolean).join('/');
-      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}</span>`;
+      const queueLabel = lt.queuedChatUnconfirmed ? '대기 메시지 전달 확인 필요'
+        : lt.queuedChatCount ? `대기 메시지 · ${lt.queuedChatCount}` : '';
+      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}</span>${queueLabel ? `<span>${esc(queueLabel)}</span>` : ''}`;
       connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${meBadge ? ` · ${meBadge}` : ''}`;
     } else if (directRunning) {
       connEl.innerHTML = '<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>';
@@ -1389,10 +1391,15 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     chatHost._triggerPoll?.();
   };
   const sendToTerm = async (id, text, waitForReady = false, resendIfMissing = false, nativeCommand = null, immediate = false) => {
-    const result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady, resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand, ...(immediate ? { immediate: true } : {}) } });
+    const result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady, resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand, ...(immediate ? { immediate: true } : { queueIfBusy: !nativeCommand }) } });
     if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'), {
       delivery: result.delivery, code: result.code, failedTermId: id,
     });
+    if (result.queued) {
+      toast('대기열에 추가했습니다. Codex가 입력을 받을 수 있을 때 전송합니다.');
+      void refreshOverview();
+      return;
+    }
     if (!nativeCommand) notifySent(id, text, result.submittedText);
     if (nativeCommand?.tui && barHost.isConnected) {
       const term = findLiveTerm();

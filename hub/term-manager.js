@@ -22,6 +22,7 @@ const SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SE
 const CODEX_BUSY = /esc to interrupt|esc to cancel/i;
 const SUBMIT_DELAY = 350;
 const TERM_OUTPUT_LIMIT = 400_000;
+const HEADLESS_CODEX_COLS = 200;
 const RESTART_NOTE = '[대시보드 재시작으로 세션이 자동 재개됨] 재시작 직전에 진행 중이던 작업(백그라운드 대기·셸 포함)이 중단됐을 수 있습니다. 상태를 확인하고 필요한 것은 다시 실행해 이어서 진행하세요.';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -87,13 +88,26 @@ function codexResumeFailure(hub, term) {
   return missingCodexSourceOnScreen(hub.stripAnsi?.(screen) || screen) ? MISSING_SOURCE_MESSAGE : '';
 }
 
+const noInteractiveViewer = term => [...(term.clients || [])].every(ws => ws.readOnlyTermViewer || ws.hiddenTermViewer)
+  && Date.now() - (term.lastHttpViewerAt || 0) > 3000;
+
+async function widenHeadlessCodex(hub, term) {
+  if (!hub.resizeTerm || hub.agentOf?.(term) !== 'codex' || term.exited !== null
+    || !term.cols || term.cols >= HEADLESS_CODEX_COLS || !term.rows || !noInteractiveViewer(term)) return false;
+  hub.resizeTerm(term, HEADLESS_CODEX_COLS, term.rows);
+  await (hub.sleep || sleep)(250);
+  return true;
+}
+
 async function waitForTerminalInput(hub, term) {
   const screen = () => {
-    const raw = hub.readTerm(term, Math.max(40, term.rows || 0)).join('\n');
+    const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
     return hub.stripAnsi?.(raw) || raw;
   };
   const stopped = () => term.exited !== null || !hub.terms.has(term.id);
-  let repaired = false;
+  const startedAt = Date.now();
+  const firstInputAt = term.lastInputAt;
+  let repaired = false, redrawn = false;
   const ready = await (hub.waitFor || waitFor)(async () => {
     if (stopped() || codexResumeFailure(hub, term)) return true;
     if (term.restoring) return false;
@@ -105,11 +119,27 @@ async function waitForTerminalInput(hub, term) {
     }
     if (terminalConfirmationMessage(block) || block === 'term-dumb') return true;
     if (block) return false;
+    const canResize = hub.resizeTerm && hub.agentOf?.(term) === 'codex' && term.cols > 0 && term.rows > 1
+      && noInteractiveViewer(term) && term.lastInputAt === firstInputAt;
+    if (!redrawn && canResize && await widenHeadlessCodex(hub, term)) {
+      redrawn = true;
+      return false;
+    }
     if (hub.inputReady(term) && (hub.agentOf?.(term) !== 'codex'
       || composerText(current, hub.termCursorLine?.(term, Math.max(40, term.rows || 0))) !== null)) return true;
     if (!repaired && term.restoredAt && term.buf?.length >= TERM_OUTPUT_LIMIT) {
       repaired = true;
       await hub.repairTerminalMirror?.(term);
+    }
+    if (!redrawn && canResize && Date.now() - startedAt >= 2500) {
+      redrawn = true;
+      const { cols, rows } = term;
+      hub.resizeTerm(term, cols, rows - 1);
+      const resizeAt = term.lastResizeAt;
+      await (hub.sleep || sleep)(250);
+      if (!stopped() && noInteractiveViewer(term) && term.lastResizeAt === resizeAt && term.cols === cols && term.rows === rows - 1) {
+        hub.resizeTerm(term, cols, rows);
+      }
     }
     return false;
   }, 45000, 250);
@@ -321,16 +351,17 @@ function createTermManager(hub) {
   function readTerm(t, n = 60, cursorOnly = false, forInput = false) {
     const b = t.vt.buffer.active, lines = [];
     const text = (i) => b.getLine(i)?.translateToString(true) ?? '';
+    const startOfScreen = (forInput || cursorOnly) ? b.baseY || 0 : 0;
     let last = b.length - 1;
-    while (last > 0 && !text(last).trim()) last--;
-    const start = Math.max(0, last - n + 1);
+    while (last > startOfScreen && !text(last).trim()) last--;
+    const start = Math.max(startOfScreen, last - n + 1);
     if (cursorOnly) return b.baseY + b.cursorY - start;
     for (let i = start; i <= last; i++) lines.push(text(i));
     return forInput && agentOf(t) === 'claude' ? withoutClaudeSuggestion(t.vt, lines, start) : lines;
   }
 
   const inputReady = (t) => {
-    const s = stripAnsi(readTerm(t, 40).join('\n'));
+    const s = stripAnsi(readTerm(t, 40, false, true).join('\n'));
     return !sessionStartupBlock(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|type your message|type a message|ask anything|^\s*[>›❯]/im.test(s);
   };
 
@@ -585,6 +616,8 @@ function createTermManager(hub) {
       ? { sessionId: termSessionId(t) } : {}),
     ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
+    queuedChatCount: t.meta?.queuedChat?.length || 0,
+    queuedChatUnconfirmed: !!t.meta?.queuedChat?.[0]?.sending && !t._promptSubmission,
     ...(t.meta?.projectTask ? {
       dispatchPending: !!t._projectDispatchPending,
       inputDraft: t.exited === null && isCodexTerm(t) && hasTermInputDraft(t),
@@ -613,7 +646,7 @@ function createTermManager(hub) {
     t.vt = new HeadlessTerminal({ cols, rows, scrollback: 3000, allowProposedApi: true, windowOptions: { getWinSizeChars: true } });
     t.vt.onTitleChange((s) => { t.liveTitle = s; });
     // Read-only previews display output without answering CLI terminal queries.
-    const canReply = () => !t.restoring && t.exited === null && [...t.clients].every(ws => ws.readOnlyTermViewer);
+    const canReply = () => !t.restoring && t.exited === null && [...t.clients].every(ws => ws.readOnlyTermViewer || ws.hiddenTermViewer);
     const replyToQuery = (data) => {
       if (canReply()) ptyPost(id, '/write', { id, data }).catch(() => {});
     };
@@ -727,7 +760,8 @@ function createTermManager(hub) {
       meta.workspaceFolders = { cli: workspaceCli, row: workspaceLaunch.row, applied: resolved.applied,
         nativeKey: workspaceLaunch.resumeKey, baseArgs };
     }
-    const t = makeMirror({ id, meta });
+    const cols = shared.kind === 'codex' ? HEADLESS_CODEX_COLS : 120;
+    const t = makeMirror({ id, meta, cols });
     const terminalEnv = {
       ...cleanEnv(),
       ...env,
@@ -741,7 +775,7 @@ function createTermManager(hub) {
     if (!terminalEnv.TERM || /^dumb$/i.test(terminalEnv.TERM)) terminalEnv.TERM = 'xterm-256color';
     const monitorClaude = hub.hookToken && /\bclaude(?:\.exe)?$/i.test(cmd);
     if (hub.hookToken) Object.assign(terminalEnv, { ACH_HOOK_PORT: String(port), ACH_HOOK_TOKEN: hub.hookToken, ACH_HOOK_TERM: id });
-    t.spawnResult = ptyPost(id, '/spawn', { id, cmd, args: monitorClaude ? claudeHookArgs(args) : args, cwd, env: terminalEnv, cols: 120, rows: 32, meta });
+    t.spawnResult = ptyPost(id, '/spawn', { id, cmd, args: monitorClaude ? claudeHookArgs(args) : args, cwd, env: terminalEnv, cols, rows: 32, meta });
     return t;
   }
 
@@ -1479,4 +1513,4 @@ function createTermManager(hub) {
   };
 }
 
-module.exports = { createTermManager, waitForTerminalInput, sessionStartupBlock, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };
+module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, sessionStartupBlock, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };

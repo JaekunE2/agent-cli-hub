@@ -49,7 +49,7 @@ test('a read-only preview leaves terminal startup replies to the Hub', async (t)
   term.clients.add({ readOnlyTermViewer: true });
   const parse = (data) => new Promise(resolve => term.vt.write(data, () => setImmediate(resolve)));
   await parse('\x1b[5n\x1b[18t\x1b]11;?\x07');
-  assert.deepEqual(writes, ['\x1b[0n', '\x1b[8;32;120t', '\x1b]11;rgb:0e0e/0e0e/1111\x1b\\']);
+  assert.deepEqual(writes, ['\x1b[0n', '\x1b[8;32;200t', '\x1b]11;rgb:0e0e/0e0e/1111\x1b\\']);
   term.clients.add({ readOnlyTermViewer: false });
   await parse('\x1b[5n\x1b[18t\x1b]11;?\x07');
   assert.equal(writes.length, 3);
@@ -85,6 +85,43 @@ test('chat-only send recovers the composer omitted by a Hub restart snapshot', a
   await waitForTerminalInput(hub, term);
   assert.equal(hub.inputReady(term), true);
   assert.deepEqual(requests, ['/spawn', '/buf']);
+});
+
+test('chat-only Codex startup widens a narrow terminal without sending keys', async t => {
+  let now = 10_000;
+  t.mock.method(Date, 'now', () => now);
+  const term = { id: '1', cols: 59, rows: 68, clients: new Set(), exited: null };
+  let ready = false;
+  const sizes = [];
+  const hub = {
+    terms: new Map([[term.id, term]]), agentOf: () => 'codex',
+    readTerm: () => ready ? ['› Ask Codex to do anything'] : [],
+    inputReady: () => ready,
+    waitFor: async check => {
+      assert.equal(await check(), false);
+      return check();
+    },
+    resizeTerm: (term, cols, rows) => {
+      sizes.push([cols, rows]);
+      Object.assign(term, { cols, rows, lastResizeAt: now });
+      ready = true;
+    },
+    sleep: async ms => { now += ms; },
+  };
+  await waitForTerminalInput(hub, term);
+  assert.deepEqual(sizes, [[200, 68]]);
+});
+
+test('Codex input inspection ignores a prompt that has scrolled off the active screen', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: s => s });
+  const term = hub.createTerm({ cmd: 'codex.exe' });
+  await term.spawnResult;
+  assert.equal(term.cols, 200);
+  await new Promise(resolve => term.vt.write('› Ask Codex to do anything\r\n' + 'working\r\n'.repeat(34), resolve));
+  assert.ok(hub.readTerm(term, 60).some(line => line.includes('Ask Codex')));
+  assert.ok(hub.readTermForInput(term, 60).every(line => !line.includes('Ask Codex')));
+  assert.equal(hub.inputReady(term), false);
 });
 
 test('termInfo reports a Codex project draft only while the paste badge is in the composer', async (t) => {
