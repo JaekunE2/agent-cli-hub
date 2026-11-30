@@ -726,10 +726,10 @@ body.remote .desk { display: none; }
   .tdock-comp textarea { font-size: 16px; min-height: 44px; padding: 9px 11px; }
 }
 @media (max-width: 760px) {
-  html, body { height: 100dvh; overflow: hidden; overscroll-behavior: none; }
-  body { flex-direction: column; }
-  .mtop { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
-  main { flex: 1 1 0; min-height: 0; }
+  html { height: var(--app-h, 100%); max-height: var(--app-h, 100%); overflow: hidden; overscroll-behavior: none; }
+  body { position: fixed; inset: 0; width: 100%; height: var(--app-h, 100%); max-height: var(--app-h, 100%); overflow: hidden; overscroll-behavior: none; flex-direction: column; }
+  .mtop { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
+  main { flex: 1 1 0; min-height: 0; overflow: hidden; }
   #view:has(> .dock-ws) { flex: 1 1 0; min-height: 0; overflow: hidden; }
   .dock-ws { height: 100%; overflow: hidden; }
   .dock-pane.single { flex: 1 1 0 !important; height: 100%; min-height: 0; border-bottom: 0; }

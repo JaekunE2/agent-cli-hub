@@ -6,6 +6,20 @@ try { if (TOKEN) localStorage.setItem('ccd-token', TOKEN); else TOKEN = localSto
 if (window.LOCAL_TOKEN && TOKEN !== window.LOCAL_TOKEN) { TOKEN = window.LOCAL_TOKEN; try { localStorage.setItem('ccd-token', TOKEN); } catch {} }
 if (qs.get('t')) { qs.delete('t'); history.replaceState(null, '', '/' + (qs.toString() ? '?' + qs : '') + location.hash); }
 
+// Keep --app-h locked to the exact visible mobile viewport (handles Android Chrome PWA, iOS Safari & soft keyboard).
+(() => {
+  const syncAppHeight = () => {
+    const vv = window.visualViewport;
+    const h = vv && vv.height ? Math.min(window.innerHeight || vv.height, vv.height) : window.innerHeight;
+    if (h > 0) document.documentElement.style.setProperty('--app-h', `${Math.floor(h)}px`);
+  };
+  syncAppHeight();
+  window.addEventListener('resize', syncAppHeight, { passive: true });
+  window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 120), { passive: true });
+  window.visualViewport?.addEventListener('resize', syncAppHeight, { passive: true });
+  window.visualViewport?.addEventListener('scroll', syncAppHeight, { passive: true });
+})();
+
 const $ = (s, el = document) => el.querySelector(s);
 const desktopInvoke = window.__TAURI_INTERNALS__?.invoke?.bind(window.__TAURI_INTERNALS__);
 const uiLocale = () => (document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR');
@@ -37,7 +51,7 @@ async function api(path, { requireOk = false, ...opts } = {}) {
     headers: { 'x-token': TOKEN, 'content-type': 'application/json', ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  if (r.status === 401) throw new Error('토큰이 없거나 틀립니다. 서버 콘솔/url.txt의 주소로 여세요.');
+  if (r.status === 401) throw Object.assign(new Error('토큰이 없거나 틀립니다. 서버 콘솔/url.txt의 주소로 여세요.'), { status: 401 });
   if (requireOk && !r.ok) {
     const result = await r.json().catch(() => null);
     throw new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim());
@@ -54,7 +68,7 @@ const termBusySince = new Map();
 const state = {
   sel: { kind: 'home' }, tab: 'screen', showHidden: false, favs: new Set(), sessionGroups: { version: 1, groups: [], assignments: {}, groupOrders: {} }, showDesktop: (() => { try { return !!localStorage.getItem('ccd-show-desktop'); } catch { return false; } })(),
   live: [], consoles: [], terms: [], recent: [], projects: [], err: null,
-  usage: null, research: [], gpu: null, services: null, hubDown: false,
+  usage: null, research: [], gpu: null, services: null, hubDown: false, hubAuthRequired: false,
   termFilter: '', termsTab: 'active', termsView: 'list', recentQuery: '', sysTab: 'usage',
   usageFilter: 'all', usageSort: 'headroom-desc', gpuTab: 'queue', rActSub: 'timeline',
   filter: '', sideFilter: '', search: { q: '', role: 'all', cwd: '', auto: false, screens: true },
@@ -105,7 +119,7 @@ function paintBrandStatus() {
     if (led) led.className = `brand-led${tone === 'ok' ? '' : ' ' + tone}`;
     if (sub) {
       sub.innerHTML = !hubOk
-        ? `<span class="srv-pip down"><i></i>허브 연결 끊김</span>`
+        ? `<span class="srv-pip down"><i></i>${state.hubAuthRequired ? '접속 인증 필요' : '허브 연결 끊김'}</span>`
         : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>허브 ON</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageOk ? 'ON' : 'OFF'}</span>`;
     }
   }
@@ -117,13 +131,59 @@ function paintBrandStatus() {
   }
   const pop = document.getElementById('srvStatusPop');
   if (pop) paintServerStatusPopover(pop);
+  paintHubStatusBanner();
+}
+function paintHubStatusBanner() {
   const banner = document.getElementById('diskBanner');
-  if (banner) {
-    const msgs = [];
-    if (!hubOk) msgs.push('⚠ 허브 서버(:7777)와 연결이 끊어졌습니다. 자동 재연결을 시도 중입니다.');
-    if (state.disk) msgs.push(`⚠ ${esc(state.disk.drive)} 남은 공간 ${state.disk.freeGB} GB — 디스크가 가득 차면 세션이 멈춥니다.`);
-    banner.innerHTML = msgs.join(' &nbsp;·&nbsp; ');
-  }
+  if (!banner) return;
+  const msgs = [];
+  if (state.hubAuthRequired) msgs.push('<button type="button" class="btn-sm" data-hub-connect>접속 인증 필요</button>');
+  else if (state.hubDown) msgs.push('⚠ 허브 서버(:7777)와 연결이 끊어졌습니다. 자동 재연결을 시도 중입니다.');
+  if (state.disk) msgs.push(`⚠ ${esc(state.disk.drive)} 남은 공간 ${state.disk.freeGB} GB — 디스크가 가득 차면 세션이 멈춥니다.`);
+  const content = msgs.join(' &nbsp;·&nbsp; ');
+  if (content === banner._hubStatusContent) return;
+  banner._hubStatusContent = content;
+  banner.innerHTML = content;
+  banner.querySelector('[data-hub-connect]')?.addEventListener('click', openHubConnect);
+}
+function openHubConnect() {
+  const drawer = openDrawer({ title: '허브 접속 인증', focus: true,
+    bodyHTML: `<form id="hubConnectForm">
+      <p>PC 허브의 ‘다른 기기에서 열기’에서 토큰 포함 링크를 복사해 붙여넣으세요.</p>
+      <label>토큰 또는 접속 링크 <input type="password" name="credential" required autocomplete="off" spellcheck="false"></label>
+      <p role="status"></p><button type="submit" class="primary">연결</button>
+    </form>` });
+  const form = $('#hubConnectForm', drawer);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const field = form.elements.credential;
+    const status = $('[role=status]', form);
+    const submit = $('button', form);
+    let candidate = field.value.trim();
+    if (/^https?:\/\//i.test(candidate)) {
+      try { candidate = new URL(candidate).searchParams.get('t') || ''; } catch { candidate = ''; }
+    }
+    if (!candidate || /[^\x21-\x7e]/.test(candidate)) {
+      status.textContent = '토큰이 포함된 접속 링크를 입력하세요.';
+      return;
+    }
+    submit.disabled = true;
+    try {
+      await api('/api/overview', { requireOk: true, headers: { 'x-token': candidate } });
+      TOKEN = candidate;
+      field.value = '';
+      try {
+        localStorage.setItem('ccd-token', candidate);
+        location.reload();
+        return;
+      } catch { /* Continue in this app window. */ }
+      drawer.close();
+      await Promise.all([refreshOverview(), refreshRecent(), refreshProjects()]);
+      select(state.sel, state.tab);
+    } catch (error) {
+      status.textContent = error.status === 401 ? '접속 토큰이 올바르지 않습니다.' : '허브에 접속할 수 없습니다. 연결을 확인하세요.';
+    } finally { submit.disabled = false; }
+  };
 }
 function paintServerStatusPopover(pop) {
   const { hubOk, usageOk, ptyOk, agyOk } = computeHubHealth();
@@ -390,6 +450,7 @@ async function refreshOverview() {
   let buildChanged = false;
   try {
     const o = await api('/api/overview');
+    state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     if (o.buildId) {
       if (activeBuildId && o.buildId !== activeBuildId) {
@@ -427,6 +488,7 @@ async function refreshOverview() {
     if (o.pluginState && typeof o.pluginState === 'object') Object.assign(state, o.pluginState); // fields the enabled plugins add (plugins.js)
   } catch (e) {
     state.err = e.message;
+    state.hubAuthRequired = e.status === 401;
     state.hubDown = true;
   }
 
@@ -485,7 +547,7 @@ async function refreshOverview() {
   paintActiveTermStatus();
   renderSide();
   updateFolderBadges();
-  window.HUB_UX?.syncNetStatus?.(state.hubDown);
+  window.HUB_UX?.syncNetStatus?.(state.hubDown && !state.hubAuthRequired);
   window.HUB_UX?.syncFloatingDirectPill?.();
   if (booted && state.sel.kind === 'projects' && !$('.pj-dialog[open]')) {
     const project = state.projects.find((p) => p.id === state.sel.id);
