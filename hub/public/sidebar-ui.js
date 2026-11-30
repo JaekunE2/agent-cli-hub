@@ -924,13 +924,7 @@ function renderSide() {
       ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
   }
 
-  const banner = $('#diskBanner');
-  if (banner) {
-    const msgs = [];
-    if (state.hubDown) msgs.push('⚠ 허브 서버(:7777)와 연결이 끊어졌습니다. 자동 재연결을 시도 중입니다.');
-    if (state.disk) msgs.push(`⚠ ${esc(state.disk.drive)} 남은 공간 ${state.disk.freeGB} GB — 디스크가 가득 차면 세션이 멈춥니다.`);
-    banner.innerHTML = msgs.join(' &nbsp;·&nbsp; ');
-  }
+  paintHubStatusBanner();
   if (booted && state.sel.kind === 'terms' && state.termsTab !== 'active') paintTermsBody();
 }
 const renderTopNav = renderSide;
