@@ -1,4 +1,6 @@
 {
-  "sources": [],
+  "sources": [
+    { "url": "https://raw.githubusercontent.com/JaekunE2/ccd-app-store/main/docs/catalog.json" }
+  ],
   "apps": []
 }

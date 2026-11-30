@@ -58,7 +58,11 @@ module.exports = function createAppStore({ dataFile, fetcher = fetch, python = p
     const entries = new Map();
     // registries (a catalog URL / file / folder listing apps in their authors' repos) and local app folders
     const submitUrls = [];
-    const registries = local.filter(item => item?.path || item?.url);
+    // the shared catalog may list registries too (https only — never a path from someone else's file)
+    const sharedRegistries = (Array.isArray(shared.sources) ? shared.sources : [])
+      .filter(item => typeof item?.url === 'string' && /^https:\/\//i.test(item.url))
+      .filter(item => !local.some(own => own?.url === item.url));
+    const registries = [...local.filter(item => item?.path || item?.url), ...sharedRegistries];
     const read = await Promise.allSettled(registries.map(source => registryEntries(source, fetcher)));
     read.forEach((result, i) => {
       if (result.status !== 'fulfilled') return void unavailable.push(registries[i].path || registries[i].url);
