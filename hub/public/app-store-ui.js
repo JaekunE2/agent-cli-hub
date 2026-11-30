@@ -446,20 +446,32 @@
   }
 
   // ---------- my apps (FLIP on changes, slide-out on remove) ----------
+  const UPD_POLICY = [['ask', '새 버전 알림'], ['auto', '자동 업데이트'], ['off', '업데이트 안 함']];
   async function renderMine(box) {
-    const { apps = [] } = await api('/api/apps').catch(() => ({ apps: [] }));
+    const [{ apps = [] }, upd] = await Promise.all([api('/api/apps').catch(() => ({ apps: [] })), api('/api/apps-store/updates').catch(() => ({ apps: [] }))]);
     const mine = apps.filter((a) => a.storeSource);
+    const updOf = (id) => (upd.apps || []).find((x) => x.id === id) || { policy: 'ask' };
+    const when = (t) => (t ? new Date(t).toLocaleString() : '아직 안 함');
     if (!box.isConnected) return;
     const before = new Map([...box.querySelectorAll('[data-row]')].map((el) => [el.dataset.row, el.getBoundingClientRect()]));
-    box.innerHTML = mine.length ? `<div class="ast-mine${before.size ? '' : ' ast-stagger'}">${mine.map((a, i) => {
+    box.innerHTML = mine.length ? `<div class="ast-upd-head"><span class="ums">업데이트 확인: ${esc(when(upd.checkedAt))}${upd.error ? ` · <span class="err">${esc(upd.error)}</span>` : ''}</span>
+        <button type="button" class="btn-sm" data-m="check">지금 확인</button></div>
+      <div class="ast-mine${before.size ? '' : ' ast-stagger'}">${mine.map((a, i) => {
       const e = data.entries.find((x) => x.key === a.storeSource.key) || {};
       const stop = a.actions?.find((x) => x.id === 'stop');
+      const u = updOf(a.id);
+      const newer = u.available && u.policy !== 'off' ? u.available : null;
       return `<article class="ast-mine-row" data-row="${esc(a.id)}" style="--i:${Math.min(i, 8)}">
         ${icon({ ...e, name: a.name })}
         <div class="ast-mine-text"><strong>${esc(a.name)}</strong> ${H().statusBadge(a.status)}
           <span class="ums">${esc(a.storeSource.version)} · <code>${esc(a.storeSource.repo)}</code></span>
-          ${a.pluginState ? `<span class="ums">플러그인 ${esc(a.pluginState.id || '')}: ${a.pluginState.installed ? '설치됨 (허브 재시작 후 사용)' : '없음'}</span>` : ''}</div>
+          ${a.pluginState ? `<span class="ums">플러그인 ${esc(a.pluginState.id || '')}: ${a.pluginState.installed ? '설치됨 (허브 재시작 후 사용)' : '없음'}</span>` : ''}
+          ${newer ? `<span class="ast-upd-badge">새 버전 ${esc(newer.version || '')}${u.skip === newer.digest ? ' · 건너뜀' : ''}</span>` : ''}
+          ${u.lastUpdate ? `<span class="ums">${esc(new Date(u.lastUpdate.at).toLocaleDateString())}에 ${esc(u.lastUpdate.version)}(으)로 업데이트${u.lastUpdate.restartRequired ? ' · 허브 재시작 후 적용' : ''}</span>` : ''}
+          ${u.autoError ? `<span class="ums err">자동 업데이트 실패: ${esc(u.autoError.error)}</span>` : ''}
+          <label class="ast-upd-policy ums">업데이트 <select data-policy="${esc(a.id)}">${UPD_POLICY.map(([k, l]) => `<option value="${k}"${(u.policy || 'ask') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
         <div class="ast-mine-actions">
+          ${newer && e.key ? `<button type="button" class="primary btn-sm" data-m="update" data-id="${esc(a.id)}" data-key="${esc(e.key)}">업데이트</button>` : ''}
           <button type="button" class="primary btn-sm" data-m="open" data-id="${esc(a.id)}">열기</button>
           ${e.key ? `<button type="button" class="btn-sm" data-m="page" data-key="${esc(e.key)}">스토어 페이지</button>` : ''}
           ${stop ? `<button type="button" class="btn-sm" data-m="stop" data-id="${esc(a.id)}">중지</button>` : ''}
@@ -475,10 +487,29 @@
         else if (!a) el.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' });
       }
     }
+    box.onchange = async (ev) => {
+      const sel = ev.target.closest('[data-policy]');
+      if (!sel) return;
+      const r = await api('/api/apps-store/updates/policy', { method: 'POST', body: { id: sel.dataset.policy, policy: sel.value } }).catch((er) => ({ error: er.message }));
+      toast(r.error || (sel.value === 'auto' ? '새 버전이 나오면 자동으로 업데이트합니다' : sel.value === 'off' ? '이 앱은 업데이트를 알리지 않습니다' : '새 버전이 나오면 물어봅니다'), 4000);
+      if (sel.value === 'auto' && !r.error) await api('/api/apps-store/updates/check', { method: 'POST' }).catch(() => {});
+      renderMine(box);
+    };
     box.onclick = async (ev) => {
       const b = ev.target.closest('[data-m]');
       if (!b) return;
       if (b.dataset.m === 'browse') return go({ page: 'home' });
+      if (b.dataset.m === 'check') {
+        b.disabled = true;
+        const r = await api('/api/apps-store/updates/check', { method: 'POST' }).catch((er) => ({ error: er.message }));
+        toast(r.error || (r.pending ? `새 버전 ${r.pending}개` : '모두 최신입니다'), 4000);
+        return renderMine(box);
+      }
+      if (b.dataset.m === 'update') {
+        const e = find(b.dataset.key);
+        if (!e) return toast('카탈로그에서 이 앱을 찾지 못했습니다', 4000, 'danger');
+        return H().install(e, (res) => { if (!res) return; toast(res.restartRequired ? `${e.name}을(를) 업데이트했습니다. 허브를 다시 시작하면 적용됩니다.` : `${e.name}을(를) 업데이트했습니다`, 5000); renderMine(box); }, { update: true });
+      }
       const a = mine.find((x) => x.id === b.dataset.id);
       if (b.dataset.m === 'open') return viewApps(a.id);
       if (b.dataset.m === 'page') {
@@ -547,6 +578,55 @@
     form.onsubmit = (ev) => { ev.preventDefault(); check(); };
     input.oninput = () => { clearTimeout(timer); timer = setTimeout(check, 700); };
   }
+
+
+  // ---------- new versions: a prompt card per app whose policy is "ask" ----------
+  // shown a little after the hub opens and every 30 min; "나중에" hides that version until the browser tab is reopened
+  const DISMISS = 'ach-app-update-later:';
+  const later = (d) => { try { return sessionStorage.getItem(DISMISS + d) === '1'; } catch { return false; } };
+  const setLater = (d) => { try { sessionStorage.setItem(DISMISS + d, '1'); } catch {} };
+  async function promptUpdates() {
+    const r = await api('/api/apps-store/updates').catch(() => null);
+    const list = (r?.apps || []).filter((x) => x.ask && !later(x.available.digest));
+    let pop = document.getElementById('astUpdPop');
+    if (!list.length) { pop?.remove(); return; }
+    if (!pop) { pop = document.createElement('div'); pop.id = 'astUpdPop'; pop.className = 'ast-upd-pop'; pop.setAttribute('role', 'status'); document.body.appendChild(pop); }
+    pop.innerHTML = `<div class="ast-upd-pop-head"><b>앱 업데이트 ${list.length}개</b><button type="button" class="btn-sm" data-u="close" aria-label="닫기">×</button></div>
+      ${list.map((x) => `<div class="ast-upd-item" data-uid="${esc(x.id)}">
+        <div><strong>${esc(x.name)}</strong> <span class="ums">${esc(x.installed || '?')} → ${esc(x.available.version || '새 버전')}</span></div>
+        <div class="ast-upd-btns">
+          <button type="button" class="primary btn-sm" data-u="update">업데이트</button>
+          <button type="button" class="btn-sm" data-u="later">나중에</button>
+          <button type="button" class="btn-sm" data-u="skip">이 버전 건너뛰기</button>
+          <button type="button" class="btn-sm" data-u="auto">앞으로 자동</button>
+        </div></div>`).join('')}
+      <div class="ast-upd-foot"><button type="button" class="btn-sm" data-u="manage">앱별 업데이트 설정</button></div>`;
+    pop.onclick = async (ev) => {
+      const b = ev.target.closest('[data-u]'); if (!b) return;
+      const it = b.closest('[data-uid]'), x = it && list.find((y) => y.id === it.dataset.uid);
+      const done = () => { it?.remove(); if (!pop.querySelector('[data-uid]')) pop.remove(); };
+      if (b.dataset.u === 'close') { list.forEach((y) => setLater(y.available.digest)); return pop.remove(); }
+      if (b.dataset.u === 'manage') { pop.remove(); return window.viewAppStore?.({ page: 'mine' }); }
+      if (b.dataset.u === 'later') { setLater(x.available.digest); return done(); }
+      if (b.dataset.u === 'skip') { await api('/api/apps-store/updates/policy', { method: 'POST', body: { id: x.id, skip: true } }).catch(() => {}); toast(`${x.name} ${x.available.version}을(를) 건너뜁니다`, 4000); return done(); }
+      if (b.dataset.u === 'auto') {
+        await api('/api/apps-store/updates/policy', { method: 'POST', body: { id: x.id, policy: 'auto' } }).catch(() => {});
+        toast(`${x.name}: 앞으로 새 버전은 자동으로 업데이트합니다. 지금 업데이트합니다…`, 5000);
+        done();
+        const r2 = await api('/api/apps-store/updates/check', { method: 'POST' }).catch((er) => ({ error: er.message }));
+        const me = (r2.apps || []).find((y) => y.id === x.id);
+        return toast(r2.error || me?.autoError?.error || (me?.lastUpdate ? `${x.name}을(를) ${me.lastUpdate.version}(으)로 업데이트했습니다${me.lastUpdate.restartRequired ? ' (허브 재시작 후 적용)' : ''}` : '업데이트를 확인했습니다'), 6000);
+      }
+      if (b.dataset.u === 'update') {
+        const d = await load(true).catch(() => null);
+        const e = d?.entries.find((y) => y.key === x.key);
+        if (!e) return toast('카탈로그에서 이 앱을 찾지 못했습니다', 4000, 'danger');
+        H().install(e, (res) => { if (!res) return; done(); toast(res.restartRequired ? `${x.name}을(를) 업데이트했습니다. 허브를 다시 시작하면 적용됩니다.` : `${x.name}을(를) 업데이트했습니다`, 5000); }, { update: true });
+      }
+    };
+  }
+  setTimeout(promptUpdates, 8000);
+  setInterval(promptUpdates, 30 * 60e3);
 
   // ---------- pull to refresh (touch, at the top of the view) ----------
   function wirePullToRefresh(box) {

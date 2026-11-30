@@ -251,3 +251,18 @@
   .ast-get:hover, .ast-get:active { transform: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* app updates: header in 내 앱, badge, policy select, and the prompt card */
+.ast-upd-head { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.ast-upd-badge { display: inline-block; margin-top: 2px; padding: 1px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600; background: var(--accent-fill); color: var(--on-accent); width: fit-content; }
+.ast-upd-policy { display: inline-flex; gap: 6px; align-items: center; margin-top: 2px; }
+.ast-upd-policy select { font-size: .8rem; }
+.ast-upd-pop { position: fixed; right: 16px; bottom: 16px; z-index: 900; width: min(380px, calc(100vw - 32px)); max-height: 60vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--ast-card-shadow-hi); padding: var(--sp-3);
+  animation: ast-upd-in var(--ast-mid) var(--ast-ease); }
+.ast-upd-pop-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sp-2); }
+.ast-upd-item { padding: var(--sp-2) 0; border-top: 1px solid var(--line); display: grid; gap: 6px; }
+.ast-upd-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.ast-upd-foot { border-top: 1px solid var(--line); padding-top: var(--sp-2); text-align: right; }
+@keyframes ast-upd-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ast-upd-pop { animation: none; } }

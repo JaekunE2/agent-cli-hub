@@ -239,6 +239,8 @@ function makeDrive() {
 }
 function makeApps() {
   return require('./apps')({
+    // update checks of installed store apps (and auto updates) only on the main hub
+    updateChecks: Boolean(INSTANCE.main && watchdogOn),
     terms: hub.terms,
     createTerm: hub.createTerm,
     liveSessions: () => hub.liveSessions(),

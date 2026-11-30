@@ -929,7 +929,7 @@
               viewApps(res.package.id);
               return;
             }
-            onInstalled();
+            onInstalled(res.package || true);   // callers read id, setupRun, restartRequired
           } catch (error) {
             $('p[role="alert"]', body).textContent = error.message;
             install.disabled = false;

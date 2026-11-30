@@ -1012,6 +1012,187 @@ module.exports = function appsModule(deps = {}) {
   };
 
   let recentCatalog = null, recentCatalogPending = null;
+  // install / update / preview (no digest) one catalog package; the route below and the update checker use it
+  async function storePackage({ key, digest, settings: settingInput, update }) {
+    const store = loadStore();
+    try {
+      if (digest && !/^sha256:[a-f\d]{64}$/.test(digest)) throw new Error('잘못된 패키지 SHA-256입니다.');
+      const { entries } = await appStore.catalog(store.sources);
+      const entry = entries.find(item => item.key === key);
+      if (!entry) return { code: 404, body: { error: '카탈로그에 등록된 앱을 찾을 수 없습니다.' } };
+      const previous = store.apps.find(item => item.storeSource?.key === entry.key) || null;
+      if (update && !previous) throw new Error('업데이트할 설치본이 없습니다.');
+      if (digest && update) {
+        if (appBusy(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
+        await runScript(previous, 'stop.ps1'); // the old version's servers, before its folder is replaced
+      }
+      const result = await appStore.withPackage(entry, digest, (manifest, pkg) => {
+        const app = normalizeApp(manifest);
+        if (app.type === 'url' && !/^https?:\/\//i.test(app.entryUrl)) throw new Error('앱 URL은 HTTP 또는 HTTPS여야 합니다.');
+        for (const dir of [app.outputs.viewDir, app.outputs.dataDir]) {
+          if (dir && (path.isAbsolute(dir) || !resolveInside(app.cwd, dir))) throw new Error('앱 산출물 경로는 앱 폴더 안에 있어야 합니다.');
+        }
+        const source = { key: entry.key, repo: entry.repo, version: pkg.version, digest: pkg.digest,
+          ...(pkg.commit ? { commit: pkg.commit, dirty: Boolean(pkg.dirty) } : {}) };
+        const hasSetup = Boolean(app.cwd && fs.existsSync(path.join(app.cwd, 'setup.ps1')));
+        const plugin = app.hubPlugin ? pluginManifest(app) : null;
+        if (app.hubPlugin && !plugin) throw new Error('앱의 hubPlugin 폴더에 올바른 plugin.json이 없습니다.');
+        // every store app is an add-on for this hub: refuse one whose platform requirement is not met
+        const missing = unmet(manifest.requires, platform());
+        if (digest && missing.length) throw new Error(`이 허브에서 설치할 수 없습니다: ${missing.join(', ')}`);
+        if (!digest) {
+          return { name: app.name, description: app.description, actions: app.actions, url: app.entryUrl, hasSetup,
+            settings: app.settings, hubPlugin: plugin ? plugin.id : '', author: entry.author || '', verified: Boolean(entry.verified),
+            registry: entry.registry || '', ...describePackage(app, plugin), requires: manifest.requires || null, unmet: missing, installedDigest: previous?.storeSource.digest || '',
+            // the user's own values (unresolved: {{APP_DIR}} must follow the app into its new folder)
+            installedId: previous?.id || '',
+            currentSettings: previous ? Object.fromEntries((previous.settings || []).map((s) => [s.key, previous.env?.[s.key] ?? s.default])) : null,
+            ...source };
+        }
+        const current = loadStore();
+        const old = update ? current.apps.find(item => item.id === previous.id) : null;
+        if (current.apps.some(item => item !== old && (item.id === app.id || item.storeSource?.key === entry.key))) throw new Error('이미 설치된 스토어 앱입니다.');
+        if (old) app.createdAt = old.createdAt;
+        // upgrade: values of renamed settings follow them (app.json "renamedSettings": { "OLD": "NEW" })
+        const renamed = manifest.renamedSettings && typeof manifest.renamedSettings === 'object' ? manifest.renamedSettings : {};
+        const input = { ...(settingInput || old?.env || {}) };
+        for (const [from, to] of Object.entries(renamed)) if (input[from] !== undefined && input[to] === undefined) { input[to] = input[from]; delete input[from]; }
+        app.env = acceptSettings(app, input);
+        app.storeSource = source;
+        if (old && old.hubPlugin && old.id !== app.id) removePlugin(old);
+        const pluginId = plugin ? installPlugin(app) : '';
+        current.apps = current.apps.filter(item => item !== old);
+        current.apps.push(app);
+        saveStore(current);
+        const setupTimeoutSec = Math.min(3600, Math.max(60, Number(manifest.setupTimeoutSec) || 300));
+        // folders an update carries over from the old package (app.json "keepOnUpdate": [".venv", "data"])
+        const keepOnUpdate = (Array.isArray(manifest.keepOnUpdate) ? manifest.keepOnUpdate : [])
+          .filter((k) => typeof k === 'string' && k && !path.isAbsolute(k) && !k.split(/[\\/]/).includes('..')).slice(0, 10);
+        return { id: app.id, hasSetup, app, hubPlugin: pluginId, restartRequired: Boolean(pluginId), setupTimeoutSec, keepOnUpdate, updated: Boolean(old), ...source };
+      });
+      // an update leaves the old package folder behind: carry over its keepOnUpdate folders, then remove it
+      // (skipped while files are still locked)
+      if (digest && update && previous.cwd && appStore.owns(previous.cwd) && appStore.packageDir(previous.cwd) !== appStore.packageDir(result.app.cwd)) {
+        const keepFailed = [];
+        for (const rel of result.keepOnUpdate || []) {
+          const from = resolveInside(previous.cwd, rel), to = resolveInside(result.app.cwd, rel);
+          if (!from || !to || !fs.existsSync(from) || fs.existsSync(to)) continue;
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          // a rename can fail while a scanner still holds a file: wait a little, then copy instead
+          let moved = false;
+          for (let i = 0; i < 5 && !moved; i++) {
+            try { fs.renameSync(from, to); moved = true; } catch { await new Promise((r) => setTimeout(r, 400)); }
+          }
+          if (!moved) {
+            try { fs.cpSync(from, to, { recursive: true }); moved = true; } catch (e) { keepFailed.push(`${rel}: ${e.code || e.message}`); }
+          }
+        }
+        result.keepFailed = keepFailed;
+        // never delete a folder whose kept data could not be carried over
+        if (!keepFailed.length) { try { fs.rmSync(appStore.packageDir(previous.cwd), { recursive: true, force: true }); } catch {} }
+      }
+      let setupRun = null;
+      if (digest && result.hasSetup && result.app) {
+        setupRun = await runAction(result.app, {
+          id: '__setup__',
+          label: '초기 환경 구성 (setup.ps1)',
+          kind: 'command',
+          cmd: 'powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1',
+          timeoutSec: result.setupTimeoutSec || 300,
+        }).catch(() => null);
+      }
+      const { app: _installedApp, setupTimeoutSec: _t, keepOnUpdate: _k, ...pubResult } = result;
+      return { code: 200, body: { ok: true, package: { ...pubResult, setupRun } } };
+
+    } catch (e) { return { code: 400, body: { error: e.message } }; }
+  }
+
+
+  // ---------- updates of installed store apps ----------
+  // Every 6 h (and on demand) the catalog is compared with what is installed. Per app: policy "ask" (default: the hub
+  // shows a prompt), "auto" (installed right away with the current settings; a hub plugin needs a restart) or "off";
+  // "skip" remembers one version the user declined. State: data/app-updates.json.
+  const UPDATES_FILE = path.join(path.dirname(dataFile), 'app-updates.json');
+  const POLICIES = ['ask', 'auto', 'off'];
+  const loadUpdates = () => { const u = safeJsonRead(UPDATES_FILE, {}); return { checkedAt: u.checkedAt || null, error: u.error || null, apps: u.apps && typeof u.apps === 'object' ? u.apps : {} }; };
+  const saveUpdates = (u) => safeJsonWrite(UPDATES_FILE, u);
+  const appUpdate = (u, id) => (u.apps[id] = { policy: 'ask', skip: null, available: null, ...(u.apps[id] || {}) });
+  function noteUpdated(pkg) {
+    const u = loadUpdates(); const a = appUpdate(u, pkg.id);
+    a.available = null; a.skip = null; a.lastUpdate = { at: new Date().toISOString(), version: pkg.version || '', digest: pkg.digest || '', restartRequired: Boolean(pkg.restartRequired) };
+    saveUpdates(u);
+  }
+  // the newest installable package of a catalog entry: the registry pins ref + sha256; a discovered repo → its latest release
+  async function latestOf(entry) {
+    if (entry.local) return null;
+    if (entry.sha256) return { digest: `sha256:${entry.sha256}`, version: entry.ref || entry.version || '' };
+    const fetcher = deps.storeFetch || fetch;
+    const r = await fetcher(`https://api.github.com/repos/${entry.repo}/releases/latest`, { headers: { 'User-Agent': 'Agent-CLI-Hub' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const zips = (j.assets || []).filter((a) => /\.zip$/i.test(a.name));
+    const asset = zips.find((a) => a.name === entry.asset) || (zips.length === 1 ? zips[0] : null);
+    return asset?.digest ? { digest: asset.digest, version: j.tag_name || '' } : null;
+  }
+  let checking = null;
+  function checkUpdates() {
+    if (checking) return checking;
+    checking = (async () => {
+      const store = loadStore();
+      const u = loadUpdates();
+      const mine = store.apps.filter((a) => a.storeSource && !a.storeSource.key.startsWith('local:'));
+      const { entries } = await appStore.catalog(store.sources);
+      for (const app of mine) {
+        const a = appUpdate(u, app.id);
+        const entry = entries.find((e) => e.key === app.storeSource.key);
+        const latest = entry ? await latestOf(entry).catch(() => null) : null;
+        a.available = latest && latest.digest !== app.storeSource.digest
+          ? { version: latest.version, digest: latest.digest, from: app.storeSource.version || '', key: entry.key, foundAt: a.available?.digest === latest.digest ? a.available.foundAt : new Date().toISOString() }
+          : null;
+      }
+      for (const id of Object.keys(u.apps)) if (!mine.some((x) => x.id === id)) delete u.apps[id];
+      u.checkedAt = new Date().toISOString(); u.error = null;
+      saveUpdates(u);
+      // policy "auto": install now with the current settings (skipped while the app is running something)
+      for (const app of mine) {
+        const a = u.apps[app.id];
+        if (a.policy !== 'auto' || !a.available || appBusy(app.id)) continue;
+        const preview = await storePackage({ key: a.available.key, update: true });
+        const pkgDigest = preview.body?.package?.digest;
+        if (preview.code !== 200 || pkgDigest !== a.available.digest) { recordAuto(app.id, preview.body?.error || `package changed (${pkgDigest || '?'})`); continue; }
+        const r = await storePackage({ key: a.available.key, digest: pkgDigest, update: true, settings: preview.body.package.currentSettings || undefined });
+        if (r.code === 200) noteUpdated(r.body.package); else recordAuto(app.id, r.body?.error || 'update failed');
+      }
+      return listUpdates();
+    })().catch((e) => { const u = loadUpdates(); u.error = e.message; saveUpdates(u); return listUpdates(); }).finally(() => { checking = null; });
+    return checking;
+  }
+  function recordAuto(id, error) { const u = loadUpdates(); appUpdate(u, id).autoError = { at: new Date().toISOString(), error: String(error).slice(0, 300) }; saveUpdates(u); }
+  function listUpdates() {
+    const store = loadStore(), u = loadUpdates();
+    const apps = store.apps.filter((a) => a.storeSource).map((app) => {
+      const a = u.apps[app.id] || { policy: 'ask', skip: null, available: null };
+      const pending = Boolean(a.available) && a.policy !== 'off' && a.skip !== a.available.digest;
+      return { id: app.id, name: app.name, installed: app.storeSource.version || '', key: app.storeSource.key, policy: a.policy || 'ask', skip: a.skip || null,
+        available: a.available || null, pending, ask: pending && (a.policy || 'ask') === 'ask', lastUpdate: a.lastUpdate || null, autoError: a.autoError || null };
+    });
+    return { checkedAt: u.checkedAt, error: u.error, apps, pending: apps.filter((x) => x.ask).length };
+  }
+  function setUpdatePolicy({ id, policy, skip }) {
+    const store = loadStore();
+    if (!store.apps.some((a) => a.id === id && a.storeSource)) throw Object.assign(new Error('스토어에서 설치한 앱이 아닙니다.'), { code: 404 });
+    const u = loadUpdates(); const a = appUpdate(u, id);
+    if (policy !== undefined) { if (!POLICIES.includes(policy)) throw Object.assign(new Error(`policy: ${POLICIES.join(' | ')}`), { code: 400 }); a.policy = policy; }
+    if (skip !== undefined) a.skip = skip ? (a.available?.digest || null) : null;
+    saveUpdates(u);
+    return listUpdates();
+  }
+  let updateTimer = null, firstCheck = null;
+  if (deps.updateChecks) {
+    firstCheck = setTimeout(() => checkUpdates(), 60e3); firstCheck.unref?.();
+    updateTimer = setInterval(() => checkUpdates(), 6 * 3600e3); updateTimer.unref?.();
+  }
+
   async function handle(p, url, req, readBody, send, res) {
     if (!p.startsWith('/api/apps')) return false;
     const store = loadStore();
@@ -1098,97 +1279,17 @@ module.exports = function appsModule(deps = {}) {
         return send(200, { ok: true });
       } catch (e) { return send(400, { error: e.message }); }
     }
+    if (p === '/api/apps-store/updates' && req.method === 'GET') {
+      return send(200, url.searchParams.has('check') ? await checkUpdates() : listUpdates());
+    }
+    if (p === '/api/apps-store/updates/check' && req.method === 'POST') return send(200, await checkUpdates());
+    if (p === '/api/apps-store/updates/policy' && req.method === 'POST') {
+      try { return send(200, setUpdatePolicy(await readBody())); } catch (e) { return send(e.code || 400, { error: e.message }); }
+    }
     if (p === '/api/apps-store/package' && req.method === 'POST') {
-      try {
-        const { key, digest, settings: settingInput, update } = await readBody();
-        if (digest && !/^sha256:[a-f\d]{64}$/.test(digest)) throw new Error('잘못된 패키지 SHA-256입니다.');
-        const { entries } = await appStore.catalog(store.sources);
-        const entry = entries.find(item => item.key === key);
-        if (!entry) return send(404, { error: '카탈로그에 등록된 앱을 찾을 수 없습니다.' });
-        const previous = store.apps.find(item => item.storeSource?.key === entry.key) || null;
-        if (update && !previous) throw new Error('업데이트할 설치본이 없습니다.');
-        if (digest && update) {
-          if (appBusy(previous.id)) throw new Error('실행 중인 작업을 먼저 중단하세요.');
-          await runScript(previous, 'stop.ps1'); // the old version's servers, before its folder is replaced
-        }
-        const result = await appStore.withPackage(entry, digest, (manifest, pkg) => {
-          const app = normalizeApp(manifest);
-          if (app.type === 'url' && !/^https?:\/\//i.test(app.entryUrl)) throw new Error('앱 URL은 HTTP 또는 HTTPS여야 합니다.');
-          for (const dir of [app.outputs.viewDir, app.outputs.dataDir]) {
-            if (dir && (path.isAbsolute(dir) || !resolveInside(app.cwd, dir))) throw new Error('앱 산출물 경로는 앱 폴더 안에 있어야 합니다.');
-          }
-          const source = { key: entry.key, repo: entry.repo, version: pkg.version, digest: pkg.digest,
-            ...(pkg.commit ? { commit: pkg.commit, dirty: Boolean(pkg.dirty) } : {}) };
-          const hasSetup = Boolean(app.cwd && fs.existsSync(path.join(app.cwd, 'setup.ps1')));
-          const plugin = app.hubPlugin ? pluginManifest(app) : null;
-          if (app.hubPlugin && !plugin) throw new Error('앱의 hubPlugin 폴더에 올바른 plugin.json이 없습니다.');
-          // every store app is an add-on for this hub: refuse one whose platform requirement is not met
-          const missing = unmet(manifest.requires, platform());
-          if (digest && missing.length) throw new Error(`이 허브에서 설치할 수 없습니다: ${missing.join(', ')}`);
-          if (!digest) {
-            return { name: app.name, description: app.description, actions: app.actions, url: app.entryUrl, hasSetup,
-              settings: app.settings, hubPlugin: plugin ? plugin.id : '', author: entry.author || '', verified: Boolean(entry.verified),
-              registry: entry.registry || '', ...describePackage(app, plugin), requires: manifest.requires || null, unmet: missing, installedDigest: previous?.storeSource.digest || '',
-              // the user's own values (unresolved: {{APP_DIR}} must follow the app into its new folder)
-              installedId: previous?.id || '',
-              currentSettings: previous ? Object.fromEntries((previous.settings || []).map((s) => [s.key, previous.env?.[s.key] ?? s.default])) : null,
-              ...source };
-          }
-          const current = loadStore();
-          const old = update ? current.apps.find(item => item.id === previous.id) : null;
-          if (current.apps.some(item => item !== old && (item.id === app.id || item.storeSource?.key === entry.key))) throw new Error('이미 설치된 스토어 앱입니다.');
-          if (old) app.createdAt = old.createdAt;
-          // upgrade: values of renamed settings follow them (app.json "renamedSettings": { "OLD": "NEW" })
-          const renamed = manifest.renamedSettings && typeof manifest.renamedSettings === 'object' ? manifest.renamedSettings : {};
-          const input = { ...(settingInput || old?.env || {}) };
-          for (const [from, to] of Object.entries(renamed)) if (input[from] !== undefined && input[to] === undefined) { input[to] = input[from]; delete input[from]; }
-          app.env = acceptSettings(app, input);
-          app.storeSource = source;
-          if (old && old.hubPlugin && old.id !== app.id) removePlugin(old);
-          const pluginId = plugin ? installPlugin(app) : '';
-          current.apps = current.apps.filter(item => item !== old);
-          current.apps.push(app);
-          saveStore(current);
-          const setupTimeoutSec = Math.min(3600, Math.max(60, Number(manifest.setupTimeoutSec) || 300));
-          // folders an update carries over from the old package (app.json "keepOnUpdate": [".venv", "data"])
-          const keepOnUpdate = (Array.isArray(manifest.keepOnUpdate) ? manifest.keepOnUpdate : [])
-            .filter((k) => typeof k === 'string' && k && !path.isAbsolute(k) && !k.split(/[\\/]/).includes('..')).slice(0, 10);
-          return { id: app.id, hasSetup, app, hubPlugin: pluginId, restartRequired: Boolean(pluginId), setupTimeoutSec, keepOnUpdate, updated: Boolean(old), ...source };
-        });
-        // an update leaves the old package folder behind: carry over its keepOnUpdate folders, then remove it
-        // (skipped while files are still locked)
-        if (digest && update && previous.cwd && appStore.owns(previous.cwd) && appStore.packageDir(previous.cwd) !== appStore.packageDir(result.app.cwd)) {
-          const keepFailed = [];
-          for (const rel of result.keepOnUpdate || []) {
-            const from = resolveInside(previous.cwd, rel), to = resolveInside(result.app.cwd, rel);
-            if (!from || !to || !fs.existsSync(from) || fs.existsSync(to)) continue;
-            fs.mkdirSync(path.dirname(to), { recursive: true });
-            // a rename can fail while a scanner still holds a file: wait a little, then copy instead
-            let moved = false;
-            for (let i = 0; i < 5 && !moved; i++) {
-              try { fs.renameSync(from, to); moved = true; } catch { await new Promise((r) => setTimeout(r, 400)); }
-            }
-            if (!moved) {
-              try { fs.cpSync(from, to, { recursive: true }); moved = true; } catch (e) { keepFailed.push(`${rel}: ${e.code || e.message}`); }
-            }
-          }
-          result.keepFailed = keepFailed;
-          // never delete a folder whose kept data could not be carried over
-          if (!keepFailed.length) { try { fs.rmSync(appStore.packageDir(previous.cwd), { recursive: true, force: true }); } catch {} }
-        }
-        let setupRun = null;
-        if (digest && result.hasSetup && result.app) {
-          setupRun = await runAction(result.app, {
-            id: '__setup__',
-            label: '초기 환경 구성 (setup.ps1)',
-            kind: 'command',
-            cmd: 'powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1',
-            timeoutSec: result.setupTimeoutSec || 300,
-          }).catch(() => null);
-        }
-        const { app: _installedApp, setupTimeoutSec: _t, keepOnUpdate: _k, ...pubResult } = result;
-        return send(200, { ok: true, package: { ...pubResult, setupRun } });
-      } catch (e) { return send(400, { error: e.message }); }
+      const r = await storePackage(await readBody());
+      if (r.code === 200 && r.body.package?.updated) noteUpdated(r.body.package);
+      return send(r.code, r.body);
     }
 
     if (p === '/api/apps' && req.method === 'GET') {
@@ -1531,6 +1632,7 @@ module.exports = function appsModule(deps = {}) {
   }
 
   function stop() {
+    clearTimeout(firstCheck); clearInterval(updateTimer);
     for (const active of activeProcs.values()) {
       active.cancelRequested = true;
       try { active.proc.kill('SIGTERM'); } catch {}
@@ -1539,5 +1641,5 @@ module.exports = function appsModule(deps = {}) {
   }
 
   const scheduleOutputs = runs => require('./schedule-app-outputs').scheduleAppOutputs(runs, { loadStore, loadRuns, getAppFiles });
-  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs };
+  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs, checkUpdates, listUpdates };
 };
