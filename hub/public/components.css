@@ -1147,3 +1147,12 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .gflow-inline-media { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
 .gflow-inline-link { display: inline-block; max-width: 100%; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--line); }
 .gflow-inline-img, .gflow-inline-vid { display: block; max-width: min(100%, 420px); max-height: 420px; width: auto; height: auto; object-fit: contain; border-radius: var(--radius-md); background: var(--bg); }
+
+/* Grouped GPU cards */
+.gpu-subrows { display: flex; flex-direction: column; gap: 6px; }
+.gpu-subrow { width: 100%; height: auto; min-height: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); display: flex; flex-direction: column; gap: 5px; text-align: left; }
+.gpu-subrow:hover { border-color: var(--accent); background: var(--panel2); }
+.gpu-subrow-top { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 12px; }
+.gpu-subrow-top > b { flex: none; }
+.gpu-subrow-top > .ums { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpu-subrow-bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; }
