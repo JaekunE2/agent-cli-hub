@@ -505,6 +505,8 @@ function paintGpu() {
         const rows = grp.items.map((g) => {
           const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
           const meta = `${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)}${Number.isFinite(g.tempC) ? ` · ${g.tempC}°C` : ''}`;
+          const coreTip = `코어 ${g.util}%`;
+          const vramTip = `VRAM ${memPct}%`;
           return `<button type="button" class="gpu-subrow" data-gdev="${esc(g.key || g.index)}">
             <div class="gpu-subrow-top">
               <b>GPU ${g.index}</b>
@@ -512,8 +514,8 @@ function paintGpu() {
               <span class="up ${level(g.util)}" style="width:auto;font-weight:700">${g.util}%</span>
             </div>
             <div class="gpu-subrow-bars">
-              <span title="코어 ${g.util}%">${bar(g.util, true)}</span>
-              <span title="VRAM ${memPct}%">${bar(memPct, true)}</span>
+              <span title="${coreTip}">${bar(g.util, true)}</span>
+              <span title="${vramTip}">${bar(memPct, true)}</span>
             </div>
           </button>`;
         }).join('');
