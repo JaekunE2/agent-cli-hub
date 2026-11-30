@@ -3,6 +3,7 @@
 const { fields, WEEK } = require('./codex-token-events');
 
 function recordWindows(state, usage) {
+  const snapshots = new Map();
   for (const a of usage?.accounts || []) {
     if (!a.ok) continue;
     const account = (a.email || a.id || '').toLowerCase();
@@ -13,8 +14,14 @@ function recordWindows(state, usage) {
       const owners = state.windows[reset] ||= [];
       const plan = a.plan?.toLowerCase() || null;
       if (!owners.some(w => w.account === account && w.plan === plan)) owners.push({ account, plan });
+      const ts = Date.parse(a.fetchedAt);
+      if (Number.isFinite(ts) && Number.isFinite(m.usedPercent) &&
+          m.usedPercent >= 0 && m.usedPercent <= 100 && ts >= (reset - WEEK) * 1000 && ts < reset * 1000) {
+        snapshots.set(account, { ts, reset, plan, weeklyUsed: m.usedPercent });
+      }
     }
   }
+  return snapshots;
 }
 
 function accountFor(state, row) {
@@ -29,10 +36,11 @@ function accountFor(state, row) {
 
 const { estimatesFor } = require('./codex-token-estimate');
 
-function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
+function reportTokens(state, { account, week = false, now = Date.now(), usage, quotaStates = {} } = {}) {
   const needle = account?.toLowerCase();
   const groups = new Map();
-  const samples = new Map();
+  const rows = new Map();
+  const snapshots = recordWindows(state, usage);
   const observations = new Map();
   const latestReset = new Map();
   if (week) {
@@ -43,8 +51,12 @@ function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
         latestReset.set(owner, Math.max(latestReset.get(owner) || 0, end));
       }
     }
+    for (const [owner, snapshot] of snapshots) {
+      if (snapshot.ts <= now && snapshot.reset * 1000 > now &&
+          (snapshot.reset - WEEK) * 1000 <= now) latestReset.set(owner, snapshot.reset);
+    }
   }
-  for (const [eventKey, row] of Object.entries(state.events)) {
+  for (const row of Object.values(state.events)) {
     if (week && (!row.reset || now >= row.reset * 1000 || now < (row.reset - WEEK) * 1000)) continue;
     const owner = accountFor(state, row);
     if (week) {
@@ -54,9 +66,8 @@ function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
     }
     if (needle && owner !== needle && owner?.split('@')[0] !== needle) continue;
     if (week && owner) {
-      if (!samples.has(owner)) samples.set(owner, []);
-      const turn = eventKey.startsWith('[') ? JSON.parse(eventKey)[1] : null;
-      samples.get(owner).push({ ...row, turn });
+      if (!rows.has(owner)) rows.set(owner, []);
+      rows.get(owner).push(row);
     }
     if (week && owner && Number.isFinite(row.weeklyUsed)) {
       const key = JSON.stringify([owner, row.reset]);
@@ -83,7 +94,9 @@ function reportTokens(state, { account, week = false, now = Date.now() } = {}) {
   return { collectedAt: state.collectedAt, ...(week && {
     periods: [...latestReset].filter(([owner]) => !needle || owner === needle || owner.split('@')[0] === needle)
       .map(([account, end]) => ({ account, startAt: (end - WEEK) * 1000, resetAt: end * 1000 })),
-    estimates: estimatesFor(groups.values(), samples),
+    estimates: estimatesFor(groups.values(), rows,
+      new Map([...snapshots].filter(([owner, s]) => (!needle || owner === needle || owner.split('@')[0] === needle) && s.ts <= now &&
+        Math.abs(s.reset - latestReset.get(owner)) <= 1)), quotaStates),
   }), groups: [...groups.values()]
     .sort((a, b) => String(a.account || '~').localeCompare(b.account || '~') || b.total_tokens - a.total_tokens),
     observations: [...observations.values()]

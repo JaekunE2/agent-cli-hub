@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { estimatesFor } = require('../codex-token-estimate');
 
-test('weekly token estimates use weighted local tokens and observed changes during the same turn', () => {
+test('API equivalents weight cache separately without inferring subscription quota', () => {
   const account = 'pro@example.test';
   const other = 'plus@example.test';
   const unknown = 'unknown@example.test';
@@ -22,9 +22,26 @@ test('weekly token estimates use weighted local tokens and observed changes duri
   const [pro, plus, unsupported] = estimatesFor(groups, samples);
   assert.equal(pro.costUsd.toFixed(2), '14.88');
   assert.deepEqual(Object.values(pro.breakdown).map(v => v.toFixed(2)), ['2.77', '9.76', '2.35']);
-  assert.deepEqual(pro.sample, { costUsd: 10, changePoints: 3 });
-  assert.equal(pro.percent.toFixed(1), '4.5');
+  assert.equal(pro.percent, null);
+  assert.equal(pro.sample, undefined);
   assert.equal(plus.costUsd, 3);
   assert.equal(plus.percent, null);
-  assert.equal(unsupported.costUsd, null);
+  assert.equal(unsupported.costUsd, .000002);
+});
+
+test('different quota readings cannot change the token equivalent or infer a device quota', () => {
+  const account = 'a@example.test';
+  const group = { account, model: 'gpt-6.2-sol', uncached_input_tokens: 5_000_000,
+    cached_input_tokens: 0, output_tokens: 0 };
+  const reading = (ts, weeklyUsed) => ({ ts, turn: 'turn', reset: 2000,
+    weeklyUsed, model: group.model, tokens: [1_000_000, 0, 0, 0, 0] });
+  const rows = [reading(1, 5), reading(2, 6), reading(3, 7), reading(4, 8)];
+  const first = estimatesFor([group], new Map([[account, rows]]))[0];
+  assert.equal(first.costUsd, 10);
+  assert.equal(first.percent, null);
+  rows.push(reading(5, 42));
+  assert.deepEqual(estimatesFor([group], new Map([[account, rows]]))[0], first);
+  const next = estimatesFor([{ ...group, uncached_input_tokens: 10_000_000 }])[0];
+  assert.equal(next.costUsd, 20);
+  assert.equal(next.percent, null);
 });

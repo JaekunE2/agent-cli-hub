@@ -604,26 +604,17 @@ function codexTokenCardHTML(account) {
 async function loadCodexTokenDetail(host, account) {
   try {
     const query = new URLSearchParams({ account: codexAccountKey(account), week: '' });
-    const [report, usage] = await Promise.all([
-      api(`/api/codex/tokens?${query}`, { requireOk: true }),
-      api('/api/usage', { requireOk: true }).catch(() => null),
-    ]);
-    const { groups = [], observations = [], estimates = [], periods = [] } = report;
+    const { groups = [], observations = [], estimates = [], periods = [] } =
+      await api(`/api/codex/tokens?${query}`, { requireOk: true });
     if (!host.isConnected) return;
     const obs = observations.sort((a, b) => b.toAt - a.toAt)[0];
     const point = value => Number(value).toLocaleString(uiLocale(), { maximumFractionDigits: 1 });
     const usd = value => Number(value).toLocaleString(uiLocale(), { style: 'currency', currency: 'USD' });
     const estimate = estimates.find(row => row.account === codexAccountKey(account));
     const period = periods.find(p => p.account === codexAccountKey(account));
-    const current = usage?.accounts?.find(a => codexAccountKey(a) === codexAccountKey(account)) || account;
-    const meter = current.ok ? current.meters?.find(m => /^Codex .*?(?:주간|weekly)/i.test(m.name)) : null;
-    const resetAt = Date.parse(meter?.resetsAt);
-    const used = meter?.usedPercent;
-    const quota = Number.isFinite(used) && used >= 0 && used <= 100 && resetAt > Date.now() &&
-      (!period || Math.abs(period.resetAt - resetAt) <= 1000);
-    const fetchedAt = Date.parse(current.fetchedAt);
-    const quotaHTML = quota ? `<div class="drw-kv"><span>계정 주간 사용률</span><b>${point(used)}% 사용 · ${point(100 - used)}% 남음</b></div>
-      <div class="ums">모든 기기 합산${Number.isFinite(fetchedAt) ? ` · ${esc(new Date(fetchedAt).toLocaleString(uiLocale()))} 조회` : ''}</div>` : '';
+    const hubPercent = estimate?.scope === 'hub-collected-cli' && Number.isFinite(estimate.percent)
+      ? estimate.percent : null;
+    const quotaHTML = hubPercent != null ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${point(hubPercent)}%</b></div>` : '';
     const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
     host.innerHTML = bounds + quotaHTML + (groups.length ? `
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
@@ -631,6 +622,11 @@ async function loadCodexTokenDetail(host, account) {
       ${estimate?.costUsd != null ? `<div class="drw-kv"><span>API 환산액 추정</span><b>${usd(estimate.costUsd)}</b></div>` : ''}
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
         ${estimate?.costUsd != null ? '<div class="ums">모델별 표준 API 단가로 환산한 처리량입니다.</div>' : ''}
+        ${estimate?.basisUsd != null ? `<div class="ums">주간 기준액 ${usd(estimate.basisUsd)} · 보정 관측 ${point(estimate.calibrationPoints)}%p${estimate.tierAssumed ? ' · Pro 10배 가정' : ''}</div>` : ''}
+        ${estimate?.externalPercent != null ? `<div class="drw-kv"><span>외부 사용 추정</span><b>${point(estimate.externalPercent)}%p</b></div>
+          <div class="drw-kv"><span>전체 사용률 추정</span><b>${point(estimate.accountPercent)}%</b></div>
+          <div class="drw-kv"><span>계정 남은 가용량 추정</span><b>${point(estimate.remainingPercent)}%</b></div>` : ''}
+        ${estimate?.fallbackModels?.length ? `<div class="ums">기본 단가 적용 ${esc(estimate.fallbackModels.join(', '))}</div>` : ''}
         ${estimate?.breakdown ? `<div class="ums">비캐시 입력 ${usd(estimate.breakdown.uncachedUsd)} · 캐시 읽기 ${usd(estimate.breakdown.cachedUsd)} · 출력 ${usd(estimate.breakdown.outputUsd)}</div>` : ''}
         <div class="drw-kv"><span>캐시 읽기</span><b>${codexCount(codexSum(groups, 'cached_input_tokens'))}</b></div>
         <div class="drw-kv"><span>전체 처리 토큰 (캐시 포함)</span><b>${codexCount(codexSum(groups, 'total_tokens'))}</b></div>

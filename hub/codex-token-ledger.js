@@ -45,8 +45,22 @@ async function watchCodexTokens({ usageDir, getUsage, onError = console.error, f
 }
 
 async function readTokens(options, file = FILE) {
-  const state = await readState(file);
-  return reportTokens(state, options);
+  if (!options?.week) return reportTokens(await readState(file), options);
+  const quotaFile = file + '.subscription.json';
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  let unlock;
+  for (let attempt = 0; attempt < 100 && !unlock; attempt++) {
+    unlock = await lock(quotaFile);
+    if (!unlock) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!unlock) throw new Error('Codex 사용률 저장 잠금을 기다리는 중입니다. 잠시 후 다시 조회하세요.');
+  try {
+    const stored = await readState(quotaFile);
+    const quotas = stored.quotas || {};
+    const report = reportTokens(await readState(file), { ...options, quotaStates: quotas });
+    await saveState(quotaFile, { quotas });
+    return report;
+  } finally { await unlock(); }
 }
 
 let turnIndex;
