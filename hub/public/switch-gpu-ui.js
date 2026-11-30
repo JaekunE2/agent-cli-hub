@@ -326,6 +326,45 @@ function viewGpu() {
       paintGpu();
       return $(`[role="tab"][data-gtab="${state.gpuTab}"]`)?.focus({ preventScroll: true });
     }
+    const hostTabBtn = e.target.closest('[data-ghost-tab]');
+    if (hostTabBtn) {
+      state.gpuHostTab = hostTabBtn.dataset.ghostTab;
+      paintGpu();
+      return $(`[role="tab"][data-ghost-tab="${CSS.escape(state.gpuHostTab)}"]`)?.focus({ preventScroll: true });
+    }
+    if (e.target.closest('[data-gpu-add-srv]')) {
+      return openGpuServerDrawer();
+    }
+    const editSrv = e.target.closest('[data-gpu-edit-srv]');
+    if (editSrv) {
+      e.stopPropagation();
+      const srv = (state.gpu?.servers || []).find((x) => x.id === editSrv.dataset.gpuEditSrv);
+      if (srv) return openGpuServerDrawer(srv);
+    }
+    const probeSrv = e.target.closest('[data-gpu-probe-srv]');
+    if (probeSrv) {
+      e.stopPropagation();
+      const id = probeSrv.dataset.gpuProbeSrv;
+      probeSrv.disabled = true;
+      try {
+        const r = await api('/api/gpu/servers', { method: 'POST', body: { action: 'probe', id } });
+        toast(r.reachable ? `${id} 연결 및 자원 측정 완료` : `${id}: ${r.error || '연결 실패'}`, 4000, r.reachable ? 'default' : 'danger');
+        await refreshGpu();
+      } finally {
+        if (probeSrv.isConnected) probeSrv.disabled = false;
+      }
+      return;
+    }
+    const delSrv = e.target.closest('[data-gpu-del-srv]');
+    if (delSrv) {
+      e.stopPropagation();
+      const id = delSrv.dataset.gpuDelSrv;
+      if (!confirm(`원격 서버 '${id}'를 목록에서 삭제할까요?`)) return;
+      await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: { action: 'delete', id } });
+      if (state.gpuHostTab === id) state.gpuHostTab = 'overview';
+      toast(`원격 서버 '${id}'를 삭제했습니다`);
+      return refreshGpu();
+    }
     const tg = e.target.closest('[data-gtoggle]');
     if (tg) {
       e.stopPropagation();
@@ -422,17 +461,18 @@ function paintGpu() {
         ${waiting.map((t) => qRow(t, true)).join('') || '<div class="empty" style="padding:20px 16px">대기 중인 작업이 없습니다.</div>'}
       </section>`;
   } else if (tab === 'devices') {
-    const cpuCard = q.cpu ? `<div class="ucard compact">
-      <div class="uh">${ICO.gpu}<b>CPU</b><span class="up ${level(cpuUtil)}" style="width:auto;font-size:14px;font-weight:700">${cpuUtil}%</span></div>
-      ${bar(cpuUtil)}
-      <div class="ums">${esc(q.cpu.model || '로컬 프로세서')}</div>
-    </div>` : '';
-    const ramCard = ram ? `<div class="ucard compact">
-      <div class="uh">${ICO.gpu}<b>RAM</b><span class="up ${level(ramPct)}" style="width:auto;font-size:14px;font-weight:700">${ramPct}%</span></div>
-      ${bar(ramPct)}
-      <div class="ums">${fmtMB(ramUsed)} / ${fmtMB(ram.totalMB)} (여유 ${fmtMB(ram.freeMB)})</div>
-    </div>` : '';
-    const cards = validGpus.map((g) => {
+    const serverList = q.servers || [];
+    const activeHost = serverList.some((s) => s.id === state.gpuHostTab) ? state.gpuHostTab : 'overview';
+    const hostTabBtn = (id, label, dotCls = '') => `<button role="tab" data-ghost-tab="${esc(id)}" aria-selected="${activeHost === id}" tabindex="${activeHost === id ? 0 : -1}" class="${activeHost === id ? 'on' : ''}">${dotCls ? `<span class="dot ${dotCls}" style="margin-right:5px"></span>` : ''}${esc(label)}</button>`;
+    const hostTabs = `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
+      <div class="tablist" role="tablist" data-keyboard-tabs aria-label="컴퓨터별 자원 보기">
+        ${hostTabBtn('overview', '전체 · 이 PC')}
+        ${serverList.map((s) => hostTabBtn(s.id, s.name || s.id, s.reachable == null ? 'dead' : s.reachable ? 'idle' : 'busy')).join('')}
+      </div>
+      <button type="button" class="primary btn-sm" data-gpu-add-srv>${ICO.plus || '+'} 원격 GPU 서버 추가</button>
+    </div>`;
+
+    const gpuCardsHTML = (list) => list.map((g) => {
       const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
       return `<div class="ucard click" data-gdev="${esc(g.key || g.index)}">
         <div class="uh">${ICO.gpu}<b>${esc(g.server ? g.server + ' · ' : '')}GPU ${g.index} · ${esc(g.name.replace(/NVIDIA |GeForce /gi, ''))}</b>${g.host === 'local' ? sw(g.key, g.enabled !== false) : ''}</div>
@@ -444,14 +484,70 @@ function paintGpu() {
         <div class="ucard-foot"><span>${Number.isFinite(g.tempC) ? `${g.tempC}°C${g.hot ? ' · 과열' : ''}` : '상세 보기'}</span><span class="ico">${ICO.chevRight}</span></div>`}
       </div>`;
     }).join('');
-    const servers = (q.servers || []).map((v) => `<div class="m-row" style="cursor:default">
-      <span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>
-      <div class="m-row-main"><div class="m-row-t">${esc(v.name)} <span class="badge">${esc(v.id)}</span></div><div class="m-row-s">${v.reachable == null ? '확인 중' : v.reachable ? '연결됨' : '연결 안 됨'}</div></div>
-      ${sw(v.id, v.enabled)}
-    </div>`).join('');
-    content = `<h1 class="sr-only">GPU · 서버 장치</h1>${(cpuCard || ramCard) ? `<div class="ugrid-sys">${cpuCard}${ramCard}</div>` : ''}
-      <div class="ugrid">${cards || `<div class="err">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div>`}</div>
-      ${servers ? `<section class="sheet"><div class="sheet-hd"><h2>원격 GPU 서버</h2></div>${servers}</section>` : ''}`;
+
+    if (activeHost === 'overview') {
+      const cpuCard = q.cpu ? `<div class="ucard compact">
+        <div class="uh">${ICO.gpu}<b>이 PC CPU</b><span class="up ${level(cpuUtil)}" style="width:auto;font-size:14px;font-weight:700">${cpuUtil}%</span></div>
+        ${bar(cpuUtil)}
+        <div class="ums">${esc(q.cpu.model || '로컬 프로세서')}</div>
+      </div>` : '';
+      const ramCard = ram ? `<div class="ucard compact">
+        <div class="uh">${ICO.gpu}<b>이 PC RAM</b><span class="up ${level(ramPct)}" style="width:auto;font-size:14px;font-weight:700">${ramPct}%</span></div>
+        ${bar(ramPct)}
+        <div class="ums">${fmtMB(ramUsed)} / ${fmtMB(ram.totalMB)} (여유 ${fmtMB(ram.freeMB)})</div>
+      </div>` : '';
+      const cards = gpuCardsHTML(validGpus);
+      const servers = serverList.map((v) => `<div class="m-row" data-ghost-tab="${esc(v.id)}" style="cursor:pointer">
+        <span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>
+        <div class="m-row-main">
+          <div class="m-row-t">${esc(v.name)} <span class="badge">${esc(v.id)}</span></div>
+          <div class="m-row-s">${esc(v.ssh || '')} · ${v.reachable == null ? '확인 중' : v.reachable ? '연결됨 (눌러서 CPU·RAM·GPU 상세 보기)' : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
+        </div>
+        <div class="m-row-end">
+          <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(v.id)}">수정</button>
+          ${sw(v.id, v.enabled)}
+        </div>
+      </div>`).join('');
+      content = `<h1 class="sr-only">GPU · 서버 장치</h1>${hostTabs}
+        ${(cpuCard || ramCard) ? `<div class="ugrid-sys">${cpuCard}${ramCard}</div>` : ''}
+        <div class="ugrid">${cards || `<div class="err">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div>`}</div>
+        <section class="sheet"><div class="sheet-hd"><h2>원격 SSH 서버</h2><span class="ums" style="margin:0">서버를 선택하면 해당 PC의 CPU·RAM·GPU 상세 탭으로 이동합니다</span></div>${servers || '<div class="empty" style="padding:16px">등록된 원격 GPU 서버가 없습니다. 상단 “+ 원격 GPU 서버 추가” 버튼으로 SSH 서버를 연결할 수 있습니다.</div>'}</section>`;
+    } else {
+      const srv = serverList.find((s) => s.id === activeHost);
+      const srvGpus = validGpus.filter((g) => g.host === srv.id);
+      const hs = srv.hostStats || srvGpus[0] || {};
+      const rCpuPct = Number.isFinite(hs.cpuPct) ? hs.cpuPct : null;
+      const rRamTotal = Number(hs.ramTotalMB) || 0;
+      const rRamUsed = Number(hs.ramUsedMB) || 0;
+      const rRamPct = rRamTotal ? Math.round((rRamUsed / rRamTotal) * 100) : null;
+      const rCpuCard = `<div class="ucard compact">
+        <div class="uh">${ICO.gpu}<b>${esc(srv.name || srv.id)} CPU</b><span class="up ${rCpuPct != null ? level(rCpuPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rCpuPct != null ? `${rCpuPct}%` : '측정 대기'}</span></div>
+        ${rCpuPct != null ? bar(rCpuPct) : ''}
+        <div class="ums">${[hs.cpuCores ? `${hs.cpuCores}코어` : '', Number.isFinite(hs.cpuLoad) ? `Load ${hs.cpuLoad}` : '', Number.isFinite(hs.cpuTemp) ? `${hs.cpuTemp}°C` : ''].filter(Boolean).join(' · ') || 'SSH 연결 후 자동 측정'}</div>
+      </div>`;
+      const rRamCard = `<div class="ucard compact">
+        <div class="uh">${ICO.gpu}<b>${esc(srv.name || srv.id)} RAM</b><span class="up ${rRamPct != null ? level(rRamPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rRamPct != null ? `${rRamPct}%` : '측정 대기'}</span></div>
+        ${rRamPct != null ? bar(rRamPct) : ''}
+        <div class="ums">${rRamTotal ? `${fmtMB(rRamUsed)} / ${fmtMB(rRamTotal)} (여유 ${fmtMB(Math.max(0, rRamTotal - rRamUsed))})` : '메모리 정보 대기 중'}</div>
+      </div>`;
+      content = `<h1 class="sr-only">${esc(srv.name || srv.id)} 상세 자원</h1>${hostTabs}
+        <section class="sheet" style="margin-bottom:12px">
+          <div class="sheet-hd">
+            <div>
+              <h2>${esc(srv.name || srv.id)} <span class="badge">${esc(srv.id)}</span></h2>
+              <div class="ums" style="margin:3px 0 0">${esc(srv.ssh || '')}${srv.port ? `:${srv.port}` : ''}${srv.workdir ? ` · ${esc(srv.workdir)}` : ''} · ${srv.reachable ? '연결됨' : `연결 안 됨${srv.error ? ` (${esc(srv.error)})` : ''}`}</div>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="ghost btn-sm" data-gpu-probe-srv="${esc(srv.id)}">${ICO.refresh} 지금 측정</button>
+              <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(srv.id)}">수정</button>
+              <button type="button" class="danger ghost btn-sm" data-gpu-del-srv="${esc(srv.id)}">삭제</button>
+              ${sw(srv.id, srv.enabled)}
+            </div>
+          </div>
+        </section>
+        <div class="ugrid-sys">${rCpuCard}${rRamCard}</div>
+        <div class="ugrid">${gpuCardsHTML(srvGpus) || `<div class="err">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div>`}</div>`;
+    }
   } else {
     const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
       <span class="dot ${t.status === 'released' ? 'idle' : 'dead'}"></span>
@@ -461,6 +557,67 @@ function paintGpu() {
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
   }
   replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`);
+}
+
+function openGpuServerDrawer(existing = null) {
+  const isEdit = !!existing?.id;
+  const drw = openDrawer({
+    title: isEdit ? `원격 GPU 서버 수정 · ${existing.id}` : '원격 GPU 서버 추가 (SSH)',
+    width: 480,
+    focus: true,
+    bodyHTML: `<div class="ops-stack">
+      <p class="ums" style="margin:0">SSH 키(BatchMode)로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>서버 ID (영문/숫자/_/-)</span>
+        <input type="text" data-gsrv-in="id" placeholder="예: gpu-a100" value="${esc(existing?.id || '')}" ${isEdit ? 'readonly' : ''}>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
+        <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>SSH 접속 (user@host)</span>
+        <input type="text" data-gsrv-in="ssh" placeholder="예: ubuntu@10.10.20.93" value="${esc(existing?.ssh || '')}">
+      </label>
+      <div class="row" style="gap:8px">
+        <label style="flex:1;display:flex;flex-direction:column;gap:4px"><span>SSH 포트 (선택)</span>
+          <input type="number" data-gsrv-in="port" placeholder="22" value="${esc(existing?.port || '')}">
+        </label>
+        <label style="flex:2;display:flex;flex-direction:column;gap:4px"><span>SSH 키 경로 (선택)</span>
+          <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
+        </label>
+      </div>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (선택)</span>
+        <input type="text" data-gsrv-in="workdir" placeholder="/home/user/work" value="${esc(existing?.workdir || '')}">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>Python 실행 경로 (선택)</span>
+        <input type="text" data-gsrv-in="python" placeholder="/home/user/venv/bin/python" value="${esc(existing?.python || '')}">
+      </label>
+      <label class="row" style="gap:8px;align-items:center;cursor:pointer">
+        <input type="checkbox" data-gsrv-auto ${existing?.auto ? 'checked' : ''}>
+        <span><code>--gpu auto</code> 요청 시 자동 배정 대상에 포함</span>
+      </label>
+    </div>`,
+    footerHTML: `<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-gsrv-save>저장 및 연결 테스트</button>`,
+  });
+  const saveBtn = $('[data-gsrv-save]', drw);
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '연결 확인 중…';
+      const payload = { action: 'save' };
+      drw.querySelectorAll('[data-gsrv-in]').forEach((el) => { payload[el.dataset.gsrvIn] = el.value.trim(); });
+      payload.auto = !!$('[data-gsrv-auto]', drw)?.checked;
+      try {
+        const r = await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: payload });
+        state.gpuHostTab = r.id;
+        drw.close();
+        toast(r.reachable ? `서버 '${r.id}' 연결 완료` : `서버 '${r.id}' 저장됨 (${r.error || '연결 확인 필요'})`, 4500, r.reachable ? 'default' : 'warn');
+        await refreshGpu();
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '저장 및 연결 테스트';
+        toast(err.message, 5000, 'danger');
+      }
+    };
+  }
 }
 
 async function viewOperator() {

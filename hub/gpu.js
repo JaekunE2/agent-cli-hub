@@ -12,6 +12,36 @@ const os = require('os');
 // but never grants, adopts or launches anything, so it cannot compete with the live queue.
 module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, pidAlive, describePid, procTable, consoleTitleOf, readOnly = false }) {
   const FILE = path.join(dir, file);
+  const SERVERS_FILE = path.join(dir, 'gpu-servers.json');
+  const staticServers = Array.isArray(config.gpu?.servers) ? config.gpu.servers : [];
+  let serverStore = { servers: [], removedIds: [] };
+  try {
+    const raw = JSON.parse(fs.readFileSync(SERVERS_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') {
+      serverStore = {
+        servers: Array.isArray(raw.servers) ? raw.servers : [],
+        removedIds: Array.isArray(raw.removedIds) ? raw.removedIds : [],
+      };
+    }
+  } catch {}
+  const saveServerStore = () => {
+    try {
+      fs.mkdirSync(path.dirname(SERVERS_FILE), { recursive: true });
+      fs.writeFileSync(SERVERS_FILE + '.tmp', JSON.stringify(serverStore, null, 2));
+      fs.renameSync(SERVERS_FILE + '.tmp', SERVERS_FILE);
+    } catch {}
+  };
+  const mergeServers = () => {
+    const removed = new Set(serverStore.removedIds || []);
+    const byId = new Map();
+    for (const s of staticServers) {
+      if (s?.id && !removed.has(s.id)) byId.set(s.id, { ...s, source: 'config' });
+    }
+    for (const s of (serverStore.servers || [])) {
+      if (s?.id) byId.set(s.id, { ...s, source: 'ui' });
+    }
+    return [...byId.values()];
+  };
   const cfg = {
     pollMs: 5000,
     marginMB: 1024,          // keep this much free on top of a request
@@ -26,6 +56,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     hotC: 85, hotTlimitC: 8, hotCpuC: 92, heatHysteresisC: 7,
     ...(config.gpu || {}),
   };
+  cfg.servers = mergeServers();
   const COMPUTE = new RegExp(cfg.computeProcs || 'python|julia|matlab|colmap|^kit\\.exe|isaac|blender|ffmpeg|ollama|llama|vllm|comfy|torch|train|unity|unreal|ue[45]editor', 'i');
   let st = { seq: 0, tickets: [] };
   try { st = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
@@ -237,12 +268,14 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       host = { cpuPct: dt > 0 ? Math.round(100 * (1 - (idle(b) - idle(a)) / dt)) : null, cpuLoad: Number(st2[2]), cpuCores: Number(st2[3]) };
     }
     if (kb('MemTotal')) Object.assign(host, { ramTotalMB: Math.round(kb('MemTotal') / 1024), ramUsedMB: Math.round((kb('MemTotal') - kb('MemAvailable')) / 1024) });
+    const cpuTemp = cpuM ? Math.round(Number(cpuM[1]) / 1000) : null;
+    if (Number.isFinite(cpuTemp)) host.cpuTemp = cpuTemp;
     if (!parsed.length && gOut.trim()) r.err = gOut.trim().split(/\r?\n/)[0]; // e.g. "Failed to initialize NVML: Unknown Error"
     const list = parsed.length
-      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuM ? Math.round(Number(cpuM[1]) / 1000) : NaN)
-      : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [],
+      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)
+      : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [], ...host,
           error: (r.err || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'unreachable' }];
-    remote.set(s.id, { at: Date.now(), list });
+    remote.set(s.id, { at: Date.now(), list, host });
   }
   async function probe() {
     const out = [];
@@ -680,7 +713,18 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (p === '/api/gpu') {
       const now = Date.now();
       return send(200, {
-        servers: cfg.servers.map((x) => ({ id: x.id, name: x.name || x.id, enabled: isEnabled(x.id), reachable: remote.has(x.id) ? !remote.get(x.id).list[0].error : null, checkedAt: remote.get(x.id)?.at || null })),
+        servers: cfg.servers.map((x) => {
+          const r = remote.get(x.id);
+          return {
+            id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
+            key: x.key || '', workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            enabled: isEnabled(x.id),
+            reachable: r ? !r.list[0]?.error : null,
+            error: r?.list[0]?.error || null,
+            checkedAt: r?.at || null,
+            hostStats: r?.host || null,
+          };
+        }),
         gpus: gpus.map((g) => ({ ...g, enabled: gpuEnabled(g), leasedMB: active().filter((t) => t.gpu === g.key).reduce((s, t) => s + (t.memMB || 0), 0), exclusive: active().some((t) => t.gpu === g.key && t.exclusive), pendingMB: pendingReserve(g, now) })),
         active: active().map(publicTicket), waiting: waiting().map(publicTicket),
         lanes: laneSummary(),
@@ -709,6 +753,63 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       t.estMin = min;
       schedule(Date.now()); save();
       return send(200, { ok: true, id: t.id, estMin: min });
+    }
+    if (p === '/api/gpu/servers' && req.method === 'POST') {
+      const b = await body();
+      const action = String(b.action || 'save').trim();
+      const id = String(b.id || '').trim();
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
+        return send(400, { ok: false, error: '서버 ID는 영문/숫자/_/- 1~32자로 입력하세요 (local 제외).' });
+      }
+      if (action === 'delete') {
+        serverStore.servers = (serverStore.servers || []).filter((x) => x.id !== id);
+        if (staticServers.some((x) => x.id === id) && !serverStore.removedIds.includes(id)) {
+          serverStore.removedIds.push(id);
+        }
+        delete st.resources?.[id];
+        remote.delete(id);
+        cfg.servers = mergeServers();
+        saveServerStore();
+        save();
+        gpus = gpus.filter((g) => g.host !== id);
+        return send(200, { ok: true, id });
+      }
+      if (action === 'probe') {
+        const target = cfg.servers.find((x) => x.id === id);
+        if (!target) return send(404, { ok: false, error: '등록된 원격 서버를 찾을 수 없습니다.' });
+        await probeServer(target);
+        await probe();
+        return send(200, { ok: true, id, reachable: !remote.get(id)?.list[0]?.error, error: remote.get(id)?.list[0]?.error || null });
+      }
+      const ssh = String(b.ssh || '').trim();
+      if (!ssh || /\s|["'`$&;|<>]/.test(ssh)) {
+        return send(400, { ok: false, error: 'SSH 대상은 공백 없이 user@host 형식으로 입력하세요.' });
+      }
+      const portNum = b.port ? Number(b.port) : null;
+      if (portNum !== null && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+        return send(400, { ok: false, error: 'SSH 포트는 1~65535 범위여야 합니다.' });
+      }
+      const entry = {
+        id,
+        name: String(b.name || id).trim().slice(0, 60) || id,
+        ssh,
+        ...(portNum ? { port: portNum } : {}),
+        ...(String(b.key || '').trim() ? { key: String(b.key).trim() } : {}),
+        ...(String(b.workdir || '').trim() ? { workdir: String(b.workdir).trim() } : {}),
+        ...(String(b.python || '').trim() ? { python: String(b.python).trim() } : {}),
+        ...(b.auto ? { auto: true } : {}),
+      };
+      serverStore.removedIds = (serverStore.removedIds || []).filter((x) => x !== id);
+      const idx = (serverStore.servers || []).findIndex((x) => x.id === id);
+      if (idx >= 0) serverStore.servers[idx] = entry;
+      else serverStore.servers.push(entry);
+      cfg.servers = mergeServers();
+      saveServerStore();
+      remote.delete(id);
+      await probeServer(entry);
+      await probe();
+      const r = remote.get(id);
+      return send(200, { ok: true, id, reachable: !r?.list[0]?.error, error: r?.list[0]?.error || null });
     }
     if (p === '/api/gpu/toggle' && req.method === 'POST') {
       const b = await body();
