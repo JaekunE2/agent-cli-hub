@@ -11,7 +11,7 @@ const { serve: serveFile, kindOf } = require('./artifacts');
 const { windowParentOf } = require('./window-parent');
 
 module.exports = function research(d) {
-  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl } = d;
+  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl, dispatchPrompt } = d;
   const resumes = new Map(); // dir -> [timestamps]
   const lastNudge = new Map(); // dir -> ms
   const woke = new Map(); // dir -> ms of last wake-up
@@ -32,7 +32,12 @@ module.exports = function research(d) {
     return { live: false };
   }
   async function sendTo(loc, text) {
-    if (loc.term) { loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true; }
+    if (loc.term) {
+      // A bare write + '\r' 350 ms later left long [AUTOPILOT] texts sitting unsubmitted in Claude's input box
+      // (12-01, t:54), which then blocked every later `ccd send`. Use the hub's checked submission first.
+      if (dispatchPrompt) { try { await dispatchPrompt(loc.term, text); return true; } catch {} }
+      loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true;
+    }
     if (loc.console) {
       await helperCall({ op: 'send', pid: loc.console.id, text });
       await sleep(SUBMIT_DELAY + Math.min(6000, text.length * 6)); // long texts need time to land in a console

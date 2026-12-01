@@ -242,7 +242,7 @@ function makeResearch() {
     return require('./research')({
       terms: hub.terms, createTerm: hub.createTerm, termSessionId: hub.termSessionId, liveSessions: () => hub.liveSessions(), helperCall, index, aiUsage: hub.aiUsage,
       readTerm: hub.readTerm, sleep: hub.sleep, SUBMIT_DELAY: hub.SUBMIT_DELAY, termInfo: hub.termInfo, tokenAccounts: hub.tokenAccounts,
-      notify: notifier.send, switchCandidates: hub.switchCandidates, publicUrl: () => { try { return remoteInfo().urls[0]; } catch { return null; } },
+      notify: notifier.send, switchCandidates: hub.switchCandidates, dispatchPrompt: (t, text) => require('./term-manager').dispatchTerminalPrompt(hub, t, text, { cli: 'claude' }), publicUrl: () => { try { return remoteInfo().urls[0]; } catch { return null; } },
     });
   } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') console.error('[research]', e.message); return null; }
 }

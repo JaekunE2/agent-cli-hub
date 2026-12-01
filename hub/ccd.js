@@ -791,7 +791,7 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       group = matched[0];
     }
     const t = await api('/api/term/new', { kind, cwd: flags.cwd || process.cwd(), resume: flags.resume, skipPermissions: !flags['no-skip-permissions'], title: flags.title, model: flags.model, parentTermId: flags.parent || process.env.ACH_HUB_PARENT_TERM });
-    if (!t.id) die(t.error || 'terminal launch failed');
+    if (t.error || t.id == null) die(`new ${kind} failed: ${t.error || JSON.stringify(t).slice(0, 300)}`);
     if (group) {
       const keys = [`term:${t.id}`, ...(t.sessionId && !t.existing ? [`sid:${t.sessionId}`] : [])];
       const assigned = await api('/api/session-groups', { action: 'assign', keys, groupId: group.id });

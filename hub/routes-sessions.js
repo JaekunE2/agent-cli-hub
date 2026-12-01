@@ -162,10 +162,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     Promise.resolve().then(() => hub.procTable()).then((tbl) => { if (tbl) { procNames = tbl; procNamesAt = Date.now(); } })
       .catch(() => {}).finally(() => { procNamesBusy = false; });
   }
-  function isClaudePid(pid) {
+  // startedAt: when the session record says the process started. An exited claude whose handle the hub's pty still
+  // holds answers process.kill(pid, 0) on Windows but is missing from the process table; a pid absent from a table
+  // taken well after that start is therefore dead (12-01: exited t:10 blocked `ccd new --resume` as "already running").
+  function isClaudePid(pid, startedAt) {
     refreshProcNames();
     const p = procNames && procNames.get(Number(pid));
-    if (!p) return true; // unknown (table not loaded yet, or pid newer than the table): trust pidAlive
+    if (!p) {
+      const t = Number(startedAt) || Date.parse(startedAt) || 0;
+      if (procNames && t && procNamesAt - t > 30_000) return false;
+      return true; // unknown (table not loaded yet, or pid newer than the table): trust pidAlive
+    }
     return CLAUDE_PROC.test(String(p.name || ''));
   }
   // reused for a second: one overview / research listing used to read every session file several times
@@ -194,7 +201,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (!/^\d+\.json$/.test(f)) continue;
       try {
         const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-        if (!hub.pidAlive(s.pid) || !isClaudePid(s.pid)) continue;
+        if (!hub.pidAlive(s.pid) || !isClaudePid(s.pid, s.startedAt)) continue;
         if (isOpenClawManagedSession(s.cwd)) continue;
         out.push({ pid: s.pid, sessionId: s.sessionId, cwd: s.cwd, name: s.name, status: s.status, kind: s.kind, entrypoint: s.entrypoint || null, startedAt: s.startedAt, updatedAt: s.statusUpdatedAt || s.updatedAt, version: s.version });
       } catch {}
