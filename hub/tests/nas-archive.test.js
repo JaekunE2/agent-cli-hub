@@ -39,6 +39,12 @@ test('nas archive: plan, run with verification, keep rules, restore', { skip: !h
   const cfg = path.join(tmp, 'cfg.json');
   fs.writeFileSync(cfg, JSON.stringify({ dest, roots: [root], drives: { [drive]: { low_gb: 1e9, target_gb: 1e9 } }, min_idle_days: 90, min_file_mb: 1, state_dir: stateDir }));
 
+  // not low on space: nothing to do unless steady mode, which moves idle data anyway (until target_gb is free)
+  const base = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+  fs.writeFileSync(cfg, JSON.stringify({ ...base, drives: { [drive]: { low_gb: 0, target_gb: 1e9 } } }));
+  assert.strictEqual(py(['plan', '--config', cfg]).units.length, 0);
+  fs.writeFileSync(cfg, JSON.stringify({ ...base, drives: { [drive]: { low_gb: 0, target_gb: 1e9 } }, steady: true, yield_mb_s: 0 }));
+
   const plan = py(['plan', '--config', cfg]);
   assert.deepStrictEqual(plan.units.map((u) => path.basename(u.unit)), ['older_exp', 'old_exp']);   // oldest first, live_exp excluded
   assert.ok(fs.existsSync(path.join(root, 'older_exp', 'data.npz')), 'plan changes nothing');

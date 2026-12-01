@@ -5731,5 +5731,13 @@
   "옮길 폴더가 없습니다": "Nothing to move",
   "NAS 보관을 시작했습니다. 끝나면 텔레그램으로 알려 드립니다": "NAS archive started. Telegram will report when it ends",
   "NAS에서": "Restored",
-  "개 파일을 되돌렸습니다": "files from the NAS"
+  "개 파일을 되돌렸습니다": "files from the NAS",
+  "NAS 보관 (": "NAS archive (",
+  "옮김 · 파일": "moved · files",
+  "회 실행": "runs",
+  "· 오류": "· errors",
+  "회 (": "(",
+  "개) ·": ") ·",
+  "분마다 꾸준히 (다른 인터넷 사용이": "min, steadily (pauses while other traffic is over",
+  "MB/s를 넘으면 잠시 멈춤)": "MB/s)"
 }

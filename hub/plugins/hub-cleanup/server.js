@@ -126,7 +126,7 @@ module.exports = function hubCleanupPlugin(api) {
     return f;
   }
   let archBusy = null;
-  function archive({ dry = false, why = 'schedule' } = {}) {
+  function archive({ dry = false, why = 'schedule', quiet = false } = {}) {
     if (archBusy) return archBusy;
     archBusy = (async () => {
       if (!archCfg()) return { error: 'nasArchive not configured' };
@@ -135,18 +135,43 @@ module.exports = function hubCleanupPlugin(api) {
       state.archive = { at: Date.now(), dry, why, ok: !r.error && r.ok !== false, error: r.error || null, units: r.units?.length || 0,
         moved: r.moved_bytes || 0, plan: r.plan_bytes || 0, files: r.moved_files || 0, failed: r.failed?.length || 0, report: rep(md), stopped: r.stopped || null };
       save();
-      if (r.error || r.ok === false) { note(`nas archive failed: ${r.error}`); tell(`🗄 <b>NAS 보관 실패</b>\n${escHtml(r.error)}`); }
+      if (r.error || r.ok === false) { note(`nas archive failed: ${r.error}`); if (!quiet) tell(`🗄 <b>NAS 보관 실패</b>\n${escHtml(r.error)}`); }
       else if (!dry && r.moved_files) {
         note(`nas archive: moved ${r.moved_files} files (${gb(r.moved_bytes)}) from ${r.units.length} folder(s) [${rep(md)}]`);
         const free = Object.entries(r.free_after || {}).map(([d, v]) => `${d}: ${v} GB`).join(', ');
-        tell(`🗄 <b>NAS 보관</b> ${gb(r.moved_bytes)} 옮김 (${r.units.length}개 폴더, 파일 ${r.moved_files}개)\n여유: ${escHtml(free)}${r.failed?.length ? `\n실패 ${r.failed.length}건 (로컬 그대로)` : ''}`);
+        if (!quiet) tell(`🗄 <b>NAS 보관</b> ${gb(r.moved_bytes)} 옮김 (${r.units.length}개 폴더, 파일 ${r.moved_files}개)\n여유: ${escHtml(free)}${r.failed?.length ? `\n실패 ${r.failed.length}건 (로컬 그대로)` : ''}`);
       } else if (dry) note(`nas archive plan: ${r.units?.length || 0} folder(s), ${gb(r.plan_bytes)} [${rep(md)}]`);
       return { ...r, reportMd: rep(md) };
     })().catch((e) => { note(e.message); return { error: e.message }; }).finally(() => { archBusy = null; });
     return archBusy;
   }
+  // steady mode: a short run every `every_min` minutes (it pauses itself while other traffic is high), one Telegram
+  // summary a day instead of a message per run
+  function steadyTick(a) {
+    const now = Date.now(), every = Math.max(10, Number(a.every_min) || 30) * 60e3;
+    const today = new Date().toLocaleDateString('sv-SE');
+    state.archiveDays = state.archiveDays || {};
+    if (new Date().getHours() >= 9) {     // yesterday's (and older) totals, once, in the morning
+      for (const [day, s] of Object.entries(state.archiveDays)) {
+        if (day >= today) continue;
+        if (s.bytes || s.errors) tell(`🗄 <b>NAS 보관 (${day})</b> ${gb(s.bytes)} 옮김 · 파일 ${s.files}개 · ${s.runs}회 실행${s.errors ? ` · 오류 ${s.errors}회 (${escHtml(s.lastError || '')})` : ''}`);
+        delete state.archiveDays[day];
+      }
+      save();
+    }
+    if (archBusy || now - (state.archiveSteadyAt || 0) < every) return;
+    state.archiveSteadyAt = now; save();
+    archive({ why: 'steady', quiet: true }).then((r) => {
+      const s = state.archiveDays[today] = state.archiveDays[today] || { bytes: 0, files: 0, runs: 0, errors: 0 };
+      s.runs++; s.bytes += r?.moved_bytes || 0; s.files += r?.moved_files || 0;
+      if (r?.error || r?.ok === false) { s.errors++; s.lastError = r.error; }
+      save();
+    });
+  }
   async function archiveTick() {
-    const a = C.nasArchive; if (!a || !a.dest || !a.at) return;
+    const a = C.nasArchive; if (!a || !a.dest) return;
+    if (a.steady) return steadyTick(a);
+    if (!a.at) return;
     const now = new Date(), [hh, mm] = String(a.at).split(':').map(Number), today = now.toLocaleDateString('sv-SE');
     if (now.getHours() * 60 + now.getMinutes() < hh * 60 + mm || state.archiveDay === today) return;
     state.archiveDay = today; save();
@@ -242,7 +267,7 @@ module.exports = function hubCleanupPlugin(api) {
       if (!main) { send(res, 403, { error: 'side hub instance: cleanup actions only on the main hub' }); return true; }
       if (p === '/api/cleanup/archive' && req.method === 'GET') {
         if (!archCfg()) { send(res, 200, { configured: false }); return true; }
-        send(res, 200, { configured: true, busy: !!archBusy, last: state.archive || null, status: await archWorker('status'), at: C.nasArchive.at || null, auto: !!C.nasArchive.auto });
+        send(res, 200, { configured: true, busy: !!archBusy, last: state.archive || null, status: await archWorker('status'), at: C.nasArchive.at || null, auto: !!C.nasArchive.auto, steady: !!C.nasArchive.steady, everyMin: Number(C.nasArchive.every_min) || 30, yieldMb: C.nasArchive.yield_mb_s ?? 2 });
         return true;
       }
       if (p === '/api/cleanup/archive/run' && req.method === 'POST') {

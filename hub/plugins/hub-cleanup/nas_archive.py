@@ -7,13 +7,17 @@ Usage:
   nas_archive.py status  --config cfg.json             drives, free space, archived totals
 
 Config (hubCleanup.nasArchive in hub config.json):
-  dest            NAS root (UNC), files land at <dest>\\<Drive>\\<path> (same layout as `ccd nas push`)
+  dest            NAS root (UNC) or a list of them (first reachable wins), files land at <dest>\\<Drive>\\<path> (same layout as `ccd nas push`)
   roots           folders whose direct subfolders are the units that move (one experiment / dataset each)
   drives          { "K": {"low_gb": 60, "target_gb": 200}, ... }  act only when free < low_gb, stop at target_gb
   min_idle_days   a unit moves only when nothing in it changed for this many days (default 90)
   min_file_mb     smaller files stay local (default 1)
   keep_ext        extensions that always stay local (code, configs, documents)
   protect         fnmatch patterns (lowercase) never touched; hard_protect: paths never touched
+  steady          true: move every idle unit on the listed drives, not only when a drive is below low_gb
+                  (target_gb still stops a drive once that much is free; omit it to keep going)
+  yield_mb_s      pause while other network traffic is above this many MB/s (default 2; 0 = never pause)
+  max_wait_min    give up the run (resume next time) after waiting this long for a quiet network (default 20)
   max_gb_per_run  stop a run after moving this much (default 400)
   max_hours       stop a run after this long (default 6)
   state_dir       where manifest.jsonl / last.json / report.md go
@@ -40,7 +44,13 @@ def load(path):
     c.setdefault('max_gb_per_run', 400)
     c.setdefault('max_hours', 6)
     c.setdefault('drives', {})
+    c.setdefault('steady', False)
+    c.setdefault('yield_mb_s', 2)
+    c.setdefault('max_wait_min', 20)
     c['keep_ext'] = [e.lower() for e in c['keep_ext']]
+    # dest may list several places (e.g. the mirror share, then the home share): the first one reachable is used
+    cands = c['dest'] if isinstance(c['dest'], list) else [c['dest']]
+    c['dest'] = next((d for d in cands if os.path.isdir(d)), cands[0])
     os.makedirs(c['state_dir'], exist_ok=True)
     return c
 
@@ -101,7 +111,8 @@ def units(c):
     now = time.time()
     idle = c['min_idle_days'] * 86400
     min_bytes = c['min_file_mb'] * 2**20
-    low = {d.upper(): v for d, v in c['drives'].items() if (free_gb(d) or 1e9) < v.get('low_gb', 0)}
+    low = {d.upper(): v for d, v in c['drives'].items()
+           if (free_gb(d) or 1e9) < (v.get('target_gb', 1e9) if c['steady'] else v.get('low_gb', 0))}
     out = []
     for root in c.get('roots', []):
         drive = root[0].upper()
@@ -134,7 +145,7 @@ def units(c):
 
 def pick(c, cands, low):
     """Take units oldest-first per drive until that drive would reach its target free space."""
-    need = {d: max(0.0, v.get('target_gb', v.get('low_gb', 0)) - (free_gb(d) or 0)) * 2**30 for d, v in low.items()}
+    need = {d: max(0.0, v.get('target_gb', 1e9 if c['steady'] else v.get('low_gb', 0)) - (free_gb(d) or 0)) * 2**30 for d, v in low.items()}
     budget = c['max_gb_per_run'] * 2**30
     chosen = []
     for u in cands:
@@ -146,7 +157,55 @@ def pick(c, cands, low):
     return chosen
 
 
-def sha_copy(src, dst):
+class Net:
+    """Other traffic on this PC = all NIC bytes minus what this run moved. Wait while it is busy."""
+    def __init__(self, c):
+        self.limit = c['yield_mb_s'] * 2**20
+        self.max_wait = c['max_wait_min'] * 60
+        self.ours = 0
+        self.mark = self._sample()
+
+    def _sample(self):
+        try:
+            import psutil
+            n = psutil.net_io_counters()
+            return time.time(), n.bytes_sent + n.bytes_recv, self.ours
+        except Exception:
+            return None
+
+    def add(self, n):
+        self.ours += n
+
+    def other_rate(self):
+        now = self._sample()
+        if not now or not self.mark:
+            return 0.0
+        dt = now[0] - self.mark[0]
+        if dt < 5:
+            return None                     # too soon to tell
+        rate = max(0.0, (now[1] - self.mark[1]) - (now[2] - self.mark[2])) / dt
+        self.mark = now
+        return rate
+
+    def wait_quiet(self):
+        """True when the network is quiet enough to go on; False when it stayed busy too long."""
+        if self.limit <= 0:
+            return True
+        r = self.other_rate()
+        if r is None or r < self.limit:
+            return True
+        t0 = time.time()
+        while time.time() - t0 < self.max_wait:
+            time.sleep(30)
+            self.mark = self._sample()
+            time.sleep(10)
+            r = self.other_rate()
+            if r is not None and r < self.limit:
+                return True
+        return False
+
+
+def sha_copy(src, dst, net=None):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + '.part'
     h = hashlib.sha256()
@@ -156,12 +215,16 @@ def sha_copy(src, dst):
             if not b:
                 break
             h.update(b); fo.write(b)
+            if net:
+                net.add(len(b))
+                if not net.wait_quiet():
+                    raise TimeoutError('network busy')
     shutil.copystat(src, tmp)
     os.replace(tmp, dst)
     return h.hexdigest()
 
 
-def sha_file(p):
+def sha_file(p, net=None):
     h = hashlib.sha256()
     with open(p, 'rb') as f:
         while True:
@@ -169,6 +232,8 @@ def sha_file(p):
             if not b:
                 break
             h.update(b)
+            if net:
+                net.add(len(b))
     return h.hexdigest()
 
 
@@ -205,6 +270,7 @@ def run(c, dry=False):
         return res
     man = open(os.path.join(c['state_dir'], 'manifest.jsonl'), 'a', encoding='utf-8')
     budget = c['max_gb_per_run'] * 2**30
+    net = Net(c)
     for u in chosen:
         moved = []
         for p, size, mt in u['list']:
@@ -217,8 +283,15 @@ def run(c, dry=False):
                 st = os.stat(p)
                 if st.st_mtime != mt or st.st_size != size:
                     continue                      # changed since the scan: leave it
-                h1 = sha_copy(p, d)
-                h2 = sha_file(d)
+                if not net.wait_quiet():
+                    res['stopped'] = 'network'; break
+                try:
+                    h1 = sha_copy(p, d, net)
+                except TimeoutError:
+                    try: os.remove(d + '.part')
+                    except OSError: pass
+                    res['stopped'] = 'network'; break
+                h2 = sha_file(d, net)
                 if h1 != h2 or os.path.getsize(d) != size:
                     res['failed'].append({'path': p, 'error': 'NAS 사본 검증 불일치'}); continue
                 os.remove(p)
@@ -277,13 +350,14 @@ def report_md(r):
     if not r.get('ok'):
         return f'# NAS 보관\n\n실행 못 함: {r.get("error")}\n'
     L = [f'# NAS 보관 {"계획" if r["dry"] else "결과"} ({r["at"]})', '']
-    L.append('부족한 드라이브: ' + (', '.join(f'{d}: {v} GB 남음' for d, v in r['low_drives'].items()) or '없음'))
+    L.append('대상 드라이브: ' + (', '.join(f'{d}: {v} GB 남음' for d, v in r['low_drives'].items()) or '없음'))
     if not r['dry']:
         L.append(f'옮긴 양: {gb(r["moved_bytes"])} ({r["moved_files"]}개 파일), 걸린 시간 {r.get("seconds", 0) // 60}분')
         if r.get('free_after'):
             L.append('실행 후 여유: ' + ', '.join(f'{d}: {v} GB' for d, v in r['free_after'].items()))
         if r['stopped']:
-            L.append(f'중간에 멈춤: {"시간 한도" if r["stopped"] == "time" else "한 번에 옮기는 양 한도"} (다음 실행에서 이어서)')
+            why = {'time': '시간 한도', 'budget': '한 번에 옮기는 양 한도', 'network': '다른 인터넷 사용이 계속 많음'}.get(r['stopped'], r['stopped'])
+            L.append(f'중간에 멈춤: {why} (다음 실행에서 이어서)')
     else:
         L.append(f'옮길 양: {gb(r.get("plan_bytes", 0))}')
     L += ['', '| 폴더 | 마지막 변경 | 옮김 | 남김 |', '|---|---|---:|---:|']

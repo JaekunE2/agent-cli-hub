@@ -65,7 +65,7 @@ function clArchiveCard(a, gb) {
   return `<div class="rcard"><b>NAS 보관 (오래된 실험 데이터 → 델타 NAS)</b>
     <div class="cl-chips" style="margin-top:4px">${drives}</div>
     <div class="empty" style="padding:4px 0 0">${s.dest_ok ? 'NAS 연결됨' : '⚠ NAS에 연결되지 않음 (탐색기에서 NAS에 로그인해야 합니다)'} · ${esc(s.dest || '')}</div>
-    <div class="empty" style="padding:0">지금까지 NAS로 옮긴 양: ${gb(s.archived_bytes || 0)} (파일 ${s.archived_files || 0}개) · 매일 ${esc(a.at || '-')} 확인 · ${a.auto ? '자동 실행' : '승인 후 실행'}${a.busy ? ' · 실행 중' : ''}</div>
+    <div class="empty" style="padding:0">지금까지 NAS로 옮긴 양: ${gb(s.archived_bytes || 0)} (파일 ${s.archived_files || 0}개) · ${a.steady ? `${esc(String(a.everyMin))}분마다 꾸준히 (다른 인터넷 사용이 ${esc(String(a.yieldMb))} MB/s를 넘으면 잠시 멈춤)` : `매일 ${esc(a.at || '-')} 확인 · ${a.auto ? '자동 실행' : '승인 후 실행'}`}${a.busy ? ' · 실행 중' : ''}</div>
     <div class="empty" style="padding:0">마지막: ${esc(lastLine)} ${last?.report ? `<button class="btn-sm" data-rep="${esc(last.report)}">보고서</button>` : ''}</div>
     <div class="cl-row" style="margin-top:6px"><button class="btn-sm" id="clArcPlan">무엇을 옮길지 보기</button><button class="btn-sm primary" id="clArcRun"${a.busy || !s.dest_ok ? ' disabled' : ''}>지금 실행</button>
       <span style="flex:1"></span><input id="clArcRestore" placeholder="K:\\work\\exp1" style="min-width:220px"><button class="btn-sm" id="clArcRestoreGo">NAS에서 되돌리기</button></div>
