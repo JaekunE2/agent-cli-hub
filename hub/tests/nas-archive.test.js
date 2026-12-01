@@ -49,6 +49,17 @@ test('nas archive: plan, run with verification, keep rules, restore', { skip: !h
   assert.deepStrictEqual(plan.units.map((u) => path.basename(u.unit)), ['older_exp', 'old_exp']);   // oldest first, live_exp excluded
   assert.ok(fs.existsSync(path.join(root, 'older_exp', 'data.npz')), 'plan changes nothing');
 
+  // loose files in a root move one by one; a folder that holds another root is not a unit itself
+  const outer = path.join(tmp, 'outer');
+  put(path.join(outer, 'big_old.bin'), 2 * MB, 300);
+  put(path.join(outer, 'big_new.bin'), 2 * MB, 1);
+  put(path.join(outer, 'inner', 'sub', 'x.bin'), 2 * MB, 300);
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), roots: [outer, path.join(outer, 'inner')] }));
+  const p2 = py(['plan', '--config', cfg]);
+  assert.deepStrictEqual(p2.units.map((u) => [path.relative(tmp, u.unit), !!u.loose, u.files]).sort(),
+    [['outer', true, 1], [path.join('outer', 'inner', 'sub'), false, 1]]);
+  fs.writeFileSync(cfg, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfg, 'utf8')), roots: [root] }));
+
   const run = py(['run', '--config', cfg]);
   assert.strictEqual(run.moved_files, 2);
   assert.strictEqual(run.failed.length, 0);

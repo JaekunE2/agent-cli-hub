@@ -114,24 +114,46 @@ def units(c):
     low = {d.upper(): v for d, v in c['drives'].items()
            if (free_gb(d) or 1e9) < (v.get('target_gb', 1e9) if c['steady'] else v.get('low_gb', 0))}
     out = []
+    roots = [os.path.normcase(os.path.abspath(r)) for r in c.get('roots', [])]
+
+    def keep(p, size, ext):
+        return size < min_bytes or ext in c['keep_ext'] or os.path.basename(p) == NOTE or protected(c, p)
+
     for root in c.get('roots', []):
         drive = root[0].upper()
         if drive not in low or not os.path.isdir(root) or protected(c, root):
             continue
         try:
-            subs = [e for e in os.scandir(root) if not is_link(e) and e.is_dir(follow_symlinks=False)]
+            entries = [e for e in os.scandir(root) if not is_link(e)]
         except OSError:
             continue
-        for e in subs:
-            if protected(c, e.path):
+        # loose files right in the root: each one moves on its own age
+        loose, loose_b, loose_new = [], 0, 0
+        for e in entries:
+            try:
+                if not e.is_file(follow_symlinks=False):
+                    continue
+                st = e.stat(follow_symlinks=False)
+            except OSError:
                 continue
+            if st.st_mtime > now - idle or keep(e.path, st.st_size, os.path.splitext(e.name)[1].lower()):
+                continue
+            loose.append((e.path, st.st_size, st.st_mtime)); loose_b += st.st_size; loose_new = max(loose_new, st.st_mtime)
+        if loose:
+            out.append({'unit': root, 'loose': True, 'drive': drive, 'newest': loose_new, 'move_bytes': loose_b, 'keep_bytes': 0,
+                        'files': len(loose), 'list': loose})
+        for e in entries:
+            if not e.is_dir(follow_symlinks=False) or protected(c, e.path):
+                continue
+            me = os.path.normcase(os.path.abspath(e.path))
+            if any(r != me and r.startswith(me + os.sep) for r in roots) or me in roots:
+                continue                          # another root lives inside: its own subfolders are the units
             newest, move, keep_b, move_b = 0, [], 0, 0
             for p, size, mt in files_of(e.path):
                 newest = max(newest, mt)
                 if newest > now - idle:
                     break
-                ext = os.path.splitext(p)[1].lower()
-                if size < min_bytes or ext in c['keep_ext'] or os.path.basename(p) == NOTE or protected(c, p):
+                if keep(p, size, os.path.splitext(p)[1].lower()):
                     keep_b += size
                 else:
                     move.append((p, size, mt)); move_b += size
@@ -140,6 +162,30 @@ def units(c):
             out.append({'unit': e.path, 'drive': drive, 'newest': newest, 'move_bytes': move_b, 'keep_bytes': keep_b,
                         'files': len(move), 'list': move})
     out.sort(key=lambda u: u['newest'])          # oldest first
+    return out, low
+
+
+def units_cached(c, fresh=False):
+    """units(), reusing the last walk for scan_cache_hours (default 12): walking a full HDD every half hour is not free.
+    Files are stat'ed again right before they move, so a stale entry only means a file is skipped, never a wrong delete."""
+    f = os.path.join(c['state_dir'], 'units-cache.json')
+    key = json.dumps([c.get('roots'), c.get('min_idle_days'), c.get('min_file_mb'), c.get('keep_ext'), c.get('protect'), c.get('hard_protect')], sort_keys=True)
+    low = {d.upper(): v for d, v in c['drives'].items()
+           if (free_gb(d) or 1e9) < (v.get('target_gb', 1e9) if c['steady'] else v.get('low_gb', 0))}
+    if not fresh:
+        try:
+            with open(f, encoding='utf-8') as fh:
+                cache = json.load(fh)
+            if cache['key'] == key and time.time() - cache['at'] < c.get('scan_cache_hours', 12) * 3600 and set(cache['drives']) >= set(low):
+                return [u for u in cache['units'] if u['drive'] in low and any(os.path.exists(p) for p, _, _ in u['list'][:3])], low
+        except (OSError, ValueError, KeyError):
+            pass
+    out, low = units(c)
+    try:
+        with open(f, 'w', encoding='utf-8') as fh:
+            json.dump({'key': key, 'at': time.time(), 'drives': sorted(low), 'units': out}, fh, ensure_ascii=False)
+    except OSError:
+        pass
     return out, low
 
 
@@ -260,7 +306,7 @@ def run(c, dry=False):
     t0 = time.time()
     if not dry and not os.path.isdir(c['dest']):
         return {'ok': False, 'error': f'NAS에 접속할 수 없습니다: {c["dest"]} (탐색기에서 NAS 로그인 필요)'}
-    cands, low = units(c)
+    cands, low = units_cached(c, fresh=dry)
     chosen = pick(c, cands, low)
     res = {'ok': True, 'dry': dry, 'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'low_drives': {d: round(free_gb(d) or 0, 1) for d in low},
            'units': [{k: v for k, v in u.items() if k != 'list'} for u in chosen], 'moved_bytes': 0, 'moved_files': 0,
@@ -362,7 +408,7 @@ def report_md(r):
         L.append(f'옮길 양: {gb(r.get("plan_bytes", 0))}')
     L += ['', '| 폴더 | 마지막 변경 | 옮김 | 남김 |', '|---|---|---:|---:|']
     for u in r['units']:
-        L.append(f'| `{u["unit"]}` | {time.strftime("%Y-%m-%d", time.localtime(u["newest"]))} | {gb(u["move_bytes"])} | {gb(u["keep_bytes"])} |')
+        L.append(f'| `{u["unit"]}`{" (바로 아래 파일)" if u.get("loose") else ""} | {time.strftime("%Y-%m-%d", time.localtime(u["newest"]))} | {gb(u["move_bytes"])} | {gb(u["keep_bytes"])} |')
     if r.get('failed'):
         L += ['', f'실패 {len(r["failed"])}건 (로컬 파일은 그대로 둠):'] + [f'- `{f["path"]}`: {f["error"]}' for f in r['failed'][:20]]
     return '\n'.join(L) + '\n'
