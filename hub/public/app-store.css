@@ -79,16 +79,16 @@
 .ast-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: var(--sp-3); }
 
 /* ---- cards ---- */
-.ast-card { display: flex; gap: var(--sp-3); align-items: flex-start; width: 100%; height: 100%; text-align: left; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-3);
+.ast-card { display: flex; gap: var(--sp-3); align-items: flex-start; justify-content: flex-start; width: 100%; height: 100%; text-align: left; white-space: normal; overflow: hidden; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-3);
   border-radius: var(--radius-lg); border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; font: inherit; box-shadow: var(--ast-card-shadow);
   transition: transform var(--ast-fast) var(--ast-ease), box-shadow var(--ast-mid) var(--ast-ease), border-color var(--ast-fast) ease; }
 .ast-card:hover { transform: translateY(-3px); box-shadow: var(--ast-card-shadow-hi); border-color: var(--line-strong); }
 .ast-card:active { transform: translateY(-1px) scale(.99); }
 .ast-card:hover .ast-icon { transform: scale(1.05); }
-.ast-card-text { display: grid; gap: 3px; min-width: 0; }
-.ast-card-text strong { font-size: .98rem; }
-.ast-tagline { color: var(--muted); font-size: .86rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ast-meta { color: var(--soft); font-size: .78rem; }
+.ast-card-text { flex: 1; display: grid; gap: 3px; min-width: 0; white-space: normal; }
+.ast-card-text strong { font-size: .98rem; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ast-tagline { color: var(--muted); font-size: .86rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ast-meta { color: var(--soft); font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---- icons: fixed boxes (no layout jump), skeleton until the image arrives, soft gloss ---- */
 .ast-icon { position: relative; flex: none; display: inline-grid; place-items: center; overflow: hidden; border-radius: 22%; background: var(--panel2);
@@ -124,8 +124,9 @@
 /* ---- app page ---- */
 .ast-back { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 6px; margin-left: -6px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--muted); cursor: pointer; font: inherit; transition: background-color var(--ast-fast) ease, color var(--ast-fast) ease; }
 .ast-back:hover { background: var(--panel2); color: var(--text); }
-.ast-head { position: relative; display: grid; grid-template-columns: auto 1fr auto; gap: var(--sp-6); align-items: center; margin: var(--sp-3) 0 var(--sp-6); padding: var(--sp-6); border-radius: var(--radius-xl); background: var(--ast-cat-bg, var(--panel)); }
-.ast-head h2 { margin: 0; font-size: 1.9rem; line-height: 1.1; }
+.ast-head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-6); align-items: center; margin: var(--sp-3) 0 var(--sp-6); padding: var(--sp-6); border-radius: var(--radius-xl); background: var(--ast-cat-bg, var(--panel)); }
+.ast-head-text { min-width: 0; }
+.ast-head h2 { margin: 0; font-size: 1.9rem; line-height: 1.1; overflow-wrap: anywhere; }
 .ast-head-text p { margin: 6px 0 0; }
 .ast-head .ast-tagline { font-size: 1rem; -webkit-line-clamp: 3; }
 .ast-cta { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 132px; }
@@ -177,11 +178,12 @@
 
 /* ---- my apps ---- */
 .ast-mine { display: grid; gap: var(--sp-3); }
-.ast-mine-row { display: grid; grid-template-columns: auto 1fr auto; gap: var(--sp-4); align-items: center; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--ast-card-shadow); }
+.ast-mine-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-4); align-items: center; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--ast-card-shadow); }
 .ast-mine-row.is-leaving { animation: ast-leave var(--ast-mid) var(--ast-ease) forwards; }
 @keyframes ast-leave { to { opacity: 0; transform: translateX(24px) scale(.98); } }
 .ast-mine-text { display: grid; gap: 3px; min-width: 0; }
 .ast-mine-text > * { justify-self: start; max-width: 100%; }
+.ast-mine-text strong { overflow-wrap: anywhere; }
 .ast-mine-text code { word-break: break-all; }
 .ast-mine-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 

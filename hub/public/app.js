@@ -95,7 +95,7 @@ function select(sel, tab, persistTab = false) {
     $('#view').animate([{ opacity: 0.78 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
   }
   if (sel.kind === 'schedules') return viewSchedules();
-  if (sel.kind === 'appearance') return viewAppearance();
+  if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : '' });
   if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
   return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
 }
@@ -401,11 +401,11 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.clock || ICO.calendar, title: '스케줄', sub: '정기 자동 실행 관리', keys: 'schedule schedules 스케줄 자동 실행 cron', run: () => select({ kind: 'schedules' }) },
       { icon: ICO.grid, title: 'Apps', sub: '설치된 웹·리포트 앱', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
-      { icon: ICO.monitor, title: '화면 설정', sub: '설정', keys: 'appearance font 글꼴 폰트 화면 설정 settings', run: () => select({ kind: 'appearance' }) },
+      { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.chart, title: 'AI 사용량', sub: '설정', keys: 'usage ai 사용량 한도 설정 settings', run: () => select({ kind: 'usage' }) },
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
-      { icon: ICO.settings, title: '관제 세션', sub: '설정 · CLI/주기', keys: 'operator 관제 세션 cli claude codex agy 설정 settings', run: () => select({ kind: 'operator' }) },
+      { icon: ICO.settings, title: '관제 세션', sub: '기본 설정 · CLI/주기', keys: 'operator 관제 세션 cli claude codex agy 설정 settings', run: () => select({ kind: 'operator' }) },
       { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고 (Ctrl+Shift+I)', keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
       { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
       { icon: ICO.grid, title: '멀티 세션 관제 & 병렬 비교', sub: '2~4개 세션 동시 감시 · 프롬프트 비교 전송 (Ctrl+Shift+M)', keys: 'monitor compare multi 멀티 세션 관제 비교 브로드캐스트', run: () => window.HUB_OPS?.openMultiMonitor() },
@@ -815,39 +815,61 @@ async function openPhoneDrawer() {
     };
   });
 }
-function viewAppearance() {
+function viewAppearance({ focusSection = '' } = {}) {
   setBar('');
   const view = $('#view');
   view.innerHTML = `<div class="sys-shell">${systemTopHTML('appearance')}
-    <div class="sys-body"><section class="page-wrap">
-      <div class="page-hd"><h1>화면 설정</h1></div>
-      <div class="rcard">
-        <label class="row" for="hubFont">전체 글꼴
-          <select id="hubFont">
-            <option value="jetbrains">JetBrains Mono</option>
-            <option value="system">시스템 기본</option>
-            <option value="mono">시스템 고정폭</option>
-          </select>
-        </label>
-      </div>
-      <div class="rcard">
-        <label class="row" for="terminalShortcutShell">터미널 단축키 기본 셸
-          <select id="terminalShortcutShell">
-            ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
-          </select>
-        </label>
-        <p class="ums"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd></p>
-      </div>
-      ${localFolderUI() ? `<form class="rcard" id="everythingSettings">
-        <h2>Everything 파일 검색</h2>
-        <p class="ums">코드창에서 Ctrl+P로 작업 폴더의 파일을 이름으로 찾고 엽니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
-        <label for="everythingExe">es.exe 전체 경로</label>
-        <div class="fp-input-row"><input id="everythingExe" type="text" autocomplete="off" disabled><button type="button" class="btn-sm" data-everything-find disabled>찾기</button><button type="submit" class="btn-sm" disabled>저장</button></div>
-        <p class="ums" role="status" data-everything-status></p>
-        <button type="button" class="btn-sm" data-everything-download hidden>es.exe 다운로드</button>
-        <a href="https://www.voidtools.com/downloads/" target="_blank" rel="noopener noreferrer" data-everything-official hidden>Everything 공식 다운로드</a>
-      </form>` : ''}
+    <div class="sys-body"><section class="page-wrap settings-groups">
+
+      <section class="settings-group" aria-labelledby="sgAppearance">
+        <div class="settings-group-hd"><h2 id="sgAppearance">화면 · 글꼴</h2></div>
+        <div class="settings-group-body">
+          <label class="row" for="hubFont">전체 글꼴
+            <select id="hubFont">
+              <option value="jetbrains">JetBrains Mono</option>
+              <option value="system">시스템 기본</option>
+              <option value="mono">시스템 고정폭</option>
+            </select>
+          </label>
+        </div>
+      </section>
+      <section class="settings-group" aria-labelledby="sgTerminal">
+        <div class="settings-group-hd"><h2 id="sgTerminal">터미널 · 단축키</h2></div>
+        <div class="settings-group-body">
+          <label class="row" for="terminalShortcutShell">터미널 단축키 기본 셸
+            <select id="terminalShortcutShell">
+              ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
+            </select>
+          </label>
+          <p class="ums" style="margin:0"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd></p>
+        </div>
+      </section>
+      ${localFolderUI() ? `<section class="settings-group" aria-labelledby="sgEverything">
+        <div class="settings-group-hd"><h2 id="sgEverything">파일 검색 (Everything)</h2></div>
+        <form class="settings-group-body" id="everythingSettings">
+          <p class="ums" style="margin:0">코드창에서 Ctrl+P로 작업 폴더의 파일을 이름으로 찾고 엽니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
+          <label for="everythingExe">es.exe 전체 경로</label>
+          <div class="fp-input-row"><input id="everythingExe" type="text" autocomplete="off" disabled><button type="button" class="btn-sm" data-everything-find disabled>찾기</button><button type="submit" class="btn-sm" disabled>저장</button></div>
+          <p class="ums" role="status" data-everything-status style="margin:0"></p>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn-sm" data-everything-download hidden>es.exe 다운로드</button>
+            <a href="https://www.voidtools.com/downloads/" target="_blank" rel="noopener noreferrer" data-everything-official hidden>Everything 공식 다운로드</a>
+          </div>
+        </form>
+      </section>` : ''}
+      <section class="settings-group" id="settingsOperatorGroup" aria-labelledby="sgOperator">
+        <div class="settings-group-hd"><h2 id="sgOperator">관제 세션</h2><span id="opStatusBadgeSlot"></span></div>
+        <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
+      </section>
     </section></div></div>`;
+  const opSlot = $('#operatorSettingsSlot', view);
+  if (opSlot && typeof window.mountOperatorSettings === 'function') {
+    window.mountOperatorSettings(opSlot).then(() => {
+      if (focusSection === 'operator' && opSlot.isConnected) {
+        $('#settingsOperatorGroup', view)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  }
   const font = $('#hubFont', view);
   const shortcutShell = $('#terminalShortcutShell', view);
   shortcutShell.value = terminalShortcutShell();

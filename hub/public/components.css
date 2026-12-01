@@ -1239,3 +1239,13 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .art-ctx-item.danger:hover, .art-ctx-item.danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .art-ctx-ico { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex: none; opacity: .85; }
 .art-ctx-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+
+/* General settings grouped boxes */
+.settings-groups { display: flex; flex-direction: column; gap: 14px; }
+.settings-group { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); overflow: hidden; margin: 0; }
+.settings-group-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; background: var(--panel2); border-bottom: 1px solid var(--line); }
+.settings-group-hd > h2 { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--fg); }
+.settings-group-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.settings-group .fp-input-row { display: flex; gap: 8px; align-items: center; }
+.settings-group .fp-input-row > input { flex: 1; min-width: 0; }
+.op-settings-body { display: flex; flex-direction: column; gap: 14px; }

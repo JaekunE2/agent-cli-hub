@@ -1003,11 +1003,10 @@ function systemTopHTML(activeTab, actionsHTML = '') {
     `<button role="tab" data-systab="${id}" aria-selected="${activeTab === id}" tabindex="${activeTab === id ? 0 : -1}" class="${activeTab === id ? 'on' : ''}" title="${label}">${icon} <span class="sys-lbl-full">${label}</span><span class="sys-lbl-sm">${shortLabel}</span>${badge}</button>`;
   return `<div class="sys-top">
     <div class="tablist" role="tablist" data-keyboard-tabs aria-label="설정 메뉴">
-      ${tab('appearance', ICO.monitor, '화면 설정', '화면')}
+      ${tab('appearance', ICO.settings, '기본 설정', '기본')}
       ${tab('usage', ICO.chart, 'AI 사용량', '사용량')}
       ${tab('gpu', ICO.gpu, 'GPU 대기열', 'GPU', gpuWait ? ` <span class="badge lim" style="margin-left:3px">${gpuWait}</span>` : '')}
       ${tab('vault', ICO.layers, '공통 자원', '자원')}
-      ${tab('operator', ICO.settings, '관제 세션', '관제')}
     </div>
     ${actionsHTML ? `<div class="sys-acts">${actionsHTML}</div>` : ''}
   </div>`;
