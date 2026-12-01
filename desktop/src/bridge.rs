@@ -1,7 +1,6 @@
 use serde_json::json;
 use std::path::PathBuf;
 use tauri::{ipc::CapabilityBuilder, DragDropEvent, Manager, WebviewEvent, WindowEvent};
-use tauri_plugin_dialog::DialogExt;
 
 pub fn grant(app: &tauri::App, port: u16) -> tauri::Result<()> {
     app.add_capability(
@@ -37,7 +36,7 @@ pub async fn pick_folder(
     window: tauri::WebviewWindow,
     initial_path: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
-    let mut picker = window.dialog().file().set_parent(&window);
+    let mut picker = rfd::FileDialog::new().set_parent(&window);
     if let Some(path) = initial_path
         .as_deref()
         .filter(|path| path.is_absolute())
@@ -45,14 +44,9 @@ pub async fn pick_folder(
     {
         picker = picker.set_directory(path);
     }
-    tauri::async_runtime::spawn_blocking(|| {
-        picker
-            .blocking_pick_folder()
-            .map(|path| path.into_path().map_err(|error| error.to_string()))
-            .transpose()
-    })
-    .await
-    .map_err(|error| format!("Could not open the folder picker: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || picker.pick_folder())
+        .await
+        .map_err(|error| format!("Could not open the folder picker: {error}"))
 }
 
 fn deliver_drag_drop(

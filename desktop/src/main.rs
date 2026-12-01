@@ -2,6 +2,8 @@
 
 mod backend;
 mod bridge;
+#[cfg(windows)]
+mod elevation;
 mod hub;
 mod notifications;
 mod overview;
@@ -25,12 +27,16 @@ async fn connect_hub(
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Err(error) = elevation::wait_for_launcher() {
+        elevation::show_startup_error(&error);
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             notifications::activate(app, &args);
             tray::restore(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
         .manage(Server::default())
         .manage(notifications::Pending::default())
         .setup(|app| {

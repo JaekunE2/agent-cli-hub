@@ -23,7 +23,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let restart = MenuItem::with_id(app, "restart", "허브 서버 재시작", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "런처만 종료 (세션 유지)", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "전체 종료…", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &terminal, &restart, &exit, &stop])?;
+    let menu = Menu::with_items(app, &[&open, &terminal, &restart])?;
+    #[cfg(windows)]
+    menu.append(&MenuItem::with_id(
+        app, "elevate", "관리자 권한으로 다시 열기", !crate::elevation::is_admin(), None::<&str>,
+    )?)?;
+    menu.append_items(&[&exit, &stop])?;
     let mut tray = TrayIconBuilder::new()
         .menu(&menu)
         .tooltip("Agent CLI Hub")
@@ -44,6 +49,8 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             "open" => restore(app),
             "terminal" => new_terminal(app),
             "restart" => change(app, true),
+            #[cfg(windows)]
+            "elevate" => elevate(app),
             "exit" => {
                 if app.state::<Server>().try_lock().is_ok() {
                     app.exit(0);
@@ -64,6 +71,21 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn elevate(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let state = app.state::<Server>();
+    let Ok(_server) = state.try_lock() else {
+        dialog::error(&window, "허브 연결 작업이 끝난 뒤 다시 시도하세요.");
+        return;
+    };
+    match crate::elevation::relaunch(&window) {
+        Ok(true) => app.exit(0),
+        Ok(false) => {}
+        Err(error) => dialog::error(&window, &error),
+    }
 }
 
 fn is_dashboard(window: &WebviewWindow) -> bool {
