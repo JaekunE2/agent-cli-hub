@@ -596,24 +596,41 @@ function chatResultArtifacts(output, request, items) {
 
 async function showChatArtifactPreviews(rows, sid, termId, scroller) {
   if (!rows.length || (!sid && !termId)) return;
-  const items = await loadChatArtifactItems(sid, termId).catch(() => []);
+  // Restore existing cards before the transcript render finishes calculating its scroll position.
+  const scope = `${sid || ''}:${termId || ''}`;
+  for (const row of rows) {
+    const cardState = row.previous?._chatArtifactState;
+    if (row.bubble && cardState?.scope === scope && cardState.output === row.output) {
+      (row.outcome || row.bubble).after(row.previous);
+      row.bubble._chatArtifactPaths = cardState.paths;
+    } else row.previous = null;
+  }
+  const items = await loadChatArtifactItems(sid, termId).catch(() => null);
+  if (!items) return;
   const stick = scroller?.isConnected && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  let added = false;
-  for (const { bubble, output, observation, outcome, latest, request, verification } of rows) {
+  let layoutChanged = false;
+  for (const { bubble, output, observation, outcome, latest, request, verification, previous } of rows) {
     if (!bubble?.isConnected) continue;
     const matches = chatResultArtifacts(output, request, items);
     if (observation && !matches.some(item => item.path === observation.item.path)) matches.unshift(observation.item);
     bubble._chatArtifactPaths = [...new Set(matches.map(item => item.path))];
-    if (!matches.length) continue;
     const visible = matches.filter(item => item.path !== observation?.item.path || !observation.thumbnail);
-    if (!visible.length) continue;
+    const dataFiles = visible.filter(item => /^(csv|tsv|json)$/i.test(item.ext));
+    const rowCount = latest && dataFiles.length === 1 ? requestedArtifactRows(request) : null;
+    const signature = JSON.stringify([latest, rowCount, verification?.runs.map(run => run.id), visible.length,
+      visible.slice(0, 2).map(({ path, title, name, ext, kind, size, mtime }) => [path, title, name, ext, kind, size, mtime])]);
+    if (previous?._chatArtifactState.signature === signature) {
+      previous._chatArtifactState.paths = bubble._chatArtifactPaths;
+      continue;
+    }
+    if (!visible.length && !previous) continue;
     const group = document.createElement('div');
     group.className = 'chat-result-previews';
-    const dataFiles = visible.filter(item => /^(csv|tsv|json)$/i.test(item.ext));
+    group._chatArtifactState = { scope, output, signature, paths: bubble._chatArtifactPaths };
     for (const item of visible.slice(0, 2)) {
       const url = artUrl(sid, item.path, termId);
       const autoOpen = latest && ['image', 'text', 'markdown', 'html'].includes(item.kind);
-      const count = autoOpen && dataFiles.length === 1 && item === dataFiles[0] ? requestedArtifactRows(request) : null;
+      const count = autoOpen && item === dataFiles[0] ? rowCount : null;
       const publish = count !== null && verification && !verification.runs.some(run => run.kind === 'data' && run.path === item.path)
         ? (actual, version) => void saveVerification({ sid, at: verification.at, stamp: verification.stamp, kind: 'data',
           path: item.path, version, criteria: { expected: count }, evidence: { actual } }).catch(error => toast(error.message))
@@ -628,16 +645,18 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
     }
     const anchor = outcome || bubble;
     const scrollerTop = scroller?.isConnected ? scroller.getBoundingClientRect().top : 0;
-    const aboveViewport = !stick && scroller?.isConnected && anchor.getBoundingClientRect().bottom <= scrollerTop + 2;
+    const aboveViewport = !stick && scroller?.isConnected && (previous || anchor).getBoundingClientRect().bottom <= scrollerTop + 2;
     const hBefore = aboveViewport ? scroller.scrollHeight : 0;
-    anchor.after(group);
+    if (!visible.length) previous.remove();
+    else if (previous) previous.replaceWith(group);
+    else anchor.after(group);
     if (aboveViewport) {
       const dh = scroller.scrollHeight - hBefore;
       if (dh) scroller.scrollTop += dh;
     }
-    added = true;
+    layoutChanged = true;
   }
-  if (added && stick) scroller.scrollTop = scroller.scrollHeight;
+  if (layoutChanged && stick) scroller.scrollTop = scroller.scrollHeight;
 }
 
 function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null, publish = null } = {}) {
@@ -668,6 +687,16 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
       inline.openArtifact(sid, item);
     } else openArtifact(sid, item, url, target);
   };
+  card.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('input, textarea, select')) return;
+    e.preventDefault();
+    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(item, {
+      sid,
+      itemUrl: url,
+      target,
+      onPreview: () => openArtifact(sid, item, url, target),
+    }));
+  });
   const content = card.querySelector('.chat-result-content');
   let loaded = false;
   card.addEventListener('toggle', async () => {
@@ -830,11 +859,46 @@ function pickArtifact(onPath) {
 let artShowAll = false;
 // time order with day headers (오늘 / 어제 / 9월 25일 (목)); newest or oldest first, remembered per viewer
 let artOrder = 'new';
-try { artOrder = localStorage.getItem('ccd.artOrder') || 'new'; } catch {}
+let artGroup = 'time'; // 'time' | 'folder'
+try {
+  artOrder = localStorage.getItem('ccd.artOrder') || 'new';
+  artGroup = localStorage.getItem('ccd.artGroup') || 'time';
+} catch {}
+const LIBREOFFICE_INSTALL_CMD = 'winget install --id TheDocumentFoundation.LibreOffice -e';
+const LIBREOFFICE_DOWNLOAD_URL = 'https://www.libreoffice.org/download/download-libreoffice/';
 const artOrderSel = () => `<select id="artOrder" title="정렬"><option value="new" ${artOrder === 'new' ? 'selected' : ''}>최신순</option><option value="old" ${artOrder === 'old' ? 'selected' : ''}>오래된순</option></select>`;
 function bindArtOrder(repaint) {
   const el = $('#artOrder');
   if (el) el.onchange = (e) => { artOrder = e.target.value; try { localStorage.setItem('ccd.artOrder', artOrder); } catch {} repaint(); };
+}
+function artifactPreviewIssueBadge(it) {
+  if (it?.previewIssue === 'missing-libreoffice') {
+    return '<span class="badge warn art-issue-badge" title="LibreOffice를 설치하면 Hub에서 바로 미리볼 수 있습니다">LibreOffice 필요</span>';
+  }
+  if (it?.previewIssue === 'unsupported') {
+    return '<span class="badge dormant art-issue-badge" title="브라우저 내장 미리보기를 지원하지 않는 형식입니다">미리보기 미지원</span>';
+  }
+  return '';
+}
+async function openArtifactFolder(filePath) {
+  if (!filePath) return;
+  try {
+    const r = await api('/api/fs/open-dir', { method: 'POST', body: { path: filePath } });
+    if (r?.error) throw new Error(r.error);
+    toast('폴더에서 파일을 열었습니다');
+  } catch (e) {
+    toast(e.message || '폴더를 열지 못했습니다', 5000, 'danger');
+  }
+}
+async function openArtifactNative(sid, termId, filePath) {
+  if (!filePath) return;
+  try {
+    const r = await api('/api/artifacts/open-native', { method: 'POST', body: { session: sid || '', term: termId || '', path: filePath } });
+    if (r?.error) throw new Error(r.error);
+    toast('PC 기본 앱으로 파일을 열었습니다');
+  } catch (e) {
+    toast(e.message || '기본 앱으로 열지 못했습니다', 5000, 'danger');
+  }
 }
 function artTimeline(pairs, card) { // pairs: [[item, index]]
   const dayOf = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -850,6 +914,106 @@ function artTimeline(pairs, card) { // pairs: [[item, index]]
   }
   return groups.map(([t, xs]) => `<div class="aday">${label(t)} <span class="empty">${xs.length}개</span></div><div class="agrid">${xs.map(card).join('')}</div>`).join('');
 }
+function artFolderGroups(pairs, card) {
+  const sorted = [...pairs].sort((a, b) => (artOrder === 'old' ? a[0].mtime - b[0].mtime : b[0].mtime - a[0].mtime));
+  const groups = new Map();
+  for (const p of sorted) {
+    const raw = String(p[0].path || '');
+    const idx = Math.max(raw.lastIndexOf('\\'), raw.lastIndexOf('/'));
+    const dir = idx > 0 ? raw.slice(0, idx) : '(루트)';
+    const key = dir.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { dir, items: [] });
+    groups.get(key).items.push(p);
+  }
+  const list = [...groups.values()].sort((a, b) => a.dir.localeCompare(b.dir, 'ko'));
+  return list.map(({ dir, items }) => {
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    const shortDir = parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : dir;
+    return `<div class="aday" title="${esc(dir)}">${ICO.folder || ''} <span>${esc(shortDir)}</span> <span class="empty">${items.length}개</span></div><div class="agrid">${items.map(card).join('')}</div>`;
+  }).join('');
+}
+let activeArtCtxMenu = null;
+function closeArtifactContextMenu() {
+  if (!activeArtCtxMenu) return;
+  activeArtCtxMenu.cleanup?.();
+  activeArtCtxMenu.el.remove();
+  activeArtCtxMenu = null;
+}
+function openArtifactContextMenu(x, y, entries) {
+  closeArtifactContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'art-ctx-menu';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = entries.map((entry, idx) => (entry.divider
+    ? '<div class="art-ctx-sep" role="separator"></div>'
+    : `<button type="button" class="art-ctx-item${entry.danger ? ' danger' : ''}" role="menuitem" data-ctx-idx="${idx}">${entry.icon ? `<span class="art-ctx-ico">${entry.icon}</span>` : ''}<span>${esc(entry.label)}</span></button>`)).join('');
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  const onPointerDown = (e) => { if (!menu.contains(e.target)) closeArtifactContextMenu(); };
+  const onKeyDown = (e) => {
+    const btns = [...menu.querySelectorAll('.art-ctx-item')];
+    const cur = btns.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeArtifactContextMenu(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); btns[(cur + 1) % btns.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); btns[(cur - 1 + btns.length) % btns.length]?.focus(); }
+  };
+  const onScroll = () => closeArtifactContextMenu();
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', onScroll);
+  menu.onclick = (e) => {
+    const btn = e.target.closest('[data-ctx-idx]');
+    if (!btn) return;
+    const item = entries[Number(btn.dataset.ctxIdx)];
+    closeArtifactContextMenu();
+    item?.action?.();
+  };
+  activeArtCtxMenu = {
+    el: menu,
+    cleanup() {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    },
+  };
+  menu.querySelector('.art-ctx-item')?.focus();
+}
+function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, onPreview = null, onHide = null } = {}) {
+  const filePath = item.abs || item.path || '';
+  const url = itemUrl || (sid || termId ? artUrl(sid, item.path, termId) : '');
+  const canNative = !!(sid || termId) && !!filePath;
+  return [
+    ...(onPreview ? [{ label: '미리보기 열기', icon: ICO.eye || '', action: onPreview }] : []),
+    ...(canNative ? [{ label: '기본 앱으로 열기 (원본)', icon: ICO.external || '', action: () => openArtifactNative(sid, termId, filePath) }] : []),
+    ...(filePath ? [{ label: '폴더에서 열기', icon: ICO.folder || '', action: () => openArtifactFolder(filePath) }] : []),
+    ...(url ? [{ label: '다운로드', icon: ICO.download || '', action: () => {
+      const a = document.createElement('a');
+      a.href = `${url}&dl=1`;
+      a.download = item.name || '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } }] : []),
+    ...(filePath ? [{ label: '경로 복사', icon: ICO.copy || '', action: () => copy(filePath) }] : []),
+    { divider: true },
+    { label: 'Google Drive에 업로드', icon: ICO.upload || '', action: () => uploadArtifactToDrive(item, { sid, termId }) },
+    ...(filePath ? [{ label: '세션에 보내기', icon: ICO.arrowUpRight || '', action: () => sendPathDialog(filePath) }] : []),
+    ...(target ? [{ label: '이 결과에 질문', icon: ICO.chat || '', action: () => askArtifactQuestion([item], target) }] : []),
+    ...(onHide ? [{ divider: true }, { label: '목록에서 숨기기', icon: ICO.close || '', danger: true, action: onHide }] : []),
+  ];
+}
+window.ACH_ARTIFACT_MENU = {
+  open: openArtifactContextMenu,
+  buildEntries: buildArtifactContextEntries,
+  openFolder: openArtifactFolder,
+  openNative: openArtifactNative,
+};
 async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
   if (!host) return;
   host.innerHTML = '<div class="empty" style="padding:20px">산출물 찾는 중…</div>';
@@ -874,14 +1038,14 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
     const items = artShowAll ? all : all.filter((x) => x.main);
     const card = ([it, i]) => {
       const location = String(it.path || '').split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join('/');
+      const issueBadge = artifactPreviewIssueBadge(it);
       return `<div class="acard" data-ai="${i}">
         ${target ? `<input class="artifact-select" type="checkbox" data-art-choose aria-label="질문에 첨부할 파일 선택" title="${esc(it.title || it.name)}"${selecting ? '' : ' hidden'}${selected.has(it.path) ? ' checked' : ''}>` : ''}
         <button class="artifact-open" type="button">
         <span class="athumb">${it.kind === 'image' ? `<img loading="lazy" src="${artUrl(sid, it.path, termId)}" alt="">` : `<span>${ART_ICON[it.kind] || ART_ICON.file}</span>`}</span>
         <span class="ameta"><b title="${esc(it.path)}">${esc(it.title || it.name)}</b>
           <span class="artifact-location" title="${esc(it.path)}">${esc(location)}</span>
-          <span class="ums">${esc(it.ext.toUpperCase())} · ${fmtSize(it.size)} · ${relTime(it.mtime)}${it.source === 'pinned' ? ' · 지정됨' : ''}</span></span></button>
-        <button type="button" class="adrive" data-adrive="${i}" aria-label="Google Drive에 업로드" title="Google Drive에 업로드">${ICO.upload}</button><button type="button" class="ahide" data-ahide="${i}" aria-label="목록에서 숨기기" title="목록에서 숨기기">${ICO.close}</button><button type="button" class="asend" data-asend="${i}" aria-label="세션에 보내기" title="이 파일을 세션에 보내기 (경로 멘션)">${ICO.arrowUpRight}</button></div>`;
+          <span class="ums">${esc(it.ext.toUpperCase())} · ${fmtSize(it.size)} · ${relTime(it.mtime)}${it.source === 'pinned' ? ' · 지정됨' : ''}${issueBadge ? ` ${issueBadge}` : ''}</span></span></button></div>`;
     };
     host.innerHTML = `<div class="subtoolbar">
         <div class="seg" role="tablist" aria-label="산출물 범위">
@@ -890,6 +1054,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
         </div>
         <span class="sp"></span>
         <input id="artSearch" class="btn-sm" type="search" aria-label="파일명 · 폴더 · 형식 검색" placeholder="파일명 · 폴더 · 형식" value="${esc(query)}">
+        <button class="btn-sm" type="button" id="artGroupBtn" aria-pressed="${artGroup === 'folder'}">폴더별</button>
         <button class="btn-sm" type="button" id="artLayout" aria-pressed="${showCards}">카드 보기</button>
         ${target && all.length ? `<button type="button" class="btn-sm" data-art-select aria-pressed="${selecting}">결과 선택</button>
           <button type="button" class="btn-sm" data-art-all${selecting ? '' : ' hidden'}>표시된 결과 모두 선택</button>
@@ -898,7 +1063,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
         <button id="artAdd" class="btn-sm">${ICO.plus} 산출물 지정</button>
       </div>
       <div class="rwrap session-artifacts${showCards ? '' : ' artifact-list'}">
-      ${items.length ? artTimeline(items.map((it, i) => [it, i]), card) : `<div class="h-empty-card" style="margin-top:8px"><b>아직 등록된 산출물이 없습니다</b><span class="ums" style="margin:0;max-width:460px">대화에 나온 파일 경로가 자동으로 모이며, 직접 파일을 지정하거나 코드 구조 탭에서 보고서(FLOORPLAN.md)를 저장할 수 있습니다.</span><button type="button" class="primary btn-sm" id="artEmptyAdd" style="margin-top:6px">${ICO.plus} 산출물 지정</button></div>`}</div>`;
+      ${items.length ? (artGroup === 'folder' ? artFolderGroups : artTimeline)(items.map((it, i) => [it, i]), card) : `<div class="h-empty-card" style="margin-top:8px"><b>아직 등록된 산출물이 없습니다</b><span class="ums" style="margin:0;max-width:460px">대화에 나온 파일 경로가 자동으로 모이며, 직접 파일을 지정하거나 코드 구조 탭에서 보고서(FLOORPLAN.md)를 저장할 수 있습니다.</span><button type="button" class="primary btn-sm" id="artEmptyAdd" style="margin-top:6px">${ICO.plus} 산출물 지정</button></div>`}</div>`;
     bindArtOrder(paint);
     const selectResults = $('[data-art-select]', host);
     const askSelected = $('[data-art-ask]', host);
@@ -957,6 +1122,12 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
     };
     $('.session-artifacts', host).insertAdjacentHTML('beforeend', '<p id="artNoMatch" class="empty" hidden>일치하는 파일이 없습니다</p>');
     $('#artSearch', host).oninput = (e) => { query = e.target.value; filterRows(); };
+    $('#artGroupBtn', host).onclick = (e) => {
+      artGroup = artGroup === 'folder' ? 'time' : 'folder';
+      try { localStorage.setItem('ccd.artGroup', artGroup); } catch {}
+      e.currentTarget.setAttribute('aria-pressed', String(artGroup === 'folder'));
+      paint();
+    };
     $('#artLayout', host).onclick = (e) => {
       showCards = !showCards;
       e.currentTarget.setAttribute('aria-pressed', String(showCards));
@@ -967,28 +1138,37 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
     $('#artAdd', host).onclick = () => addArtifactDialog(sid, paint);
     const emptyAdd = $('#artEmptyAdd', host);
     if (emptyAdd) emptyAdd.onclick = () => addArtifactDialog(sid, paint);
-    host.querySelectorAll('[data-ai]').forEach((el) => (el.onclick = (e) => {
-      if (e.target.closest('[data-ahide], [data-adrive], [data-art-choose]')) return;
-      const sb = e.target.closest('[data-asend]');
-      if (sb) return sendPathDialog(items[Number(sb.dataset.asend)].path);
-      const item = items[Number(el.dataset.ai)];
-      openArtifact(sid, item, artUrl(sid, item.path, termId), target);
-    }));
-    host.querySelectorAll('[data-adrive]').forEach((b) => (b.onclick = async (e) => {
-      e.stopPropagation();
-      const it = items[Number(b.dataset.adrive)];
-      if (it) await uploadArtifactToDrive(it, { btn: b, sid, termId });
-    }));
-    host.querySelectorAll('[data-ahide]').forEach((b) => (b.onclick = async (e) => {
-      e.stopPropagation();
-      b.disabled = true;
+    const hideArtifactItem = async (item, btn = null) => {
+      if (!item) return;
+      if (btn) btn.disabled = true;
       try {
-        const r = await api('/api/artifacts/hide', { method: 'POST', body: { session: sid, term: termId, path: items[Number(b.dataset.ahide)].path } });
+        const r = await api('/api/artifacts/hide', { method: 'POST', body: { session: sid, term: termId, path: item.path } });
         if (r.error) throw new Error(r.error);
         await paint();
-      } catch (e) { toast(e.message, 5000, 'danger'); }
-      finally { b.disabled = false; }
-    }));
+      } catch (err) { toast(err.message, 5000, 'danger'); }
+      finally { if (btn) btn.disabled = false; }
+    };
+    host.querySelectorAll('[data-ai]').forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest('[data-art-choose]')) return;
+        const item = items[Number(el.dataset.ai)];
+        openArtifact(sid, item, artUrl(sid, item.path, termId), target);
+      };
+      el.oncontextmenu = (e) => {
+        e.preventDefault();
+        const item = items[Number(el.dataset.ai)];
+        if (!item) return;
+        const itemUrl = artUrl(sid, item.path, termId);
+        openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(item, {
+          sid,
+          termId,
+          itemUrl,
+          target,
+          onPreview: () => openArtifact(sid, item, itemUrl, target),
+          onHide: () => hideArtifactItem(item),
+        }));
+      };
+    });
   };
   paint();
 }
@@ -1150,16 +1330,48 @@ function bindFloorplanDiagramSource(dialog, diagramId) {
   }, { signal: listener.signal });
 }
 
+function renderArtifactUnavailable(body, { badgeClass = 'warn', badgeText, title, detail, actions = [] }) {
+  body.innerHTML = `<div class="h-empty-card art-unavail-card">
+    ${badgeText ? `<span class="badge ${esc(badgeClass)}">${esc(badgeText)}</span>` : ''}
+    <b>${esc(title)}</b>
+    <span class="ums" style="margin:0;max-width:520px">${esc(detail)}</span>
+    <div class="row art-unavail-actions" style="gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px"></div>
+  </div>`;
+  const row = $('.art-unavail-actions', body);
+  for (const act of actions) {
+    if (act.href) {
+      const a = document.createElement('a');
+      a.className = `btnlike btn-sm${act.primary ? ' primary' : ''}`;
+      a.href = act.href;
+      if (act.download) a.setAttribute('download', act.download);
+      else { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+      a.textContent = act.label;
+      row.appendChild(a);
+    } else {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn-sm${act.primary ? ' primary' : ''}`;
+      b.textContent = act.label;
+      b.onclick = act.onClick;
+      row.appendChild(b);
+    }
+  }
+}
+
 async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? artifactChatTarget() : null) {
   const reviewable = canReviewArtifactArea(it);
   const diagramId = it.kind === 'html' && /[\\/]floorplan-diagrams[\\/]([0-9a-f-]{36})[\\/]architecture\.html$/i.exec(it.path)?.[1];
+  const filePath = it.abs || it.path || '';
+  let termId = '';
+  try { termId = new URL(url, location.origin).searchParams.get('term') || ''; } catch {}
+  const canOpenNative = !!(sid || termId) && !!filePath;
   const d = document.createElement('dialog');
   d.className = 'dlg artifact-preview';
   if (diagramId) d.classList.add('floorplan-diagram-preview');
   d.setAttribute('aria-labelledby', 'avTitle');
   d.innerHTML = `<span class="sr-only" tabindex="0" data-av-edge="start"></span>
     <div class="box wide aview"><div class="row avhead artifact-preview-head"><b id="avTitle" title="${esc(it.path)}">${ART_ICON[it.kind] || ''} ${esc(it.title || it.name)}</b>
-      <a class="btnlike btn-sm" href="${url}" target="_blank" rel="noopener">${ICO.external} 새 탭</a><a class="btnlike btn-sm" href="${url}&dl=1" download="${esc(it.name)}">다운로드</a><button type="button" class="btn-sm" id="avDrive" title="Google Drive에 업로드">${ICO.upload} Drive</button><button class="primary btn-sm" id="avSend" title="이 파일 경로를 세션에 보내기">${ICO.arrowUpRight} 세션에</button>
+      <a class="btnlike btn-sm" href="${url}" target="_blank" rel="noopener">${ICO.external} 새 탭</a><a class="btnlike btn-sm" href="${url}&dl=1" download="${esc(it.name)}">다운로드</a>${canOpenNative ? '<button type="button" class="btn-sm" id="avOpenNative" title="PC 기본 앱으로 원본 열기">기본 앱</button>' : ''}${filePath ? '<button type="button" class="btn-sm" id="avOpenDir" title="파일이 있는 폴더 열기">폴더 열기</button>' : ''}<button type="button" class="btn-sm" id="avDrive" title="Google Drive에 업로드">${ICO.upload} Drive</button><button class="primary btn-sm" id="avSend" title="이 파일 경로를 세션에 보내기">${ICO.arrowUpRight} 세션에</button>
       ${target ? '<button type="button" class="btn-sm" data-av-ask>이 결과에 질문</button>' : ''}
       ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
       ${reviewable ? '<button type="button" class="btn-sm" data-av-review>영역 코멘트</button><button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
@@ -1183,8 +1395,15 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   });
   document.body.appendChild(d);
   d.onclose = () => d.remove();
+  box.oncontextmenu = (e) => {
+    if (e.target.closest('input, textarea, select')) return;
+    e.preventDefault();
+    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target }));
+  };
   d.onclick = (e) => {
     if (e.target === d || e.target.closest('#avClose')) d.close();
+    if (e.target.closest('#avOpenNative')) openArtifactNative(sid, termId, filePath);
+    if (e.target.closest('#avOpenDir')) openArtifactFolder(filePath);
     if (e.target.closest('[data-av-ask]')) {
       d.close();
       askArtifactQuestion([it], target);
@@ -1218,11 +1437,48 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   }
   // PowerPoint / Word: the server renders a PDF (LibreOffice, cached) — first open takes a few seconds
   else if (/^(pptx?|ppsx?|odp|docx?|odt|rtf)$/i.test(it.ext || '')) {
-    body.innerHTML = '<div class="empty">슬라이드를 PDF로 변환하는 중… (처음 한 번만 몇 초 걸립니다)</div>';
     const pv = `${url}&preview=pdf`;
-    const r = await fetch(pv, { method: 'HEAD' }).catch(() => null);
-    if (!r || !r.ok) { body.innerHTML = `<div class="empty">미리보기를 만들지 못했습니다 — 다운로드해서 여세요.</div>`; return; }
-    body.innerHTML = `<iframe src="${pv}" style="width:100%;height:74vh;border:0;background:#fff"></iframe>`;
+    const loadOfficePreview = async () => {
+      body.innerHTML = '<div class="empty">슬라이드를 PDF로 변환하는 중… (처음 한 번만 몇 초 걸립니다)</div>';
+      const r = await fetch(pv, { method: 'HEAD' }).catch(() => null);
+      if (r && r.ok) {
+        body.innerHTML = `<iframe src="${pv}" style="width:100%;height:74vh;border:0;background:#fff"></iframe>`;
+        return;
+      }
+      const missingLo = r?.status === 503 || r?.headers?.get('x-preview-error') === 'missing-libreoffice' || it.previewIssue === 'missing-libreoffice';
+      if (missingLo) {
+        toast('현재 LibreOffice가 없어 미리보기를 열 수 없습니다. LibreOffice를 설치해 주세요.', 5500, 'danger');
+        renderArtifactUnavailable(body, {
+          badgeClass: 'warn',
+          badgeText: 'LibreOffice 필요',
+          title: '현재 LibreOffice가 설치되어 있지 않아 미리보기를 만들 수 없습니다',
+          detail: `${(it.ext || 'Office').toUpperCase()} 파일을 Hub에서 바로 보려면 LibreOffice를 설치해 주세요. 설치 후 [다시 시도]를 누르거나, PC 기본 앱으로 원본을 열 수 있습니다.`,
+          actions: [
+            { label: '설치 명령 복사', primary: true, onClick: () => copy(LIBREOFFICE_INSTALL_CMD) },
+            { label: '설치 페이지 열기', href: LIBREOFFICE_DOWNLOAD_URL },
+            { label: '다시 시도', onClick: loadOfficePreview },
+            ...(canOpenNative ? [{ label: '기본 앱으로 열기', onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
+            ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
+            { label: '다운로드', href: `${url}&dl=1`, download: it.name || 'file' },
+          ],
+        });
+      } else {
+        toast('미리보기 변환 중 오류가 발생했습니다.', 4500, 'danger');
+        renderArtifactUnavailable(body, {
+          badgeClass: 'lim',
+          badgeText: '변환 실패',
+          title: 'Office 문서를 PDF 미리보기로 변환하지 못했습니다',
+          detail: '파일이 잠겨 있거나 변환 중 오류가 발생했습니다. 다시 시도하거나 PC 기본 앱으로 원본을 열어 주세요.',
+          actions: [
+            { label: '다시 시도', primary: true, onClick: loadOfficePreview },
+            ...(canOpenNative ? [{ label: '기본 앱으로 열기', onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
+            ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
+            { label: '다운로드', href: `${url}&dl=1`, download: it.name || 'file' },
+          ],
+        });
+      }
+    };
+    await loadOfficePreview();
   }
   else if (it.kind === 'markdown' || it.kind === 'text') {
     if (it.size > 3e6) { body.innerHTML = '<div class="empty">파일이 커서 미리보기를 생략합니다 — 새 탭이나 다운로드로 여세요.</div>'; return; }
@@ -1243,7 +1499,21 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       window.ACH_PREVIEW?.hydrateMermaid(body);
     }
     else { let t = txt; if (it.ext === 'json') { try { t = JSON.stringify(JSON.parse(txt), null, 2); } catch {} } body.innerHTML = `<pre class="mdpre">${esc(t)}</pre>`; }
-  } else body.innerHTML = `<div class="empty">이 형식(${esc(it.ext)})은 브라우저에서 미리 볼 수 없습니다. 다운로드해서 여세요.</div>`;
+  } else {
+    const extLabel = it.ext ? `.${it.ext}` : '해당';
+    toast(`현재 ${extLabel} 형식은 내장 미리보기를 지원하지 않습니다.`, 4500, 'danger');
+    renderArtifactUnavailable(body, {
+      badgeClass: 'dormant',
+      badgeText: '미리보기 미지원',
+      title: `현재 ${extLabel} 형식은 브라우저에서 바로 미리볼 수 없습니다`,
+      detail: 'Hub 내장 뷰어가 지원하지 않는 파일 형식입니다. PC 기본 앱으로 원본을 열거나 다운로드해 확인해 주세요.',
+      actions: [
+        ...(canOpenNative ? [{ label: '기본 앱으로 열기', primary: true, onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
+        ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
+        { label: '다운로드', primary: !canOpenNative, href: `${url}&dl=1`, download: it.name || 'file' },
+      ],
+    });
+  }
   if (reviewable) bindArtifactReview(d, body, url, it);
   $('[data-av-review-history]', d)?.addEventListener('click', () => openArtifactReviews(url, it, target));
   if (diagramId) bindFloorplanDiagramSource(d, diagramId);

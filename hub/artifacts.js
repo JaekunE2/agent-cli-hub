@@ -64,15 +64,27 @@ if (parent !== window) {
 // ---- Office preview: PowerPoint/Word → PDF (LibreOffice headless, own profile so a user's open
 // LibreOffice/PowerPoint is never touched), cached by path+size+mtime in preview-cache/ (G:) ----
 const OFFICE = /^(pptx?|ppsx?|odp|docx?|odt|rtf)$/i;
+const PREVIEWABLE_KIND = new Set(['video', 'audio', 'pdf', 'image', 'html', 'markdown', 'text']);
 const PREVIEW_DIR = path.join(__dirname, 'preview-cache');
-const SOFFICE = ['C:\\Program Files\\LibreOffice\\program\\soffice.exe', 'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe'].find((p) => fs.existsSync(p)) || null;
+const SOFFICE_CANDIDATES = ['C:\\Program Files\\LibreOffice\\program\\soffice.exe', 'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe'];
+let cachedSoffice = null;
+function findSoffice() {
+  if (cachedSoffice && fs.existsSync(cachedSoffice)) return cachedSoffice;
+  cachedSoffice = SOFFICE_CANDIDATES.find((p) => fs.existsSync(p)) || null;
+  return cachedSoffice;
+}
+function previewIssueOf(kind, ext) {
+  if (OFFICE.test(ext || '')) return findSoffice() ? '' : 'missing-libreoffice';
+  return PREVIEWABLE_KIND.has(kind) ? '' : 'unsupported';
+}
 let convertChain = Promise.resolve(); // one conversion at a time
 function officeToPdf(file) {
   const st = fs.statSync(file);
   const key = require('crypto').createHash('sha1').update(`${file}|${st.size}|${st.mtimeMs}`).digest('hex').slice(0, 20);
   const out = path.join(PREVIEW_DIR, `${key}.pdf`);
   if (fs.existsSync(out)) return Promise.resolve(out);
-  if (!SOFFICE) return Promise.reject(new Error('LibreOffice가 설치돼 있지 않아 미리보기를 만들 수 없습니다'));
+  const soffice = findSoffice();
+  if (!soffice) return Promise.reject(Object.assign(new Error('LibreOffice가 설치돼 있지 않아 미리보기를 만들 수 없습니다'), { code: 'missing-libreoffice' }));
   const job = convertChain.then(() => new Promise((resolve, reject) => {
     if (fs.existsSync(out)) return resolve(out);
     const work = path.join(PREVIEW_DIR, `job-${key}`);
@@ -80,7 +92,7 @@ function officeToPdf(file) {
     const src = path.join(work, `in${path.extname(file)}`); // ASCII name: soffice and odd paths don't mix
     fs.copyFileSync(file, src);
     const profile = 'file:///' + path.join(PREVIEW_DIR, 'lo-profile').replace(/\\/g, '/');
-    require('child_process').execFile(SOFFICE, [`-env:UserInstallation=${profile}`, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', work, src],
+    require('child_process').execFile(soffice, [`-env:UserInstallation=${profile}`, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', work, src],
       { timeout: 180000, windowsHide: true }, (err) => {
         const pdf = path.join(work, 'in.pdf');
         try {
@@ -99,10 +111,21 @@ function serve(req, res, file, focus) {
   if (/[?&]preview=pdf(&|$)/.test(req.url || '') && OFFICE.test(path.extname(file).slice(1))) {
     fs.mkdirSync(PREVIEW_DIR, { recursive: true });
     return officeToPdf(file).then((pdf) => {
-      res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store', 'content-length': fs.statSync(pdf).size,
+      const size = fs.statSync(pdf).size;
+      res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store', 'content-length': size,
         'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file, path.extname(file)) + '.pdf')}` });
+      if (req.method === 'HEAD') return res.end();
       fs.createReadStream(pdf).pipe(res);
-    }).catch((e) => { res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' }); res.end(`미리보기 변환 실패: ${e.message}`); });
+    }).catch((e) => {
+      const code = e?.code === 'missing-libreoffice' ? 'missing-libreoffice' : 'convert-failed';
+      res.writeHead(code === 'missing-libreoffice' ? 503 : 500, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-preview-error': code,
+      });
+      if (req.method === 'HEAD') return res.end();
+      res.end(`미리보기 변환 실패: ${e.message}`);
+    });
   }
   let st; try { st = fs.statSync(file); } catch { res.writeHead(404); return res.end('not found'); }
   const ext = path.extname(file).slice(1).toLowerCase();
@@ -266,7 +289,8 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     const e = entry(storeKey);
     const c = cache.get(storeKey);
     const dOffset = d ? d.offset : 0;
-    if (c && c.size === dOffset && Date.now() - c.at < 8_000 && c.pinnedN === e.pinned.length && c.hiddenN === e.hidden.length) return c.items;
+    const hasSoffice = !!findSoffice();
+    if (c && c.size === dOffset && Date.now() - c.at < 8_000 && c.pinnedN === e.pinned.length && c.hiddenN === e.hidden.length && c.hasSoffice === hasSoffice) return c.items;
 
     const seen = new Map();
     if (d?.msgs) {
@@ -297,10 +321,11 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
       // "main" = human-facing results (media/docs/html/office/3d); code/logs/data live under "all files"
       const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind) || /^(docx|xlsx|pptx|hwp|ply|glb|gltf|obj|stl)$/.test(ext)
         || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
-      items.push({ ...it, name: path.basename(it.path), ext, kind, main, size: st.size, mtime: st.mtimeMs });
+      const previewIssue = previewIssueOf(kind, ext);
+      items.push({ ...it, name: path.basename(it.path), ext, kind, main, size: st.size, mtime: st.mtimeMs, ...(previewIssue ? { previewIssue } : {}) });
     }
     items.sort((a, b) => (b.source === 'pinned') - (a.source === 'pinned') || b.mtime - a.mtime);
-    cache.set(storeKey, { at: Date.now(), size: dOffset, items: items.slice(0, 300), pinnedN: e.pinned.length, hiddenN: e.hidden.length });
+    cache.set(storeKey, { at: Date.now(), size: dOffset, items: items.slice(0, 300), pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
     return items.slice(0, 300);
   }
 
@@ -335,6 +360,22 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
       save();
       cache.delete(key);
       return send(200, { ok: true });
+    }
+    if (p === '/api/artifacts/open-native' && req.method === 'POST') {
+      const b = await body();
+      const sid = String(b.session || '');
+      const termId = String(b.term || '');
+      const want = String(b.path || '').toLowerCase();
+      if (!want) return send(400, { error: 'path required' });
+      const it = (sid || termId) ? (await list(sid, { termId })).find((x) => x.path.toLowerCase() === want) : null;
+      const target = it?.path || '';
+      if (!target) return send(403, { error: '이 세션의 산출물로 등록된 파일만 열 수 있습니다' });
+      try { if (!fs.statSync(target).isFile()) throw new Error('not a file'); } catch { return send(404, { error: '파일을 찾을 수 없습니다' }); }
+      const { spawn } = require('child_process');
+      if (process.platform === 'win32') spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref();
+      else if (process.platform === 'darwin') spawn('open', [target], { detached: true, stdio: 'ignore' }).unref();
+      else spawn('xdg-open', [target], { detached: true, stdio: 'ignore' }).unref();
+      return send(200, { ok: true, path: target });
     }
     if (p === '/api/artifact-file') {
       const sid = url.searchParams.get('session') || '', termId = url.searchParams.get('term') || '', want = String(url.searchParams.get('path') || '').toLowerCase();

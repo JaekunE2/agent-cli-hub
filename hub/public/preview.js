@@ -451,6 +451,19 @@
     const bodyEl = $('[data-pv-body]', rootEl);
     const reviewSlot = $('[data-pv-review]', rootEl);
     let areaReview = null;
+    $('.pv-shell', rootEl)?.addEventListener('contextmenu', (e) => {
+      if (paneKind !== 'preview' || e.target.closest('input, textarea, select')) return;
+      const cur = allItems().find((x) => x.id === selectedId);
+      if (cur?.source !== 'artifact' || !cur.artifact || !window.ACH_ARTIFACT_MENU) return;
+      e.preventDefault();
+      const sid = cur.sid || getSessionId?.() || '';
+      const itemUrl = typeof window.artUrl === 'function' ? window.artUrl(sid, cur.artifact.path) : '';
+      window.ACH_ARTIFACT_MENU.open(
+        e.clientX,
+        e.clientY,
+        window.ACH_ARTIFACT_MENU.buildEntries(cur.artifact, { sid, itemUrl, target: askTarget }),
+      );
+    });
 
     const stopPaneAreaReview = () => {
       if (areaReview) {
