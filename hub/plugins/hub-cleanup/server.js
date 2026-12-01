@@ -91,6 +91,71 @@ module.exports = function hubCleanupPlugin(api) {
     })().catch((e) => note(e.message)).finally(() => { busy = null; });
     return busy;
   }
+  // ---- NAS archive (nas_archive.py): old, idle experiment data → dNAS when a drive runs low ----
+  //   config hubCleanup.nasArchive: { dest: "\\\\10.241.120.96\\…", roots: [...], drives: { K: { low_gb, target_gb } },
+  //     min_idle_days: 90, min_file_mb: 1, keep_ext: [...], max_gb_per_run: 400, max_hours: 6, at: "02:00", auto: true }
+  //   Daily at `at`: if a listed drive is below low_gb, plan; auto → run (copy, read back + sha256, then delete local),
+  //   otherwise ask first. Each run writes a report and tells Telegram. Restore: POST /api/cleanup/archive/restore.
+  const ARCH = path.join(DATA, 'nas-archive');
+  const ARCH_CFG = path.join(DATA, 'nas-archive-config.json');
+  const NOTIFY = path.join(api.baseDir, 'notify');
+  function archCfg() {
+    const a = C.nasArchive; if (!a || !a.dest) return null;
+    const cfg = { ...a, state_dir: ARCH, protect: [...(C.protect || []), ...(a.protect || [])], hard_protect: [...(C.hard_protect || []), ...(a.hard_protect || [])] };
+    delete cfg.at; delete cfg.auto;
+    fs.mkdirSync(ARCH, { recursive: true });
+    fs.writeFileSync(ARCH_CFG, JSON.stringify(cfg, null, 1));
+    return cfg;
+  }
+  function archWorker(...args) {
+    return new Promise((ok) => {
+      const c = spawn(C.python || 'python', ['-X', 'utf8', path.join(api.dir, 'nas_archive.py'), ...args, '--config', ARCH_CFG], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+      let out = '', err = '';
+      c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+      c.on('error', (e) => ok({ error: e.message }));
+      c.on('exit', (code) => { try { ok(code === 0 ? JSON.parse(out.trim().split('\n').pop()) : { error: (err || out).trim().split('\n').pop() || `exit ${code}` }); } catch { ok({ error: 'bad worker output' }); } });
+    });
+  }
+  const tell = (html) => { try { fs.mkdirSync(NOTIFY, { recursive: true }); fs.writeFileSync(path.join(NOTIFY, `nas-archive-${Date.now()}.json`), JSON.stringify({ html })); } catch {} };
+  const escHtml = (t) => String(t).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
+  function saveArchReport(r) {
+    if (!r?.report) return null;
+    fs.mkdirSync(REPORTS, { recursive: true });
+    const f = path.join(REPORTS, `nas-archive-${r.dry ? 'plan' : 'run'}-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.md`);
+    fs.writeFileSync(f, r.report);
+    return f;
+  }
+  let archBusy = null;
+  function archive({ dry = false, why = 'schedule' } = {}) {
+    if (archBusy) return archBusy;
+    archBusy = (async () => {
+      if (!archCfg()) return { error: 'nasArchive not configured' };
+      const r = await archWorker(dry ? 'plan' : 'run');
+      const md = saveArchReport(r);
+      state.archive = { at: Date.now(), dry, why, ok: !r.error && r.ok !== false, error: r.error || null, units: r.units?.length || 0,
+        moved: r.moved_bytes || 0, plan: r.plan_bytes || 0, files: r.moved_files || 0, failed: r.failed?.length || 0, report: rep(md), stopped: r.stopped || null };
+      save();
+      if (r.error || r.ok === false) { note(`nas archive failed: ${r.error}`); tell(`🗄 <b>NAS 보관 실패</b>\n${escHtml(r.error)}`); }
+      else if (!dry && r.moved_files) {
+        note(`nas archive: moved ${r.moved_files} files (${gb(r.moved_bytes)}) from ${r.units.length} folder(s) [${rep(md)}]`);
+        const free = Object.entries(r.free_after || {}).map(([d, v]) => `${d}: ${v} GB`).join(', ');
+        tell(`🗄 <b>NAS 보관</b> ${gb(r.moved_bytes)} 옮김 (${r.units.length}개 폴더, 파일 ${r.moved_files}개)\n여유: ${escHtml(free)}${r.failed?.length ? `\n실패 ${r.failed.length}건 (로컬 그대로)` : ''}`);
+      } else if (dry) note(`nas archive plan: ${r.units?.length || 0} folder(s), ${gb(r.plan_bytes)} [${rep(md)}]`);
+      return { ...r, reportMd: rep(md) };
+    })().catch((e) => { note(e.message); return { error: e.message }; }).finally(() => { archBusy = null; });
+    return archBusy;
+  }
+  async function archiveTick() {
+    const a = C.nasArchive; if (!a || !a.dest || !a.at) return;
+    const now = new Date(), [hh, mm] = String(a.at).split(':').map(Number), today = now.toLocaleDateString('sv-SE');
+    if (now.getHours() * 60 + now.getMinutes() < hh * 60 + mm || state.archiveDay === today) return;
+    state.archiveDay = today; save();
+    if (a.auto) return archive({ why: 'schedule' });
+    if (state.pending.some((x) => x.kind === 'nas-archive')) return;
+    const r = await archive({ dry: true, why: 'schedule' });
+    if (r.units?.length) ask('nas-archive', `NAS 보관: ${r.units.length}개 폴더 ${gb(r.plan_bytes)}를 델타 NAS로 옮기고 로컬에서 지울까요?`,
+      `NAS 사본을 다시 읽어 확인한 파일만 지웁니다.\n보고서: ${path.join(REPORTS, r.reportMd || '')}`, { reportMd: r.reportMd ? path.join(REPORTS, r.reportMd) : null, brief: `${r.units.length}개 폴더 · ${gb(r.plan_bytes)}` });
+  }
   // approvals answered in Telegram (or here) → do it
   async function checkApprovals() {
     for (const p of [...state.pending]) {
@@ -100,6 +165,7 @@ module.exports = function hubCleanupPlugin(api) {
       state.pending = state.pending.filter((x) => x.id !== p.id); save();
       if (st !== 'approved') { note(`${p.kind}: ${st}`); continue; }
       if (p.kind === 'cleanup-confirm') { const m = await worker('move', '--report', p.payload.report, '--level', 'confirm'); note(m.error ? `move failed: ${m.error}` : `moved ${m.moved} confirmed items (${gb(m.bytes)}) to stage1`); }
+      if (p.kind === 'nas-archive') archive({ why: 'approved' });
       if (p.kind === 'cleanup-purge') { const r = await worker('purge', '--root', p.payload.root, '--days', p.payload.days.join(',')); note(r.error ? `purge failed: ${r.error}` : `purged ${r.root} ${r.purged.join(', ')}`); }
     }
   }
@@ -138,6 +204,7 @@ module.exports = function hubCleanupPlugin(api) {
   function tick() {
     checkApprovals().catch(() => {});
     refresh();
+    archiveTick().catch((e) => note(`nas archive: ${e.message}`));
     const sc = C.schedule; if (!sc) return;
     const now = new Date(), [hh, mm] = String(sc.at || '03:00').split(':').map(Number);
     const wd = sc.weekday ?? 0, today = now.toLocaleDateString('sv-SE');
@@ -173,6 +240,24 @@ module.exports = function hubCleanupPlugin(api) {
         return true;
       }
       if (!main) { send(res, 403, { error: 'side hub instance: cleanup actions only on the main hub' }); return true; }
+      if (p === '/api/cleanup/archive' && req.method === 'GET') {
+        if (!archCfg()) { send(res, 200, { configured: false }); return true; }
+        send(res, 200, { configured: true, busy: !!archBusy, last: state.archive || null, status: await archWorker('status'), at: C.nasArchive.at || null, auto: !!C.nasArchive.auto });
+        return true;
+      }
+      if (p === '/api/cleanup/archive/run' && req.method === 'POST') {
+        const b = await body(req);
+        if (b.dry) { send(res, 200, await archive({ dry: true, why: 'manual' })); return true; }
+        archive({ why: 'manual' }); send(res, 200, { ok: true, started: true }); return true;
+      }
+      if (p === '/api/cleanup/archive/restore' && req.method === 'POST') {
+        const b = await body(req);
+        if (!/^[a-z]:\\/i.test(String(b.folder || ''))) { send(res, 400, { error: 'folder (absolute path) required' }); return true; }
+        if (!archCfg()) { send(res, 409, { error: 'nasArchive not configured' }); return true; }
+        const r = await archWorker('restore', String(b.folder));
+        if (!r.error) note(`nas archive: restored ${r.restored} file(s) (${gb(r.bytes)}) under ${b.folder}`);
+        send(res, r.error ? 500 : 200, r); return true;
+      }
       if (p === '/api/cleanup/run' && req.method === 'POST') { runAll(); send(res, 200, { ok: true }); return true; }
       if (p === '/api/cleanup/settings' && req.method === 'POST') {
         try { saveSettings(await body(req)); send(res, 200, { ok: true }); } catch (e) { send(res, e.code || 500, { error: e.message }); }

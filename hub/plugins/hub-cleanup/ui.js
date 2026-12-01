@@ -52,13 +52,33 @@ function clMarkdown(md) {
   return out.join('');
 }
 
+// NAS archive card: drives and their thresholds, NAS reachability, what has moved so far, plan / run / restore
+function clArchiveCard(a, gb) {
+  if (!a || !a.configured) return '';
+  const s = a.status || {}, last = a.last;
+  const drives = Object.entries(s.drives || {}).map(([d, v]) => {
+    const low = v.free_gb < v.low_gb;
+    return `<span class="badge${low ? ' warn' : ''}">${esc(d)}: ${esc(String(v.free_gb))} GB 남음 · ${esc(String(v.low_gb))} GB 미만이면 ${esc(String(v.target_gb))} GB까지 확보</span>`;
+  }).join(' ');
+  const lastLine = !last ? '아직 실행하지 않았습니다'
+    : `${new Date(last.at).toLocaleString()} · ${last.dry ? `계획 ${last.units}개 폴더 ${gb(last.plan)}` : `${gb(last.moved)} 옮김 (파일 ${last.files}개)`}${last.failed ? ` · 실패 ${last.failed}건` : ''}${last.error ? ` · 오류: ${last.error}` : ''}`;
+  return `<div class="rcard"><b>NAS 보관 (오래된 실험 데이터 → 델타 NAS)</b>
+    <div class="cl-chips" style="margin-top:4px">${drives}</div>
+    <div class="empty" style="padding:4px 0 0">${s.dest_ok ? 'NAS 연결됨' : '⚠ NAS에 연결되지 않음 (탐색기에서 NAS에 로그인해야 합니다)'} · ${esc(s.dest || '')}</div>
+    <div class="empty" style="padding:0">지금까지 NAS로 옮긴 양: ${gb(s.archived_bytes || 0)} (파일 ${s.archived_files || 0}개) · 매일 ${esc(a.at || '-')} 확인 · ${a.auto ? '자동 실행' : '승인 후 실행'}${a.busy ? ' · 실행 중' : ''}</div>
+    <div class="empty" style="padding:0">마지막: ${esc(lastLine)} ${last?.report ? `<button class="btn-sm" data-rep="${esc(last.report)}">보고서</button>` : ''}</div>
+    <div class="cl-row" style="margin-top:6px"><button class="btn-sm" id="clArcPlan">무엇을 옮길지 보기</button><button class="btn-sm primary" id="clArcRun"${a.busy || !s.dest_ok ? ' disabled' : ''}>지금 실행</button>
+      <span style="flex:1"></span><input id="clArcRestore" placeholder="K:\\work\\exp1" style="min-width:220px"><button class="btn-sm" id="clArcRestoreGo">NAS에서 되돌리기</button></div>
+    <div class="empty" style="padding:0;font-size:12px">오래 손대지 않은 폴더부터 큰 데이터 파일만 옮깁니다. 코드·문서·작은 파일은 남기고, NAS 사본을 다시 읽어 같은지 확인한 파일만 로컬에서 지웁니다. 옮긴 폴더에는 _NAS보관.txt가 남습니다.</div></div>`;
+}
+
 const CL_RULE = { duplicates: '중복 파일', old_versions: '오래된 백업본', old_files: '오래된 파일', dirs: '캐시·임시 폴더' };
 async function viewCleanup() {
   const gen = viewGen;
   setBar('<h2>🧹 정리</h2><span class="sp"></span><button class="btn-sm" id="clRun">지금 검사·정리</button>');
   const v = $('#view');
   v.innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
-  const r = await api('/api/cleanup').catch((e) => ({ error: e.message }));
+  const [r, arc] = await Promise.all([api('/api/cleanup').catch((e) => ({ error: e.message })), api('/api/cleanup/archive').catch(() => null)]);
   if (gen !== viewGen) return;
   if (r.error && !r.trash) { v.innerHTML = `<div class="err" style="padding:16px">${esc(r.error)}</div>`; return; }
   const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${((b || 0) / 1e6).toFixed(1)} MB`);
@@ -79,11 +99,12 @@ async function viewCleanup() {
     </div>
     <div class="rcard"><b>마지막 검사</b><div class="empty" style="padding:0">${esc(last)} · 일정: ${esc(r.schedule ? `요일 ${r.schedule.weekday ?? 0} ${r.schedule.at || '03:00'}` : '없음')}${r.main ? '' : ' · 보조 인스턴스(읽기 전용)'}</div>
       ${['safe', 'confirm'].filter((k) => r.last?.[k]?.reportMd).map((k) => `<button class="btn-sm" data-rep="${esc(r.last[k].reportMd)}">${k === 'safe' ? '자동 정리' : '승인 대상'} 내용 보고서</button>`).join(' ')}</div>
-    <div class="rcard"><b>승인 대기</b>${r.pending.map((p) => `<div class="cl-pend${p.kind === 'cleanup-purge' ? ' purge' : ''}">
-      <div><span class="badge${p.kind === 'cleanup-purge' ? ' warn' : ''}">${p.kind === 'cleanup-purge' ? '완전삭제' : '휴지통으로'}</span> <b>${esc(p.title)}</b></div>
+    <div class="rcard"><b>승인 대기</b>${r.pending.map((p) => `<div class="cl-pend${p.kind === 'cleanup-purge' ? ' purge' : ''}" data-kind="${esc(p.kind)}">
+      <div><span class="badge${p.kind === 'cleanup-purge' ? ' warn' : ''}">${p.kind === 'cleanup-purge' ? '완전삭제' : p.kind === 'nas-archive' ? 'NAS로 옮기기' : '휴지통으로'}</span> <b>${esc(p.title)}</b></div>
       ${p.brief ? `<div class="cl-chips">${p.brief.split(' · ').map((c) => `<span class="badge">${esc(c)}</span>`).join('')}</div>` : ''}
       <div class="cl-row">${p.reportMd ? `<button class="btn-sm" data-rep="${esc(p.reportMd)}">무엇이 들었는지 보기</button>` : ''}<span style="flex:1"></span>
         <button class="btn-sm" data-deny="${esc(p.id)}">거절</button> <button class="btn-sm primary" data-ap="${esc(p.id)}">${p.kind === 'cleanup-purge' ? '완전삭제 승인' : '옮기기 승인'}</button></div></div>`).join('') || '<div class="empty">없음</div>'}</div>
+    ${clArchiveCard(arc, gb)}
     <div id="clReport"></div>
     <div class="rcard"><b>기간·보호 설정</b>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><span>최근</span>${num('clMinAge', st.minAgeDays)}<span>일 안에 바뀐 파일은 제외 · 복구 가능한 휴지통</span>${num('clS1', st.stage1Days)}<span>일 → 삭제 대기</span>${num('clS2', st.stage2Days)}<span>일 → 완전삭제는 승인 후</span></div>
@@ -117,10 +138,23 @@ async function viewCleanup() {
     }
     const ap = e.target.closest('[data-ap]'), dn = e.target.closest('[data-deny]');
     if (ap || dn) {
-      const purge = (ap || dn).closest('.cl-pend')?.classList.contains('purge');
-      if (ap && !confirm(purge ? '완전삭제를 승인할까요? 되돌릴 수 없습니다.' : '휴지통으로 옮길까요? (복구 가능)')) return;
+      const kind = (ap || dn).closest('.cl-pend')?.dataset.kind;
+      const ask = kind === 'cleanup-purge' ? '완전삭제를 승인할까요? 되돌릴 수 없습니다.' : kind === 'nas-archive' ? 'NAS로 옮기고, 사본을 확인한 파일만 로컬에서 지울까요?' : '휴지통으로 옮길까요? (복구 가능)';
+      if (ap && !confirm(ask)) return;
       const x = await post('/api/cleanup/approve', { id: (ap || dn).dataset[ap ? 'ap' : 'deny'], approve: !!ap });
       toast(x.error || '처리했습니다', 5000); return viewCleanup();
+    }
+    if (e.target.id === 'clArcPlan' || e.target.id === 'clArcRun') {
+      const dry = e.target.id === 'clArcPlan';
+      if (!dry && !confirm('지금 NAS 보관을 실행할까요? 오래된 실험 데이터를 NAS로 옮기고, 사본을 확인한 파일만 로컬에서 지웁니다.')) return;
+      e.target.disabled = true;
+      const x = await post('/api/cleanup/archive/run', { dry });
+      if (dry && x.reportMd) return viewCleanup().then(() => $(`[data-rep="${x.reportMd}"]`)?.click());
+      toast(x.error || (dry ? '옮길 폴더가 없습니다' : 'NAS 보관을 시작했습니다. 끝나면 텔레그램으로 알려 드립니다'), 6000); return viewCleanup();
+    }
+    if (e.target.id === 'clArcRestoreGo') {
+      const x = await post('/api/cleanup/archive/restore', { folder: $('#clArcRestore').value.trim() });
+      toast(x.error || `NAS에서 ${x.restored || 0}개 파일을 되돌렸습니다`, 6000); return viewCleanup();
     }
     if (e.target.id === 'clRestoreGo') {
       const x = await post('/api/cleanup/restore', { text: $('#clRestore').value });
