@@ -330,7 +330,7 @@ function attachFileInput(el, insert, cwd, opts = {}) {
     if (paths.length && insert) insert(paths.join(' ') + ' ');
   };
   el.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) {
+    if (e.dataTransfer?.types?.includes('Files') || e.dataTransfer?.types?.includes('application/x-hub-path')) {
       e.preventDefault();
       try { e.dataTransfer.dropEffect = 'copy'; } catch {}
       el.classList.add('dropping');
@@ -339,6 +339,13 @@ function attachFileInput(el, insert, cwd, opts = {}) {
   el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('dropping'); });
   el.addEventListener('drop', (e) => {
     el.classList.remove('dropping');
+    // a file chip dragged from another hub chat: hand over its path, like a dropped file
+    const hubPath = e.dataTransfer?.getData?.('application/x-hub-path');
+    if (hubPath) {
+      e.preventDefault(); e.stopPropagation();
+      el.dispatchEvent(new CustomEvent('hub-file-paths', { detail: { paths: [hubPath] } }));
+      return;
+    }
     if (!e.dataTransfer?.files?.length && !e.dataTransfer?.items?.length) return;
     e.preventDefault();
     handle(e.dataTransfer);
@@ -440,12 +447,50 @@ function linkPaths(html) {
     const extM = /\.([a-z0-9]+)$/i.exec(file);
     const ext = extM ? extM[1].toUpperCase() : 'FILE';
     const isImg = IMAGE_EXT_RE.test(file);
-    return `<a class="artlink art-chip" data-apath="${clean}" title="${clean}">${isImg ? (ICO.image || ICO.file) : ICO.file}<span class="art-chip-name">${file}</span><span class="art-chip-ext">${ext}</span></a>`;
+    return `<a class="artlink art-chip" data-apath="${clean}" draggable="true" title="${clean}">${isImg ? (ICO.image || ICO.file) : ICO.file}<span class="art-chip-name">${file}</span><span class="art-chip-ext">${ext}</span></a>`;
   };
   return String(html || '')
     .replace(new RegExp(`&quot;((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^&"\`<>|*?]+?\\.(?:${extPattern}))&quot;`, 'gi'), (_, p) => mkChip(p))
     .replace(new RegExp(`(^|[\\s(>])((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^\\s"'\`<>|*?()\\[\\]{}]+?\\.(?:${extPattern}))(?=[\\s.,;:)<]|$|&)`, 'gi'), (_, pre, p) => `${pre}${mkChip(p)}`);
 }
+// file types that open in the preview (everything else with a code viewer opens there)
+const PREVIEW_EXT_RE = /\.(png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|mp4|webm|mov|mkv|mp3|wav|m4a|ogg|html?|md|docx|xlsx|pptx|hwpx?|ply|glb|gltf|obj|stl|csv|zip)$/i;
+const DRAG_MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', html: 'text/html', htm: 'text/html', md: 'text/markdown',
+  txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+const chipPath = (el) => String(el?.dataset?.apath || '').replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
+async function pinChatPath(sid, file) {
+  const r = await api('/api/artifacts/add', { method: 'POST', body: { session: sid, path: file } }).catch((err) => ({ error: err?.message || String(err) }));
+  if (r?.path) return r.path;
+  toast(r?.error || '파일을 찾을 수 없습니다');
+  return null;
+}
+// drag a file chip (chat message, preview title) out of the hub:
+//  - onto the desktop / Explorer / a desktop chat app → the browser saves the file there (DownloadURL)
+//  - onto another hub chat box → its path is inserted (application/x-hub-path)
+//  - onto a terminal or text field → the path as text
+document.addEventListener('dragstart', (e) => {
+  const chip = e.target.closest?.('[data-apath][draggable="true"]');
+  if (!chip || !e.dataTransfer) return;
+  const file = chipPath(chip);
+  if (!/^[a-z]:\\/i.test(file)) return;
+  const sid = chip.dataset.asid || currentSessionId();
+  const name = file.split('\\').pop();
+  const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase();
+  const dt = e.dataTransfer;
+  dt.effectAllowed = 'copy';
+  dt.setData('application/x-hub-path', file);
+  dt.setData('text/plain', file);
+  dt.setData('text/uri-list', `file:///${file.replace(/\\/g, '/')}`);
+  if (sid) {
+    dt.setData('DownloadURL', `${DRAG_MIME[ext] || 'application/octet-stream'}:${name}:${location.origin}${artUrl(sid, file)}&dl=1`);
+    // the file must be one of the session's outputs before the drop target fetches it
+    api('/api/artifacts/add', { method: 'POST', body: { session: sid, path: file } }).catch(() => {});
+  }
+});
 document.addEventListener('click', (e) => {
   const a = e.target.closest('.artlink');
   if (!a) return;
@@ -485,6 +530,13 @@ async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false 
   };
   try {
     if (await previewListed(rawPath)) return;
+    // a file named in the chat but not auto-detected (e.g. written outside the session folder):
+    // register it as this session's output so it previews like any other result
+    if (sid && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
+      const added = await pinChatPath(sid, rawPath);
+      if (gen !== viewGen) return;
+      if (added && await previewListed(added)) return;
+    }
   } catch (error) {
     if (gen === viewGen) toast(error.message, 5000, 'danger');
     return;
@@ -1358,6 +1410,7 @@ function renderArtifactUnavailable(body, { badgeClass = 'warn', badgeText, title
   }
 }
 
+const AV_DRAG_HINT = '끌어서 바탕화면·다른 프로그램·다른 채팅에 놓을 수 있습니다';
 async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? artifactChatTarget() : null) {
   const reviewable = canReviewArtifactArea(it);
   const diagramId = it.kind === 'html' && /[\\/]floorplan-diagrams[\\/]([0-9a-f-]{36})[\\/]architecture\.html$/i.exec(it.path)?.[1];
@@ -1370,7 +1423,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   if (diagramId) d.classList.add('floorplan-diagram-preview');
   d.setAttribute('aria-labelledby', 'avTitle');
   d.innerHTML = `<span class="sr-only" tabindex="0" data-av-edge="start"></span>
-    <div class="box wide aview"><div class="row avhead artifact-preview-head"><b id="avTitle" title="${esc(it.path)}">${ART_ICON[it.kind] || ''} ${esc(it.title || it.name)}</b>
+    <div class="box wide aview"><div class="row avhead artifact-preview-head"><b id="avTitle" class="av-drag" draggable="true" data-apath="${esc(it.path)}"${sid ? ` data-asid="${esc(sid)}"` : ''} title="${esc(it.path)} — ${esc(AV_DRAG_HINT)}">${ART_ICON[it.kind] || ''} ${esc(it.title || it.name)}</b>
       <a class="btnlike btn-sm" href="${url}" target="_blank" rel="noopener">${ICO.external} 새 탭</a><a class="btnlike btn-sm" href="${url}&dl=1" download="${esc(it.name)}">다운로드</a>${canOpenNative ? '<button type="button" class="btn-sm" id="avOpenNative" title="PC 기본 앱으로 원본 열기">기본 앱</button>' : ''}${filePath ? '<button type="button" class="btn-sm" id="avOpenDir" title="파일이 있는 폴더 열기">폴더 열기</button>' : ''}<button type="button" class="btn-sm" id="avDrive" title="Google Drive에 업로드">${ICO.upload} Drive</button><button class="primary btn-sm" id="avSend" title="이 파일 경로를 세션에 보내기">${ICO.arrowUpRight} 세션에</button>
       ${target ? '<button type="button" class="btn-sm" data-av-ask>이 결과에 질문</button>' : ''}
       ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}

@@ -5691,5 +5691,6 @@
   "형식은 내장 미리보기를 지원하지 않습니다.": "format does not support built-in preview.",
   "형식은 브라우저에서 바로 미리볼 수 없습니다": "format cannot be previewed directly in the browser",
   "Hub 내장 뷰어가 지원하지 않는 파일 형식입니다. PC 기본 앱으로 원본을 열거나 다운로드해 확인해 주세요.": "This file format is not supported by Hub built-in viewer. Open the original in your PC default app or download it.",
-  "분기 터미널 CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.": "Could not start branched terminal CLI. Check the executable path."
+  "분기 터미널 CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.": "Could not start branched terminal CLI. Check the executable path.",
+  "끌어서 바탕화면·다른 프로그램·다른 채팅에 놓을 수 있습니다": "drag it to the desktop, another program or another chat"
 }

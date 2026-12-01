@@ -1259,3 +1259,7 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .settings-group .fp-input-row { display: flex; gap: 8px; align-items: center; }
 .settings-group .fp-input-row > input { flex: 1; min-width: 0; }
 .op-settings-body { display: flex; flex-direction: column; gap: 14px; }
+
+/* file chips and the preview title can be dragged out (desktop, other apps, other hub chats) */
+.av-drag { cursor: grab; }
+.av-drag:active, .artlink[draggable="true"]:active { cursor: grabbing; }

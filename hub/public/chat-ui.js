@@ -1555,7 +1555,7 @@ function md(src) {
         const cleanPath = rawPath.replace(/\//g, '\\');
         const lm = hash ? /L(\d+)/i.exec(hash) : null;
         const lineAttr = lm ? ` data-aline="${lm[1]}"` : '';
-        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}" data-file-url="1"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
+        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}" data-file-url="1" draggable="true"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
         return `\u0000L${linkTokens.length - 1}\u0000`;
       })
       .replace(/\[([^\]]+)\]\(conversation:\/\/[^)\s]+\)/gi, (_, lbl) => {
