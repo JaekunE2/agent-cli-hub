@@ -7,15 +7,17 @@ const PASTE_MARKER = /^\[+pasted (?:content|text) \d+ chars?\]+/i;
 const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
-const CODEX_SHORTCUT_ROW = /^\s*(?:← for agents\b|⚠\s+\d+\s+warnings?\s*·\s*f2 to view\s*$)/i;
+const CODEX_STATUS_ROW = /^\s*(?:← for agents\b.*|Goal (?:achieved|active|paused)(?: \([^)]*\))?(?:\s*·\s*⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)\s*$/i;
 
 function composerText(screen, cursorLine) {
   const lines = screen.trimEnd().split('\n');
   const start = lines.findLastIndex((line) => /^\s*[›❯>](?:\s|$)/.test(line));
   if (start < 0) return null;
+  // A truncated PTY snapshot can preserve the placeholder but lose its prompt marker.
+  if (cursorLine > start && isPlaceholder(lines[cursorLine]) && !lines[cursorLine - 1]?.trim()) return null;
   let footer = lines.length;
   // At narrow widths Codex can put the path separator on the row after the drive letter.
-  if (CODEX_SHORTCUT_ROW.test(lines.at(-1))) {
+  if (CODEX_STATUS_ROW.test(lines.at(-1))) {
     const wrappedDrive = lines.findLastIndex((line, i) => i > start + 1 && i < lines.length - 2
       && !lines[i - 1].trim() && / · [A-Z]:\s*$/i.test(line) && /^\s*[\\/]/.test(lines[i + 1]));
     if (wrappedDrive !== -1) footer = wrappedDrive;
@@ -26,7 +28,7 @@ function composerText(screen, cursorLine) {
   const draftLines = draft.split('\n').length;
   if (Number.isFinite(cursorLine)) {
     const trailing = lines.slice(start + draftLines, footer).filter((l) => l.trim().length > 0);
-    const onlyFooterBelow = trailing.every((l) => FOOTER_LINE_RE.test(l) || CODEX_SHORTCUT_ROW.test(l));
+    const onlyFooterBelow = trailing.every((l) => FOOTER_LINE_RE.test(l) || CODEX_STATUS_ROW.test(l));
     // Reject stale › prompts in scrollback when non-footer UI (menus/dialogs) sits below or cursor is outside a non-bottom prompt.
     if (!onlyFooterBelow && (cursorLine < start || cursorLine >= start + draftLines)) return null;
     // Even at the bottom composer, reject if cursor moved far above the prompt into an overlay/menu.
@@ -37,10 +39,17 @@ function composerText(screen, cursorLine) {
 
 const hasCodexPasteDraft = (screen, cursorLine) => PASTE_MARKER.test(composerText(screen, cursorLine)?.trimStart() || '');
 
-const isPlaceholder = (text) => /^(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message|Message Claude|Try\s+"[^"\n]+")(?:[.…]+)?$/i.test((text || '').trim());
+const isPlaceholder = (text) => {
+  const value = (text || '').trim();
+  if (/^(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message|Message Claude|Try\s+"[^"\n]+")(?:[.…]+)?$/i.test(value)) return true;
+  const agyHints = ['Plan mode: research & plan only (shift+tab to cycle)', 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'];
+  const truncated = /(?:\.\.\.|…)$/.test(value);
+  const prefix = value.replace(/(?:\.\.\.|…)$/, '');
+  return agyHints.some(hint => value === hint || (truncated && prefix.length >= 12 && hint.startsWith(prefix)));
+};
 
 async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 350,
-  started, confirmed, paste = text, explicitDraft = false, clearDraft = false, queueKey, pasteMarker, flushQueue, previousDraft, onDraft, resend = false, nativeSlash = false }) {
+  started, confirmed, paste = text, explicitDraft = false, clearDraft = false, queueKey, pasteMarker, flushQueue, previousDraft, onDraft, resend = false, nativeSlash = false, repeatSubmit = true, recoverInput }) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw new Error('CLI 메시지에 제어 문자를 보낼 수 없습니다.');
   const expected = unwrap(text);
   const matched = (draft) => draft != null && unwrap(draft) === expected;
@@ -94,10 +103,12 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     return { ...view, draft: composerText(view.screen, view.cursorLine) };
   };
   let view = await current();
-  if (view.draft == null) await waitFor(async () => {
+  const hasComposer = async () => {
     view = await current();
     return view.draft != null;
-  }, 5000, 150);
+  };
+  if (view.draft == null && !await waitFor(hasComposer, recoverInput ? 2500 : 5000, 150)
+    && await recoverInput?.()) await waitFor(hasComposer, 2500, 150);
   let draft = view.draft;
   const alreadyPresent = matched(draft) || wrappedRetry(draft) || (!!draft && draft === previousDraft)
     || (explicitDraft && draft && (freshPaste(draft) || (!PASTE_MARKER.test(draft.trimStart()) && expected.endsWith(unwrap(draft)))));
@@ -135,7 +146,12 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
       view = await current();
       return view.draft !== draft && (renderedMatch(view.draft) || freshPaste(view.draft) || visibleTail(view.draft));
     };
-    if (!await waitFor(hasPaste, 10000, 150)) {
+    let hasConfirmedPaste = await waitFor(hasPaste, recoverInput ? 2500 : 10000, 150);
+    if (!hasConfirmedPaste && recoverInput) {
+      await recoverInput();
+      hasConfirmedPaste = await waitFor(hasPaste, 7500, 150);
+    }
+    if (!hasConfirmedPaste) {
       try {
         require('fs').appendFileSync(require('path').join(__dirname, 'server.log'),
           `[${new Date().toISOString()}] [submitPrompt:hasPaste-timeout] cli=${pasteMarker} textLen=${text.length} draft=${JSON.stringify(draft)} lastDraft=${JSON.stringify(view?.draft)} cursorLine=${view?.cursorLine}\n`);
@@ -147,12 +163,14 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     await sleep(paste !== text ? Math.max(delay, 450) : delay);
   }
   const sameDraft = (next) => next === draft || (pasted && (renderedMatch(next) || freshPaste(next) || visibleTail(next)));
+  const seesSameDraft = async () => {
+    view = await current();
+    return sameDraft(view.draft);
+  };
   view = await current();
-  if (!sameDraft(view.draft)) {
-    await waitFor(async () => {
-      view = await current();
-      return sameDraft(view.draft);
-    }, 1500, 150);
+  if (!sameDraft(view.draft) && !await waitFor(seesSameDraft, 1500, 150)
+    && (view.draft == null || !view.draft || isPlaceholder(view.draft)) && await recoverInput?.()) {
+    await waitFor(seesSameDraft, 2500, 150);
   }
   if (!sameDraft(view.draft)) {
     if (view.draft && !isPlaceholder(view.draft)) throw new Error(DRAFT);
@@ -185,7 +203,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   await write(key);
   if (await waitFor(accepted, pasteMarker === 'agy' ? 1800 : 2500, 150)) return;
   if (await accepted()) return;
-  if (key === '\r' && sameDraft(view.draft)) {
+  if (repeatSubmit && key === '\r' && sameDraft(view.draft)) {
     baseline = view;
     await write('\r');
     if (clearDraft) {

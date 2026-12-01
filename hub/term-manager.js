@@ -17,6 +17,7 @@ const { nativeFolderKey } = require('./workspace-execution');
 const { WorkspaceError } = require('./workspace-paths');
 const cliAdapters = require('./adapters');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSourceOnScreen } = require('./codex-resume');
+const { chatQueueState } = require('./chat-queue-state');
 
 const SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|SESSION_ATTENDED|MESSAGING_SOCKET|MESSAGING_TOKEN|ENTRYPOINT|EXECPATH))$/;
 const CODEX_BUSY = /esc to interrupt|esc to cancel/i;
@@ -38,6 +39,10 @@ function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
   if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(lines.at(-1))) return 'hooks-menu';
   const bottom = lines.slice(-8).join('\n');
+  if (/^\s*Hooks need review\s*$/im.test(bottom) && /Continue without trusting/i.test(bottom)) return 'confirmation';
+  if (/Run without daemon this time/i.test(bottom) && /Restart with these settings/i.test(bottom)) return 'confirmation';
+  if (/^\s*(?:🔒\s*)?This\s+conversation\s+is\s+open\s+in\s+another\s+app\b/im.test(bottom)
+    && /Close\s+it\s+there\s+and\s+press\s+R\s+to\s+continue\s+here/i.test(bottom)) return 'conversation-lock';
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b)/im.test(bottom)
     || (/Yes, I trust this (?:folder|workspace|directory)/i.test(bottom) && /No, exit/i.test(bottom))) return 'folder-trust';
@@ -55,6 +60,7 @@ const HOOK_MENU_MESSAGE = 'SessionStart 훅 설정 메뉴가 열려 있습니다
 const FOLDER_TRUST_MESSAGE = '터미널에 작업 폴더 신뢰 확인이 필요합니다. 경로를 확인한 뒤 터미널에서 선택하세요.';
 const DUMB_TERMINAL_MESSAGE = '이 터미널은 TERM=dumb으로 시작했습니다. 작업 다시 진행을 눌러 새 터미널에서 시작하세요.';
 function terminalConfirmationMessage(block) {
+  if (block === 'conversation-lock') return '다른 앱에서 이 Codex 대화를 사용 중입니다. 그 앱에서 해당 대화만 닫은 뒤 터미널에서 R을 눌러 다시 연결하세요.';
   if (block === 'folder-trust') return FOLDER_TRUST_MESSAGE;
   if (block === 'login') return 'CLI 로그인이 필요합니다. 터미널에서 로그인한 뒤 작업을 이어가세요.';
   if (block === 'permission' || block === 'confirmation') return 'CLI가 확인을 요청하고 있습니다. 터미널에서 요청 내용을 확인하세요.';
@@ -84,7 +90,9 @@ function submissionBlockMessage(screen) {
 }
 
 function codexResumeFailure(hub, term) {
-  const screen = term.buf?.slice(-8000) || hub.readTerm(term, 40).join('\n');
+  const raw = term.buf?.slice(-8000) || '';
+  if (missingCodexSourceOnScreen(hub.stripAnsi?.(raw) || raw)) return MISSING_SOURCE_MESSAGE;
+  const screen = hub.readTerm(term, 40).join('\n');
   return missingCodexSourceOnScreen(hub.stripAnsi?.(screen) || screen) ? MISSING_SOURCE_MESSAGE : '';
 }
 
@@ -99,7 +107,28 @@ async function widenHeadlessCodex(hub, term) {
   return true;
 }
 
-async function waitForTerminalInput(hub, term) {
+function repairRestoredTerminalInput(hub, term) {
+  if (!term.restoredAt || !(term.buf?.length >= TERM_OUTPUT_LIMIT)) return;
+  return term._inputMirrorRepair ??= hub.repairTerminalMirror?.(term);
+}
+
+async function redrawTerminalInput(hub, term) {
+  if (!hub.resizeTerm || term.exited !== null || !(term.cols > 0 && term.rows > 0)
+    || (term._inputRedrawAt && Date.now() - term._inputRedrawAt < 10000)) return false;
+  term._inputRedrawAt = Date.now();
+  const { cols, rows } = term;
+  const nudgedRows = rows > 1 ? rows - 1 : rows + 1;
+  hub.resizeTerm(term, cols, nudgedRows);
+  const resizeAt = term.lastResizeAt;
+  await (hub.sleep || sleep)(250);
+  if (term.exited === null && term.lastResizeAt === resizeAt && term.cols === cols && term.rows === nudgedRows) {
+    hub.resizeTerm(term, cols, rows);
+  }
+  return true;
+}
+
+async function waitForTerminalInput(hub, term, timeout = 45000) {
+  const agent = hub.agentOf?.(term);
   const screen = () => {
     const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
     return hub.stripAnsi?.(raw) || raw;
@@ -107,7 +136,9 @@ async function waitForTerminalInput(hub, term) {
   const stopped = () => term.exited !== null || !hub.terms.has(term.id);
   const startedAt = Date.now();
   const firstInputAt = term.lastInputAt;
-  let repaired = false, redrawn = false;
+  const firstInputSeq = term._interactiveInputSeq;
+  let widened = false, redrawn = false;
+  await repairRestoredTerminalInput(hub, term);
   const ready = await (hub.waitFor || waitFor)(async () => {
     if (stopped() || codexResumeFailure(hub, term)) return true;
     if (term.restoring) return false;
@@ -119,40 +150,32 @@ async function waitForTerminalInput(hub, term) {
     }
     if (terminalConfirmationMessage(block) || block === 'term-dumb') return true;
     if (block) return false;
-    const canResize = hub.resizeTerm && hub.agentOf?.(term) === 'codex' && term.cols > 0 && term.rows > 1
-      && noInteractiveViewer(term) && term.lastInputAt === firstInputAt;
-    if (!redrawn && canResize && await widenHeadlessCodex(hub, term)) {
-      redrawn = true;
+    const canResize = hub.resizeTerm && ['codex', 'claude', 'agy'].includes(agent)
+      && term.lastInputAt === firstInputAt && term._interactiveInputSeq === firstInputSeq;
+    if (!widened && canResize && agent === 'codex' && await widenHeadlessCodex(hub, term)) {
+      widened = true;
       return false;
     }
-    if (hub.inputReady(term) && (hub.agentOf?.(term) !== 'codex'
+    if ((hub.inputReady?.(term) ?? composerText(current) !== null) && (agent !== 'codex'
       || composerText(current, hub.termCursorLine?.(term, Math.max(40, term.rows || 0))) !== null)) return true;
-    if (!repaired && term.restoredAt && term.buf?.length >= TERM_OUTPUT_LIMIT) {
-      repaired = true;
-      await hub.repairTerminalMirror?.(term);
-    }
     if (!redrawn && canResize && Date.now() - startedAt >= 2500) {
       redrawn = true;
-      const { cols, rows } = term;
-      hub.resizeTerm(term, cols, rows - 1);
-      const resizeAt = term.lastResizeAt;
-      await (hub.sleep || sleep)(250);
-      if (!stopped() && noInteractiveViewer(term) && term.lastResizeAt === resizeAt && term.cols === cols && term.rows === rows - 1) {
-        hub.resizeTerm(term, cols, rows);
-      }
+      await redrawTerminalInput(hub, term);
     }
     return false;
-  }, 45000, 250);
+  }, timeout, 250);
   const resumeError = codexResumeFailure(hub, term);
   if (resumeError) throw Object.assign(new Error(resumeError), { code: MISSING_SOURCE, delivery: 'not-sent' });
-  if (stopped()) throw new Error('터미널 입력을 확인하지 못했습니다.');
+  if (stopped()) throw Object.assign(new Error('터미널 입력을 확인하지 못했습니다.'), { code: 'TERMINAL_EXITED', delivery: 'not-sent' });
   const message = submissionBlockMessage(screen());
   if (message) throw new Error(message);
   if (!ready) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
 }
 
-async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false } = {}) {
-  if (term._promptSubmission) throw new Error('터미널 입력을 전송 중입니다.');
+async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true } = {}) {
+  if (term._promptSubmission || (term._projectDispatchPending && term._queuedChatSubmitting)) {
+    throw Object.assign(new Error('터미널 입력을 전송 중입니다.'), { delivery: 'not-sent' });
+  }
   term._promptSubmission = true;
   let attemptedSubmit = false;
   try {
@@ -184,11 +207,12 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       return !!(turn && turn !== priorTurn && Number(new Date(turn.ts)) >= since
         && turn.text?.replace(/\r\n?/g, '\n').trim() === text.trim());
     };
-    let initial = read();
-    if (term.restoredAt && composerText(initial.screen, initial.cursorLine) === null
-      && await hub.repairTerminalMirror?.(term)) initial = read();
+    await repairRestoredTerminalInput(hub, term);
+    const initial = read();
     if (nativeSlash && initial.busy) throw new Error('CLI가 대기 상태일 때 명령어를 실행하세요.');
-    if (term.meta?.projectTask && sessionStartupBlock(initial.screen) === 'hooks-menu') {
+    const initialBlock = sessionStartupBlock(initial.screen);
+    if (initialBlock === 'conversation-lock') throw new Error(terminalConfirmationMessage(initialBlock));
+    if (term.meta?.projectTask && initialBlock === 'hooks-menu') {
       await dismissProjectHookMenu(hub, term, initial.screen);
       if (!await (hub.waitFor || waitFor)(() => sessionStartupBlock(read().screen) !== 'hooks-menu', 5000, 150)) {
         throw new Error(HOOK_MENU_MESSAGE);
@@ -196,23 +220,27 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     }
     const guard = ({ screen }) => {
       const resumeError = cli === 'codex' && codexResumeFailure(hub, term);
-      if (resumeError) throw Object.assign(new Error(resumeError), { code: MISSING_SOURCE, delivery: 'not-sent' });
+      if (resumeError) throw Object.assign(new Error(resumeError), { code: MISSING_SOURCE });
       const message = submissionBlockMessage(screen);
       if (message) throw new Error(message);
       if (term.exited !== null || term.lastInputAt !== inputAt || term._interactiveInputSeq !== inputSeq
         || codexHistorySearchActive(screen.split('\n'))) throw new Error('전송 중 터미널 입력 상태가 바뀌었습니다.');
     };
     text = text.replace(/\r\n?/g, '\n');
-    if (resend && term._lastSubmittedPrompt === text) return true;
+    if (resend && repeatSubmit && term._lastSubmittedPrompt === text) return true;
     term._lastSubmittedPrompt = undefined;
     const pending = term._pendingPromptDraft;
     const previousDraft = pending?.text === text && pending.inputSeq === inputSeq ? pending.draft : undefined;
     term._pendingPromptDraft = undefined;
     await submitPrompt({
-      text, read, guard, explicitDraft: submitDraft, clearDraft: clearDraft && !nativeSlash, resend, nativeSlash, waitFor: hub.waitFor || waitFor, sleep: hub.sleep || sleep,
+      text, read, guard, explicitDraft: submitDraft, clearDraft: clearDraft && !nativeSlash, resend, nativeSlash, repeatSubmit, waitFor: hub.waitFor || waitFor, sleep: hub.sleep || sleep,
       previousDraft, onDraft: (draft) => { term._pendingPromptDraft = { text, inputSeq, draft }; },
       paste: cliAdapters.formatPastePayload(cli, text, { nativeSlash }),
       pasteMarker: cli,
+      recoverInput: ['codex', 'claude', 'agy'].includes(cli) && hub.resizeTerm ? async () => {
+        guard(read());
+        return (cli === 'codex' && await widenHeadlessCodex(hub, term)) || await redrawTerminalInput(hub, term);
+      } : undefined,
       write: async (data) => {
         guard(read());
         hub.termMonitor?.onInput(term, data);
@@ -228,6 +256,22 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       confirmed: confirmRecorded,
       started: (view, baseline) => {
         if (!baseline.busy && view.busy && view.screen !== baseline.screen) return true;
+        if (cli === 'claude' && !baseline.busy && view.draft != null && (!view.draft || isPlaceholder(view.draft))) {
+          const completed = view.screen.matchAll(/^[ \t]*[✻✽✶✦]\s+\S+\s+for .+ · done\b.*$/gim);
+          if ([...completed].some(([line]) => !baseline.screen.includes(line.trim()))) return true;
+        }
+        if (cli === 'codex' && baseline.busy) {
+          const inQueue = ({ screen }) => {
+            const lines = screen.split('\n');
+            const from = lines.findLastIndex(line => /^(?:Queued follow-up inputs|Messages to be submitted at end of turn)\b/i.test(line.trim()));
+            const end = lines.findLastIndex(line => /^\s*[›❯>](?:\s|$)/.test(line));
+            const queue = from !== -1 && end > from ? lines.slice(from + 1, end) : [];
+            const normalized = value => value.replace(/\s+/g, ' ').trim();
+            return queue.map(line => line.replace(/^\s*[•·]\s*/, '')).some(line => normalized(line) === normalized(text))
+              || lines.some(line => /^\s*queued:\s*/i.test(line) && line.replace(/^\s*queued:\s*/i, '').trim() === text.trim());
+          };
+          if (inQueue(view) && !inQueue(baseline)) return true;
+        }
         if (baseline.busy && (cli === 'agy' || cli === 'claude') && view.screen !== baseline.screen
           && /(?:alt\s*\+\s*m\s*(?:to\s*)?send|^\s*queued:|press up to edit)/im.test(view.screen)
           && !/(?:alt\s*\+\s*m\s*(?:to\s*)?send|^\s*queued:|press up to edit)/im.test(baseline.screen)) return true;
@@ -435,6 +479,32 @@ function createTermManager(hub) {
     return t.meta?.sessionId || (/^[0-9a-f-]{36}$/i.test(arg) ? arg : null);
   }
 
+  function codexCreatedAt(d) {
+    const uuid = d.id.match(/^([\da-f]{8})-([\da-f]{4})-7/i);
+    if (uuid) return parseInt(uuid[1] + uuid[2], 16);
+    const created = Date.parse(d.createdAt);
+    return Number.isFinite(created) || !d.file ? created : Date.parse(readFirstJsonLine(d.file, d.mtime)?.timestamp);
+  }
+
+  function codexLastDocAtLaunch(t) {
+    const start = t.meta?.spawnedAt;
+    const dir = t.cwd || t.meta?.cwd;
+    if (!start || !dir) return null;
+    const cwd = path.resolve(dir).toLowerCase();
+    const home = path.resolve(t.meta?.envFlags?.CODEX_HOME || process.env.CODEX_HOME || CA.MAIN).toLowerCase() + path.sep;
+    let best = null, recent = -Infinity;
+    for (const d of index.docs.values()) {
+      if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd
+        || (d.file && !path.resolve(d.file).toLowerCase().startsWith(home))) continue;
+      const created = codexCreatedAt(d);
+      if (created > start || (!Number.isFinite(created) && d.mtime > start)) continue;
+      const previous = d.msgs?.findLast(msg => Date.parse(msg.ts) <= start);
+      const at = Math.max(Number.isFinite(created) ? created : 0, previous ? Date.parse(previous.ts) : 0, d.mtime <= start ? d.mtime : 0);
+      if (at > recent) { best = d; recent = at; }
+    }
+    return best;
+  }
+
   function matchCodexLaunch(t, records) {
     const start = t.meta?.spawnedAt;
     const dir = t.cwd || t.meta?.cwd;
@@ -455,9 +525,7 @@ function createTermManager(hub) {
     let best = null, earliest = Infinity;
     for (const d of records) {
       if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd || d.mtime < start - 1000) continue;
-      const uuid = d.id.match(/^([\da-f]{8})-([\da-f]{4})-7/i);
-      let created = uuid ? parseInt(uuid[1] + uuid[2], 16) : Date.parse(d.createdAt);
-      if (!Number.isFinite(created) && d.file) created = Date.parse(readFirstJsonLine(d.file, d.mtime)?.timestamp);
+      let created = codexCreatedAt(d);
       const precise = Number.isFinite(created);
       if (!precise) {
         const stamp = path.basename(d.file || '').match(/^rollout-(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-/);
@@ -476,7 +544,7 @@ function createTermManager(hub) {
   function codexDocOf(t) {
     const id = codexResumeId(t);
     if (id) return index.get(id);
-    return codexResumeArg(t) === '--last' ? recentDocOf(t) : matchCodexLaunch(t, index.docs.values());
+    return (codexResumeArg(t) === '--last' && codexLastDocAtLaunch(t)) || matchCodexLaunch(t, index.docs.values());
   }
 
   function codexStatus(t) {
@@ -545,7 +613,7 @@ function createTermManager(hub) {
     if (id) return id;
     const hit = codexDocOf(t);
     if (hit) return hit.id;
-    if (codexResumeArg(t) === '--last' || !t.meta?.spawnedAt || !(t.cwd || t.meta?.cwd)) return null;
+    if (!t.meta?.spawnedAt || !(t.cwd || t.meta?.cwd)) return null;
     const now = Date.now();
     if (t._codexSidCache && now - t._codexSidCache.at < 2000) {
       return matchCodexLaunch(t, t._codexSidCache.records)?.id || null;
@@ -617,7 +685,8 @@ function createTermManager(hub) {
     ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
     queuedChatCount: t.meta?.queuedChat?.length || 0,
-    queuedChatUnconfirmed: !!t.meta?.queuedChat?.[0]?.sending && !t._promptSubmission,
+    queuedChatState: chatQueueState(t),
+    ...(t.meta?.queuedChatReceipt && { queuedChatReceipt: { state: t.meta.queuedChatReceipt.state } }),
     ...(t.meta?.projectTask ? {
       dispatchPending: !!t._projectDispatchPending,
       inputDraft: t.exited === null && isCodexTerm(t) && hasTermInputDraft(t),
@@ -1513,4 +1582,4 @@ function createTermManager(hub) {
   };
 }
 
-module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, sessionStartupBlock, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };
+module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };

@@ -16,7 +16,10 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   if (!host) return;
   const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
     scrollback: 0, fontFamily: terminalFallbackFont, theme: { background: '#0e0e11' } });
-  term.open($('.mini-in', host));
+  const inner = $('.mini-in', host);
+  inner.setAttribute('translate', 'no');
+  inner.classList.add('notranslate');
+  term.open(inner);
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1&t=${TOKEN}`);
   const m = { id: String(t.id), term, ws, host };
   ws.onmessage = (ev) => {
@@ -82,7 +85,7 @@ function mountConsoleScreen(hostEl, { pid, gen, s, chatHost = null }) {
   if (!hostEl) return;
   const keysOpen = getTuiKeysOpen();
   hostEl.innerHTML = `<div class="full">
-    <div class="scr-wrap"><pre class="screen" id="scr">불러오는 중…</pre><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnConFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
+    <div class="scr-wrap"><pre class="screen notranslate" id="scr" translate="no">불러오는 중…</pre><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnConFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
     <div class="term-dock">
       <div class="tdock-bar">
         <div class="tdock-tools">
@@ -385,6 +388,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
 
   const fullEl = $('.full', hostEl);
   const wrapEl = $('#termwrap', fullEl);
+  wrapEl.setAttribute('translate', 'no');
+  wrapEl.classList.add('notranslate');
   const termTsHost = $('#termToolStreamHost', fullEl);
   const termTsCtl = (termTsHost && window.ACH_TOOL_STREAM)
     ? window.ACH_TOOL_STREAM.mountToolStreamBar(termTsHost, {

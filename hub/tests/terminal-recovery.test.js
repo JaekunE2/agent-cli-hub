@@ -112,6 +112,101 @@ test('chat-only Codex startup widens a narrow terminal without sending keys', as
   assert.deepEqual(sizes, [[200, 68]]);
 });
 
+test('headless Codex can redraw after widening leaves the composer missing', async t => {
+  let now = 10_000, ready = false;
+  t.mock.method(Date, 'now', () => now);
+  const term = { id: '1', cols: 134, rows: 70, clients: new Set(), exited: null };
+  const sizes = [];
+  const hub = {
+    terms: new Map([[term.id, term]]), agentOf: () => 'codex',
+    readTerm: () => ready ? ['› Ask Codex to do anything'] : [],
+    inputReady: () => ready,
+    waitFor: async check => {
+      assert.equal(await check(), false);
+      now += 2600;
+      assert.equal(await check(), false);
+      return check();
+    },
+    resizeTerm: (term, cols, rows) => {
+      sizes.push([cols, rows]);
+      Object.assign(term, { cols, rows, lastResizeAt: now });
+      ready = sizes.length === 3;
+    },
+    sleep: async ms => { now += ms; },
+  };
+  await waitForTerminalInput(hub, term);
+  assert.deepEqual(sizes, [[200, 70], [200, 69], [200, 70]]);
+});
+
+for (const cli of ['codex', 'claude', 'agy']) test(`${cli} redraws a visible terminal to verify the same paste before pressing Enter`, async () => {
+  const term = { id: '1', cols: 101, rows: 70, clients: new Set([{}]), exited: null };
+  const sizes = [], writes = [];
+  let screen = '› Ask Codex to do anything';
+  const hub = {
+    terms: new Map([[term.id, term]]), agentOf: () => cli,
+    readTerm: () => [screen], codexStatus: () => writes.includes('\r') ? 'busy' : 'idle',
+    claudeStatus: () => writes.includes('\r') ? 'busy' : 'idle',
+    waitFor: async check => check(), sleep: async () => {},
+    resizeTerm: (term, cols, rows) => {
+      sizes.push([cols, rows]);
+      Object.assign(term, { cols, rows });
+      if (rows === 70) screen = '› Verify redraw';
+    },
+    ptyPost: async (_id, _path, { data }) => {
+      writes.push(data);
+      if (data === '\r') screen = 'Working (esc to interrupt)';
+      return { ok: true };
+    },
+  };
+  await dispatchTerminalPrompt(hub, term, 'Verify redraw', { cli });
+  assert.deepEqual(sizes, [[101, 69], [101, 70]]);
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].replace(/^\x1b\[200~|\x1b\[201~$/g, ''), 'Verify redraw');
+  assert.equal(writes[1], '\r');
+});
+
+for (const cli of ['claude', 'agy']) test(`${cli} restores an unseen input field before any terminal write`, async t => {
+  let now = 20_000;
+  t.mock.method(Date, 'now', () => now);
+  const term = { id: '1', cols: 82, rows: 30, exited: null };
+  const sizes = [];
+  const hub = {
+    terms: new Map([[term.id, term]]), agentOf: () => cli,
+    readTerm: () => sizes.length === 2 ? ['› Type your message'] : ['Loading CLI'],
+    waitFor: async check => {
+      assert.equal(await check(), false);
+      now += 2600;
+      assert.equal(await check(), false);
+      return check();
+    },
+    sleep: async () => {},
+    resizeTerm: (t, cols, rows) => {
+      Object.assign(t, { cols, rows });
+      sizes.push([cols, rows]);
+    },
+    ptyPost: async () => assert.fail('Readiness must not send keys'),
+  };
+  await waitForTerminalInput(hub, term);
+  assert.deepEqual(sizes, [[82, 29], [82, 30]]);
+});
+
+test('terminal input recovery leaves Codex locks and folder trust prompts untouched', async () => {
+  const term = { id: '1', cols: 100, rows: 30, exited: null };
+  for (const screen of [
+    ['🔒  This conversation is open', 'in another app', 'Close it there and press R', 'to continue here.'],
+    ['Trust this folder?', '› 1. Trust and continue', '2. Back to Agent Command Center'],
+  ]) {
+    const hub = {
+      terms: new Map([[term.id, term]]), agentOf: () => 'codex', readTerm: () => screen,
+      waitFor: async check => check(),
+      resizeTerm: () => assert.fail('Do not resize an interactive prompt'),
+      ptyPost: async () => assert.fail('Do not write through an interactive prompt'),
+    };
+    await assert.rejects(waitForTerminalInput(hub, term), /다른 앱|신뢰 확인/);
+    await assert.rejects(dispatchTerminalPrompt(hub, term, 'Blocked prompt'), { delivery: 'not-sent' });
+  }
+});
+
 test('Codex input inspection ignores a prompt that has scrolled off the active screen', async t => {
   t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
   const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: s => s });
@@ -248,6 +343,31 @@ test('Codex branches in the same folder keep separate terminal session IDs', () 
   assert.equal(manager.termDocOf(parent), null);
   parent.meta.args = ['resume', parentId];
   assert.equal(manager.termSessionId(parent), parentId);
+});
+
+test('Codex resume --last keeps the session from launch time after a new fork in the same folder', () => {
+  const cwd = os.tmpdir();
+  const start = Date.UTC(2026, 11, 1, 6);
+  const before = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
+  const after = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000002';
+  const stamp = ms => new Date(ms).toISOString();
+  const docs = new Map([
+    [before, { id: before, agent: 'codex', cwd, createdAt: stamp(start - 1000), mtime: start + 1000, msgs: [{ ts: stamp(start - 500) }] }],
+    [after, { id: after, agent: 'codex', cwd, createdAt: stamp(start + 5000), mtime: start + 10000,
+      msgs: [{ ts: stamp(start - 200) }, { ts: stamp(start + 10000) }] }],
+  ]);
+  const manager = createTermManager({ baseDir: cwd, CA: { MAIN: cwd }, index: { docs, get: id => docs.get(id) } });
+  const resumed = { id: '1', cwd, meta: { cmd: 'codex.exe', args: ['resume', '--last'], spawnedAt: start } };
+  const fork = { id: '2', cwd, meta: { cmd: 'codex.exe', args: ['fork', before], spawnedAt: start + 4800 } };
+  manager.terms.set(resumed.id, resumed);
+  manager.terms.set(fork.id, fork);
+  assert.equal(manager.termSessionId(resumed), before);
+  assert.equal(manager.termSessionId(fork), after);
+  docs.delete(before);
+  assert.equal(manager.termSessionId(resumed), null);
+  const created = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000003';
+  docs.set(created, { id: created, agent: 'codex', cwd, createdAt: stamp(start + 200), mtime: start + 15000 });
+  assert.equal(manager.termSessionId(resumed), created);
 });
 
 test('new Claude terminals in the same folder retain their declared session IDs before either transcript exists', async (t) => {

@@ -327,11 +327,12 @@ function createAccountSwitchService(hub) {
       if (work.artifact) lines.push('', '## 사용자에게 열려 있던 산출물', JSON.stringify(work.artifact.path));
     }
     lines.push('', '## 최근 대화 기록 (직전 맥락)');
-    const msgs = d?.msgs?.length ? d.msgs.filter((m) => !String(m.text || '').startsWith('⚙') || /^⚙ \[(?:설정|터미널)/.test(String(m.text || ''))).slice(-20) : [];
+    const isGemini = sourceAgent === 'gemini';
+    const msgs = isGemini ? d.msgs : d?.msgs?.length ? d.msgs.filter((m) => !String(m.text || '').startsWith('⚙') || /^⚙ \[(?:설정|터미널)/.test(String(m.text || ''))).slice(-20) : [];
     if (msgs.length) {
       for (const m of msgs) {
         const who = m.role === 'user' ? '사용자 (User)' : `이전 에이전트 (${sourceAgent})`;
-        const txt = String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim().slice(0, 1500);
+        const txt = isGemini ? m.text : String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim().slice(0, 1500);
         if (txt) lines.push(`\n### [${who}]\n${txt}`);
       }
     } else if (t0) {
@@ -381,19 +382,20 @@ function createAccountSwitchService(hub) {
     return { ok: true, external: true, openMode: 'external' };
   }
 
-  async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }) {
+  async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, geminiSource = null) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
     if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
     if (termId && (!t0 || t0.exited !== null)) return { ok: false, error: '터미널이 이미 전환되었거나 종료되었습니다. 목록을 새로고침하세요.' };
-    let sid = sessionId || (t0 && hub.termSessionId(t0)) || '';
-    if (!t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
-    const d = sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null);
+    let sid = geminiSource?.id || sessionId || (t0 && hub.termSessionId(t0)) || '';
+    if (!geminiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
+    const d = geminiSource || (sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null));
     if (workHandoff && !d && !t0) return { ok: false, error: '이어갈 원본 세션을 찾을 수 없습니다.' };
     if (d) { sid = sid || d.id; if (d.file) await index.updateFile(d.file); }
 
-    const cons = (await hub.helperCall({ op: 'list' })).consoles || [];
-    const loc = sid ? locateSession(sid, cons) : { live: false };
-    const { candidates, sourceAgent, stale } = await allSwitchCandidates({ sessionId: sid, termId: t0?.id });
+    const cons = geminiSource ? [] : (await hub.helperCall({ op: 'list' })).consoles || [];
+    const loc = sid && !geminiSource ? locateSession(sid, cons) : { live: false };
+    const { candidates, sourceAgent: cliSourceAgent, stale } = await allSwitchCandidates({ sessionId: geminiSource ? '' : sid, termId: t0?.id });
+    const sourceAgent = geminiSource ? 'gemini' : cliSourceAgent;
     const reqME = cleanModelEffort(model, effort);
     const cliDirect = /^__cli__:(claude|codex|agy)$/.exec(String(account || ''));
     const pick = account === 'auto'
@@ -405,6 +407,7 @@ function createAccountSwitchService(hub) {
     if (!cliDirect && !pick.usable) return { ok: false, error: '선택한 계정의 한도가 소진됐거나 사용량 조회에 실패했습니다. 다른 계정을 선택하세요.' };
 
     const targetAgent = pick.agent || 'claude';
+    if (geminiSource && targetAgent === 'agy' && hub.agyEnabled === false) return { ok: false, error: 'Antigravity CLI가 비활성화되어 있습니다.' };
     if (workHandoff && (targetAgent === sourceAgent || openMode !== 'dashboard')) {
       return { ok: false, error: '다른 CLI와 대시보드 터미널을 선택하세요.' };
     }
@@ -413,7 +416,7 @@ function createAccountSwitchService(hub) {
     const canNativeAgy = !(targetAgent === 'agy' && sid && !hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
     const execution = hub.workspaceExecution;
-    const workspaceSource = t0 ? execution?.forTerm(t0) : execution?.native(nativeFolderKey(sourceAgent, sid));
+    const workspaceSource = geminiSource ? undefined : t0 ? execution?.forTerm(t0) : execution?.native(nativeFolderKey(sourceAgent, sid));
     const workspacePlan = () => execution?.plan({ source: workspaceSource,
       resumeKey: samePlatform ? nativeFolderKey(targetAgent, sid) : '',
       external: openMode === 'external' || openMode === 'ide', skipPermissions: skip });
@@ -472,7 +475,7 @@ function createAccountSwitchService(hub) {
       }
     }
     const effectiveFollowUp = followUp && String(followUp).trim() ? String(followUp).trim() : (cont ? '계속 진행해' : '');
-    const nativeInitialPrompt = nativeConverted ? (work && handoffPrompt ? handoffPrompt : effectiveFollowUp) : '';
+    const nativeInitialPrompt = nativeConverted ? ((geminiSource || work) && handoffPrompt ? handoffPrompt : effectiveFollowUp) : '';
 
     const verifySameClaude = sameAgentOnly && samePlatform && targetAgent === 'claude' && cont && !!sid && openMode === 'dashboard';
     const verifyHandoff = verifySameClaude || ((workHandoff || verifyFollowUp === true) && !!(nativeConverted ? nativeInitialPrompt : handoffPrompt) && openMode === 'dashboard');
@@ -588,6 +591,10 @@ function createAccountSwitchService(hub) {
       projectPrompt: inheritedProjectTask ? (handoffPrompt ? fingerprint(handoffPrompt) : t0?.meta?.projectPrompt) : undefined,
       workspaceLaunch, workspaceCli: targetAgent,
     });
+    if (geminiSource) {
+      const spawned = await t.spawnResult;
+      if (!spawned?.ok) return { ok: false, error: spawned?.error || 'CLI 터미널을 열 수 없습니다.' };
+    }
     hub.overviewStale?.();
     if (samePlatform && t0) {
       const favs = hub.loadFavs();
@@ -618,7 +625,7 @@ function createAccountSwitchService(hub) {
       });
     }
 
-    let deliveryError;
+    let deliveryError, deliveryCode, delivery;
     const dispatchPrompt = verifySameClaude ? '계속 진행해' : nativeConverted ? nativeInitialPrompt : handoffPrompt;
     if (verifyHandoff) {
       try {
@@ -628,6 +635,8 @@ function createAccountSwitchService(hub) {
         await dispatchTerminalPrompt(hub, t, dispatchPrompt, { cli: targetAgent });
       } catch (error) {
         deliveryError = error.message;
+        deliveryCode = error.code;
+        delivery = error.delivery;
       }
     }
     const promptToSend = !verifyHandoff && targetAgent === 'claude' ? (!samePlatform ? (nativeConverted ? (nativeInitialPrompt || null) : handoffPrompt) : (cont && samePlatform && sid ? '계속 진행해' : null)) : null;
@@ -648,7 +657,7 @@ function createAccountSwitchService(hub) {
       crossPlatform: !samePlatform,
       nativeConverted: !!nativeConverted,
       ...(nativeConverted ? { convertedSessionId: nativeConverted.sessionId } : {}),
-      ...(verifyHandoff ? { followUpSubmitted: !deliveryError, deliveryError } : {}),
+      ...(verifyHandoff ? { followUpSubmitted: !deliveryError, deliveryError, code: deliveryCode, delivery } : {}),
       ...(handoffFile ? { handoffFile } : {}),
       stopped: workHandoff ? null : t0 ? `t:${t0.id}` : loc.live ? (loc.term ? `t:${loc.term.id}` : `c:${loc.console?.id}`) : null,
     };

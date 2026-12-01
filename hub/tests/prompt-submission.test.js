@@ -301,6 +301,14 @@ test('Codex status rows with only warnings or an active goal do not contaminate 
   }
 });
 
+test('a restored placeholder without its prompt marker does not turn old output into a draft', () => {
+  const { composerText } = require('../prompt-submission');
+  const screen = ['› Earlier request', '  Previous answer', '', '  Ask Codex to do anything',
+    '', '  ← for agents · ? for shortcuts'].join('\n');
+  assert.equal(composerText(screen, 3), null);
+  assert.equal(composerText(screen.replace('  Ask Codex', '› Ask Codex'), 3), 'Ask Codex to do anything');
+});
+
 test('composerText still reads idle/pasted Codex prompt when ConPTY parks cursor on the footer line', () => {
   const { composerText } = require('../prompt-submission');
   const screen = [

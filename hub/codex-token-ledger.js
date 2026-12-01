@@ -6,6 +6,7 @@ const CA = require('./codex-accounts');
 const { rolloutRoots, readState, saveState, restoreWeeklyObservations } = require('./codex-token-storage');
 const { reportTokens } = require('./codex-token-report');
 const { watchRollouts } = require('./codex-token-watcher');
+const { restoreEndedUsage } = require('./codex-token-recovery');
 
 const FILE = path.join(__dirname, 'data', 'codex-cli-tokens.json');
 
@@ -35,7 +36,11 @@ async function watchCodexTokens({ usageDir, getUsage, onError = console.error, f
     const roots = await rolloutRoots(homes || [CA.MAIN, process.env.CODEX_HOME,
       ...CA.accounts(usageDir).map(a => a.home)].filter(Boolean));
     if (!roots.size) { await unlock(); return null; }
-    const restore = restoreWeeklyObservations(state).then(restored => restored && saveState(file, state)).catch(onError);
+    const restore = (async () => {
+      const observations = await restoreWeeklyObservations(state);
+      const ended = await restoreEndedUsage(state, roots);
+      if (observations || ended) await saveState(file, state);
+    })().catch(onError);
     const stop = watchRollouts({ roots, state, file, getUsage, onError, ready: restore });
     return async () => { try { await stop(); } finally { await unlock(); } };
   } catch (e) {

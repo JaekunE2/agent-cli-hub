@@ -446,9 +446,10 @@ function attentionItems() {
   const replies = [], attention = [];
   for (const term of state.terms || []) {
     if (isEphemeralTerm(term) && !term.projectTask) continue;
-    const reason = sideAttentionReason(term);
+    const hasQueueIssue = ['not-sent', 'uncertain'].includes(term.queuedChatState);
+    const reason = hasQueueIssue ? chatQueueLabels[term.queuedChatState] : sideAttentionReason(term);
     if (!reason) continue;
-    replies.push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: 'screen' });
+    replies.push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: hasQueueIssue ? 'chat' : 'screen' });
   }
   for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
     if (!record.error || key === 'console:null') continue;
@@ -956,6 +957,40 @@ function renderSide() {
 }
 const renderTopNav = renderSide;
 
+document.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest(
+    '#side .srow[data-key^="term:"], #side .srow[data-key^="recent:"], #side .srow[data-key^="console:"], '
+    + '#view .m-row[data-open-term], #view .m-row[data-key^="recent:"], #view .m-row[data-hrecent], '
+    + '#view .m-row[data-open-con], #view .card[data-term]',
+  );
+  if (!row) return;
+  const data = row.dataset;
+  const key = data.key || (data.openCon ? `console:${data.openCon}` : data.hrecent ? `recent:${data.hrecent}` : `term:${data.openTerm || data.term}`);
+  const [kind, keyId] = key.split(':');
+  const term = kind === 'term' ? state.terms.find(t => String(t.id) === keyId) : null;
+  const con = kind === 'console' ? state.consoles.find(c => String(c.id) === keyId) : null;
+  const session = kind === 'recent' ? recentSession(keyId) : con && sessionOfConsole(con);
+  const sid = kind === 'recent' ? keyId : session?.sessionId || resolveTermSessionId(term);
+  const id = sid || (term ? `t:${term.id}` : con ? `c:${con.id}` : '');
+  const cwd = term?.cwd || session?.cwd || con?.cwd;
+  const name = term ? termLabel(term) : con ? consoleLabel(con) : session ? sessionLabel(session)
+    : row.querySelector('.srow-t, .m-row-t')?.textContent?.trim();
+  const anchor = row.querySelector('.srow-open, button.m-row-t, button') || row;
+  event.preventDefault();
+  openMoreMenu(anchor, [
+    cwd && !IS_REMOTE ? {
+      label: '세션 위치 열기', icon: ICO.folder,
+      onClick: async () => {
+        try { await api('/api/fs/open-dir', { method: 'POST', requireOk: true, body: { path: cwd } }); }
+        catch (error) { toast(error.message, 4000, 'danger'); }
+      },
+    } : cwd ? { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(cwd) } : null,
+    id ? { label: sid ? '세션 ID 복사' : '터미널 ID 복사', icon: ICO.copy, onClick: () => copyText(id) } : null,
+    name ? { label: '세션 명칭 복사', icon: ICO.copy, onClick: () => copyText(name) } : null,
+    term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
+  ]);
+});
+
 $('#side')?.addEventListener('contextmenu', (e) => {
   const header = e.target.closest('[data-sgrp-drag]');
   const button = header?.querySelector('[data-sgrp-new]');
@@ -1123,9 +1158,12 @@ $('#side')?.addEventListener('dblclick', (e) => {
   let lastDropMark = null;
   let lastDropPos = '';
   let lastIntoBlock = null;
+  let chatDropHost = null;
   let suppressClickUntil = 0;
 
   const clearDropVisuals = () => {
+    chatDropHost?.classList.remove('is-session-drop-target');
+    chatDropHost = null;
     if (lastDropMark) {
       lastDropMark.classList.remove('drop-before', 'drop-after', 'drop-grp-before', 'drop-grp-after');
       lastDropMark = null;
@@ -1135,6 +1173,11 @@ $('#side')?.addEventListener('dblclick', (e) => {
       lastIntoBlock = null;
     }
     lastDropPos = '';
+  };
+  const chatTarget = (hit, payload) => {
+    if (!payload?.reference) return null;
+    const host = hit?.closest('.chat-comp-host') || hit?.closest('.chat-shell')?.querySelector('.chat-comp-host');
+    return host?._addSessionReference ? host : null;
   };
 
   const cleanupDrag = () => {
@@ -1178,17 +1221,23 @@ $('#side')?.addEventListener('dblclick', (e) => {
       return;
     }
 
-    const row = e.target.closest('.side-history .srow[data-srow-drag]');
+    const row = e.target.closest('.srow[data-key^="term:"], .srow[data-key^="recent:"], .srow[data-key^="console:"]');
     if (!row) return;
     const dataKey = row.dataset.key || '';
     const keys = sessionKeysForSidebarKey(dataKey);
     const primaryKey = row.dataset.srowPkey || keys[0] || '';
-    if (!keys.length || !primaryKey) return;
+    const sortable = row.matches('.side-history .srow[data-srow-drag]') && !!primaryKey;
+    const con = dataKey.startsWith('console:') && state.consoles.find(c => `console:${c.id}` === dataKey);
+    const sessionId = keys.find(key => key.startsWith('sid:'))?.slice(4) || (con && sessionOfConsole(con)?.sessionId);
+    const reference = sessionId ? { sessionId } : dataKey.startsWith('term:') ? { termId: dataKey.slice(5) } : null;
+    if (!sortable && !reference) return;
     candidate = {
       type: 'session',
       dataKey,
       keys,
       primaryKey,
+      sortable,
+      reference,
       sourceBucket: row.dataset.srowBucket || '_ungrouped',
       sourceEl: row,
       label: row.querySelector('.srow-t')?.textContent?.trim() || '세션',
@@ -1226,6 +1275,16 @@ $('#side')?.addEventListener('dblclick', (e) => {
     }
 
     const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const chat = chatTarget(hit, sideDragPayload);
+    if (chat) {
+      if (chat !== chatDropHost) {
+        clearDropVisuals();
+        chatDropHost = chat;
+        chat.classList.add('is-session-drop-target');
+      }
+      return;
+    }
+    if (chatDropHost) clearDropVisuals();
     if (!hit || !side.contains(hit)) {
       clearDropVisuals();
       return;
@@ -1249,6 +1308,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       return;
     }
 
+    if (!sideDragPayload.sortable) return;
     const targetRow = hit.closest('.side-history .srow[data-srow-drag]');
     if (targetRow && targetRow.dataset.key !== sideDragPayload.dataKey && targetRow.dataset.srowBucket !== '_project') {
       const rect = targetRow.getBoundingClientRect();
@@ -1280,15 +1340,17 @@ $('#side')?.addEventListener('dblclick', (e) => {
     clearDropVisuals();
   });
 
-  const handleDrop = async () => {
+  const handleDrop = async event => {
     if (!candidate) return;
     if (!sideDragPayload) { candidate = null; return; }
     const payload = sideDragPayload;
+    const chat = chatTarget(document.elementFromPoint(event.clientX, event.clientY), payload);
     const dropMark = lastDropMark;
     const dropPos = lastDropPos;
     const intoBlk = lastIntoBlock;
     suppressClickUntil = Date.now() + 280;
     cleanupDrag();
+    if (chat) return chat._addSessionReference(payload.reference);
 
     if (payload.type === 'group') {
       const targetGid = dropMark?.dataset?.sgrpId;

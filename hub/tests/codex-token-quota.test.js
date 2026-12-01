@@ -60,9 +60,50 @@ test('an account setting enables a Pro local estimate using a separate USD basis
   assert.equal(pro.subscription.monthlyListUsd, 200);
   assert.equal(pro.percent, 40);
   assert.equal(pro.basisUsd, 300);
-  assert.equal(pro.basisSource, 'configured');
+  assert.equal(pro.basisSource, 'configured-prior');
   assert.equal(pro.accountUsed, 66);
-  assert.equal(pro.externalPercent, undefined);
+  assert.equal(pro.externalPercent, 26);
+});
+
+test('configured budgets are priors and retain learned calibration across resets', () => {
+  const first = estimateQuota([row(1, 10, 30)], 'pro_200', null, 2000, 300);
+  const learned = estimateQuota([row(1, 10, 30), row(2, 20, 36)],
+    'pro_200', first.tracker, 2000, 300);
+  assert.equal(learned.priorUsd, 300);
+  assert.equal(learned.basisUsd.toFixed(2), '317.14');
+  assert.equal(learned.calibrationPoints, 10);
+  const reset = estimateQuota([row(3, 0, 1)], 'pro_200', learned.tracker, 3000, 300);
+  assert.equal(reset.basisUsd, learned.basisUsd);
+  assert.equal(reset.calibrationPoints, 10);
+  assert.equal(reset.percent.toFixed(1), '0.3');
+});
+
+test('fresh flat readings update prediction while preserving the calibration cost buffer', () => {
+  const first = estimateQuota([row(1, 5, 15)], 'pro_200', null, 2000, 300);
+  const rows = [row(1, 5, 15), row(2, 5, 3)];
+  const flat = estimateQuota(rows, 'pro_200', first.tracker, 2000, 300);
+  assert.equal(flat.accountUsed, 5);
+  assert.equal(flat.accountPercent, 5);
+  assert.equal(flat.incrementUsd, 0);
+  assert.equal(flat.rawLocalPercent, 6);
+  assert.equal(flat.observedLocalPercent, 5);
+  assert.equal(flat.observedCappedByAccount, true);
+  assert.equal(flat.externalPercent, null);
+  assert.equal(flat.tracker.lastUiCostUsd, 15);
+  rows.push(row(3, 6, .6));
+  const increase = estimateQuota(rows, 'pro_200', flat.tracker, 2000, 300);
+  assert.equal(increase.tracker.pendingCostUsd.toFixed(1), '3.6');
+});
+
+test('late tokens covered by a cached reading do not inflate the account forecast', () => {
+  const first = estimateQuota([row(1, 5, 15), row(3, 5, 0)], 'pro_200', null, 2000, 300);
+  const late = estimateQuota([row(1, 5, 15), row(2, undefined, 3), row(3, 5, 0)],
+    'pro_200', first.tracker, 2000, 300);
+  assert.equal(late.accountPercent, 5);
+  assert.equal(late.incrementUsd, 0);
+  const reset = estimateQuota([row(4, undefined, 3)], 'pro_200', late.tracker, 3000, 300);
+  assert.equal(reset.accountUsed, null);
+  assert.equal(reset.accountPercent, 1);
 });
 
 test('external-only jumps, cached observations and repeated reads add no local usage', () => {

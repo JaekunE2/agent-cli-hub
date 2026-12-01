@@ -158,7 +158,7 @@ test('busy Codex without a composer defers chat in order and leaves a manual dra
   screen = '› Ask Codex to do anything';
   await resumed.drainQueuedChat();
   assert.deepEqual(writes, ['\x1b[200~First\x1b[201~', '\r']);
-  assert.deepEqual(stored, [{ text: 'Second' }]);
+  assert.deepEqual(stored.map(item => item.text), ['Second']);
   busy = false;
   screen = '› Ask Codex to do anything';
   await resumed.drainQueuedChat();

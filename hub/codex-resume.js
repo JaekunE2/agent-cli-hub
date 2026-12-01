@@ -7,6 +7,13 @@ const { inferCodexHomeFromFile } = require('./conversation-branches');
 const MISSING_SOURCE = 'CODEX_SOURCE_MISSING';
 const MISSING_SOURCE_MESSAGE = 'Codex 분기의 원본 대화 파일을 찾을 수 없어 세션을 다시 열지 못했습니다.';
 
+function codexResumeSessionId(term) {
+  const args = term?.meta?.args || term?.args || [];
+  const i = args.indexOf('resume');
+  const id = i < 0 ? '' : args[i + 1];
+  return /^[\da-f-]{8,64}$/i.test(id || '') ? id : '';
+}
+
 function missingCodexSourceOnScreen(screen) {
   return /Error:Failedtoresumesessionfrom.*invalidpaginatedhistorylineagefor[0-9a-f-]+:missingsourcerollout/i.test(screen.replace(/\s/g, ''));
 }
@@ -40,4 +47,4 @@ async function missingCodexSource(file) {
   }
 }
 
-module.exports = { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSourceOnScreen, missingCodexSource };
+module.exports = { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, codexResumeSessionId, missingCodexSourceOnScreen, missingCodexSource };

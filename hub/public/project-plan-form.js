@@ -211,6 +211,7 @@ function createCliModelEffortController({
   persistDefaults = !project,
   inheritProjectAgent = null,
   getAccount = null,
+  allowCustomModel = true,
   onChange = null,
 } = {}) {
   const modelByCli = new Map();
@@ -237,11 +238,12 @@ function createCliModelEffortController({
       const inheritLabel = project
         ? `상위/Project 기본값${project.model && sameProj ? ` (${project.model})` : ''}`
         : (cfg.defaultModel ? `CLI 기본값 (${cfg.defaultModel})` : 'CLI 기본값');
-      const mOpts = [['', inheritLabel], ...(cfg.models || []).map((m) => [m.id, m.label]), ['__custom__', '직접 입력…']];
+      const mOpts = [['', inheritLabel], ...(cfg.models || []).map((m) => [m.id, m.label])];
+      if (allowCustomModel) mOpts.push(['__custom__', '직접 입력…']);
       modelPick.replaceChildren(...mOpts.map(([id, label]) => new Option(label, id)));
       const wm = String(wantModel ?? '');
       const known = (cfg.models || []).some((m) => m.id === wm);
-      if (!wm) {
+      if (!wm || (!allowCustomModel && !known)) {
         modelPick.value = '';
         if (modelIn) { modelIn.value = ''; modelIn.style.display = 'none'; }
       } else if (known) {

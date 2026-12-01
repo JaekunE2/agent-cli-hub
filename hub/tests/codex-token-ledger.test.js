@@ -10,7 +10,7 @@ const { SearchIndex } = require('../searchindex');
 const { reportTokens } = require('../codex-token-report');
 const { setTimeout: wait } = require('node:timers/promises');
 
-test('CLI ledger saves completed answers without double-counting branches', async () => {
+test('CLI ledger charges completed and aborted turns without double-counting branches', async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'ccd-codex-token-test-'));
   let stop;
   try {
@@ -76,7 +76,7 @@ test('CLI ledger saves completed answers without double-counting branches', asyn
     const rows = (await readTokens({ week: true, now: start + 100 }, file)).groups;
     assert.deepEqual(rows.map(g => [g.account, g.effort, g.total_tokens, g.cached_input_tokens,
       g.uncached_input_tokens, g.reasoning_output_tokens]),
-    [['a@example.com', 'medium', 110, 80, 20, 4], ['b@example.com', 'high', 45, 20, 20, 2]]);
+    [['a@example.com', 'medium', 110, 80, 20, 4], ['b@example.com', 'high', 70, 35, 25, 4]]);
     assert.equal((await readTokens({ week: true, now: resetA * 1000 }, file)).groups.length, 0);
     assert.equal(lookups, 1);
     assert.deepEqual(errors, []);
@@ -87,7 +87,7 @@ test('CLI ledger saves completed answers without double-counting branches', asyn
       [['Working', undefined], ['Done', 'turn-a']]);
     const turnRows = await readTurnTokens(['turn-a', 'turn-b', 'interrupted'], file);
     assert.deepEqual(Object.entries(turnRows).map(([id, groups]) => [id, groups[0].total_tokens]),
-      [['turn-a', 110], ['turn-b', 45]]);
+      [['turn-a', 110], ['turn-b', 45], ['interrupted', 25]]);
   } finally {
     await stop?.();
     await fs.rm(home, { recursive: true, force: true });

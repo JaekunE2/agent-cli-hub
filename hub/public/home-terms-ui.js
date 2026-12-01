@@ -295,7 +295,7 @@ function bindMiniTerminals(gen, terms, cons) {
 async function resumeRecentSession(sid, btn) {
   const r = recentSession(sid);
   const body = r?.agent === 'codex'
-    ? { kind: 'codex', resume: sid, cwd: r.cwd }
+    ? { kind: 'codex', resume: sid, cwd: r.cwd, recoverMissingSource: true }
     : r?.agent === 'agy'
       ? { kind: 'agy', resume: sid, cwd: r.cwd }
       : { kind: 'claude', resume: sid, cwd: r?.cwd, skipPermissions: true };
@@ -304,7 +304,7 @@ async function resumeRecentSession(sid, btn) {
   if (btn) btn.disabled = false;
   if (t.error) return toast(t.error, 6000, 'danger');
   await refreshOverview();
-  return openResumedTerm(t, body);
+  return openResumedTerm(t, t.recovered ? { kind: 'codex' } : body);
 }
 
 function viewHome() {

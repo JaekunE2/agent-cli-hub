@@ -251,6 +251,33 @@ function editCodexJsonlAt({ sourceFile, sessionId, atIndex, newText, backupDir }
   return { ok: true, mode: 'save' };
 }
 
+function formatContextMessage(m, idx, sourceAgent, limit = Infinity) {
+  const who = m.role === 'user' ? '사용자 (User)' : `이전 에이전트 (${sourceAgent})`;
+  const text = String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim().slice(0, limit);
+  return text ? `\n### [${idx + 1}. ${who}]\n${text}` : '';
+}
+
+function writeSessionReferenceFile(dir, id, transcript) {
+  const { title, agent, cwd, messages, base } = transcript;
+  const visible = messages.filter(m => ['user', 'assistant'].includes(m?.role) && !String(m.text || '').startsWith('⚙'));
+  const turns = visible.map((m, i) => formatContextMessage(m, i, agent)).filter(Boolean);
+  if (!turns.length) return '';
+  const body = [
+    '# 세션 참조',
+    `- 원본 세션 ID: ${id}`,
+    title ? `- 원본 제목: ${String(title).split('\n')[0].slice(0, 120)}` : '',
+    cwd ? `- 작업 폴더: ${cwd}` : '',
+    base ? `- 최근 대화 ${turns.length}건` : '',
+    ...turns,
+  ].filter(Boolean).join('\n') + '\n';
+  const digest = crypto.createHash('sha256').update(body).digest('hex').slice(0, 24);
+  const file = path.join(dir, `session-ref-${digest}.md`);
+  fs.mkdirSync(dir, { recursive: true });
+  try { fs.writeFileSync(file, body, { encoding: 'utf8', flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  return file;
+}
+
 /**
  * Write a structured Markdown branch-context file for Codex / AGY / cross-CLI branching.
  */
@@ -266,20 +293,27 @@ function writeBranchContextFile({
   inclusive = true,
   editedText = '',
   followUp = '',
+  preserveHistory = false,
 }) {
   fs.mkdirSync(uploadsDir, { recursive: true });
-  const tag = `${String(sourceSessionId || 'branch').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}-${Date.now().toString(36)}`;
+  const tag = `${String(sourceSessionId || 'branch').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}-${Date.now().toString(36)}`
+    + (preserveHistory ? `-${crypto.randomUUID().slice(0, 8)}` : '');
   const file = path.join(uploadsDir, `branch-${tag}.md`);
 
   const count = inclusive ? Math.min(messages.length, Number(atIndex) + 1) : Math.max(0, Math.min(messages.length, Number(atIndex)));
   const slice = messages.slice(0, count).filter((m) => m && !String(m.text || '').startsWith('⚙'));
   const recent = slice.slice(-24);
+  const historyFile = preserveHistory && slice.length ? path.join(uploadsDir, `history-${tag}.md`) : '';
+  if (historyFile) {
+    fs.writeFileSync(historyFile, [`# 보존된 대화 기록 · ${sourceSessionId}`, ...slice.map((m, i) => formatContextMessage(m, i, sourceAgent))].join('\n') + '\n', 'utf8');
+  }
 
   const lines = [
     `# 대화 분기점 맥락 (${String(sourceAgent).toUpperCase()} → ${String(targetAgent).toUpperCase()})`,
     `- 원본 세션 ID: ${sourceSessionId || 'unknown'}`,
     sourceTitle ? `- 원본 제목: ${String(sourceTitle).split('\n')[0].slice(0, 120)}` : null,
     cwd ? `- 작업 폴더: ${cwd}` : null,
+    historyFile ? `- 전체 보존 대화 파일 ${historyFile}` : null,
     `- 분기 기준: 총 ${messages.length}개 메시지 중 ${count}번째까지 유지`,
     '',
     '## 분기점까지의 대화 내용',
@@ -291,11 +325,7 @@ function writeBranchContextFile({
   if (!recent.length) {
     lines.push('\n_(이전 대화 메시지 없음 — 새 요청부터 시작합니다)_');
   } else {
-    recent.forEach((m, idx) => {
-      const who = m.role === 'user' ? '사용자 (User)' : `이전 에이전트 (${sourceAgent})`;
-      const txt = String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim().slice(0, 1800);
-      if (txt) lines.push(`\n### [${idx + 1}. ${who}]\n${txt}`);
-    });
+    recent.forEach((m, idx) => { const line = formatContextMessage(m, idx, sourceAgent, 1800); if (line) lines.push(line); });
   }
 
   if (editedText) {
@@ -685,6 +715,7 @@ module.exports = {
   editClaudeJsonlAt,
   editCodexJsonlAt,
   writeBranchContextFile,
+  writeSessionReferenceFile,
   createBranchStore,
   readAgyConversationTurns,
   writeNativeClaudeSession,

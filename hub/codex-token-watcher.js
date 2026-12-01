@@ -26,11 +26,11 @@ function watchRollouts({ roots, state, file, getUsage, onError, ready = Promise.
           }
           const rows = item.pending.get(event.ended);
           item.pending.delete(event.ended);
-          if (!event.completed || !rows?.length) return;
+          if (!rows?.length) return;
           for (const { key, row } of rows) {
             const previous = state.events[key];
             if (previous && (previous.reset || !row.reset)) continue;
-            state.events[key] = row;
+            state.events[key] = event.completed ? row : { ...row, aborted: true };
             if (row.reset * 1000 > Date.now() && !accountFor(state, row)) unknown.add(row.reset);
           }
           state.files[rollout] = { ...cursor };

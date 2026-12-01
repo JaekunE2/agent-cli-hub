@@ -346,7 +346,10 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
         if (e.costUsd == null) continue;
         console.log(`${e.account} | ${'API 환산액 추정'} $${e.costUsd.toFixed(2)}`);
         if (e.scope === 'hub-collected-cli' && e.percent != null) {
-          console.log(`Hub 수집분 사용률 추정 ${e.percent.toFixed(1)}% · 주간 기준액 $${e.basisUsd.toFixed(2)}`);
+          const observed = e.observedLocalPercent != null;
+          const value = observed ? e.observedLocalPercent : e.percent;
+          const capped = observed ? e.observedCappedByAccount : e.cappedByAccount;
+          console.log(`Hub 수집분 사용률 추정 ${capped ? '≤' : ''}${value.toFixed(1)}%${capped ? ' (추정 상한)' : ''} · 주간 기준액 $${e.basisUsd.toFixed(2)}`);
         }
       }
       return;

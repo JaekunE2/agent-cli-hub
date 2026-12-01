@@ -1118,8 +1118,6 @@ details.toolgrp > summary { display: flex; flex-wrap: wrap; align-items: center;
 .chat-smart-bar[hidden] { display: none; }
 .smart-chip { min-height: 26px; height: 26px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 550; background: var(--panel2); border: 1px solid var(--line-strong); color: var(--text); box-shadow: none; }
 .smart-chip:hover { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-.chat-busy-toggle { min-height: 24px; height: 24px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line)); color: var(--text); }
-.chat-busy-toggle.immediate { background: color-mix(in srgb, var(--danger) 16%, var(--panel)); border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
 
 /* #7 Composer intent tint */
 .chat-reply-in.intent-claude { border-color: #d97757; }

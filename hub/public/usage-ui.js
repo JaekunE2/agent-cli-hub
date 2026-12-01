@@ -616,10 +616,12 @@ async function loadCodexTokenDetail(host, account) {
     const pricing = Number.isFinite(monthly) ? `<div class="drw-kv"><span>월 구독료 (공식 USD 기준)</span><b>${usd(monthly)}</b></div>` : '';
     const observed = Number.isFinite(estimate?.accountUsed)
       ? `<div class="drw-kv"><span>계정 주간 사용률 (최근 관측)</span><b>${point(estimate.accountUsed)}%</b></div>` : '';
-    const hubPercent = estimate?.scope === 'hub-collected-cli' && Number.isFinite(estimate.percent)
-      ? estimate.percent : null;
+    const observedHub = Number.isFinite(estimate?.observedLocalPercent);
+    const hubPercent = estimate?.scope === 'hub-collected-cli'
+      ? (observedHub ? estimate.observedLocalPercent : estimate.percent) : null;
+    const hubCapped = observedHub ? estimate.observedCappedByAccount : estimate?.cappedByAccount;
     const quotaHTML = hubPercent != null
-      ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${point(hubPercent)}%</b></div>`
+      ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${hubCapped ? '≤' : ''}${point(hubPercent)}%${hubCapped ? ' · 추정 상한' : ''}</b></div>${observedHub && estimate.anchorAt ? `<div class="ums">계정 관측 시점 기준 · ${esc(new Date(estimate.anchorAt).toLocaleString(uiLocale()))}</div>` : ''}`
       : estimate?.costUsd != null ? '<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>주간 기준액 미설정</b></div>' : '';
     const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
     host.innerHTML = bounds + pricing + observed + quotaHTML + (groups.length ? `
@@ -629,6 +631,7 @@ async function loadCodexTokenDetail(host, account) {
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
         ${estimate?.costUsd != null ? '<div class="ums">모델별 표준 API 단가로 환산한 처리량입니다.</div>' : ''}
         ${estimate?.basisUsd != null ? `<div class="ums">주간 추정 기준액 ${usd(estimate.basisUsd)}${estimate.basisSource === 'configured' ? ' · 계정에 설정한 가정값' : ` · 보정 관측 ${point(estimate.calibrationPoints)}%p`}</div>` : ''}
+        ${hubCapped ? '<div class="ums">환산 추정치가 계정 전체 사용률을 초과해 상한만 표시합니다. 다른 사용자 사용분은 분리 추정할 수 없습니다.</div>' : ''}
         ${estimate?.externalPercent != null ? `<div class="drw-kv"><span>계정 전체와 Hub 수집분 차이</span><b>${point(estimate.externalPercent)}%p</b></div>
           <div class="drw-kv"><span>전체 사용률 추정</span><b>${point(estimate.accountPercent)}%</b></div>
           <div class="drw-kv"><span>계정 남은 가용량 추정</span><b>${point(estimate.remainingPercent)}%</b></div>` : ''}

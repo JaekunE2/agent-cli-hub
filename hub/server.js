@@ -180,6 +180,7 @@ hub.rememberProjectTerm = (t) => {
 Object.assign(hub, createTermManager(hub));
 hub.plugins = createPluginHost(hub);
 Object.assign(hub, createAccountSwitchService(hub));
+const geminiChatRoutes = require('./gemini-chat-routes')(hub);
 
 function describePid(pid) {
   if (!pid) return {};
@@ -558,6 +559,8 @@ const STATIC = {
   '/tool-stream-ui.js': 'public/tool-stream-ui.js',
   '/subagent-viewer.js': 'public/subagent-viewer.js',
   '/files-artifacts.js': 'public/files-artifacts.js', '/chat-composer.js': 'public/chat-composer.js',
+  '/gemini-chat-ui.js': 'public/gemini-chat-ui.js', '/gemini-chat-settings.js': 'public/gemini-chat-settings.js',
+  '/chat-queue-ui.js': 'public/chat-queue-ui.js',
   '/artifact-review-history.js': 'public/artifact-review-history.js',
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
@@ -668,6 +671,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (await hub.plugins.handleApi(p, url, req, res, body, send)) return;
+    if (await geminiChatRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
     if (await systemRoutes.handleSystemRoutes(p, url, req, res, body, send, authed)) return;

@@ -17,7 +17,7 @@ async function canCloseDormantTerm(hub, term, startedAt) {
   const info = hub.termInfo(term);
   const activity = Math.max(info.lastOutputAt || 0, info.lastInputAt || 0, info.startedAt || 0);
   if (info.exited !== null || info.startedAt !== startedAt || !activity || Date.now() - activity < IDLE_MS
-      || info.restoring || info.startupBlock || info.needsInput || info.directBusy || term._promptSubmission
+      || info.restoring || info.startupBlock || info.needsInput || info.queuedChatCount || info.directBusy || term._promptSubmission
       || term._projectDispatchPending || (info.agent && info.status !== 'idle')) return false;
   if (!info.agent && [...processes].some(([pid, proc]) => pid !== term.pid && owns(pid) && !/^conhost\.exe$/i.test(proc.name))) return false;
   const sid = hub.termSessionId?.(term);

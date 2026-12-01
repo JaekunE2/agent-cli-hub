@@ -2,6 +2,7 @@
 // ---------- views ----------
 function stopView() {
   stopSchedulesView();
+  window.ACH_DOCK?.closeWindowTerminal();
   if (window.closeMoreMenu) closeMoreMenu();
   viewGen++;
   clearTimeout(viewTimer);
@@ -40,6 +41,7 @@ function saveRecentTab(tab) {
 }
 
 function select(sel, tab, persistTab = false) {
+  if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('gemini-')) sel = { ...sel, kind: 'gemini' };
   // A live session selected from the sidebar opens its console window, if it has one.
   if (sel.kind === 'session') {
     const s = state.live.find((x) => x.sessionId === sel.id);
@@ -94,6 +96,7 @@ function select(sel, tab, persistTab = false) {
   }
   if (sel.kind === 'schedules') return viewSchedules();
   if (sel.kind === 'appearance') return viewAppearance();
+  if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
   return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
 }
 
@@ -526,6 +529,58 @@ document.addEventListener('keydown', e => {
   if (toggleTuiGuiFace()) e.preventDefault();
 });
 
+const terminalShellChoices = [
+  ['powershell', 'PowerShell'], ['pwsh', 'PowerShell 7'], ['cmd', 'CMD'],
+  ['ubuntu', 'Ubuntu (WSL)'], ['gitbash', 'Git Bash'],
+];
+const terminalShortcutPreference = 'ach-terminal-shortcut-shell';
+function terminalShortcutShell() {
+  try {
+    const kind = localStorage.getItem(terminalShortcutPreference);
+    if (terminalShellChoices.some(([value]) => value === kind)) return kind;
+  } catch {}
+  return 'cmd';
+}
+
+let shortcutTerminalOpening = false;
+document.addEventListener('keydown', async e => {
+  if (e.defaultPrevented || e.isComposing || e.code !== 'Backquote' || !e.ctrlKey || !e.shiftKey
+    || e.altKey || e.metaKey || $('dialog[open]:not(.win-term-dialog), .drw-backdrop, .dlg, .modal-bg')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat || shortcutTerminalOpening || $('dialog.win-term-dialog[open]')) return;
+  shortcutTerminalOpening = true;
+  try {
+    const gen = viewGen;
+    const { kind, id, session } = state.sel;
+    const termId = kind === 'term' ? String(id) : '';
+    const consoleWindow = kind === 'console' && state.consoles.find(c => String(c.id) === String(id));
+    const consoleSession = consoleWindow && sessionOfConsole(consoleWindow);
+    const sessionId = termId ? resolveTermSessionId(state.terms.find(t => String(t.id) === termId))
+      : ['recent', 'session'].includes(kind) ? id : kind === 'console' ? (consoleSession?.sessionId || session) : '';
+    if (!termId && !sessionId) return toast('터미널 창을 열 세션을 먼저 선택하세요.', 3500);
+    const cwd = currentViewCwd() || consoleSession?.cwd || (sessionId && recentSession(sessionId)?.cwd) || '';
+    await refreshOverview();
+    if (gen !== viewGen) return;
+    let term = state.terms.find(t => t.exited === null && !t.agent && t.windowParent
+      && ((termId && String(t.windowParent.termId) === termId) || (sessionId && t.windowParent.sessionId === sessionId)));
+    if (!term) {
+      term = await api('/api/term/new', { method: 'POST', requireOk: true,
+        body: { kind: terminalShortcutShell(), cwd, windowParent: { termId, sessionId: sessionId || '' } } });
+      if (!term.windowParent) throw new Error('세션의 창에 터미널을 연결하지 못했습니다.');
+      void refreshOverview();
+    }
+    if (gen === viewGen) {
+      window.ACH_DOCK.openWindowTerminal(term, gen);
+      void window.ACH_DOCK.refreshWindows();
+    }
+  } catch (error) {
+    toast(error.message, 6000, 'danger');
+  } finally {
+    shortcutTerminalOpening = false;
+  }
+}, true);
+
 // polling only while the page is visible (another tab / phone app in the background → no load)
 function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshOverview(); refreshGpu(); refreshResearch(); } });
@@ -536,7 +591,9 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   try { savedKind = localStorage.getItem('ach.lastNewTermKind') || 'claude'; } catch {}
   const preferredKind = initialKind || savedKind || 'claude';
   const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor'].includes(kind);
-  const resolvedKind = groupName && !agentKind(preferredKind) ? 'claude' : preferredKind;
+  const showGemini = typeof viewGeminiChat === 'function' && !groupName && !onCreated && !windowParent;
+  const resolvedKind = (groupName && !agentKind(preferredKind)) ||
+    (preferredKind === 'gemini' && !showGemini) ? 'claude' : preferredKind;
   const cwds = [...new Set([...state.live.map((s) => s.cwd), ...state.recent.map((r) => r.cwd)].filter(Boolean))].slice(0, 15);
   const chk = (v) => (resolvedKind === v ? 'checked' : '');
   const agTile = (val, icoKind, name, sub, tip = '') => `<label class="nt-tile"${tip ? ` title="${esc(tip)}"` : ''}>
@@ -556,17 +613,14 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${agTile('claude', 'claude', 'Claude Code', 'Anthropic CLI 에이전트')}
         ${agTile('codex', 'codex', 'GPT (Codex)', 'OpenAI 코딩 에이전트', 'ChatGPT 계정(Codex 앱 로그인)으로 GPT 대화형 세션')}
         ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', 'Google 에이전트 CLI (agy)')}
+        ${showGemini ? agTile('gemini', 'agy', 'Gemini API', 'API 대화 · CLI로 이어가기') : ''}
         ${agTile('cursor', 'cursor', 'Cursor', 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (처음 한 번 cursor-agent login 필요)')}
       </div>
     </div>
     ${groupName ? '' : `<div class="nt-sec">
       <div class="drw-lbl">시스템 터미널 셸${state.researchEnabled ? ' · 자율 연구' : ''}</div>
       <div class="nt-grid shells">
-        ${shTile('powershell', 'PowerShell')}
-        ${shTile('pwsh', 'PowerShell 7')}
-        ${shTile('cmd', 'cmd')}
-        ${shTile('ubuntu', 'Ubuntu (WSL)')}
-        ${shTile('gitbash', 'Git Bash')}
+        ${terminalShellChoices.map(([kind, name]) => shTile(kind, name)).join('')}
         ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
       </div>
     </div>`}
@@ -610,6 +664,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const syncKindUI = () => {
     const k = kindOf();
     const isRes = k === 'research';
+    const isGemini = k === 'gemini';
     const isAgent = supportsME(k);
     $('#nTerm', d).hidden = isRes;
     $('#nTerm', d).style.display = isRes ? 'none' : 'flex';
@@ -621,14 +676,14 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
-    if (extBtn) extBtn.style.display = isRes || groupName || ownedShell ? 'none' : '';
+    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell ? 'none' : '';
     const adminBox = $('#nAdmin', d);
     if (adminBox) {
-      adminBox.closest('label').hidden = ownedShell;
-      if (ownedShell) adminBox.checked = false;
+      adminBox.closest('label').hidden = ownedShell || isGemini;
+      if (ownedShell || isGemini) adminBox.checked = false;
     }
     const okBtn = $('#nOk', d);
-    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
+    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
   };
   d.querySelectorAll('input[name=k]').forEach((r) => (r.onchange = syncKindUI));
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
@@ -676,6 +731,10 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const okBtn = $('#nOk', d);
     if (okBtn.disabled) return;
     const kind = kindOf();
+    if (kind === 'gemini') {
+      d.close();
+      return select({ kind: 'gemini', cwd: $('#nCwd', d).value.trim() });
+    }
     if (kind === 'research') {
       const payload = { name: $('#rName', d).value.trim(), direction: $('#rDir', d).value.trim(), venue: $('#rVenue', d).value.trim(), goal: $('#rGoal', d).value };
       if (windowParent) payload.windowParent = windowParent;
@@ -771,6 +830,14 @@ function viewAppearance() {
           </select>
         </label>
       </div>
+      <div class="rcard">
+        <label class="row" for="terminalShortcutShell">터미널 단축키 기본 셸
+          <select id="terminalShortcutShell">
+            ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
+          </select>
+        </label>
+        <p class="ums"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd></p>
+      </div>
       ${localFolderUI() ? `<form class="rcard" id="everythingSettings">
         <h2>Everything 파일 검색</h2>
         <p class="ums">코드창에서 Ctrl+P로 작업 폴더의 파일을 이름으로 찾고 엽니다. 경로를 비워 저장하면 기본 검색을 사용합니다.</p>
@@ -782,6 +849,12 @@ function viewAppearance() {
       </form>` : ''}
     </section></div></div>`;
   const font = $('#hubFont', view);
+  const shortcutShell = $('#terminalShortcutShell', view);
+  shortcutShell.value = terminalShortcutShell();
+  shortcutShell.onchange = () => {
+    try { localStorage.setItem(terminalShortcutPreference, shortcutShell.value); }
+    catch { shortcutShell.value = terminalShortcutShell(); }
+  };
   const searchForm = $('#everythingSettings', view);
   if (searchForm) {
     const input = $('#everythingExe', searchForm);
@@ -1041,7 +1114,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       }
       const saved = fromHash || previous;
       const s = saved?.sel;
-      if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research'].includes(s.kind)) restored = saved;
+      if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research', 'gemini'].includes(s.kind)) restored = saved;
       else if (s?.kind === 'term' && terminalExists(s.id)) restored = saved;
       else if (s?.kind === 'console' && state.consoles.some((c) => String(c.id) === String(s.id))) restored = saved;
     } catch {}

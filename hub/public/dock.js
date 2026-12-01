@@ -75,12 +75,33 @@
     if (valid.length) saveJson(key, valid);
   }
 
+  let shellDialog = null;
+  let refreshMountedWindows;
+
+  function openWindowTerminal(term, gen) {
+    if (shellDialog?.open) return;
+    const title = termLabel(term);
+    const dlg = document.createElement('dialog');
+    dlg.className = 'pj-dialog win-term-dialog';
+    dlg.setAttribute('aria-label', title);
+    dlg.innerHTML = `<div class="dlg-head">
+      <h3>${esc(title)}</h3>
+      <button type="button" class="ghost icon-btn btn-sm" data-win-close aria-label="닫기">${UI_ICO.close}</button>
+    </div><div data-win-term-screen></div>`;
+    document.body.append(dlg);
+    shellDialog = dlg;
+    $('[data-win-close]', dlg).onclick = () => dlg.close();
+    dlg.showModal();
+    const screen = mountManagedTermScreen($('[data-win-term-screen]', dlg), { t: term, gen, embedded: true });
+    if (!IS_MOBILE) screen.focus();
+    dlg.onclose = () => { screen.dispose(); dlg.remove(); if (shellDialog === dlg) shellDialog = null; };
+  }
+
   function mountWindowsPane({ rootEl, termId = null, sessionId = '', consolePid = null, cwd = '', gen, isOpen = () => true, onCount = null }) {
     if (!rootEl) return;
     let winList = [];
     let managedTerms = [];
     let selectedHwnd = 'all';
-    let termDialog = null;
     let closingWindow = false;
     let previews = [];
     const previewSizes = new ResizeObserver(() => previews.forEach(fitMini));
@@ -106,24 +127,6 @@
       previewSizes.disconnect();
       previews.forEach(unmountMini);
       previews = [];
-    };
-
-    const openShell = (term) => {
-      const title = termLabel(term);
-      const dlg = document.createElement('dialog');
-      dlg.className = 'pj-dialog win-term-dialog';
-      dlg.setAttribute('aria-label', title);
-      dlg.innerHTML = `<div class="dlg-head">
-        <h3>${esc(title)}</h3>
-        <button type="button" class="ghost icon-btn btn-sm" data-win-close aria-label="닫기">${UI_ICO.close}</button>
-      </div><div data-win-term-screen></div>`;
-      document.body.append(dlg);
-      termDialog = dlg;
-      $('[data-win-close]', dlg).onclick = () => dlg.close();
-      dlg.showModal();
-      const screen = mountManagedTermScreen($('[data-win-term-screen]', dlg), { t: term, gen, embedded: true });
-      if (!IS_MOBILE) screen.focus();
-      dlg.onclose = () => { screen.dispose(); dlg.remove(); if (termDialog === dlg) termDialog = null; };
     };
 
     const openLightbox = (w) => {
@@ -246,6 +249,7 @@
       if (refreshSnaps) snapNonce = Date.now();
       renderWindows();
     };
+    refreshMountedWindows = refreshWindows;
 
     rootEl.addEventListener('click', async (e) => {
       const endButton = e.target.closest('[data-win-end-term], [data-win-end-hwnd]');
@@ -268,7 +272,7 @@
       const termButton = e.target.closest('[data-win-term]');
       if (termButton) {
         const term = managedTerms.find(t => String(t.id) === termButton.dataset.winTerm);
-        if (term) openShell(term);
+        if (term) openWindowTerminal(term, gen);
         return;
       }
       const selBtn = e.target.closest('[data-win-sel]');
@@ -304,7 +308,7 @@
         clearInterval(winPollTimer);
         clearInterval(snapTimer);
         clearPreviews();
-        termDialog?.close();
+        if (refreshMountedWindows === refreshWindows) refreshMountedWindows = null;
         return;
       }
       if (isOpen()) refreshWindows(false);
@@ -581,5 +585,8 @@
     saveDockOpen,
     createDockWorkspace,
     mountWindowsPane,
+    openWindowTerminal,
+    closeWindowTerminal: () => shellDialog?.close(),
+    refreshWindows: () => refreshMountedWindows?.(false),
   };
 })();

@@ -40,7 +40,7 @@ window.HUB_UX = (() => {
     clear(k) { this.set(k, ''); },
     has(sid, termId) {
       const all = loadMap(DRAFT_KEY);
-      if (sid && all[String(sid)]?.trim()) return true;
+      if (sid) return !!all[String(sid)]?.trim();
       if (termId && all[`term:${termId}`]?.trim()) return true;
       return false;
     },

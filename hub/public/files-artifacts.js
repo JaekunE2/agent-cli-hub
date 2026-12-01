@@ -7,12 +7,12 @@ const IS_MOBILE = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
 const IS_REMOTE = !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
 if (IS_REMOTE) document.body.classList.add('remote');
 const IMAGE_EXT_RE = /\.(?:png|apng|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
-function createAttachmentStrip(stripEl, cwd, onChange) {
+function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pathThumbnail } = {}) {
   let items = [];
   let seq = 0;
 
   const paint = () => {
-    onChange?.(items.some(item => item.path && !item.failed && !item.loading), items.some(item => item.loading));
+    onChange?.(items.some(item => item.path && !item.failed && !item.loading), items.some(item => item.loading), items.some(item => item.failed));
     if (!stripEl) return;
     if (!items.length) {
       stripEl.hidden = true;
@@ -158,7 +158,7 @@ function createAttachmentStrip(stripEl, cwd, onChange) {
       };
       items.push(entry);
       paint();
-      fileToPath(f, cwd)
+      toPath(f, cwd)
         .then((p) => {
           entry.loading = false;
           if (p) entry.path = p;
@@ -183,16 +183,17 @@ function createAttachmentStrip(stripEl, cwd, onChange) {
         const p = typeof raw === 'string' ? raw : raw?.path;
         if (!p) continue;
         const clean = String(p).replace(/[\\/]+$/, '');
-        const name = clean.split(/[\\/]/).pop() || clean;
+        const filename = clean.split(/[\\/]/).pop() || clean;
+        const name = typeof raw === 'object' && raw.name ? String(raw.name) : filename;
         const isDir = !!(metaList?.[i]?.isDir ?? (typeof raw === 'object' && raw?.isDir));
-        const ext = isDir ? 'FOLDER' : (/\.([a-z0-9]+)$/i.exec(name)?.[1].toUpperCase() || 'FILE');
-        items.push({ id: ++seq, name, ext, isDir, path: p });
+        const ext = isDir ? 'FOLDER' : (/\.([a-z0-9]+)$/i.exec(filename)?.[1].toUpperCase() || 'FILE');
+        items.push({ id: ++seq, name, ext, isDir, path: p, thumbUrl: pathThumbnail?.(p) });
       }
       paint();
     },
     hasItems: () => items.length > 0,
     isLoading: () => items.some((x) => x.loading),
-    snapshot: () => items.filter(x => x.path).map(({ id, path, isDir }) => ({ id, path, isDir })),
+    snapshot: () => items.filter(x => x.path).map(({ id, path, isDir, name }) => ({ id, path, isDir, name })),
     discard: (snapshot) => {
       const ids = new Set(snapshot.map(item => item.id));
       for (const item of items) if (ids.has(item.id) && item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
@@ -238,6 +239,9 @@ async function fileToPath(f, cwd) {
     const r = await api('/api/locate', { method: 'POST', body: { name: f.name, size: f.size, mtime: f.lastModified, cwd } }).catch(() => ({}));
     if (r.path) return r.path;
   }
+  return uploadChatFile(f);
+}
+async function uploadChatFile(f) {
   const n = toast(`업로드 중: ${f.name} (${(f.size / 1e6).toFixed(1)}MB)`, 600_000);
   try {
     const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: f });
