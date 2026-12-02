@@ -666,6 +666,9 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 
 /* Search Results & Helpers */
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+label.row:has(> input:is([type="checkbox"], [type="radio"])) { flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
+label.row > input:is([type="checkbox"], [type="radio"]) { flex: none; margin-top: 3px; }
+label.row:has(> input:is([type="checkbox"], [type="radio"])) > :not(input) { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
 .err { color: var(--danger); padding: 16px; }
 
 /* Ephemeral Side Chat */
