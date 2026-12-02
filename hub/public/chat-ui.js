@@ -189,7 +189,7 @@ function parseInteractivePrompt(lines) {
         num: Number(mNum[2]),
         label,
         selected: !!mNum[1],
-        isWriteIn: /write-in|type (?:your|something|custom)/i.test(label),
+        isWriteIn: /write-in|type (?:your|something|custom)|직접\s*입력|기타\s*(?:입력)?|\bother\b/i.test(label),
       });
       firstChoiceIdx = i;
       if (Number(mNum[2]) === 1) break;
@@ -769,7 +769,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           if (r && r.ok === false) throw new Error(r.error || '선택 전달에 실패했습니다.');
           if (writeText) {
             await new Promise((res) => setTimeout(res, 180));
-            const r2 = await api(endpoint, { method: 'POST', body: { ...baseBody, text: writeText, submit: true } });
+            const r2 = await api(endpoint, { method: 'POST', body: { ...baseBody, text: writeText, submit: true, interactiveReply: true } });
             if (r2 && r2.ok === false) throw new Error(r2.error || '직접 입력 전달에 실패했습니다.');
           }
           lastLiveMode = '';

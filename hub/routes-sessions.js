@@ -2428,7 +2428,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const codex = /\bcodex\b/i.test(title) || /› Ask Codex to do anything/.test(screen);
         return { screen, busy, title, codex, cursorLine: codex ? snapshot.cursor?.[1] : undefined };
       };
-      if (b.submit || b.immediate) {
+      if ((b.submit || b.immediate) && !b.interactiveReply) {
         if (consoleSubmissions.has(pid)) {
           send(res, 409, { ok: false, error: '터미널 입력을 전송 중입니다.' });
           return true;
@@ -2705,7 +2705,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (mustWait() || (queueAllowed && queuedChat.inputBlock(t, retryEntry))) return enqueueChat();
       if (b.submit || b.immediate || b.text) {
         const screen = hub.readTermForInput ? hub.readTermForInput(t, 40).join('\n') : hub.readTerm(t, 12).join('\n');
-        const confirmation = terminalConfirmationMessage(sessionStartupBlock(stripAnsi?.(screen) || screen));
+        const block = sessionStartupBlock(stripAnsi?.(screen) || screen);
+        const confirmation = !(b.interactiveReply && (block === 'permission' || block === 'confirmation'))
+          ? terminalConfirmationMessage(block) : '';
         if (confirmation) {
           send(res, 409, { ok: false, error: confirmation, delivery: 'not-sent' }); return true;
         }
@@ -2764,7 +2766,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           t._promptSubmission = false;
         }
       }
-      if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent) {
+      if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent && !b.interactiveReply) {
         if (!nativeSlash) await savePromptCheckpoint(t, b.text);
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate,
