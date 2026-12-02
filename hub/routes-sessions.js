@@ -2887,4 +2887,4 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     folderSession: workspaceSessions.resolve, folderSessionLinks: workspaceSessions.sessionLinks };
 }
 
-module.exports = { createSessionRoutes };
+module.exports = { createSessionRoutes, autoConfirmBranchStartupPrompts };

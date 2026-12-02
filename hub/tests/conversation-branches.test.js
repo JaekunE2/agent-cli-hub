@@ -264,3 +264,65 @@ test('sessionStartupBlock detects multi-line folder-trust prompts within bottom 
   ].join('\n');
   assert.equal(sessionStartupBlock(koreanTrustPrompt), 'folder-trust');
 });
+
+test('autoConfirmBranchStartupPrompts handles trust, bypass, allow-codex, hooks-menu, and skips login', async () => {
+  const { autoConfirmBranchStartupPrompts } = require('../routes-sessions');
+  const runScenario = async (screens) => {
+    let idx = 0;
+    const writes = [];
+    const term = {
+      id: 1,
+      rows: 40,
+      exited: null,
+      spawnResult: Promise.resolve({ pid: 1234 }),
+      proc: {
+        write: async (data) => {
+          writes.push(data);
+          if (idx < screens.length - 1) idx += 1;
+          return { ok: true };
+        },
+      },
+    };
+    const hub = {
+      terms: new Map([[1, term]]),
+      readTermForInput: () => screens[idx].split('\n'),
+      stripAnsi: (s) => s,
+      inputReady: (t) => {
+        const s = screens[idx];
+        return s.includes('? for shortcuts');
+      },
+      sleep: () => Promise.resolve(),
+    };
+    await autoConfirmBranchStartupPrompts(hub, term, 2500);
+    return writes;
+  };
+
+  const w1 = await runScenario([
+    'Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No, exit',
+    '> \n? for shortcuts',
+  ]);
+  assert.ok(w1.includes('\r'));
+
+  const w2 = await runScenario([
+    'WARNING: Claude Code running in Bypass Permissions mode\n❯ 1. No, exit\n  2. Yes, I accept\nEnter to confirm',
+    '> \n? for shortcuts',
+  ]);
+  assert.ok(w2.includes('\x1b[B\r'));
+
+  const w3 = await runScenario([
+    'Allow Codex to work in this folder?\n❯ 1. Yes, allow\n  2. No',
+    '> \n? for shortcuts',
+  ]);
+  assert.ok(w3.includes('\r'));
+
+  const w4 = await runScenario([
+    'SessionStart hooks\nspace/enter toggle · esc back',
+    '> \n? for shortcuts',
+  ]);
+  assert.ok(w4.includes('\x1b'));
+
+  const w5 = await runScenario([
+    'Sign in with ChatGPT\nPress Enter to open browser',
+  ]);
+  assert.deepEqual(w5, []);
+});
