@@ -506,7 +506,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
   function overviewSnapshot() {
     if (ovSnap && Date.now() - ovAt < OV_TTL) return Promise.resolve(ovSnap);
-    if (!ovBuilding) ovBuilding = buildOverview().then((o) => { ovSnap = o; ovAt = Date.now(); return o; }).finally(() => { ovBuilding = null; });
+    if (!ovBuilding) ovBuilding = buildOverview()
+      .then((o) => { ovSnap = o; ovAt = Date.now(); return o; })
+      .catch((err) => { if (ovSnap) return ovSnap; throw err; })
+      .finally(() => { ovBuilding = null; });
     return ovBuilding;
   }
 
