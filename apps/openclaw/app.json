@@ -1,0 +1,33 @@
+{
+  "id": "openclaw",
+  "name": "OpenClaw 비서 게이트웨이",
+  "version": "0.1.0",
+  "description": "OpenClaw 비서 엔진을 Hub의 메모리·아침 브리핑·메일(Gmail/네이버)·캘린더·문서·승인 게이트와 연동해 개인 비서로 동작하게 하는 애드온 앱입니다.",
+  "usage": "설치 시 원하는 설치·데이터 폴더(OPENCLAW_DATA_DIR)와 포트를 지정한 뒤 시작하세요. 우측 하단 OpenClaw 위젯과 cli.js에서 브리핑·메일·문서·세션 대화를 바로 연동해 사용할 수 있습니다.",
+  "type": "url",
+  "sidebar": false,
+  "entryUrl": "http://127.0.0.1:{{OPENCLAW_CONTROL_PORT}}/",
+  "healthPath": "/health",
+  "requires": { "ccd": ">=1.0.0", "plugins": ["web-apps"] },
+  "store": {
+    "category": "생산성·관리",
+    "tagline": "로컬 비서 게이트웨이 OpenClaw 애드온"
+  },
+  "settings": [
+    { "key": "OPENCLAW_CONTROL_PORT", "type": "text", "label": "컨트롤 UI 포트", "default": "4795" },
+    { "key": "OPENCLAW_PORT", "type": "text", "label": "Gateway 포트", "default": "18790" },
+    { "key": "OPENCLAW_EXEC_MODE", "type": "text", "label": "실행 모드", "default": "local", "description": "local (기본, 로컬 직접 실행) 또는 docker (원할 때만 Docker 격리)" },
+    { "key": "OPENCLAW_DEFAULT_ENGINE", "type": "text", "label": "기본 실행 CLI", "default": "auto", "description": "auto, openclaw, claude, agy, codex 중 기본 실행기" },
+    { "key": "OPENCLAW_DEFAULT_ACCOUNT", "type": "text", "label": "기본 계정", "default": "auto", "description": "auto (사용량 여유 순 자동 전환) 또는 계정 ID/이메일" },
+    { "key": "OPENCLAW_DATA_DIR", "type": "path", "label": "OpenClaw 설치·데이터 폴더", "description": "자동 설치되는 Node·OpenClaw 패키지 및 출력 폴더입니다. 비워두면 기본 경로(%LOCALAPPDATA%\\ccd-openclaw)를 사용합니다." },
+    { "key": "OPENCLAW_BIN", "type": "path", "label": "openclaw 실행 경로", "description": "비워두면 시스템/로컬 설치된 openclaw를 자동 탐색합니다." },
+    { "key": "OPENCLAW_CLI_ARGS", "type": "text", "label": "추가 CLI 인자", "description": "agent 실행 시 붙일 기본 CLI 옵션입니다 (예: --agent main --thinking medium)." },
+    { "key": "OPENCLAW_NODE_BIN", "type": "path", "label": "Node 24.16+ 실행 파일", "description": "비워두면 시스템 또는 앱 로컬 Node를 사용합니다." },
+    { "key": "OPENCLAW_STATE_DIR", "type": "path", "label": "OpenClaw 상태 폴더", "description": "비워두면 OpenClaw 기본 경로(~/.openclaw)를 그대로 사용합니다." }
+  ],
+  "actions": [
+    { "id": "install", "label": "설치/준비", "kind": "command", "cmd": "node install.js" },
+    { "id": "start", "label": "앱 시작", "kind": "command", "cmd": "node launch.js" },
+    { "id": "stop", "label": "앱 중지", "kind": "command", "cmd": "node stop.js" }
+  ]
+}
