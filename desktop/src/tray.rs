@@ -29,7 +29,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         app, "elevate", "관리자 권한으로 다시 열기", !crate::elevation::is_admin(), None::<&str>,
     )?)?;
     menu.append_items(&[&exit, &stop])?;
-    let mut tray = TrayIconBuilder::new()
+    let mut tray = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("Agent CLI Hub")
         .show_menu_on_left_click(false)

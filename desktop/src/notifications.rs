@@ -1,9 +1,38 @@
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Url, Webview};
+use tauri::{image::Image, AppHandle, Manager, Url, UserAttentionType, Webview, Window};
 
 mod windows;
 
 pub type Pending = Mutex<Option<String>>;
+
+fn badge_overlay_icon() -> Image<'static> {
+    const SIZE: usize = 16;
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    let center = 7.5_f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= 5.2 {
+                rgba.extend_from_slice(&[239, 68, 68, 255]);
+            } else if dist <= 6.8 {
+                rgba.extend_from_slice(&[255, 255, 255, 235]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+pub fn clear_attention(window: &Window) {
+    let _ = window.set_overlay_icon(None);
+    let _ = window.request_user_attention(None);
+    if let Some(tray) = window.app_handle().tray_by_id("main") {
+        let _ = tray.set_tooltip(Some("Agent CLI Hub"));
+    }
+}
 
 fn terminal_id(id: &str) -> bool {
     id.len() <= 16
@@ -62,8 +91,18 @@ pub fn notify_terminal(
         return Err("Invalid terminal notification.".into());
     }
     // WebView2 can report a visible document while the native window is hidden.
-    if viewing && window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+    let visible = window.is_visible().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+    if viewing && visible && focused {
         return Ok(true);
+    }
+    if !focused || !visible {
+        let _ = window.set_overlay_icon(Some(badge_overlay_icon()));
+        let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    }
+    if let Some(tray) = window.app_handle().tray_by_id("main") {
+        let summary: String = body.trim().chars().take(120).collect();
+        let _ = tray.set_tooltip(Some(&format!("Agent CLI Hub — {summary}")));
     }
     windows::show(&window.config().identifier, &id, &body)
 }

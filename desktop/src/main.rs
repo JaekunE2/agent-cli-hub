@@ -56,11 +56,15 @@ fn main() {
         .on_window_event(|window, event| {
             bridge::on_window_drag_drop(window, event);
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if let Err(error) = window.hide() {
-                        eprintln!("Could not hide the hub window: {error}");
+                match event {
+                    tauri::WindowEvent::Focused(true) => notifications::clear_attention(window),
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if let Err(error) = window.hide() {
+                            eprintln!("Could not hide the hub window: {error}");
+                        }
                     }
+                    _ => {}
                 }
             }
         })
