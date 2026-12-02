@@ -34,6 +34,51 @@ const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, codexResumeSessionId, missingCod
 const { createQueuedChat } = require('./queued-chat');
 const { writeSessionReferenceFile } = require('./conversation-branches');
 
+async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
+  try {
+    const spawned = await term.spawnResult;
+    if (!spawned || spawned.error || term.exited !== null) return;
+  } catch {
+    return;
+  }
+  const startedAt = Date.now();
+  const deadline = startedAt + maxMs;
+  let trustSent = 0;
+  let hooksEscaped = false;
+  let confirmSent = 0;
+  while (Date.now() < deadline && term.exited === null && hub.terms.has(term.id)) {
+    const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
+    const scr = hub.stripAnsi?.(raw) || raw;
+    const block = sessionStartupBlock(scr);
+    if (!block) {
+      if (Date.now() - startedAt >= 1500 && hub.inputReady?.(term)) return;
+    } else if (block === 'folder-trust' && trustSent < 3) {
+      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
+      if (noSelected) {
+        await term.proc.write('\x1b[B\r').catch(() => {});
+      } else {
+        await term.proc.write('\r').catch(() => {});
+      }
+      trustSent += 1;
+      await hub.sleep(650);
+      continue;
+    } else if (block === 'hooks-menu' && !hooksEscaped) {
+      hooksEscaped = true;
+      await term.proc.write('\x1b').catch(() => {});
+      await hub.sleep(500);
+      continue;
+    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr))) {
+      await term.proc.write('\r').catch(() => {});
+      confirmSent += 1;
+      await hub.sleep(550);
+      continue;
+    } else if (block === 'login' || block === 'conversation-lock') {
+      return;
+    }
+    await hub.sleep(350);
+  }
+}
+
 const OV_TTL = 2500;
 const isNativeSlash = b => b.nativeSlash === true && typeof b.text === 'string'
   && /^\/[\p{L}\p{N}_.:-]+(?: +[^\r\n\t]*)?$/u.test(b.text);
@@ -770,6 +815,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ? 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.'
         : '터미널 호스트의 응답이 없습니다. 상태를 확인하세요.', ...(recovery && { delivery: 'not-sent' }) });
     }
+    if (!reuseTerm && b.fork) {
+      autoConfirmBranchStartupPrompts(hub, t, 18000).catch(() => {});
+    }
     if (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
       accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: b.kind, model: b.model || '', effort: b.effort || '' });
     }
@@ -1210,51 +1258,6 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: targetAgent, model: reqME.model, effort: reqME.effort });
     const sourceGroupKeys = () => [`sid:${id}`, ...[...hub.terms.values()]
       .filter(t => hub.termSessionId(t) === id).map(t => `term:${t.id}`)];
-    const autoConfirmBranchStartupPrompts = async (term, maxMs = 18000) => {
-      try {
-        const spawned = await term.spawnResult;
-        if (spawned?.error || term.exited !== null) return;
-      } catch {
-        return;
-      }
-      const startedAt = Date.now();
-      const deadline = startedAt + maxMs;
-      let trustSent = 0;
-      let hooksEscaped = false;
-      let confirmSent = 0;
-      while (Date.now() < deadline && term.exited === null && hub.terms.has(term.id)) {
-        const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
-        const scr = hub.stripAnsi?.(raw) || raw;
-        const block = sessionStartupBlock(scr);
-        if (!block) {
-          if (Date.now() - startedAt >= 1500 && hub.inputReady?.(term)) return;
-        } else if (block === 'folder-trust' && trustSent < 3) {
-          const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
-          if (noSelected) {
-            await term.proc.write('\x1b[B\r').catch(() => {});
-          } else {
-            await term.proc.write('\r').catch(() => {});
-          }
-          trustSent += 1;
-          await hub.sleep(650);
-          continue;
-        } else if (block === 'hooks-menu' && !hooksEscaped) {
-          hooksEscaped = true;
-          await term.proc.write('\x1b').catch(() => {});
-          await hub.sleep(500);
-          continue;
-        } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr))) {
-          await term.proc.write('\r').catch(() => {});
-          confirmSent += 1;
-          await hub.sleep(550);
-          continue;
-        } else if (block === 'login' || block === 'conversation-lock') {
-          return;
-        }
-        await hub.sleep(350);
-      }
-    };
-
     const launchAndDeliver = async ({ agent, resumeId, forkId, title, promptToSend, extraEnv = {}, targetCwd = cwd }) => {
       const workspaceLaunch = await branchPlan(agent, resumeId);
       if (!!workspaceLaunch !== !!inherited) throw new WorkspaceError(409, 'REVISION_CONFLICT', 'Folder settings changed during launch');
@@ -1277,6 +1280,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         args.push(...(!workspaceLaunch ? ['--dangerously-skip-permissions'] : []), ...cliModelEffortArgs('claude', reqME.model, reqME.effort));
       }
       const term = hub.createTerm({ cwd: targetCwd, cmd, args, env: { ...(launchAccount?.env || {}), ...extraEnv }, title, account: launchAccount?.account || null, model: reqME.model, effort: reqME.effort, workspaceLaunch, workspaceCli: agent });
+      const spawned = await term.spawnResult;
+      if (spawned?.error || !spawned) {
+        hub.terms.delete(term.id);
+        throw new Error(spawned?.error ? '분기 터미널 CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.' : '터미널 호스트의 응답이 없습니다. 상태를 확인하세요.');
+      }
       const groups = hub.loadSessionGroups?.();
       const groupId = groups && sourceGroupKeys().map(key => groups.assignments[key]).find(Boolean);
       if (groupId) {
@@ -1285,13 +1293,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         hub.saveSessionGroups(groups);
       }
       if (promptToSend && agent === 'codex' && resumeId) {
-        const spawned = await term.spawnResult;
-        if (spawned?.error || term.exited !== null) throw new Error('CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.');
-        await autoConfirmBranchStartupPrompts(term, 12000).catch(() => {});
+        if (term.exited !== null) throw new Error('CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.');
+        await autoConfirmBranchStartupPrompts(hub, term, 12000).catch(() => {});
         await queuedChat.enqueue(term, promptToSend, prepareProjectPrompt(baseDir, promptToSend, term.meta?.cmd, true));
       } else if (promptToSend && (agent === 'claude' || resumeId)) {
         (async () => {
-          await autoConfirmBranchStartupPrompts(term, 15000);
+          await autoConfirmBranchStartupPrompts(hub, term, 18000);
           await waitForTerminalInput(hub, term, 45000);
           await hub.sleep(400);
           const payload = /\r|\n/.test(promptToSend) ? `\x1b[200~${promptToSend.replace(/\r\n/g, '\n')}\x1b[201~` : promptToSend;
@@ -1302,7 +1309,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           if (!submitted?.ok) throw submitted?.guardError || new Error(submitted?.error || 'Terminal input failed');
         })().catch((error) => console.error('[transcript] follow-up:', error.message));
       } else {
-        autoConfirmBranchStartupPrompts(term, 15000).catch(() => {});
+        autoConfirmBranchStartupPrompts(hub, term, 18000).catch(() => {});
       }
       return term;
     };

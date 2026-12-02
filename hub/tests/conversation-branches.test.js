@@ -237,3 +237,30 @@ test('writeBranchContextFile writes bounded handoff markdown and createBranchSto
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('sessionStartupBlock detects multi-line folder-trust prompts within bottom 14 lines', () => {
+  const { sessionStartupBlock } = require('../term-manager');
+  const tallTrustPrompt = [
+    'Do you trust the files in this folder?',
+    '',
+    'D:\\Gitsource\\worktree\\branch-1',
+    '',
+    'Claude Code may read, write, or execute files in this directory.',
+    'This can pose security risks, so only use files from trusted sources.',
+    '',
+    'Learn more: https://docs.anthropic.com/',
+    '',
+    '❯ 1. Yes, I trust this folder',
+    '  2. No, exit',
+    '',
+    'Enter to confirm · Esc to cancel',
+  ].join('\n');
+  assert.equal(sessionStartupBlock(tallTrustPrompt), 'folder-trust');
+
+  const koreanTrustPrompt = [
+    '이 폴더의 파일을 신뢰하시겠습니까?',
+    '❯ 1. 예, 신뢰합니다',
+    '  2. 아니요',
+  ].join('\n');
+  assert.equal(sessionStartupBlock(koreanTrustPrompt), 'folder-trust');
+});
