@@ -897,6 +897,16 @@
         body.innerHTML = renderMarkdownSafe(msg.text || '');
         el.appendChild(body);
       }
+      if (Array.isArray(msg.images) && msg.images.length) {
+        for (const src of msg.images) {
+          const img = document.createElement('img');
+          img.src = src;
+          img.alt = '스크린샷';
+          img.style.cssText = 'max-width:100%;border-radius:8px;margin-top:6px;display:block;border:1px solid var(--line,rgba(15,23,42,0.1));cursor:pointer;';
+          img.onclick = () => window.open(src, '_blank', 'noopener');
+          el.appendChild(img);
+        }
+      }
       if (msg.meta) {
         const meta = document.createElement('div');
         meta.className = 'oc-msg-meta';
@@ -910,9 +920,10 @@
 
   let pendingWidgetEvents = [];
 
-  function appendChat(role, text, meta = '', syncToCli = false) {
+  function appendChat(role, text, meta = '', syncToCli = false, images = []) {
     const cleanText = String(text || '').slice(0, 12000);
-    chatHistory.push({ role, text: cleanText, meta, at: Date.now() });
+    const cleanImgs = Array.isArray(images) ? images.slice(0, 4) : [];
+    chatHistory.push({ role, text: cleanText, meta, images: cleanImgs, at: Date.now() });
     chatHistory = chatHistory.slice(-40);
     saveJson(HIST_KEY, chatHistory);
     renderChat();
@@ -1558,8 +1569,8 @@
       const gwBooting = !gwUp && Boolean(d.process?.alive);
       const anyEngine = Boolean(d.env?.engines?.claude?.found || d.env?.engines?.agy?.found || d.env?.engines?.codex?.found || d.env?.openclaw?.found || d.env?.execMode === 'docker');
       lastGatewayUp = gwUp;
-      dot.className = `oc-dot ${gwUp || anyEngine ? 'on' : gwBooting ? 'busy' : ''}`;
-      $('ocFab').title = `OpenClaw (${gwUp ? 'Gateway 실행 중' : gwBooting ? '초기화 중' : anyEngine ? '로컬 CLI 준비됨' : '대기'} · 드래그하여 이동)`;
+      dot.className = `oc-dot ${gwUp ? 'on' : gwBooting ? 'busy' : ''}`;
+      $('ocFab').title = `OpenClaw (${gwUp ? 'Gateway 실행 중' : gwBooting ? '초기화 중' : 'Gateway 꺼짐 · GW 시작 필요'} · 드래그하여 이동)`;
       if (gwBooting) {
         meta.hidden = false;
         meta.textContent = 'Gateway 초기화 중... (약 45초 소요)';
@@ -1790,7 +1801,10 @@
       if (out.engineUsed) parts.push(out.accountUsed && out.accountUsed !== 'default' ? `${out.engineUsed} (${out.accountUsed})` : out.engineUsed);
       if (out.artifactRegistered) parts.push(`아티팩트 등록됨 (${out.outputName})`);
       else if (out.outputName) parts.push(`저장됨 (${out.outputName})`);
-      appendChat('assistant', output, parts.join(' · '));
+      const imgs = Array.isArray(out.images)
+        ? out.images.map((u) => (/^https?:\/\//i.test(u) ? u : `${controlBase}${u}`))
+        : [];
+      appendChat('assistant', output, parts.join(' · '), false, imgs);
     } catch (err) {
       pendingEl.remove();
       const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
