@@ -1894,9 +1894,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
     }
     const attachments = areaReview || nativeCommand?.tui ? [] : chatAttCtl.snapshot();
+    const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || attachments.length || nativeCommand.text.trim() !== nativeCommand.command));
     const bodyText = [...attachments.map(item => quotePath(item.path)), typed].filter(Boolean).join(' ');
     if (!bodyText) return;
-    const quote = areaReview || nativeCommand ? null : quotedMsg;
+    const quote = areaReview || (nativeCommand && !isPromptSlash) ? null : quotedMsg;
     let quotePrefix = '';
     if (quote) {
       const snippet = String(quotedMsg.text).trim().slice(0, 800);
@@ -1905,8 +1906,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       quotePrefix = `> [참조 #${quotedMsg.index} · ${quotedMsg.author}]\n${lines.join('\n')}\n\n`;
     }
     const nativeText = nativeCommand
-      ? (attachments.length
-          ? `${nativeCommand.command} ${[...attachments.map(item => quotePath(item.path)), nativeCommand.text.slice(nativeCommand.command.length).trim()].filter(Boolean).join(' ')}`
+      ? (attachments.length || quotePrefix
+          ? `${nativeCommand.command} ${[quotePrefix.trim(), ...attachments.map(item => quotePath(item.path)), nativeCommand.text.slice(nativeCommand.command.length).trim()].filter(Boolean).join(' ')}`
           : nativeCommand.text)
       : '';
     const text = nativeText || `${quotePrefix}${bodyText}`;
