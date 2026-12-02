@@ -89,6 +89,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height:
 @media (max-width: 760px) {
   .folder-badge { max-width: 120px; }
   .session-head { flex-wrap: wrap; }
+  .session-back { max-width: 48%; }
+  .session-views .seg button { min-height: 36px; height: 36px; padding: 0 9px; }
 }
 .session-meta { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; overflow: visible; gap: 6px; }
 .session-meta .badge { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 0; border-radius: 0; color: var(--muted); font-size: 12px; font-weight: 500; }

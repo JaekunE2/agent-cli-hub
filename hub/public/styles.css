@@ -226,7 +226,7 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
 .snav { display: flex; flex-direction: column; gap: 2px; }
 .snav-item { display: flex; width: 100%; align-items: center; gap: 9px; height: 34px; min-height: 34px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text); transition: background .14s, color .14s, box-shadow .14s; user-select: none; }
 .snav-item:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
-.snav-item.sel { background: var(--sel); color: var(--accent); font-weight: 700; box-shadow: inset 3px 0 0 var(--accent); }
+.snav-item.sel { background: var(--sel); color: var(--accent); font-weight: 700; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
 .snav-lbl { flex: 1; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .snav-kbd { font: 10.5px/1 var(--mono); padding: 3px 5px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--panel) 75%, transparent); border: 1px solid var(--line-strong); color: var(--muted); letter-spacing: -0.02em; flex: none; }
 .snav-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
@@ -484,7 +484,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 .cmdk-grp { font-size: 11px; font-weight: 650; color: var(--muted); padding: 8px 10px 3px; text-transform: uppercase; letter-spacing: .05em; }
 .cmdk-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-md); cursor: pointer; font-size: 13px; border: 0; background: transparent; width: 100%; text-align: left; justify-content: flex-start; min-height: 38px; box-shadow: none; }
 .cmdk-item:hover { background: color-mix(in srgb, var(--panel2) 70%, transparent); color: var(--text); border-color: transparent; }
-.cmdk-item.on { background: var(--sel); color: var(--text); border-color: transparent; box-shadow: inset 2px 0 0 var(--accent); }
+.cmdk-item.on { background: var(--sel); color: var(--text); border-color: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent); }
 .cmdk-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .cmdk-item-t { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cmdk-item-s { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -538,7 +538,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 .chat-me-bar [data-chat-acc] { flex: 1 1 175px; min-width: 125px; }
 .chat-me-bar [data-chat-model-pick] { flex: 1 1 150px; min-width: 115px; }
 .chat-me-bar [data-chat-model] { flex: 1 1 130px; min-width: 100px; }
-.chat-quote-bar { width: 100%; max-width: 880px; margin: 0 auto 7px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--bg); font-size: 12px; color: var(--muted); }
+.chat-quote-bar { width: 100%; max-width: 880px; margin: 0 auto 7px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 5%, var(--bg)); font-size: 12px; color: var(--muted); }
 .chat-reply-bar.compact .chat-quote-bar { max-width: 100%; }
 [data-chat-send-error] { flex-wrap: wrap; }
 [data-chat-send-note] { flex: 1 1 13rem; min-width: 0; overflow-wrap: anywhere; }
@@ -804,6 +804,10 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
 .chat-prompt-write input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); }
 .chat-prompt-foot { display: flex; justify-content: flex-end; }
 @media (max-width: 760px) {
+  .page-wrap { padding: 14px 12px 36px; gap: 14px; }
+  .page-hd h1 { font-size: 18px; }
+  .srow { min-height: 40px; padding: 7px 10px; }
+  .snav-item { min-height: 38px; height: 38px; }
   .chat { padding: 14px 12px 48px; gap: 16px; }
   #chatMsgsHost, #chatLiveHost { gap: 16px; }
   .msg.user .msg-bubble { max-width: 90%; padding: 10px 14px; }
