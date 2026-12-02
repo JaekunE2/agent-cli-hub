@@ -994,9 +994,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (!cached) window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
       const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
       const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
-      return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork };
+      return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork, directSessionKey };
     };
-    const renderTranscriptBody = (d, { sig, base, persistentVerification, verification, pendingWork }) => {
+    const renderTranscriptBody = (d, { sig, base, persistentVerification, verification, pendingWork, directSessionKey }) => {
     if (d.error && !d.messages?.length) {
       if (lastMessages.length) return true;
       const earlyParentTxt = d.lineage?.parent
