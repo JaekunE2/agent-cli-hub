@@ -1758,6 +1758,9 @@
     const pendingEl = document.createElement('div');
     pendingEl.className = 'oc-msg assistant';
     const pendingText = document.createElement('div');
+    pendingText.style.fontWeight = '600';
+    const pendingSteps = document.createElement('div');
+    pendingSteps.style.cssText = 'margin-top:5px;font-size:11px;opacity:0.85;display:flex;flex-direction:column;gap:2px;';
     const pendingRow = document.createElement('div');
     pendingRow.className = 'oc-row';
     pendingRow.style.marginTop = '6px';
@@ -1770,15 +1773,28 @@
       ctrl.abort();
     });
     pendingRow.appendChild(abortBtn);
-    pendingEl.append(pendingText, pendingRow);
+    pendingEl.append(pendingText, pendingSteps, pendingRow);
     chatBox.appendChild(pendingEl);
     chatBox.scrollTop = chatBox.scrollHeight;
+
+    let lastStep = '';
+    const pushProgressStep = (stepText) => {
+      const s = String(stepText || '').trim();
+      if (!s || s === lastStep) return;
+      lastStep = s;
+      const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const row = document.createElement('div');
+      row.textContent = `[${sec}s] ${s}`;
+      pendingSteps.appendChild(row);
+      while (pendingSteps.children.length > 8) pendingSteps.firstChild.remove();
+      chatBox.scrollTop = chatBox.scrollHeight;
+    };
 
     const tick = () => {
       const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       setRunStatus('busy', `⏳ 응답 중 (${sec}s)`);
       $('ocMeta').textContent = `응답 생성 중 (${$('ocActivePill').textContent} · ${sec}s 경과)...`;
-      pendingText.textContent = `⏳ 응답 생성 중... (${sec}s 경과)`;
+      pendingText.textContent = `⏳ 작업 진행 중... (${sec}s 경과)`;
     };
     tick();
     const timer = setInterval(tick, 1000);
@@ -1787,10 +1803,46 @@
       const res = await fetch(`${controlBase}/api/openclaw/run`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, stream: true }),
         signal: ctrl.signal,
       });
-      const out = await res.json().catch(() => ({}));
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      let out = null;
+      if (ct.includes('ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            const t = line.trim();
+            if (!t) continue;
+            try {
+              const ev = JSON.parse(t);
+              if (ev.type === 'progress' && ev.step) pushProgressStep(ev.step);
+              else if (ev.type === 'result') out = ev;
+              else if (ev.type === 'error') throw new Error(ev.error || '실행 실패');
+            } catch (parseErr) {
+              if (parseErr instanceof SyntaxError) continue;
+              throw parseErr;
+            }
+          }
+        }
+        if (buf.trim()) {
+          try {
+            const ev = JSON.parse(buf.trim());
+            if (ev.type === 'result') out = ev;
+            else if (ev.type === 'error') throw new Error(ev.error || '실행 실패');
+          } catch {}
+        }
+        if (!out) throw new Error('실행 결과를 수신하지 못했습니다.');
+      } else {
+        out = await res.json().catch(() => ({}));
+      }
       if (res.status === 409 && out.approvalRequired) {
         pendingEl.remove();
         setRunStatus('busy', '승인 대기');
