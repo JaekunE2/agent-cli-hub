@@ -6,6 +6,7 @@
   "usage": "설치 시 원하는 설치·데이터 폴더(OPENCLAW_DATA_DIR)와 포트를 지정한 뒤 시작하세요. 우측 하단 OpenClaw 위젯과 cli.js에서 브리핑·메일·문서·세션 대화를 바로 연동해 사용할 수 있습니다.",
   "type": "url",
   "sidebar": false,
+  "hubPlugin": "plugin",
   "entryUrl": "http://127.0.0.1:{{OPENCLAW_CONTROL_PORT}}/",
   "healthPath": "/health",
   "requires": { "ccd": ">=1.0.0", "plugins": ["web-apps"] },

@@ -1,0 +1,11 @@
+{
+  "OpenClaw 비서": "OpenClaw Assistant",
+  "콘솔 열기": "Open console",
+  "OpenClaw 비서에게 질문하거나 작업을 요청하세요.": "Ask OpenClaw Assistant a question or request a task.",
+  "비서에게 메시지 입력…": "Message OpenClaw…",
+  "생각하는 중…": "Thinking…",
+  "실행 전 확인이 필요합니다.": "Confirmation is required before running.",
+  "계속 실행할까요?": "Continue anyway?",
+  "작업을 완료했습니다.": "Task completed.",
+  "OpenClaw 요청 중 오류가 발생했습니다.": "An error occurred while contacting OpenClaw."
+}
