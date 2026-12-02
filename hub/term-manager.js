@@ -299,7 +299,7 @@ function pidAlive(pid) {
 
 function cleanEnv() {
   const env = { FORCE_COLOR: '1' };
-  for (const [k, v] of Object.entries(process.env)) if (!SESSION_ENV.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (!SESSION_ENV.test(k) && !/^__COMPAT_LAYER$/i.test(k)) env[k] = v;
   if (process.platform === 'win32') {
     const home = os.homedir();
     const extra = [

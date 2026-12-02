@@ -14,6 +14,20 @@ const logServerError = (tag, err) => {
 };
 process.on('uncaughtException', (err) => logServerError('uncaughtException', err));
 process.on('unhandledRejection', (err) => logServerError('unhandledRejection', err));
+const logServerLifecycle = (tag, detail) => {
+  const msg = `[${new Date().toISOString()}] [${tag}] pid=${process.pid} ${detail}\n`;
+  try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
+};
+process.on('exit', (code) => {
+  const rssMB = Math.round(process.memoryUsage().rss / 1048576);
+  logServerLifecycle('exit', `code=${code} uptime=${Math.round(process.uptime())}s rss=${rssMB}MB`);
+});
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => {
+    logServerLifecycle('signal', sig);
+    process.exit(0);
+  });
+}
 try { os.setPriority(os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch {}
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -793,7 +807,13 @@ setInterval(() => {
 hub.connectPtyHost().then(() => setTimeout(() => ensureOperator().catch(() => {}), 4000));
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 70_000;
+server.on('error', (err) => logServerError('http-server', err));
+server.on('clientError', (err, socket) => {
+  if (err?.code === 'ECONNRESET' || !socket?.writable) return;
+  socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+});
 server.listen(PORT, HOST, () => {
+  logServerLifecycle('startup', `port=${PORT} host=${HOST} build=${SERVER_BUILD_ID}`);
   if (PORT === DEFAULT_PORT) {
     try {
       scheduleEngine = createScheduleEngine({

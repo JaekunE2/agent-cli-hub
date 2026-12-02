@@ -66,6 +66,12 @@ pub fn start(dir: &Path, port: u16, pty_port: Option<u16>) -> Result<Child, Stri
         .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
         .find(|path| path.is_file())
         .ok_or("System Node.js was not found on PATH. Install Node.js and reopen the launcher.")?;
+    let stderr = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("server-stderr.log"))
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut command = Command::new(node);
     command
         .arg("--use-system-ca")
@@ -73,9 +79,10 @@ pub fn start(dir: &Path, port: u16, pty_port: Option<u16>) -> Result<Child, Stri
         .current_dir(dir)
         .env("CCD_PORT", port.to_string())
         .env("CCD_DESKTOP_LAUNCHER", "1")
+        .env_remove("__COMPAT_LAYER")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     if let Some(port) = pty_port {
         command.env("CCD_PTY_PORT", port.to_string());
     }

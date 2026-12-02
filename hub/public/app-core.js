@@ -448,7 +448,6 @@ async function refreshOverview() {
   let previousTerms = state.terms;
   const wasHubDown = state.hubDown;
   let buildChanged = false;
-  let hubFailStreak = 0;
   try {
     let o;
     try { o = await api('/api/overview'); }
@@ -457,7 +456,6 @@ async function refreshOverview() {
       await new Promise((r) => setTimeout(r, 500));
       o = await api('/api/overview');
     }
-    hubFailStreak = 0;
     state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     if (o.buildId) {

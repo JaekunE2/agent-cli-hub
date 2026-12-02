@@ -21,7 +21,9 @@ const info = (t) => ({ id: t.id, pid: t.proc.pid, exited: t.exited, cols: t.cols
 
 function spawnTerm({ id, cmd, args = [], cwd, env, cols = 120, rows = 32, meta = {} }) {
   if (terms.has(id)) throw new Error(`terminal ${id} exists`);
-  const proc = pty.spawn(cmd, args, { name: 'xterm-256color', cols, rows, cwd, env: env || process.env });
+  const rawEnv = env || process.env;
+  const spawnEnv = Object.fromEntries(Object.entries(rawEnv).filter(([k]) => !/^__COMPAT_LAYER$/i.test(k)));
+  const proc = pty.spawn(cmd, args, { name: 'xterm-256color', cols, rows, cwd, env: spawnEnv });
   const t = { id, proc, buf: '', exited: null, cols, rows, meta, startedAt: Date.now() };
   proc.onData((d) => { t.buf = (t.buf + d).slice(-BUF_MAX); emit({ type: 'data', id, data: d }); });
   proc.onExit(({ exitCode }) => { t.exited = exitCode; emit({ type: 'exit', id, code: exitCode }); });
