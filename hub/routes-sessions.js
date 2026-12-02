@@ -1210,33 +1210,43 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: targetAgent, model: reqME.model, effort: reqME.effort });
     const sourceGroupKeys = () => [`sid:${id}`, ...[...hub.terms.values()]
       .filter(t => hub.termSessionId(t) === id).map(t => `term:${t.id}`)];
-    const autoConfirmBranchStartupPrompts = async (term, maxMs = 15000) => {
-      const deadline = Date.now() + maxMs;
+    const autoConfirmBranchStartupPrompts = async (term, maxMs = 18000) => {
+      try {
+        const spawned = await term.spawnResult;
+        if (spawned?.error || term.exited !== null) return;
+      } catch {
+        return;
+      }
+      const startedAt = Date.now();
+      const deadline = startedAt + maxMs;
       let trustSent = 0;
       let hooksEscaped = false;
+      let confirmSent = 0;
       while (Date.now() < deadline && term.exited === null && hub.terms.has(term.id)) {
         const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
         const scr = hub.stripAnsi?.(raw) || raw;
         const block = sessionStartupBlock(scr);
         if (!block) {
-          if (hub.inputReady?.(term)) return;
-        } else if (block === 'folder-trust' && trustSent < 2) {
-          const hasYesSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?(?:Yes\b|I trust|Trust|Continue|Allow)/im.test(scr)
-            || /❯\s*(?:\d+[.)]\s*)?Yes/i.test(scr);
-          if (hasYesSelected || /Yes,\s*I trust/i.test(scr)) {
+          if (Date.now() - startedAt >= 1500 && hub.inputReady?.(term)) return;
+        } else if (block === 'folder-trust' && trustSent < 3) {
+          const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
+          if (noSelected) {
+            await term.proc.write('\x1b[B\r').catch(() => {});
+          } else {
             await term.proc.write('\r').catch(() => {});
-            trustSent += 1;
-            await hub.sleep(600);
-            continue;
           }
+          trustSent += 1;
+          await hub.sleep(650);
+          continue;
         } else if (block === 'hooks-menu' && !hooksEscaped) {
           hooksEscaped = true;
           await term.proc.write('\x1b').catch(() => {});
           await hub.sleep(500);
           continue;
-        } else if (block === 'confirmation' && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr))) {
+        } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr))) {
           await term.proc.write('\r').catch(() => {});
-          await hub.sleep(500);
+          confirmSent += 1;
+          await hub.sleep(550);
           continue;
         } else if (block === 'login' || block === 'conversation-lock') {
           return;

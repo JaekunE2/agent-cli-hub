@@ -7,8 +7,9 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { Terminal: HeadlessTerminal } = require('@xterm/headless');
 const { createTermScreenMonitor } = require('./term-events');
-const { codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
+const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
 const { composerText, hasCodexPasteDraft, submitPrompt } = require('./prompt-submission');
+const { prepareAgyPrompt } = require('./project-prompt');
 const { withoutClaudeSuggestion } = require('./claude-composer');
 const { agyStatusFromScreen: explicitAgyStatus } = require('./agy-session');
 const { requiredMcpMessage } = require('./vault-cli-ops');
@@ -38,14 +39,14 @@ const { transcriptFile: subagentTranscriptFile } = require('./subagent-files');
 function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
   if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(lines.at(-1))) return 'hooks-menu';
-  const bottom = lines.slice(-8).join('\n');
+  const bottom = lines.slice(-14).join('\n');
   if (/^\s*Hooks need review\s*$/im.test(bottom) && /Continue without trusting/i.test(bottom)) return 'confirmation';
   if (/Run without daemon this time/i.test(bottom) && /Restart with these settings/i.test(bottom)) return 'confirmation';
   if (/^\s*(?:🔒\s*)?This\s+conversation\s+is\s+open\s+in\s+another\s+app\b/im.test(bottom)
     && /Close\s+it\s+there\s+and\s+press\s+R\s+to\s+continue\s+here/i.test(bottom)) return 'conversation-lock';
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
-  if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b)/im.test(bottom)
-    || (/Yes, I trust this (?:folder|workspace|directory)/i.test(bottom) && /No, exit/i.test(bottom))) return 'folder-trust';
+  if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Quick safety check\b|Is this a project you created or one you trust\b)/im.test(bottom)
+    || (/(?:Yes,\s*I trust|Yes,\s*proceed|Yes,\s*continue|신뢰)/i.test(bottom) && /(?:No,\s*exit|Esc to cancel|Enter to confirm|trust\b|신뢰)/i.test(bottom))) return 'folder-trust';
   if (/(?:Sign in with (?:ChatGPT|Google)|Login with Google|Select an authentication method)/i.test(bottom)) return 'login';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
   if (/(?:\[(?:y\/N|Y\/n)\]|\(y\/n\))\s*$/i.test(lines.at(-1))) return 'confirmation';
@@ -172,7 +173,7 @@ async function waitForTerminalInput(hub, term, timeout = 45000) {
   if (!ready) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
 }
 
-async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true } = {}) {
+async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false } = {}) {
   if (term._promptSubmission || (term._projectDispatchPending && term._queuedChatSubmitting)) {
     throw Object.assign(new Error('터미널 입력을 전송 중입니다.'), { delivery: 'not-sent' });
   }
@@ -227,6 +228,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
         || codexHistorySearchActive(screen.split('\n'))) throw new Error('전송 중 터미널 입력 상태가 바뀌었습니다.');
     };
     text = text.replace(/\r\n?/g, '\n');
+    if (cli === 'agy' && !preparedPrompt && !submitDraft && !nativeSlash) text = prepareAgyPrompt(hub.baseDir, text, term.meta?.cmd);
     if (resend && repeatSubmit && term._lastSubmittedPrompt === text) return true;
     term._lastSubmittedPrompt = undefined;
     const pending = term._pendingPromptDraft;
@@ -255,6 +257,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       flushQueue: immediate && cli === 'agy' ? flushNewAgyQueue : undefined,
       confirmed: confirmRecorded,
       started: (view, baseline) => {
+        if (cli === 'agy' && agyQueuedPromptAdded(view.screen, baseline.screen, text)) return true;
         if (!baseline.busy && view.busy && view.screen !== baseline.screen) return true;
         if (cli === 'claude' && !baseline.busy && view.draft != null && (!view.draft || isPlaceholder(view.draft))) {
           const completed = view.screen.matchAll(/^[ \t]*[✻✽✶✦]\s+\S+\s+for .+ · done\b.*$/gim);
