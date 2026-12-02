@@ -1165,7 +1165,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
     const atIndex = Math.max(0, Math.min(messages.length - 1, Number(b.atIndex ?? (messages.length - 1))));
     const cwd = b.cwd || d?.cwd || os.homedir();
-    const sourceTitle = sessionDisplayTitle(id, d) || fallback?.title || d?.firstPrompt?.split('\n')[0]?.slice(0, 60) || id.slice(0, 8);
+    const liveSourceTerm = [...hub.terms.values()].find((x) => x && hub.termSessionId(x) === id);
+    const customSourceTitle = String(
+      conversationBranches.getTitle(id)
+      || liveSourceTerm?.meta?.customTitle
+      || (liveSourceTerm?.title && liveSourceTerm.title !== d?.title ? liveSourceTerm.title : '')
+      || ''
+    ).trim();
+    const sourceTitle = customSourceTitle || sessionDisplayTitle(id, d) || fallback?.title || d?.firstPrompt?.split('\n')[0]?.slice(0, 60) || id.slice(0, 8);
     const isEdit = p === '/api/transcript/edit';
     const mode = isEdit ? String(b.mode || 'fork-edit') : 'fork';
     const newText = String(b.text || b.prompt || '').trim();
@@ -1294,7 +1301,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
     const inclusive = !isEdit;
     const anchorText = String(messages[atIndex]?.text || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-    const branchTitle = isEdit && newText ? `(분기) ${newText.replace(/\s+/g, ' ').trim().slice(0, 36)}` : `(분기) ${sourceTitle.slice(0, 32)}`;
+    const baseSourceLabel = String(sourceTitle).replace(/^\(분기\)\s*/, '').trim() || sourceTitle;
+    const branchTitle = customSourceTitle
+      ? `(분기) ${baseSourceLabel.slice(0, 32)}`
+      : (isEdit && newText ? `(분기) ${newText.replace(/\s+/g, ' ').trim().slice(0, 36)}` : `(분기) ${baseSourceLabel.slice(0, 32)}`);
     if (sourceAgent === 'claude' && targetAgent === 'claude' && sourceFile) {
       let forked;
       try { forked = forkClaudeJsonlAt({ sourceFile, cutIndex: atIndex, inclusive, title: branchTitle }); conversationBranches.setTitle(forked.newSessionId, branchTitle); await index.updateFile(forked.file); }
