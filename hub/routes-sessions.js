@@ -1838,7 +1838,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (!validSessionId(id)) { send(res, 400, { error: '대화 ID가 올바르지 않습니다.' }); return true; }
       const activeTerm = [...hub.terms.values()].find((t) => t.exited === null && hub.termSessionId(t) === id);
       if (activeTerm || liveSessions().find((s) => s.sessionId === id)) { send(res, 409, { error: '이 대화가 현재 실행 중입니다. 먼저 터미널을 종료한 뒤 삭제하세요.' }); return true; }
-      try { send(res, 200, { ok: true, deletedCli: await hub.eraseSingleRecord(id) }); }
+      try {
+        const deletedCli = await hub.eraseSingleRecord(id);
+        overviewStale();
+        send(res, 200, { ok: true, deletedCli });
+      }
       catch (e) { send(res, 500, { error: e.message || 'CLI 대화 기록 삭제에 실패했습니다.' }); }
       return true;
     }
