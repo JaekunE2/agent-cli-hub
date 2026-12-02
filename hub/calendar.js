@@ -354,5 +354,5 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
     interval.ms = setInterval(() => syncMs(), 10 * 60e3);
   }
   function stop() { clearInterval(interval); if (interval) { clearInterval(interval.syncAll); clearInterval(interval.ms); } clearTimeout(syncTimer); }
-  return { handle, oauthCallback, start, stop, sync, upsertEvent, parseTodo, toGoogle };
+  return { handle, oauthCallback, start, stop, sync, upsertEvent, parseTodo, allItems, toGoogle };
 };

@@ -52,6 +52,10 @@ const { WorkspaceError } = require('./workspace-paths');
 const { createWorkspaceFolderRoutes, workspaceFailure } = require('./routes-workspace-folders');
 const { createScheduleEngine } = require('./schedules');
 const { createScheduleRoutes } = require('./routes-schedules');
+const { createAssistantCore } = require('./assistant-core');
+const { createGmail } = require('./gmail');
+const { createNaverMail } = require('./naver-mail');
+const { createAssistantRoutes } = require('./routes-assistant');
 const { createScheduleTransport } = require('./schedule-transport');
 const { error: scheduleError } = require('./schedule-fields');
 const INSTANCE = require('./instance');
@@ -268,6 +272,9 @@ let research = makeResearch();
 let calendarMod = makeCalendar();
 let driveMod = makeDrive();
 let appsMod = makeApps();
+const assistantCore = createAssistantCore({ baseDir: __dirname });
+const gmailMod = createGmail({ baseDir: __dirname, port: PORT, config: (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })() });
+const naverMailMod = createNaverMail({ baseDir: __dirname });
 const projectRoutes = createProjectRoutes(hub);
 const hookTransport = createHookTransport(hub);
 hub.toolHooks = hookTransport.toolHooks;
@@ -411,6 +418,7 @@ Object.assign(hub, {
   procTable, artifactsMod, gpuQ: () => gpuQ, research: () => research, calendarMod: () => calendarMod, driveMod: () => driveMod, appsMod: () => appsMod,
 });
 const systemRoutes = createSystemRoutes(hub);
+const assistantRoutes = createAssistantRoutes({ assistantCore, gmailMod, naverMailMod, calendarMod, driveMod });
 
 gpuQ.start();
 if (research && watchdogOn) research.start();
@@ -576,7 +584,8 @@ const STATIC = {
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
   '/plugin-host.js': 'public/plugin-host.js',
-  '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png',
+  '/openclaw-widget.js': 'public/openclaw-widget.js',
+  '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png', '/icon-openclaw.png': 'public/icon-openclaw.png',
 };
 
 function send(res, code, obj) {
@@ -663,6 +672,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (p === '/api/calendar/google/callback') return calendarMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
   if (p === '/api/drive/google/callback') return driveMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
+  if (p === '/api/gmail/google/callback') return gmailMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
@@ -672,6 +682,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (await hub.plugins.handleApi(p, url, req, res, body, send)) return;
     if (await geminiChatRoutes(p, url, req, res, body, send)) return;
+    if (await assistantRoutes.handleAssistantRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
     if (await systemRoutes.handleSystemRoutes(p, url, req, res, body, send, authed)) return;
