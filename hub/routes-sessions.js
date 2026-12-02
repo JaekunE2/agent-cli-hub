@@ -67,8 +67,15 @@ async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
       await term.proc.write('\x1b').catch(() => {});
       await hub.sleep(500);
       continue;
-    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr))) {
-      await term.proc.write('\r').catch(() => {});
+    } else if (block === 'permission' && confirmSent < 2 && (/Allow Codex to/i.test(scr) || /Do you want to allow/i.test(scr))) {
+      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
+      await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
+      confirmSent += 1;
+      await hub.sleep(600);
+      continue;
+    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr) || (/Bypass Permissions/i.test(scr) && /Yes,\s*I accept/i.test(scr)))) {
+      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
+      await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
       confirmSent += 1;
       await hub.sleep(550);
       continue;
