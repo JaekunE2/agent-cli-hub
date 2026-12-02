@@ -699,9 +699,10 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     submitBtn.disabled = true;
     const cursor = chatSendCursor(chatHost);
     try {
-      const r = await api('/api/term/send', { method: 'POST', body: { id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true, nativeSlash: !!nativeCommand } });
+      const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
+      const r = await api('/api/term/send', { method: 'POST', body: { id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true, nativeSlash: Boolean(nativeCommand && !isPromptSlash) } });
       if (!r.ok) throw new Error(r.error);
-      if (v.trim() && !nativeCommand) recordPendingChatMessage(chatHost, { termId, text: v.trim(), submittedText: r.submittedText, cursor });
+      if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
       tin.value = [v, tin.value].filter(Boolean).join('\n');
