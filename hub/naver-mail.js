@@ -11,7 +11,7 @@ const { promisify } = require('node:util');
 const execFileAsync = promisify(execFile);
 
 const PY_LIST_SCRIPT = `
-import email, imaplib, json, os, sys
+import email, imaplib, json, os, ssl, sys
 from email.header import decode_header
 
 def dec(val):
@@ -31,9 +31,12 @@ limit = max(1, min(int(req.get('limit') or 10), 25))
 folder = req.get('folder') or 'INBOX'
 query = str(req.get('query') or '').strip().lower()
 
-M = imaplib.IMAP4_SSL('imap.naver.com', 993)
+M = imaplib.IMAP4_SSL('imap.naver.com', 993, ssl_context=ssl.create_default_context(), timeout=15)
 try:
     M.login(cfg['email'], cfg['appPassword'])
+    if req.get('checkConnection'):
+        print(json.dumps({'ok': True}))
+        sys.exit(0)
     M.select(folder, readonly=True)
     typ, data = M.search(None, 'ALL')
     ids = data[0].split() if typ == 'OK' and data and data[0] else []
@@ -98,6 +101,7 @@ print(json.dumps({'ok': True}, ensure_ascii=False))
 function createNaverMail({ baseDir, pythonBin = 'python' }) {
   const SECRETS = path.join(baseDir, 'data', 'secrets');
   const FILE = path.join(SECRETS, 'naver-mail.json');
+  let authFailedFor = null;
 
   const readCfg = () => {
     try {
@@ -112,24 +116,30 @@ function createNaverMail({ baseDir, pythonBin = 'python' }) {
     const cfg = readCfg();
     return {
       connected: Boolean(cfg),
+      authFailed: Boolean(authFailedFor && cfg?.updatedAt === authFailedFor),
       email: cfg?.email || null,
       updatedAt: cfg?.updatedAt || null,
     };
   }
 
-  function saveConfig({ email, appPassword }) {
+  function validateConfig({ email, appPassword }) {
     const cleanEmail = String(email || '').trim();
     const cleanPass = String(appPassword || '').trim();
     if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('올바른 네이버 메일 주소를 입력하세요.');
     if (!cleanPass) throw new Error('네이버 앱 비밀번호를 입력하세요.');
+    return { email: cleanEmail, appPassword: cleanPass };
+  }
+
+  function saveConfig(input) {
+    const cfg = validateConfig(input);
     fs.mkdirSync(SECRETS, { recursive: true });
     const tmp = `${FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({
-      email: cleanEmail,
-      appPassword: cleanPass,
+      ...cfg,
       updatedAt: new Date().toISOString(),
-    }, null, 2));
+    }, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, FILE);
+    authFailedFor = null;
     return status();
   }
 
@@ -138,8 +148,7 @@ function createNaverMail({ baseDir, pythonBin = 'python' }) {
     return { ok: true };
   }
 
-  async function runPy(script, payload) {
-    const cfg = readCfg();
+  async function runPy(script, payload, cfg = readCfg()) {
     if (!cfg) {
       const err = new Error('네이버 메일이 연결되지 않았습니다.');
       err.code = 'NOT_CONNECTED';
@@ -157,7 +166,11 @@ function createNaverMail({ baseDir, pythonBin = 'python' }) {
         },
         (err, stdout, stderr) => {
           if (err) {
-            return reject(new Error((stderr || err.message || '네이버 메일 처리 실패').trim()));
+            const rawErr = (stderr || err.message || '네이버 메일 처리 실패').trim();
+            if (/Authentication failed|\[AUTH\]|SMTPAuthenticationError/i.test(rawErr)) {
+              return reject(Object.assign(new Error('네이버 메일 인증 실패: 이메일·앱 비밀번호 또는 네이버 메일 [환경설정 → POP3/IMAP 사용 허용]을 확인하세요.'), { code: 'NAVER_AUTH_FAILED' }));
+            }
+            return reject(new Error(rawErr));
           }
           try {
             resolve(JSON.parse(stdout || '{}'));
@@ -171,7 +184,22 @@ function createNaverMail({ baseDir, pythonBin = 'python' }) {
   }
 
   async function listMessages({ limit = 10, query = '', folder = 'INBOX' } = {}) {
-    return await runPy(PY_LIST_SCRIPT, { limit, query, folder });
+    const cfg = readCfg();
+    try {
+      const result = await runPy(PY_LIST_SCRIPT, { limit, query, folder }, cfg);
+      if (authFailedFor === cfg?.updatedAt) authFailedFor = null;
+      return result;
+    } catch (error) {
+      if (error.code === 'NAVER_AUTH_FAILED') authFailedFor = cfg?.updatedAt || null;
+      throw error;
+    }
+  }
+
+  async function connect(input) {
+    const cfg = validateConfig(input);
+    const result = await runPy(PY_LIST_SCRIPT, { checkConnection: true }, cfg);
+    if (result.ok !== true) throw new Error('네이버 메일 응답을 해석할 수 없습니다.');
+    return saveConfig(cfg);
   }
 
   async function sendMessage({ to, subject, body }) {
@@ -180,6 +208,7 @@ function createNaverMail({ baseDir, pythonBin = 'python' }) {
 
   return {
     status,
+    connect,
     saveConfig,
     disconnect,
     listMessages,

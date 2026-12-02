@@ -129,9 +129,9 @@ function createAssistantRoutes({ assistantCore, gmailMod, naverMailMod, calendar
     if (p === '/api/naver-mail/config' && req.method === 'POST') {
       const b = await body(req);
       try {
-        send(res, 200, { ok: true, ...naverMailMod.saveConfig(b) });
+        send(res, 200, { ok: true, ...await naverMailMod.connect(b) });
       } catch (e) {
-        send(res, 400, { error: e.message });
+        send(res, 400, { error: e.message, code: e.code });
       }
       return true;
     }
@@ -148,7 +148,7 @@ function createAssistantRoutes({ assistantCore, gmailMod, naverMailMod, calendar
         });
         send(res, 200, r);
       } catch (e) {
-        send(res, e.code === 'NOT_CONNECTED' ? 400 : 502, { error: e.message });
+        send(res, e.code === 'NOT_CONNECTED' ? 400 : 502, { error: e.message, code: e.code });
       }
       return true;
     }

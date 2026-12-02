@@ -85,6 +85,18 @@ test('gmail: reports unconfigured/disconnected cleanly when no secrets exist', (
   }
 });
 
+test('naver-mail routes reject unverified credentials and report a safe auth code', async () => {
+  const reject = async () => { throw Object.assign(new Error('Check the app password'), { code: 'NAVER_AUTH_FAILED' }); };
+  const { handleAssistantRoutes } = createAssistantRoutes({ naverMailMod: { connect: reject, listMessages: reject } });
+  for (const [pathname, method, status] of [['config', 'POST', 400], ['messages', 'GET', 502]]) {
+    const url = new URL(`http://127.0.0.1/api/naver-mail/${pathname}`);
+    let reply;
+    await handleAssistantRoutes(url.pathname, url, { method }, {}, async () => ({ email: 'test@naver.com' }),
+      (_res, code, payload) => { reply = { code, payload }; });
+    assert.deepEqual(reply, { code: status, payload: { error: 'Check the app password', code: 'NAVER_AUTH_FAILED' } });
+  }
+});
+
 test('routes-assistant: handles /api/assistant/status and /api/assistant/memory', async () => {
   const dir = makeTmpDir();
   try {

@@ -6,6 +6,7 @@
   const PANEL_POS_KEY = 'ccd.openclawPanelPos';
   const SIZE_KEY = 'ccd.openclawPanelSize';
   const HIST_KEY = 'ccd.openclawChatHistory';
+  const CLI_SESS_KEY = 'ccd.openclawCliSession';
   const ADV_KEY = 'ccd.openclawAdvanced';
   const FAB_SIZE = 46;
   const EDGE = 12;
@@ -799,8 +800,16 @@
     renderModelsAndEfforts();
     updateActivePill();
   });
-  $('ocEngine').addEventListener('change', () => { renderModelsAndEfforts(); renderAccounts(); saveAdv(); });
-  ['ocEffort', 'ocModel', 'ocAccount', 'ocSendHistory'].forEach((id) => {
+  let cliSession = loadJson(CLI_SESS_KEY, null);
+
+  function clearCliSession() {
+    cliSession = null;
+    saveJson(CLI_SESS_KEY, null);
+  }
+
+  $('ocEngine').addEventListener('change', () => { clearCliSession(); renderModelsAndEfforts(); renderAccounts(); saveAdv(); });
+  $('ocModel').addEventListener('change', () => { clearCliSession(); saveAdv(); });
+  ['ocEffort', 'ocAccount', 'ocSendHistory'].forEach((id) => {
     $(id).addEventListener('change', saveAdv);
   });
 
@@ -899,11 +908,18 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  function appendChat(role, text, meta = '') {
-    chatHistory.push({ role, text: String(text || '').slice(0, 12000), meta, at: Date.now() });
+  let pendingWidgetEvents = [];
+
+  function appendChat(role, text, meta = '', syncToCli = false) {
+    const cleanText = String(text || '').slice(0, 12000);
+    chatHistory.push({ role, text: cleanText, meta, at: Date.now() });
     chatHistory = chatHistory.slice(-40);
     saveJson(HIST_KEY, chatHistory);
     renderChat();
+    if (syncToCli && cleanText) {
+      pendingWidgetEvents.push(`[${meta || '위젯 실행 결과'}]\n${cleanText.slice(0, 3000)}`);
+      if (pendingWidgetEvents.length > 6) pendingWidgetEvents = pendingWidgetEvents.slice(-6);
+    }
   }
 
   renderChat();
@@ -1444,6 +1460,10 @@
         chatHistory = [...chatHistory, ...pulled].slice(-40);
         saveJson(HIST_KEY, chatHistory);
         renderChat();
+        for (const p of pulled) {
+          pendingWidgetEvents.push(`[${p.meta || '세션 끌어옴'}]\n${String(p.text || '').slice(0, 2000)}`);
+        }
+        if (pendingWidgetEvents.length > 8) pendingWidgetEvents = pendingWidgetEvents.slice(-8);
       }
       advOpen = false;
       $('ocAdv').hidden = true;
@@ -1473,7 +1493,7 @@
 
   async function hubFetchJson(path, opts = {}) {
     if (typeof window.api === 'function') {
-      const apiOpts = { ...opts };
+      const apiOpts = { requireOk: true, ...opts };
       if (typeof apiOpts.body === 'string') {
         try { apiOpts.body = JSON.parse(apiOpts.body); } catch {}
       }
@@ -1488,8 +1508,9 @@
       fetchOpts.body = JSON.stringify(fetchOpts.body);
     }
     const res = await fetch(url, fetchOpts);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    const result = await res.json().catch(() => null);
+    if (!res.ok || result?.ok === false) throw new Error(result?.error || `HTTP ${res.status}`);
+    return result;
   }
 
   async function resolveBase() {
@@ -1521,15 +1542,16 @@
       return;
     }
     try {
-      const res = await fetch(`${controlBase}/api/status`, { signal: AbortSignal.timeout(3000) });
+      const res = await fetch(`${controlBase}/api/status`, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error();
       const d = await res.json();
       statusFailCount = 0;
       const gwUp = Boolean(d.env?.gatewayHealthy);
       const gwBooting = !gwUp && Boolean(d.process?.alive);
+      const anyEngine = Boolean(d.env?.engines?.claude?.found || d.env?.engines?.agy?.found || d.env?.engines?.codex?.found || d.env?.openclaw?.found || d.env?.execMode === 'docker');
       lastGatewayUp = gwUp;
-      dot.className = `oc-dot ${gwUp ? 'on' : gwBooting ? 'busy' : ''}`;
-      $('ocFab').title = `OpenClaw (${gwUp ? '실행 중' : gwBooting ? '초기화 중' : '대기'} · 드래그하여 이동)`;
+      dot.className = `oc-dot ${gwUp || anyEngine ? 'on' : gwBooting ? 'busy' : ''}`;
+      $('ocFab').title = `OpenClaw (${gwUp ? 'Gateway 실행 중' : gwBooting ? '초기화 중' : anyEngine ? '로컬 CLI 준비됨' : '대기'} · 드래그하여 이동)`;
       if (gwBooting) {
         meta.hidden = false;
         meta.textContent = 'Gateway 초기화 중... (약 45초 소요)';
@@ -1549,7 +1571,6 @@
         cachedAccounts = d.env.accounts;
         renderAccounts();
       }
-      const anyEngine = Boolean(d.env?.engines?.claude?.found || d.env?.engines?.agy?.found || d.env?.engines?.codex?.found || d.env?.openclaw?.found || d.env?.execMode === 'docker');
       $('ocRun').disabled = !anyEngine;
     } catch {
       statusFailCount += 1;
@@ -1605,6 +1626,7 @@
   $('ocClearChat').addEventListener('click', () => {
     chatHistory = [];
     saveJson(HIST_KEY, chatHistory);
+    clearCliSession();
     renderChat();
   });
 
@@ -1663,6 +1685,28 @@
     if (!pill) return;
     pill.className = `oc-status-pill${state ? ` is-${state}` : ''}`;
     pill.textContent = text || '대기';
+  }
+
+  function runOutput(output) {
+    const text = typeof output === 'string' ? output.trim() : '';
+    let envelope;
+    if (text.startsWith('{')) {
+      try { envelope = JSON.parse(text); } catch {}
+    }
+    if (envelope && 'response' in envelope && ('conversation_id' in envelope || 'denied_actions' in envelope)) {
+      const reply = typeof envelope.response === 'string' ? envelope.response.trim() : '';
+      if (reply && /^(?:error|fail(?:ed|ure))$/i.test(envelope.status)) throw new Error(reply);
+      if (reply) return reply;
+      if (Array.isArray(envelope.denied_actions) && envelope.denied_actions.length) {
+        const tools = [...new Set(envelope.denied_actions.map(action => action?.display_name || action?.action)
+          .filter(name => typeof name === 'string' && /^[\w .-]{1,40}$/.test(name)))];
+        const reason = 'CLI가 도구 실행을 거부해 요청을 완료하지 못했습니다.';
+        throw new Error(tools.length ? `${reason} ${'차단된 도구'} · ${tools.join(', ')}` : reason);
+      }
+      throw new Error('CLI에서 응답 내용을 받지 못했습니다.');
+    }
+    if (!text) throw new Error('CLI에서 응답 내용을 받지 못했습니다.');
+    return text;
   }
 
   async function executeRunPayload(payload) {
@@ -1724,15 +1768,21 @@
         appendApprovalCard(payload, out.error);
         return;
       }
-      if (!res.ok) throw new Error(out.error || `실행 실패 (HTTP ${res.status})`);
+      if (!res.ok || out.ok === false) throw new Error(out.error || `실행 실패 (HTTP ${res.status})`);
+      const output = runOutput(out.output);
       const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       pendingEl.remove();
+      if (out.cliSessionId && out.engineUsed) {
+        cliSession = { engine: out.engineUsed, sessionId: out.cliSessionId };
+        saveJson(CLI_SESS_KEY, cliSession);
+      }
       setRunStatus('ok', `✓ 완료 (${sec}s)`);
       const parts = [`${sec}s`];
+      if (out.resumed) parts.push('세션 이어짐');
       if (out.engineUsed) parts.push(out.accountUsed && out.accountUsed !== 'default' ? `${out.engineUsed} (${out.accountUsed})` : out.engineUsed);
       if (out.artifactRegistered) parts.push(`아티팩트 등록됨 (${out.outputName})`);
       else if (out.outputName) parts.push(`저장됨 (${out.outputName})`);
-      appendChat('assistant', out.output || '(출력 없음)', parts.join(' · '));
+      appendChat('assistant', output, parts.join(' · '));
     } catch (err) {
       pendingEl.remove();
       const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
@@ -1743,8 +1793,8 @@
         setRunStatus('err', '⚠ 시간 초과');
         appendChat('assistant', `⚠ 응답 시간이 초과되었습니다 (${sec}s). OpenClaw 컨트롤러 로그를 확인해 주세요.`);
       } else {
-        setRunStatus('err', '⚠ 오류');
-        appendChat('assistant', `⚠ 오류 (${sec}s 경과): ${err.message}`);
+        setRunStatus('err', '⚠ 실패');
+        appendChat('assistant', `⚠ ${'요청 실패'} · ${err.message}`);
       }
     } finally {
       clearInterval(timer);
@@ -1788,8 +1838,8 @@
       }
       if (st?.naverMail) {
         const n = st.naverMail;
-        if ($('ocNaverStatus')) $('ocNaverStatus').textContent = n.connected ? `네이버: ${n.email || '연결됨'}` : '네이버: 미연결';
-        if ($('ocNaverBtn')) $('ocNaverBtn').textContent = n.connected ? '해제' : '연결';
+        if ($('ocNaverStatus')) $('ocNaverStatus').textContent = n.authFailed ? '네이버: 인증 실패' : n.connected ? `네이버: ${n.email || '연결됨'}` : '네이버: 미연결';
+        if ($('ocNaverBtn')) $('ocNaverBtn').textContent = n.authFailed ? '다시 연결' : n.connected ? '해제' : '연결';
         if ($('ocNaverReadBtn')) $('ocNaverReadBtn').hidden = !n.connected;
       }
     } catch {}
@@ -1820,7 +1870,7 @@
         const ep = channel === 'naver' ? '/api/naver-mail/send' : '/api/gmail/send';
         await hubFetchJson(ep, { method: 'POST', body: { to, subject, body } });
         card.remove();
-        appendChat('assistant', `메일을 발송했습니다. (${chLabel} → ${to})`, subject);
+        appendChat('assistant', `메일을 발송했습니다. (${chLabel} → ${to})`, subject, true);
       } catch (e) {
         card.remove();
         appendChat('assistant', `메일 발송 실패: ${e.message}`);
@@ -1843,7 +1893,7 @@
     btn.textContent = '요약 중...';
     try {
       const b = await hubFetchJson('/api/assistant/briefing');
-      appendChat('assistant', b?.summaryText || '브리핑 정보를 불러오지 못했습니다.', `오늘 브리핑 · ${b?.date || ''}`);
+      appendChat('assistant', b?.summaryText || '브리핑 정보를 불러오지 못했습니다.', `오늘 브리핑 · ${b?.date || ''}`, true);
     } catch (e) {
       appendChat('assistant', `브리핑 조회 실패: ${e.message}`);
     } finally {
@@ -1895,9 +1945,9 @@
       const txt = items.length
         ? items.map((m) => `• ${m.unread ? '[안읽음] ' : ''}${m.subject}\n  보낸사람: ${m.from}\n  ${m.snippet}`).join('\n\n')
         : '최근 Gmail 메시지가 없습니다.';
-      appendChat('assistant', txt, `Gmail ${items.length}건`);
+      appendChat('assistant', txt, `Gmail ${items.length}건`, true);
     } catch (e) {
-      appendChat('assistant', `Gmail 조회 실패: ${e.message}`);
+      appendChat('assistant', `Gmail 조회 실패: ${e.message}`, 'Gmail 오류', true);
     }
   });
 
@@ -1920,19 +1970,33 @@
     }
   });
 
-  $('ocNaverReadBtn')?.addEventListener('click', async () => {
+  let naverReadPending = false;
+  async function readNaverMail() {
+    if (naverReadPending || isRunning) return;
+    naverReadPending = true;
     switchToChatView();
+    setRunStatus('busy', '네이버 메일 읽는 중…');
     try {
       const r = await hubFetchJson('/api/naver-mail/messages?limit=8');
       const items = r?.items || [];
       const txt = items.length
         ? items.map((m) => `• ${m.unread ? '[안읽음] ' : ''}${m.subject}\n  보낸사람: ${m.from} (${m.date})`).join('\n\n')
         : '최근 네이버 메일이 없습니다.';
+      setRunStatus('ok', '네이버 메일 조회 완료');
       appendChat('assistant', txt, `네이버 메일 ${items.length}건`);
     } catch (e) {
-      appendChat('assistant', `네이버 메일 조회 실패: ${e.message}`);
+      setRunStatus('err', '네이버 메일 조회 실패');
+      appendChat('assistant', `네이버 메일 조회 실패: ${e.message}`, '네이버 메일 오류');
+    } finally {
+      naverReadPending = false;
+      void refreshAssistantStatus();
     }
-  });
+  }
+  $('ocNaverReadBtn')?.addEventListener('click', readNaverMail);
+
+  function isNaverReadPrompt(prompt) {
+    return /^(?:최근\s*)?네이버\s*메일(?:을)?\s*(?:좀\s*)?(?:읽어\s*(?:봐|줘|주세요)|보여\s*(?:줘|주세요)|확인해\s*(?:봐|줘|주세요))(?:요)?[.!?…]*$/u.test(prompt);
+  }
 
   $('ocComposeMailBtn')?.addEventListener('click', () => {
     const chInput = window.prompt('발송 채널을 입력하세요 (gmail 또는 naver):', 'gmail');
@@ -1961,7 +2025,7 @@
         renderAttachedFiles();
       }
       switchToChatView();
-      appendChat('assistant', `문서를 생성해 첨부했습니다: ${doc.name}\n경로: ${doc.path}`, '문서 생성');
+      appendChat('assistant', `문서를 생성해 첨부했습니다: ${doc.name}\n경로: ${doc.path}`, '문서 생성', true);
     } catch (e) {
       window.alert(e.message || '문서 생성 실패');
     }
@@ -1969,6 +2033,13 @@
 
   async function sendPrompt() {
     const prompt = $('ocPrompt').value.trim();
+    if (naverReadPending) return;
+    if (!isRunning && !attachedFiles.length && isNaverReadPrompt(prompt)) {
+      $('ocPrompt').value = '';
+      appendChat('user', prompt);
+      await readNaverMail();
+      return;
+    }
     if (!prompt || $('ocRun').disabled || isRunning) return;
     const files = attachedFiles.map((f) => f.path);
     const historyToSend = $('ocSendHistory').checked
@@ -1978,17 +2049,28 @@
     saveAdv();
     $('ocPrompt').value = '';
     appendChat('user', prompt, files.length ? `첨부 ${files.length}건` : '');
-    const fullPrompt = assistantMemoryContext
-      ? `[비서 메모리]\n${assistantMemoryContext}\n\n[요청]\n${prompt}`
-      : prompt;
+    const selectedEngine = $('ocEngine').value || 'auto';
+    const canResumeCli = Boolean(
+      cliSession?.sessionId &&
+      cliSession?.engine &&
+      (selectedEngine === 'auto' || selectedEngine === cliSession.engine)
+    );
+    const widgetSyncBlock = pendingWidgetEvents.length
+      ? `[위젯에서 방금 실행/조회된 내역]\n${pendingWidgetEvents.join('\n\n')}`
+      : '';
+    pendingWidgetEvents = [];
     await executeRunPayload({
-      prompt: fullPrompt,
-      engine: $('ocEngine').value || 'auto',
+      prompt,
+      widgetContext: widgetSyncBlock,
+      memoryContext: canResumeCli ? '' : assistantMemoryContext,
+      engine: selectedEngine,
       effort: $('ocEffort').value || '',
       model: $('ocModel').value || '',
       accountId: $('ocAccount').value || 'auto',
+      cliSessionId: canResumeCli ? cliSession.sessionId : '',
+      cliSessionEngine: canResumeCli ? cliSession.engine : '',
       files,
-      history: historyToSend,
+      history: canResumeCli ? [] : historyToSend,
     });
   }
 
@@ -2001,5 +2083,7 @@
   });
 
   refreshWidget();
-  setInterval(refreshWidget, 10000);
+  setInterval(() => {
+    if (open || !lastGatewayUp) refreshWidget();
+  }, 30000);
 })();
