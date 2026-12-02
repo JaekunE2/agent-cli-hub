@@ -125,10 +125,21 @@ function chatSendCursor(container) {
 }
 
 function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, cursor = chatSendCursor(container) }) {
-  if (!container) return;
-  (container._liveChatHints ||= []).push({ ...cursor, termId, consolePid, text, submittedText: submittedText || text,
-    until: Date.now() + 30000 });
+  if (!container) return null;
+  const entry = { ...cursor, termId, consolePid, text, submittedText: submittedText || text,
+    until: Date.now() + 30000 };
+  (container._liveChatHints ||= []).push(entry);
   container._triggerPoll?.();
+  return entry;
+}
+
+function removePendingChatMessage(container, entry) {
+  if (!container || !entry || !Array.isArray(container._liveChatHints)) return;
+  const idx = container._liveChatHints.indexOf(entry);
+  if (idx >= 0) {
+    container._liveChatHints.splice(idx, 1);
+    container._triggerPoll?.();
+  }
 }
 
 function formatLiveTermPreview(lines, maxLines = 14) {
@@ -524,6 +535,24 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let showLiveScreen = true;
   try { showLiveScreen = localStorage.getItem('ach.chatLiveScreen') !== '0'; } catch {}
   const jump = at >= 0;
+  let stickyBottom = !jump;
+  let programmaticScroll = false;
+  let lastScrollTop = 0;
+  const snapToBottom = () => {
+    if (!container.isConnected || jump || !stickyBottom) return;
+    programmaticScroll = true;
+    container.scrollTop = container.scrollHeight;
+    lastScrollTop = container.scrollTop;
+    requestAnimationFrame(() => { programmaticScroll = false; });
+  };
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => {
+      if (gen !== viewGen || !container.isConnected) { ro.disconnect(); return; }
+      if (stickyBottom && !jump) snapToBottom();
+    });
+    ro.observe(msgsHost);
+    ro.observe(liveHost);
+  }
 
   const resolveLiveTarget = (hint = container._liveChatHints?.[0]) => {
     let lt = null;
@@ -653,7 +682,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
     window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: true, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
     const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text]), activeWorking, canImmediate, hasScreen, hasToggle, interactive?.key]);
-    const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    const wasNearBottom = stickyBottom || (container.scrollHeight - container.scrollTop - container.clientHeight < 120);
 
     if (modeKey === lastLiveMode) {
       const actEl = $('[data-live-action]', liveHost);
@@ -666,7 +695,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         if (preEl && preEl.textContent !== preview) {
           preEl.textContent = preview;
           preEl.scrollTop = preEl.scrollHeight;
-          if (wasNearBottom) container.scrollTop = container.scrollHeight;
+          if (wasNearBottom) {
+            if (stickyBottom) snapToBottom();
+            else container.scrollTop = container.scrollHeight;
+          }
         }
       }
       return activeWorking;
@@ -824,7 +856,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       };
     }
     if (wasNearBottom) {
-      container.scrollTop = container.scrollHeight;
+      if (stickyBottom) snapToBottom();
+      else container.scrollTop = container.scrollHeight;
       const pre = $('.chat-live-pre', liveHost);
       if (pre) pre.scrollTop = pre.scrollHeight;
     }
@@ -983,7 +1016,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     } else if (sig !== lastSig && (force || (!selectionIn(msgsHost) && !$('.msg-edit-box', msgsHost)))) { // keep active copy selection or inline editor unless forced
       const v = container;
       const prevScrollTop = v.scrollTop;
-      const atBottom = v.scrollHeight - v.scrollTop - v.clientHeight < 80 || !box.dataset.painted;
+      const atBottom = (!box.dataset.painted ? !jump : stickyBottom) || v.scrollHeight - v.scrollTop - v.clientHeight < 80;
       if (!force && !atBottom && box.dataset.painted) {
         deferredRender = true;
         lastMessages = d.messages || [];
@@ -1352,8 +1385,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         setTimeout(() => jumpTarget.classList.remove('msg-jump-flash'), 1400);
       } else if (t) t.scrollIntoView({ block: 'center' });
       else if (atBottom) {
-        v.scrollTop = v.scrollHeight;
-        requestAnimationFrame(() => { if (v.isConnected) v.scrollTop = v.scrollHeight; });
+        stickyBottom = true;
+        snapToBottom();
+        requestAnimationFrame(snapToBottom);
       } else if (scrollAnchor) {
         const matched = msgsHost.querySelector(scrollAnchor.sel);
         if (matched) {
@@ -1384,6 +1418,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
+        if (dist < 80) stickyBottom = true;
+        else if (!programmaticScroll && v.scrollTop < lastScrollTop - 2) stickyBottom = false;
+        lastScrollTop = v.scrollTop;
         floatWrap.hidden = !(dist > 48 || hasMore || deferredRender);
         window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore, actionText: lastLiveAction });
         if (deferredRender && dist < 64) {
@@ -1406,12 +1443,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       v.addEventListener('scroll', syncChatBottom, { passive: true });
       floatWrap.querySelector('button').onclick = async () => {
         if (hasMore) return jumpLatest();
+        stickyBottom = true;
         if (deferredRender) {
           const firstReply = newReplies[0];
           await tick(true);
           const row = firstReply == null ? null : msgsHost.querySelector('[data-gi="' + firstReply + '"]');
           if (row) {
+            stickyBottom = false;
             v.scrollTop += row.getBoundingClientRect().top - v.getBoundingClientRect().top - 12;
+            lastScrollTop = v.scrollTop;
             row.tabIndex = -1;
             row.focus({ preventScroll: true });
             syncChatBottom();
