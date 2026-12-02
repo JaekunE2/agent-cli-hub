@@ -120,6 +120,17 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
   d.showModal();
 }
 
+function chatSendCursor(container) {
+  return { sentAt: Date.now(), minIndex: container?._chatTranscriptEnd || 0 };
+}
+
+function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, cursor = chatSendCursor(container) }) {
+  if (!container) return;
+  (container._liveChatHints ||= []).push({ ...cursor, termId, consolePid, text, submittedText: submittedText || text,
+    until: Date.now() + 30000 });
+  container._triggerPoll?.();
+}
+
 function formatLiveTermPreview(lines, maxLines = 14) {
   if (!Array.isArray(lines) || !lines.length) return '';
   const cleaned = lines
@@ -497,6 +508,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   const shownResultFeedback = new Set();
   let lastLiveMode = '';
   let lastMessages = [];
+  let lastMessageBase = 0;
+  const confirmedPendingRows = new Set();
   let msgLimit = 120;
   let pendingJumpGi = null;
   let loadingOlder = false;
@@ -512,14 +525,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   try { showLiveScreen = localStorage.getItem('ach.chatLiveScreen') !== '0'; } catch {}
   const jump = at >= 0;
 
-  const resolveLiveTarget = () => {
-    const hint = container._liveChatHint;
+  const resolveLiveTarget = (hint = container._liveChatHints?.[0]) => {
     let lt = null;
-    if (state.sel.kind === 'term') {
+    if (hint?.termId) {
+      lt = state.terms.find(x => String(x.id) === String(hint.termId) && x.exited === null) || null;
+    } else if (state.sel.kind === 'term') {
       lt = state.terms.find((x) => String(x.id) === String(state.sel.id) && x.exited === null) || null;
-    }
-    if (!lt && hint?.termId) {
-      lt = state.terms.find((x) => String(x.id) === String(hint.termId) && x.exited === null) || null;
     }
     if (!lt && curSid) {
       lt = state.terms.find((x) => x.exited === null && x.sessionId === curSid) || null;
@@ -533,7 +544,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     return { lt, liveProc, conPid };
   };
 
-  const updateLiveBubble = async (messages) => {
+  const updateLiveBubble = async (messages, base = lastMessageBase) => {
     if (jump || gen !== viewGen || !container.isConnected) return false;
     const { lt, liveProc, conPid } = resolveLiveTarget();
     let termRead = null;
@@ -549,7 +560,36 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const tail = nonTool[nonTool.length - 1];
     const tailTs = tail?.ts ? new Date(tail.ts).getTime() : 0;
 
-    let hint = container._liveChatHint;
+    const normalize = text => String(text || '').replace(/\s+/g, ' ').trim();
+    const pending = [...(container._liveChatHints || [])];
+    (messages || []).forEach((message, i) => {
+      const row = base + i;
+      if (!pending.length || message.role !== 'user' || confirmedPendingRows.has(row)) return;
+      const when = Date.parse(message.ts);
+      const eligible = hint => row >= hint.minIndex && (!Number.isFinite(when) || when >= hint.sentAt - 999);
+      const agy = (lt?.agent || ag) === 'agy';
+      const recorded = normalize(message.text);
+      const content = agy ? recorded.replace(/^(?:\/plan\s+)+/i, '') : recorded;
+      const exact = pending.findIndex(hint => eligible(hint) && [recorded, content].includes(normalize(hint.submittedText)));
+      if (exact >= 0) pending.splice(exact, 1);
+      else if (agy) {
+        // Antigravity can store several queued prompts as a single user message.
+        const start = pending.findIndex(hint => eligible(hint) && content.startsWith(normalize(hint.submittedText) + ' '));
+        if (start < 0) return;
+        let combined = '';
+        let end = start;
+        for (; end < pending.length && eligible(pending[end]); end++) {
+          combined = [combined, normalize(pending[end].submittedText)].filter(Boolean).join(' ');
+          if (combined === content || !content.startsWith(combined + ' ')) break;
+        }
+        if (combined !== content) return;
+        pending.splice(start, end - start + 1);
+      } else return;
+      confirmedPendingRows.add(row);
+    });
+    container._liveChatHints = pending;
+    const hint = pending[0];
+    const recent = pending.some(item => item.until > Date.now());
     if (rawBusy) {
       if (!wasWorking) {
         workingStartTailTs = tailTs || 0;
@@ -563,7 +603,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       wasWorking = false;
       workingStartTailTs = 0;
       workingStartedAt = 0;
-      if (hint) { container._liveChatHint = null; hint = null; }
     } else if (wasWorking) {
       idleStreak++;
       // Hysteresis: hold across brief TUI/tool redraw pauses (~3s) so live bubble & workResult never blink in/out
@@ -572,11 +611,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         workingStartTailTs = 0;
         workingStartedAt = 0;
       }
-    }
-
-    if (hint && hint.until <= Date.now() && !rawBusy && !wasWorking) {
-      container._liveChatHint = null;
-      hint = null;
     }
 
     let conLines = null;
@@ -591,8 +625,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
 
     const interactive = parseInteractivePrompt(termRead?.ok ? termRead.lines : conLines);
-    const activeWorking = rawBusy || wasWorking || !!hint || !!interactive;
-    if (!activeWorking) {
+    const activeWorking = rawBusy || wasWorking || recent || !!interactive;
+    if (!activeWorking && !hint) {
       if (liveHost.innerHTML) liveHost.innerHTML = '';
       lastLiveMode = '';
       lastPreviewText = '';
@@ -611,19 +645,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     // Keep last preview steady throughout the active turn so live bubble height never collapses & jumps
     const preview = freshPreview || lastPreviewText;
 
-    const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const lastUser = [...(messages || [])].reverse().find((m) => m.role === 'user');
-    const expectedUser = hint?.submittedText && hint.submittedText !== hint.pendingText
-      ? norm(hint.submittedText) : norm(hint?.pendingText || '').slice(0, 60);
-    const showPendingUser = !!(hint?.pendingText && (!lastUser || !norm(lastUser.text).includes(expectedUser)));
-    const canImmediate = !!(showPendingUser && (lt || conPid));
+    const canImmediate = !!(hint && activeWorking && (lt || conPid));
     const hasScreen = !!(showLiveScreen && preview);
     const hasToggle = !!preview;
     const liveAction = window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
     lastLiveAction = liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
     window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: true, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
-    const modeKey = `${showPendingUser ? hint.pendingText : ''}|${canImmediate ? 'imm1' : 'imm0'}|${hasScreen ? 'pre' : 'dots'}|${hasToggle ? '1' : '0'}|${interactive?.key || ''}`;
+    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text]), activeWorking, canImmediate, hasScreen, hasToggle, interactive?.key]);
     const wasNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
 
     if (modeKey === lastLiveMode) {
@@ -640,13 +669,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           if (wasNearBottom) container.scrollTop = container.scrollHeight;
         }
       }
-      return true;
+      return activeWorking;
     }
     if (liveHost.contains(document.activeElement) && document.activeElement?.matches?.('input, textarea')) return true;
     lastLiveMode = modeKey;
 
-    const userHtml = showPendingUser
-      ? `<div class="msg user msg-pending"><div class="msg-bubble"><div class="msg-body">${linkPaths(esc(hint.pendingText))}</div></div><div class="msg-meta"><span>전송됨 · 응답 대기 중</span>${canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : ''}</div></div>`
+    const userHtml = hint
+      ? `<div class="msg user msg-pending"><div class="msg-bubble">${pending.map(item => `<div class="msg-body">${linkPaths(esc(item.text))}</div>`).join('')}</div><div class="msg-meta"><span>${activeWorking ? '전송됨 · 응답 대기 중' : '대화 기록 반영 대기 중'}</span>${canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : ''}</div></div>`
       : '';
     const toggleBtn = hasToggle
       ? `<button type="button" class="ghost btn-sm" data-live-toggle style="min-height:22px;height:22px;font-size:11px;padding:0 7px">${showLiveScreen ? '터미널 출력 숨기기' : '터미널 출력 보기'}</button>`
@@ -673,7 +702,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       </div>
     </div>` : '';
 
-    liveHost.innerHTML = `${userHtml}<div class="msg assistant msg-live" aria-live="polite">
+    liveHost.innerHTML = userHtml + (activeWorking ? `<div class="msg assistant msg-live" aria-live="polite">
       <div class="msg-av">${agentIcon(ag || 'claude')}</div>
       <div class="msg-col">
         <div class="msg-hd">
@@ -686,7 +715,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         </div>
         <div class="msg-bubble">${promptHtml || bodyHtml}</div>
       </div>
-    </div>`;
+    </div>` : '');
 
     if (interactive) {
       const sendKeys = async (keys, writeText = '') => {
@@ -770,16 +799,18 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const immBtn = $('[data-pending-send-now]', liveHost);
     if (immBtn) {
       immBtn.onclick = async () => {
-        const curHint = container._liveChatHint;
-        if (!curHint?.pendingText) return;
-        const target = resolveLiveTarget();
-        if (!target.lt && !target.conPid) return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
+        const curHint = container._liveChatHints?.[0];
+        if (!curHint || curHint !== hint) return;
+        const target = resolveLiveTarget(curHint);
+        if ((!target.lt && !target.conPid) || (curHint.termId && String(target.lt?.id) !== String(curHint.termId))) {
+          return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
+        }
         immBtn.disabled = true;
         immBtn.textContent = '전송 중…';
         try {
           const r = target.lt
-            ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, text: curHint.pendingText, submit: true, immediate: true, resendIfMissing: true, clearDraft: true } })
-            : await api('/api/console/send', { method: 'POST', body: { pid: target.conPid, text: curHint.pendingText, submit: true, immediate: true, resendIfMissing: true } });
+            ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, text: curHint.text, submit: true, immediate: true, resendIfMissing: true, clearDraft: true } })
+            : await api('/api/console/send', { method: 'POST', body: { pid: target.conPid, text: curHint.text, submit: true, immediate: true, resendIfMissing: true } });
           if (r?.error) throw new Error(r.error);
           curHint.until = Date.now() + 30000;
           lastLiveMode = '';
@@ -797,7 +828,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const pre = $('.chat-live-pre', liveHost);
       if (pre) pre.scrollTop = pre.scrollHeight;
     }
-    return true;
+    return activeWorking;
   };
   const linkUrls = (html) => String(html || '').replace(/(^|[\s(>])(https?:\/\/[^\s<>"']+)/g, (m, pre, rawUrl) => {
     let url = rawUrl;
@@ -820,7 +851,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
 
   const schedulePoll = (working) => {
     if (!jump && gen === viewGen && container.isConnected) {
-      chatPollTimer = setTimeout(tick, working ? 900 : 3000);
+      chatPollTimer = setTimeout(tick, working ? 450 : 2500);
     }
   };
   const bindDirectActions = (key) => {
@@ -854,6 +885,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (updated && curSid !== updated) {
         lastSig = '';
         curSid = updated;
+        lastMessageBase = 0;
+        container._chatTranscriptEnd = 0;
+        confirmedPendingRows.clear();
         renderedThrough = -1;
         newReplies = [];
       }
@@ -904,11 +938,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const d = await api(`/api/transcript?${qs}`).catch((e) => ({ error: e.message }));
     if (gen !== viewGen) return;
     if (d.hidden) { msgsHost.textContent = d.error; return; }
+    const base = d.base || 0;
+    if (Array.isArray(d.messages)) container._chatTranscriptEnd = base + d.messages.length;
     const parentSig = d.lineage?.parent ? `${d.lineage.parent.parentSessionId}:${d.lineage.parent.atIndex}` : '';
     const childSig = (d.lineage?.children || []).map((c) => `${c.id || ''}:${c.childSessionId || ''}:${c.atIndex}`).join(',');
     const regionTarget = state.sel;
     const regionPending = !jump && pendingRegionChecks.has(regionTargetKey(regionTarget));
-    const pendingWork = (regionPending || d.messages?.at(-1)?.workResult?.pending) ? await updateLiveBubble(d.messages) : null;
+    const pendingWork = (regionPending || d.messages?.at(-1)?.workResult?.pending) ? await updateLiveBubble(d.messages, base) : null;
     if (gen !== viewGen) return;
     const persistentVerification = Array.isArray(d.verificationRuns);
     if (regionPending && !pendingWork) await settleRegionCheck(regionTarget, curSid, d.messages || [], d.base || 0, persistentVerification);
@@ -951,6 +987,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (!force && !atBottom && box.dataset.painted) {
         deferredRender = true;
         lastMessages = d.messages || [];
+        lastMessageBase = base;
         const baseIndex = d.base || 0;
         newReplies = lastMessages.flatMap((message, index) => {
           const gi = baseIndex + index;
@@ -966,6 +1003,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       newReplies = [];
       lastSig = sig;
       lastMessages = d.messages || [];
+      lastMessageBase = base;
       let scrollAnchor = null;
       if (!atBottom && box.dataset.painted) {
         const vTop = v.getBoundingClientRect().top;
@@ -1134,6 +1172,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const olderBanner = b > 0
         ? `<div class="row" style="justify-content:center;gap:8px;margin-bottom:8px"><span class="ums" style="margin:0">… 이전 메시지 ${b}개 생략${!jump && msgLimit >= 2000 ? ' (최대 2,000건 표시됨)' : ''}</span>${!jump && msgLimit < 2000 ? `<button type="button" class="btn-sm" data-load-older="1">이전 메시지 더 보기</button>` : ''}</div>`
         : '';
+      const previousPreviews = new Map([...msgsHost.querySelectorAll('.msg.assistant[data-gi] > .msg-col > .chat-result-previews')]
+        .map(group => [Number(group.closest('[data-gi]').dataset.gi), group]));
       msgsHost.innerHTML = lineageBanner + olderBanner + (parts.join('') || '<div class="empty">메시지 없음</div>') + more;
       if (!jump && latestReply >= 0) {
         const reply = b + latestReply;
@@ -1181,7 +1221,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         if (image && row.observation) image.onclick = () => openArtifact(curSid, row.observation.item, row.observation.url);
         const fix = $('[data-work-image-fix]', message);
         if (fix && row.observation) fix.onclick = () => stageReviewInChat(regionFailureRequest(row.observation), [], workTarget);
-        return { ...row, bubble: $('.msg-bubble', message), outcome: $('.chat-work-outcome', message) };
+        return { ...row, bubble: $('.msg-bubble', message), outcome: $('.chat-work-outcome', message),
+          previous: previousPreviews.get(b + row.index) };
       });
       if (typeof showChatArtifactPreviews === 'function') void showChatArtifactPreviews(resultBubbles, curSid, tCur?.id, jump ? null : v);
       const loadOlderBtn = $('[data-load-older]', msgsHost);

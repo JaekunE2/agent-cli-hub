@@ -120,9 +120,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return true;
   }
   let ovSnap = null, ovAt = 0, ovBuilding = null;
+  let recentCache = new Map();
   let diskLow = null;
 
-  const overviewStale = () => { ovAt = 0; };
+  const overviewStale = () => { ovAt = 0; recentCache.clear(); };
   const queuedChat = createQueuedChat(hub, overviewStale, savePromptCheckpoint);
   async function savePromptCheckpoint(term, text) {
     if (!term.cwd) return;
@@ -376,8 +377,21 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return out;
   }
 
+  let probeCache = null;
+  let probeAt = 0;
+  let probeInFlight = null;
+  const refreshSystemProbes = () => {
+    if (!probeInFlight) {
+      probeInFlight = Promise.all([hub.helperCall({ op: 'list' }), hub.checkUsageServer()])
+        .then((res) => { probeCache = res; probeAt = Date.now(); return res; })
+        .finally(() => { probeInFlight = null; });
+    }
+    return probeInFlight;
+  };
   async function buildOverview() {
-    const [cons, usageOk] = await Promise.all([hub.helperCall({ op: 'list' }), hub.checkUsageServer()]);
+    if (!probeCache) await refreshSystemProbes();
+    else if (Date.now() - probeAt > 2500) refreshSystemProbes().catch(() => {});
+    const [cons, usageOk] = probeCache;
     const needAgyPid = [...hub.terms.values()].filter((t) => hub.isAgyTerm(t) && !t.pid && t.exited === null && (!t._pidTryAt || Date.now() - t._pidTryAt > 10_000));
     if (needAgyPid.length && !hub.isMatchBusy()) {
       const now = Date.now();
@@ -1766,9 +1780,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/recent') {
       const n = Number(url.searchParams.get('n') || 40), auto = url.searchParams.get('auto') === '1';
       const includeInternal = url.searchParams.get('includeInternal') === '1';
-      if (url.searchParams.get('fresh') === '1' || Date.now() - hub.getLastIndexAt() > 5000) await hub.refreshIndex();
-      conversationBranches.resolveLinks(hub.terms, hub.termSessionId);
+      const fresh = url.searchParams.get('fresh') === '1';
       const agent = url.searchParams.get('agent') || '';
+      const cacheKey = `${n}|${auto}|${includeInternal}|${agent}|${local(req)}`;
+      if (!fresh) {
+        const hit = recentCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < 2000) {
+          send(res, 200, { sessions: hit.sessions });
+          return true;
+        }
+      }
+      if (fresh || Date.now() - hub.getLastIndexAt() > 5000) await hub.refreshIndex();
+      conversationBranches.resolveLinks(hub.terms, hub.termSessionId);
       const hidden = new Set([...projects.hidden(), ...archived]);
       const owners = projects.sessionOwners();
       const isInternalEphemeral = (s, titleText, hasCustomTitle) => {
@@ -1805,7 +1828,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const sessions = (includeInternal ? mapped : mapped.filter((s) => !isInternalEphemeral(s, s.firstPrompt || s.title, s._hasCustomTitle)))
         .slice(0, n)
         .map(({ _hasCustomTitle, ...rest }) => rest);
-      send(res, 200, { sessions: await folderList(sessions, req, listedFolderKey) });
+      const listed = await folderList(sessions, req, listedFolderKey);
+      recentCache.set(cacheKey, { at: Date.now(), sessions: listed });
+      send(res, 200, { sessions: listed });
       return true;
     }
     if (p === '/api/recent/hide' && req.method === 'POST') {
@@ -2675,7 +2700,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const retryEntry = b.resendIfMissing ? { prompt: queuePrompt, retry: true } : undefined;
       if (mustWait() || (queueAllowed && queuedChat.inputBlock(t, retryEntry))) return enqueueChat();
       if (b.submit || b.immediate || b.text) {
-        const screen = hub.readTerm(t, 12).join('\n');
+        const screen = hub.readTermForInput ? hub.readTermForInput(t, 40).join('\n') : hub.readTerm(t, 12).join('\n');
         const confirmation = terminalConfirmationMessage(sessionStartupBlock(stripAnsi?.(screen) || screen));
         if (confirmation) {
           send(res, 409, { ok: false, error: confirmation, delivery: 'not-sent' }); return true;

@@ -275,7 +275,7 @@ hub.artifacts = artifactsMod;
 hub.verificationRuns = require('./verification-runs').createVerificationRuns(path.join(__dirname, 'data', 'verification-runs.json'));
 const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', 'workspace-contexts.json'));
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
-setInterval(sessionRoutes.drainQueuedChat, 1000).unref();
+setInterval(sessionRoutes.drainQueuedChat, 250).unref();
 hub.workspaceExecution = createWorkspaceExecution(workspaceContexts, sessionRoutes.folderSession);
 hub.verifyProjectBehavior = require('./project-verification').createProjectVerification(hub.verificationRuns,
   cwd => hub.workspaceExecution.plan({ folders: { primaryCwd: cwd, referenceDirs: [] }, cwd }));
