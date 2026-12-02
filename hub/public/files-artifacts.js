@@ -532,7 +532,8 @@ async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false 
     if (await previewListed(rawPath)) return;
     // a file named in the chat but not auto-detected (e.g. written outside the session folder):
     // register it as this session's output so it previews like any other result
-    if (sid && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
+    // (Markdown keeps its own path below: code viewer inside the workspace, confirmation outside)
+    if (sid && !markdown && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
       const added = await pinChatPath(sid, rawPath);
       if (gen !== viewGen) return;
       if (added && await previewListed(added)) return;
