@@ -124,10 +124,12 @@ let chain = Promise.resolve(), listCache = null, listAt = 0, listInflight = null
 function helperCallRaw(req) {
   if (helperMissing) return Promise.resolve({ ok: false, error: helperMissing, consoles: [] });
   const run = () => new Promise((resolve) => {
+    if (!helper?.stdin?.writable) return resolve({ ok: false, error: 'helper not ready' });
     const id = ++rid;
     const t = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: 'timeout' }); }, 8000);
     pending.set(id, (r) => { clearTimeout(t); resolve(r); });
-    helper.stdin.write(JSON.stringify({ ...req, rid: id }) + '\n');
+    try { helper.stdin.write(JSON.stringify({ ...req, rid: id }) + '\n'); }
+    catch { clearTimeout(t); pending.delete(id); resolve({ ok: false, error: 'helper write failed' }); }
   });
   const p = chain.then(run, run);
   chain = p.catch(() => {});

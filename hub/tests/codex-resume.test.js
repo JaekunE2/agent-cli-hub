@@ -28,7 +28,7 @@ test('a native Codex fork starts in its source group before the CLI assigns a ch
     accountPrefs: { save() {} },
     projectAccounts: { resolve: () => ({}) },
     codexLaunch: value => { args = value; return { cmd: 'codex.exe', args }; },
-    createTerm: meta => ({ id: '12', exited: null, meta }),
+    createTerm: meta => ({ id: '12', exited: null, meta, spawnResult: Promise.resolve({ id: '12' }) }),
     termInfo: term => ({ id: term.id }),
     conversationBranches: { getTitle: () => null, addBranch: branch => branch },
   };
