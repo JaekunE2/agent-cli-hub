@@ -217,6 +217,14 @@ function parseInteractivePrompt(lines) {
   return { question, choices, selectedIndex, key };
 }
 
+const chatTranscriptCache = new Map();
+function cacheTranscript(key, data) {
+  if (!key || !data || data.error || !Array.isArray(data.messages)) return;
+  if (chatTranscriptCache.has(key)) chatTranscriptCache.delete(key);
+  chatTranscriptCache.set(key, data);
+  if (chatTranscriptCache.size > 12) chatTranscriptCache.delete(chatTranscriptCache.keys().next().value);
+}
+
 let chatPollTimer = null;
 async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   clearTimeout(chatPollTimer);
@@ -964,37 +972,33 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       schedulePoll(working);
       return;
     }
-    const qs = new URLSearchParams({ id: curSid, ...(jump ? { at } : { limit: msgLimit }) });
-    const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
-    if (directRev) qs.set('directRev', directRev);
-    if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
-    const d = await api(`/api/transcript?${qs}`).catch((e) => ({ error: e.message }));
-    if (gen !== viewGen) return;
-    if (d.hidden) { msgsHost.textContent = d.error; return; }
-    const base = d.base || 0;
-    if (Array.isArray(d.messages)) container._chatTranscriptEnd = base + d.messages.length;
-    const parentSig = d.lineage?.parent ? `${d.lineage.parent.parentSessionId}:${d.lineage.parent.atIndex}` : '';
-    const childSig = (d.lineage?.children || []).map((c) => `${c.id || ''}:${c.childSessionId || ''}:${c.atIndex}`).join(',');
-    const regionTarget = state.sel;
-    const regionPending = !jump && pendingRegionChecks.has(regionTargetKey(regionTarget));
-    const pendingWork = (regionPending || d.messages?.at(-1)?.workResult?.pending) ? await updateLiveBubble(d.messages, base) : null;
-    if (gen !== viewGen) return;
-    const persistentVerification = Array.isArray(d.verificationRuns);
-    if (regionPending && !pendingWork) await settleRegionCheck(regionTarget, curSid, d.messages || [], d.base || 0, persistentVerification);
-    if (gen !== viewGen) return;
-    const regionSignature = completedRegionChecks.size
-      ? (d.messages || []).map((m, i) => observedRegionCheck(curSid, m, (d.base || 0) + i)).join(',') : '';
-    const verification = (d.verificationRuns || []).filter(run => d.messages?.[run.at - (d.base || 0)]?.ts === run.stamp);
-    const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
-    window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
-    const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
-    const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
+    const cacheKey = !jump && curSid ? `${curSid}:${msgLimit}` : '';
+    const applyTranscript = async (d, { cached = false } = {}) => {
+      if (gen !== viewGen) return null;
+      if (d.hidden) { msgsHost.textContent = d.error; return { stop: true }; }
+      const base = d.base || 0;
+      if (Array.isArray(d.messages)) container._chatTranscriptEnd = base + d.messages.length;
+      const parentSig = d.lineage?.parent ? `${d.lineage.parent.parentSessionId}:${d.lineage.parent.atIndex}` : '';
+      const childSig = (d.lineage?.children || []).map((c) => `${c.id || ''}:${c.childSessionId || ''}:${c.atIndex}`).join(',');
+      const regionTarget = state.sel;
+      const regionPending = !jump && pendingRegionChecks.has(regionTargetKey(regionTarget));
+      const pendingWork = !cached && (regionPending || d.messages?.at(-1)?.workResult?.pending) ? await updateLiveBubble(d.messages, base) : null;
+      if (gen !== viewGen) return null;
+      const persistentVerification = Array.isArray(d.verificationRuns);
+      if (!cached && regionPending && !pendingWork) await settleRegionCheck(regionTarget, curSid, d.messages || [], d.base || 0, persistentVerification);
+      if (gen !== viewGen) return null;
+      const regionSignature = completedRegionChecks.size
+        ? (d.messages || []).map((m, i) => observedRegionCheck(curSid, m, (d.base || 0) + i)).join(',') : '';
+      const verification = (d.verificationRuns || []).filter(run => d.messages?.[run.at - (d.base || 0)]?.ts === run.stamp);
+      const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
+      if (!cached) window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
+      const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
+      const sig = `${d.size || 0}:${d.total || 0}:${d.base || 0}:${d.rev || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
+      return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork };
+    };
+    const renderTranscriptBody = (d, { sig, base, persistentVerification, verification, pendingWork }) => {
     if (d.error && !d.messages?.length) {
-      if (lastMessages.length) {
-        const working = await updateLiveBubble(lastMessages);
-        schedulePoll(working);
-        return;
-      }
+      if (lastMessages.length) return true;
       const earlyParentTxt = d.lineage?.parent
         ? `원본: ${d.lineage.parent.parentTitle || d.lineage.parent.parentSessionId.slice(0, 8)} (#${d.lineage.parent.atIndex + 1}에서 분기)`
         : '';
@@ -1464,7 +1468,24 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       requestAnimationFrame(syncChatBottom);
       }
     }
-    const working = pendingWork ?? await updateLiveBubble(lastMessages);
+    return false;
+    };
+    if (!box.dataset.painted && cacheKey && chatTranscriptCache.has(cacheKey)) {
+      const cachedDoc = chatTranscriptCache.get(cacheKey);
+      const meta = await applyTranscript(cachedDoc, { cached: true });
+      if (meta && !meta.stop && meta.sig !== lastSig) renderTranscriptBody(cachedDoc, meta);
+    }
+    const qs = new URLSearchParams({ id: curSid, ...(jump ? { at } : { limit: msgLimit }) });
+    const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
+    if (directRev) qs.set('directRev', directRev);
+    if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
+    const d = await api(`/api/transcript?${qs}`).catch((e) => ({ error: e.message }));
+    if (gen !== viewGen) return;
+    if (cacheKey && d && !d.error && Array.isArray(d.messages)) cacheTranscript(cacheKey, d);
+    const applied = await applyTranscript(d);
+    if (!applied || applied.stop) return;
+    renderTranscriptBody(d, applied);
+    const working = applied.pendingWork ?? await updateLiveBubble(lastMessages);
     schedulePoll(working);
   };
   container._triggerPoll = () => tick(true);
@@ -1510,7 +1531,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
 
 
 // Tiny markdown renderer (escapes everything first; preserves inline code spans; supports Mermaid, tables, lists, and file:// artifact chips).
+const mdCache = new Map();
 function md(src) {
+  const key = typeof src === 'string' && src.length < 32000 ? src : null;
+  if (key !== null && mdCache.has(key)) return mdCache.get(key);
   const lines = String(src || '').replace(/\r/g, '').split('\n');
   const inline = (t) => {
     const spans = [];
@@ -1619,5 +1643,10 @@ function md(src) {
     i++;
   }
   flushPara(); closeList();
-  return `<div class="md">${out.join('\n')}</div>`;
+  const html = `<div class="md">${out.join('\n')}</div>`;
+  if (key !== null) {
+    mdCache.set(key, html);
+    if (mdCache.size > 300) mdCache.delete(mdCache.keys().next().value);
+  }
+  return html;
 }

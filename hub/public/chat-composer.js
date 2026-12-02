@@ -1210,7 +1210,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (!directBar || !repIn) return;
     const m = /^@(claude|codex|agy|gflow)(?:\s|$)/i.exec(requestDraft().trimStart());
     if (!m) {
-      directBar.hidden = true;
+      if (!directBar.hidden) directBar.hidden = true;
       directAgentShown = '';
       return;
     }
@@ -1259,7 +1259,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
 
   let mentionItems = [];
   let mentionActive = 0;
-  const closeMention = () => { mentionMenu.hidden = true; mentionItems = []; };
+  const closeMention = () => {
+    if (!mentionMenu.hidden) mentionMenu.hidden = true;
+    if (mentionItems.length) mentionItems = [];
+  };
   const setMentionActive = (idx) => {
     mentionActive = Math.max(0, Math.min(idx, mentionItems.length - 1));
     [...mentionMenu.querySelectorAll('[role=option]')].forEach((el, i) => {
@@ -1361,6 +1364,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (smartChipsEl && repIn.value.trim()) smartChipsEl.hidden = true;
     if (pasteHintEl && !repIn.value.trim()) pasteHintEl.hidden = true;
   };
+  let fitRaf = 0;
   const fitRep = () => {
     repIn.style.height = 'auto';
     repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
@@ -1377,7 +1381,15 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (had !== hasNow && typeof renderSide === 'function') renderSide();
     }, 200);
   };
-  repIn.addEventListener('input', fitRep);
+  const scheduleFitRep = () => {
+    updateSendAvailability();
+    if (fitRaf) return;
+    fitRaf = requestAnimationFrame(() => {
+      fitRaf = 0;
+      if (repIn.isConnected) fitRep();
+    });
+  };
+  repIn.addEventListener('input', scheduleFitRep);
   repIn.addEventListener('paste', (ev) => {
     const pasted = ev.clipboardData?.getData?.('text/plain') || '';
     const hint = window.HUB_UX?.detectPasteIntent?.(pasted);
@@ -1894,7 +1906,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     sendingReply = true;
     const record = { typed, attachments, quote, areaReview: Boolean(areaReview), sending: true };
     chatSendRecovery.set(recoveryKey, record);
-    repIn.readOnly = true;
+    if (!areaReview) {
+      clearRequestDraft();
+      chatAttCtl.discard(attachments);
+      if (quote && quotedMsg === quote) setQuotedMsg(null);
+      fitRep();
+    } else {
+      repIn.readOnly = true;
+    }
     repBtn.disabled = true;
     repBtn.classList.add('is-sending');
     repBtn.setAttribute('aria-label', '전송 중…');
@@ -1979,19 +1998,15 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     } finally {
       sendingReply = false;
       record.sending = false;
-      if (record.error && !barHost.isConnected) $('.chat-comp-host', $('#view'))?._restoreFailedSend?.(recoveryKey, record);
-      if (!record.error) {
+      if (record.error) {
+        if (!barHost.isConnected) $('.chat-comp-host', $('#view'))?._restoreFailedSend?.(recoveryKey, record);
+        else restoreSendDraft(record);
+      } else {
         chatSendRecovery.delete(recoveryKey);
         window.HUB_UX?.drafts?.clear?.(draftKey);
-      if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`);
+        if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`);
         if (pasteHintEl) pasteHintEl.hidden = true;
-        if (!areaReview) {
-          repHist?.sent(typed);
-          if (requestDraft().trim() === typed) clearRequestDraft();
-          chatAttCtl.discard(attachments);
-          if (quote && quotedMsg === quote) setQuotedMsg(null);
-          fitRep();
-        }
+        if (!areaReview) repHist?.sent(typed);
       }
       showSendError();
       renderSide();
