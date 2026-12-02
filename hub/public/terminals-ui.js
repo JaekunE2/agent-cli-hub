@@ -671,9 +671,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     slash?.close();
     const typed = tin.value;
     const nativeCommand = slash?.native(typed.trim());
-    if (!nativeCommand && !dockCollapsed && tAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
-    const attPaths = !nativeCommand && !dockCollapsed ? tAttCtl.takePaths() : [];
+    if (!nativeCommand?.tui && !dockCollapsed && tAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    const attPaths = !nativeCommand?.tui && !dockCollapsed ? tAttCtl.takePaths() : [];
     const v = [...attPaths, typed].filter(Boolean).join(' ');
+    const sendText = nativeCommand
+      ? (attPaths.length
+          ? `${nativeCommand.command} ${[...attPaths, nativeCommand.text.slice(nativeCommand.command.length).trim()].filter(Boolean).join(' ')}`
+          : nativeCommand.text)
+      : v;
     const now = Date.now();
     if (!v) {
       if (now - lastTermSentAt < 600) return;
@@ -692,9 +697,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     fitTin();
     tinHist?.sent(typed);
     submitBtn.disabled = true;
+    const cursor = chatSendCursor(chatHost);
     try {
-      const r = await api('/api/term/send', { method: 'POST', body: { id: termId, text: nativeCommand ? v.trim() : v, submit: true, fromTerminalInput: true, clearDraft: true, nativeSlash: !!nativeCommand } });
+      const r = await api('/api/term/send', { method: 'POST', body: { id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true, nativeSlash: !!nativeCommand } });
       if (!r.ok) throw new Error(r.error);
+      if (v.trim() && !nativeCommand) recordPendingChatMessage(chatHost, { termId, text: v.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
       tin.value = [v, tin.value].filter(Boolean).join('\n');
@@ -706,10 +713,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       submitBtn.disabled = false;
     }
     if (nativeCommand?.tui && !IS_MOBILE) screen?.focus();
-    if (chatHost && v.trim() && !nativeCommand) {
-      chatHost._liveChatHint = { termId: String(termId), pendingText: v.trim(), sentAt: Date.now(), until: Date.now() + 30000 };
-      chatHost._triggerPoll?.();
-    }
   };
   const slash = typeof bindSlashPicker === 'function' ? bindSlashPicker(tin, () => {
     const term = state.terms.find(item => String(item.id) === String(termId)) || t;

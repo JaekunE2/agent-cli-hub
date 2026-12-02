@@ -1424,8 +1424,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
   const sendToTerm = async (id, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null,
     firstSend = false } = {}) => {
+    const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || text.trim() !== nativeCommand.command));
     const cursor = chatSendCursor(chatHost);
-    const optimistic = !nativeCommand ? recordPendingChatMessage(chatHost, {
+    const optimistic = (!nativeCommand || isPromptSlash) ? recordPendingChatMessage(chatHost, {
       termId: id ? String(id) : '',
       consolePid: activeConsolePid || null,
       text, submittedText: text, cursor,
@@ -1433,7 +1434,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     let result;
     try {
       result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady,
-        resendIfMissing, clearDraft: true, nativeSlash: !!nativeCommand, queueIfBusy: !nativeCommand && !firstSend } });
+        resendIfMissing, clearDraft: true, nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: (!nativeCommand || isPromptSlash) && !firstSend } });
     } catch (err) {
       removePendingChatMessage(chatHost, optimistic);
       throw err;
@@ -1749,8 +1750,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (direct && !retry) {
       const { targets, question } = direct;
       const isFlow = targets[0] === 'gflow';
-      if (isFlow && chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
-      const flowImages = isFlow ? chatAttCtl.snapshot() : [];
+      if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+      const flowImages = chatAttCtl.snapshot();
       if (isFlow && !flowImages.length && /\]\(<?\/?[a-z]:[\\/][^\n]*?\.(?:png|jpe?g|webp)>?\)/i.test(question)) {
         return toast('Google Flow에 보낼 이미지를 첨부하세요. 로컬 이미지 링크만으로는 전달되지 않습니다.');
       }
@@ -1759,6 +1760,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (quotedMsg) setQuotedMsg(null);
       window.HUB_UX?.drafts?.clear?.(draftKey);
       if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`);
+      if (flowImages.length) chatAttCtl.discard(flowImages);
       clearRequestDraft(); fitRep();
 
       const curTerm = findLiveTerm();
@@ -1821,7 +1823,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             sessionId: callSid,
             termId: curTermId,
             selectedText,
-            question,
+            question: targetAg !== 'gflow' && directAttachments.length ? [directAttachments.map(quotePath).join(' '), question].filter(Boolean).join(' ') : question,
             agent: targetAg,
             cwd,
             account: chosenAcc,
@@ -1878,7 +1880,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       return;
     }
     const nativeCommand = areaReview ? null : slash?.native(typed);
-    if (!areaReview && !nativeCommand && chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    if (!areaReview && !nativeCommand?.tui && chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
     if (!areaReview && typed && !nativeCommand && !previous?.error && !chatAttCtl.hasItems() && !quotedMsg) {
       const term = findLiveTerm();
       resolvingArtifact = true;
@@ -1891,7 +1893,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       } finally { resolvingArtifact = false; }
       if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
     }
-    const attachments = areaReview || nativeCommand ? [] : chatAttCtl.snapshot();
+    const attachments = areaReview || nativeCommand?.tui ? [] : chatAttCtl.snapshot();
     const bodyText = [...attachments.map(item => quotePath(item.path)), typed].filter(Boolean).join(' ');
     if (!bodyText) return;
     const quote = areaReview || nativeCommand ? null : quotedMsg;
@@ -1902,7 +1904,12 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (quotedMsg.text.length > 800 || quotedMsg.text.split('\n').length > 12) lines.push('> …');
       quotePrefix = `> [참조 #${quotedMsg.index} · ${quotedMsg.author}]\n${lines.join('\n')}\n\n`;
     }
-    const text = nativeCommand?.text || `${quotePrefix}${bodyText}`;
+    const nativeText = nativeCommand
+      ? (attachments.length
+          ? `${nativeCommand.command} ${[...attachments.map(item => quotePath(item.path)), nativeCommand.text.slice(nativeCommand.command.length).trim()].filter(Boolean).join(' ')}`
+          : nativeCommand.text)
+      : '';
+    const text = nativeText || `${quotePrefix}${bodyText}`;
     sendingReply = true;
     const record = { typed, attachments, quote, areaReview: Boolean(areaReview), sending: true };
     chatSendRecovery.set(recoveryKey, record);
