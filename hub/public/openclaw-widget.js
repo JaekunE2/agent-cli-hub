@@ -496,6 +496,7 @@
         <img src="/icon-openclaw.png?v=2" alt="" />
         <span>OpenClaw</span>
         <span id="ocActivePill" class="oc-pill">자동</span>
+        <span id="ocGwStatePill" class="oc-status-pill">GW 확인중</span>
         <span id="ocRunStatePill" class="oc-status-pill">대기</span>
       </span>
       <div class="oc-row">
@@ -1568,9 +1569,18 @@
       const gwUp = Boolean(d.env?.gatewayHealthy);
       const gwBooting = !gwUp && Boolean(d.process?.alive);
       const anyEngine = Boolean(d.env?.engines?.claude?.found || d.env?.engines?.agy?.found || d.env?.engines?.codex?.found || d.env?.openclaw?.found || d.env?.execMode === 'docker');
+      const prevGwUp = lastGatewayUp;
       lastGatewayUp = gwUp;
       dot.className = `oc-dot ${gwUp ? 'on' : gwBooting ? 'busy' : ''}`;
       $('ocFab').title = `OpenClaw (${gwUp ? 'Gateway 실행 중' : gwBooting ? '초기화 중' : 'Gateway 꺼짐 · GW 시작 필요'} · 드래그하여 이동)`;
+      const gwPill = $('ocGwStatePill');
+      if (gwPill) {
+        gwPill.className = `oc-status-pill ${gwUp ? 'is-ok' : gwBooting ? 'is-busy' : 'is-err'}`;
+        gwPill.textContent = gwUp ? `GW 정상 (:${d.env?.gatewayPort || 18790})` : gwBooting ? 'GW 초기화 중' : 'GW 꺼짐';
+      }
+      if (!prevGwUp && gwUp && open) {
+        appendChat('assistant', `✓ OpenClaw Gateway가 정상 연결되었습니다 (:${d.env?.gatewayPort || 18790}). 이제 브라우저 제어 및 캡처 기능을 사용할 수 있습니다.`, 'Gateway 상태');
+      }
       if (gwBooting) {
         meta.hidden = false;
         meta.textContent = 'Gateway 초기화 중... (약 45초 소요)';
