@@ -8,9 +8,9 @@ const { execFileSync } = require('child_process');
 const { resolveTaskConfig, buildTaskHarnessPrompt } = require('./project-harness');
 const { versionWorkspace } = require('./version-files');
 const { requiredMcpMessage } = require('./vault-cli-ops');
-const { AGY_ALTM_RE, codexHistorySearchActive, dispatchImmediatePrompt, flushNewAgyQueue } = require('./immediate-send');
+const { AGY_ALTM_RE, agyQueuedPromptAdded, codexHistorySearchActive, dispatchImmediatePrompt, flushNewAgyQueue } = require('./immediate-send');
 const { composerText, isPlaceholder, submitPrompt } = require('./prompt-submission');
-const { prepareProjectPrompt } = require('./project-prompt');
+const { prepareAgyPrompt, prepareProjectPrompt } = require('./project-prompt');
 const { projectDeliveryResult, deliveryError } = require('./project-history');
 const { claudeCommandNote, claudeToolResultNote } = require('./searchindex');
 const { spawnCli } = require('./project-plan');
@@ -122,6 +122,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     liveCache = liveSessionsNow(); liveCacheAt = Date.now();
     return liveCache.slice();
   }
+  function isOpenClawManagedSession(cwd) {
+    const c = String(cwd || '').trim();
+    if (!c) return false;
+    if (/[\\/]ccd-openclaw(?:[\\/]|$)/i.test(c)) return true;
+    try {
+      const apps = hub.appsMod?.()?.list?.() || [];
+      const oc = apps.find((a) => a && a.id === 'openclaw');
+      const customDir = String(oc?.env?.OPENCLAW_DATA_DIR || '').trim();
+      if (customDir && c.toLowerCase().startsWith(path.resolve(customDir).toLowerCase())) return true;
+    } catch {}
+    return false;
+  }
   function liveSessionsNow() {
     const dir = path.join(claudeDir, 'sessions');
     const out = [];
@@ -130,6 +142,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       try {
         const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
         if (!hub.pidAlive(s.pid) || !isClaudePid(s.pid)) continue;
+        if (isOpenClawManagedSession(s.cwd)) continue;
         out.push({ pid: s.pid, sessionId: s.sessionId, cwd: s.cwd, name: s.name, status: s.status, kind: s.kind, entrypoint: s.entrypoint || null, startedAt: s.startedAt, updatedAt: s.statusUpdatedAt || s.updatedAt, version: s.version });
       } catch {}
     }
@@ -1689,7 +1702,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const isInternalEphemeral = (s, titleText, hasCustomTitle) => {
         const txt = String(titleText || s.firstPrompt || s.title || '').trim();
         const cwd = String(s.cwd || '');
+        if (isOpenClawManagedSession(cwd)) return true;
         if (/[\\/]\.hub-worktrees[\\/]/i.test(cwd) || /[\\/]hub-(?:project-plan|accept-cli|badge-probe|subagent-probe|app-export)-[\w-]+/i.test(cwd)) return true;
+        if (/\[OpenClaw 비서 시스템 지침\]|\[CHBot 기능 목록/.test(txt)) return true;
         // Antigravity subagent child conversations start with SYSTEM_MESSAGE and have no user input (firstPrompt & title empty)
         if ((s.agent || '') === 'agy' && !s.firstPrompt && !hasCustomTitle && !s.title) return true;
         if (/^(?:You are an independent automated reviewer|Create a proposed work plan only\.|Read the entire UTF-8 project task file at\b|Answer the user question concisely based on the selected excerpt|Resolve this Git merge in the current integration worktree\.|\/plan\s+(?:This is an isolated QA test|Invoke exactly one built-in subagent|For an isolated local integration test)|Reply with (?:just|only|exactly)\s+(?:OK|HUB[A-Z0-9_-]+)\b)/i.test(txt)) return true;
@@ -1700,6 +1715,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           const firstMsg = String(doc?.msgs?.find((m) => m.role === 'user')?.text || '').slice(0, 800);
           const probe = firstMsg ? `${txt}\n${firstMsg}` : txt;
           if (/\[Primary Sources & Assumptions\]|\[Methods & Boundaries\]|\[Project version:\s*v?[\d.]/i.test(probe)) return true;
+          if (/\[OpenClaw 비서 시스템 지침\]|\[CHBot 기능 목록/.test(probe)) return true;
           if (/\[완료 기준\][\s\S]{0,500}\[(?:작업 지시|선행 작업 완료 결과|검증)\]|\[(?:작업 지시|선행 작업 완료 결과)\][\s\S]{0,500}\[완료 기준\]/.test(probe)) return true;
         }
         return false;
@@ -2370,7 +2386,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
               delay: hub.consoleSubmitDelay(b.text), pasteMarker: cli, nativeSlash,
               queueKey: ({ busy, screen }) => b.immediate && cli === 'codex' && busy && /tab to (?:queue|steer)/i.test(screen) ? PTY_KEYS.tab : '',
               flushQueue: b.immediate && cli === 'agy' ? flushNewAgyQueue : undefined,
-              started: (view, baseline) => !baseline.busy && view.busy && view.screen !== baseline.screen,
+              started: (view, baseline) => (cli === 'agy' && agyQueuedPromptAdded(view.screen, baseline.screen, b.text))
+                || (!baseline.busy && view.busy && view.screen !== baseline.screen),
             });
             consoleLastSubmission.set(pid, { text: b.text, title: initial.title });
             send(res, 200, { ok: true, immediate: !!b.immediate });
@@ -2609,6 +2626,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const originalText = b.text;
       if (agent === 'codex' && b.submit && !nativeSlash && typeof b.text === 'string') {
         b.text = queueAllowed ? queuePrompt : prepareProjectPrompt(baseDir, b.text, t.meta?.cmd, true);
+      } else if (agent === 'agy' && b.submit && !nativeSlash && !b.keys?.length && typeof b.text === 'string') {
+        b.text = prepareAgyPrompt(baseDir, b.text, t.meta?.cmd);
       }
       const delivery = b.text !== originalText ? { submittedText: b.text } : {};
       if (b.immediate && !inHistorySearch && agent) {
@@ -2648,7 +2667,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (!nativeSlash) await savePromptCheckpoint(t, b.text);
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate,
-            resend: b.resendIfMissing, clearDraft: !!b.clearDraft && !queueAllowed });
+            resend: b.resendIfMissing, clearDraft: !!b.clearDraft && !queueAllowed, preparedPrompt: b.text !== originalText });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
         } catch (e) {
           if (e instanceof WorkspaceError) throw e;

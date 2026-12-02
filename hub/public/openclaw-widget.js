@@ -1259,6 +1259,14 @@
   const PULL_PAGE_SIZE = 10;
   let allPullSessions = [];
 
+  function isOpenClawInternalSession(item) {
+    if (!item) return false;
+    const cwd = String(item.cwd || '');
+    if (/[\\/]ccd-openclaw(?:[\\/]|$)/i.test(cwd)) return true;
+    const txt = `${item.title || ''} ${item.firstPrompt || ''}`;
+    return /\[OpenClaw 비서 시스템 지침\]|\[CHBot 기능 목록/.test(txt);
+  }
+
   function buildPullSessionList() {
     const s = getHubState();
     const activeBusy = [];
@@ -1268,7 +1276,7 @@
 
     if (s && Array.isArray(s.terms)) {
       for (const t of s.terms) {
-        if (!t || (t.exited !== null && t.exited !== undefined)) continue;
+        if (!t || (t.exited !== null && t.exited !== undefined) || isOpenClawInternalSession(t)) continue;
         const sid = typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : (t.sessionId || '');
         if (sid) seenSid.add(sid);
         const st = typeof termStateOf === 'function' ? termStateOf(t) : (t.busy ? 'busy' : 'idle');
@@ -1287,7 +1295,7 @@
 
     if (s && Array.isArray(s.sessions)) {
       for (const c of s.sessions) {
-        if (!c) continue;
+        if (!c || isOpenClawInternalSession(c)) continue;
         const sid = c.sessionId || '';
         if (sid && seenSid.has(sid)) continue;
         if (sid) seenSid.add(sid);
@@ -1307,7 +1315,7 @@
 
     if (s && Array.isArray(s.recent)) {
       for (const r of s.recent) {
-        if (!r || !r.sessionId || seenSid.has(r.sessionId)) continue;
+        if (!r || !r.sessionId || seenSid.has(r.sessionId) || isOpenClawInternalSession(r)) continue;
         seenSid.add(r.sessionId);
         const title = r.title || r.firstPrompt || r.projectName || r.sessionId.slice(0, 8);
         recentIdle.push({
