@@ -698,7 +698,14 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
     ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
-    ws.send(JSON.stringify({ type: 'data', data: t.buf }));
+    const initLimit = ws.readOnlyTermViewer ? 32768 : 131072;
+    let initBuf = t.buf || '';
+    if (initBuf.length > initLimit) {
+      initBuf = initBuf.slice(-initLimit);
+      const nl = initBuf.indexOf('\n');
+      if (nl >= 0 && nl < 512) initBuf = initBuf.slice(nl + 1);
+    }
+    ws.send(JSON.stringify({ type: 'data', data: initBuf }));
     if (t.exited !== null) ws.send(JSON.stringify({ type: 'exit', code: t.exited }));
     if (ws.readOnlyTermViewer) return;
     ws.on('message', (m) => {
