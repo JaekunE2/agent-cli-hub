@@ -13,7 +13,10 @@ function slashDraftToken(input) {
   return { query: match[1].toLowerCase(), start, end, inline };
 }
 
-function bindSlashPicker(input, getContext, submit, { showButton = true } = {}) {
+// onCommand(command, kind): the composer turns a leading slash command into a badge (kind 'Hub' | 'CLI');
+// it is called with no command when the input holds none, so the composer can also handle @mentions.
+// canPick(): false while a command badge is already set, so the menu stays closed.
+function bindSlashPicker(input, getContext, submit, { showButton = true, onCommand = null, canPick = null } = {}) {
   if (typeof slashCatalog !== 'function' || typeof runHubSlash !== 'function') return null;
   const row = input.parentElement;
   row.classList.add('slash-anchor');
@@ -70,6 +73,7 @@ function bindSlashPicker(input, getContext, submit, { showButton = true } = {}) 
   const render = () => {
     const query = openedByButton ? '' : slashDraftToken(input)?.query;
     if (query === undefined || document.activeElement !== input || composing) return show(false);
+    if (canPick && !canPick()) return show(false);
     const matches = item => [item.command.slice(1), ...(item.aliases || []), item.description || '']
       .some(text => text.toLowerCase().includes(query));
     choices = catalog().filter(matches).sort((a, b) => {
@@ -175,25 +179,36 @@ function bindSlashPicker(input, getContext, submit, { showButton = true } = {}) 
     else setActive((active + (key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length, true);
   }, true);
   return {
-    // chat-composer (b613bfb) calls this on every input/refresh; the command-chip sync it was meant to drive
-    // (onCommand / canPick options) never landed in this file, so keep it a no-op instead of crashing the view.
-    syncCommand() {},
+    // called by the composer on input and refresh: report the leading slash command (if any) to onCommand
+    syncCommand() {
+      if (!onCommand || composing) return;
+      const raw = input.value.trimStart();
+      const parsed = /[\r\n\t]/.test(raw.split(/\s/)[0] || '') ? null : slashInput(raw);
+      let command, kind;
+      if (parsed) {
+        const token = raw.split(/\s/)[0];
+        if (hubSlashEntry(parsed.key)) { command = token; kind = 'Hub'; }
+        else if (catalog().some(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key)) { command = token; kind = 'CLI'; }
+      }
+      onCommand(command, kind);
+    },
     native: value => nativeSlashEntry(value, catalog()),
-    dispatch() {
-      const value = input.value;
+    // getValue/clear let the composer pass the full draft (command badge + text) and clear both
+    dispatch(getValue = () => input.value, clear = null) {
+      const value = getValue();
       const parsed = slashInput(value);
       const entry = parsed && hubSlashEntry(parsed.key);
       if (!entry) return false;
       if (pending) return true;
       close();
       pending = true;
-      const current = () => input.isConnected && input.value === value;
+      const current = () => input.isConnected && getValue() === value;
       const ctx = getContext();
       Promise.resolve().then(() => {
         if (current()) return runHubSlash(entry, parsed.args, ctx, current);
       }).then(() => {
         if (!current()) return;
-        input.value = '';
+        if (clear) clear(); else input.value = '';
         input.dispatchEvent(new Event('input', { bubbles: true }));
       }).catch(error => toast(error.message, 5000, 'danger')).finally(() => { pending = false; });
       return true;
