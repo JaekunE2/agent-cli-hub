@@ -175,6 +175,9 @@ function bindSlashPicker(input, getContext, submit, { showButton = true } = {}) 
     else setActive((active + (key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length, true);
   }, true);
   return {
+    // chat-composer (b613bfb) calls this on every input/refresh; the command-chip sync it was meant to drive
+    // (onCommand / canPick options) never landed in this file, so keep it a no-op instead of crashing the view.
+    syncCommand() {},
     native: value => nativeSlashEntry(value, catalog()),
     dispatch() {
       const value = input.value;
