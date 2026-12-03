@@ -46,7 +46,10 @@ function sessionStartupBlock(screen) {
     && /Close\s+it\s+there\s+and\s+press\s+R\s+to\s+continue\s+here/i.test(bottom)) return 'conversation-lock';
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Quick safety check\b|Is this a project you created or one you trust\b)/im.test(bottom)
-    || (/(?:Yes,\s*I trust|Yes,\s*proceed|Yes,\s*continue|신뢰)/i.test(bottom) && /(?:No,\s*exit|Esc to cancel|Enter to confirm|trust\b|신뢰)/i.test(bottom))) return 'folder-trust';
+    // the "yes" answer must be a menu option line and a "no"/cancel option or trust question must be on screen;
+    // a bare "신뢰"/"trust" in the conversation text (Korean chats say 신뢰 often) is not a trust prompt
+    || (/^\s*(?:[│┃❯›>]\s*)?(?:\d+[.)]\s*)?(?:Yes,\s*(?:I trust|proceed|continue)\b|예,?\s*신뢰)/im.test(bottom)
+      && /^\s*(?:[│┃❯›>]\s*)?(?:\d+[.)]\s*)?(?:No,\s*(?:exit|quit)\b|아니요)|Esc to cancel|(?:trust|신뢰)[^\n]*\?\s*$/im.test(bottom))) return 'folder-trust';
   if (/(?:Sign in with (?:ChatGPT|Google)|Login with Google|Select an authentication method)/i.test(bottom)) return 'login';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
   if (/(?:\[(?:y\/N|Y\/n)\]|\(y\/n\))\s*$/i.test(lines.at(-1))) return 'confirmation';
