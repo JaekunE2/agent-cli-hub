@@ -150,9 +150,10 @@ test('pickle: Pickle starts a conversation, asks for a hub session, works only i
   const store = createStore(dir);
   const { createSessions } = require('../plugins/pickle/sessions');
   const calls = [];
-  let mode = 'ask';
-  const terms = [{ id: '40', title: 'pickle work', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-40' },
-    { id: '7', title: 'mine', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-7' }];
+  let mode = 'ask', shareAll = false;
+  const terms = [{ id: '40', title: 'pickle work', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-40', agent: 'claude' },
+    { id: '7', title: 'mine', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-7', agent: 'claude' },
+    { id: '8', title: 'shell', status: 'idle', exited: null, needsInput: false, agent: '' }];
   const ccd = async (args) => {
     calls.push(args.join(' '));
     if (args[0] === 'ls') return { code: 0, out: JSON.stringify({ terms }) };
@@ -161,7 +162,7 @@ test('pickle: Pickle starts a conversation, asks for a hub session, works only i
     return { code: 0, out: 'ok' };
   };
   const told = [];
-  const sessions = createSessions({ dir, approvalsDir: path.join(dir, 'approvals'), ccd, store, tell: (h) => told.push(h), getMode: () => mode, getCwd: () => path.join(dir, 'work') });
+  const sessions = createSessions({ dir, approvalsDir: path.join(dir, 'approvals'), ccd, store, tell: (h) => told.push(h), getMode: () => mode, getCwd: () => path.join(dir, 'work'), getShareAll: () => shareAll });
   const key = 'k'.repeat(24);
   const replies = [];
   const srv = createPickleServer({ store, getKey: () => key, publicBase: () => 'https://relay.example:8448', onReply: (it) => replies.push(it.id), sessions });
@@ -206,6 +207,16 @@ test('pickle: Pickle starts a conversation, asks for a hub session, works only i
     assert.strictEqual((await post('/s/7/close', {})).status, 403);
     sessions.share('t:7', false);
     assert.strictEqual((await post('/s/7/send', { text: 'again' })).status, 403);
+
+    // share-all: every running agent session is listed and usable (not plain shells), but still not closable
+    shareAll = true;
+    const all = await (await fetch(`${base}/sessions`, { headers: { accept: 'application/json' } })).json();
+    assert.deepStrictEqual(all.sessions.map((x) => x.term).sort(), ['t:40', 't:7']);
+    assert.strictEqual((await post('/s/7/send', { text: '진행 상황?' })).status, 200);
+    assert.strictEqual((await post('/s/8/send', { text: 'x' })).status, 403);
+    assert.strictEqual((await post('/s/7/close', {})).status, 403);
+    shareAll = false;
+    assert.strictEqual((await post('/s/7/send', { text: 'x' })).status, 403);
 
     // MCP lists the session tools only while sessions are on
     const tools = async () => (await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()).result.tools.map((t) => t.name);
