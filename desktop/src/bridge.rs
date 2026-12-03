@@ -10,6 +10,7 @@ pub fn grant(app: &tauri::App, port: u16) -> tauri::Result<()> {
             .remote(format!("http://127.0.0.1:{port}/"))
             .permission("allow-pick-folder")
             .permission("allow-notify-terminal")
+            .permission("allow-notify-attention")
             .permission("allow-window-action"),
     )
 }

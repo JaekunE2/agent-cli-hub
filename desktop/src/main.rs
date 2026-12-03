@@ -72,7 +72,8 @@ fn main() {
             connect_hub,
             bridge::pick_folder,
             bridge::window_action,
-            notifications::notify_terminal
+            notifications::notify_terminal,
+            notifications::notify_attention
         ])
         .run(tauri::generate_context!())
         .expect("Could not run Agent CLI Hub");

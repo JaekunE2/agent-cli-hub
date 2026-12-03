@@ -107,6 +107,27 @@ pub fn notify_terminal(
     windows::show(&window.config().identifier, &id, &body)
 }
 
+/// Taskbar badge + flash (and the tray tooltip) for hub alerts that do not belong to a terminal, e.g. a plugin
+/// such as Pickle. No toast: the page shows its own. Returns true when the window is already in front.
+#[tauri::command]
+pub fn notify_attention(window: tauri::WebviewWindow, body: String) -> Result<bool, String> {
+    if body.trim().is_empty() || body.chars().count() > 512 {
+        return Err("Invalid notification.".into());
+    }
+    let visible = window.is_visible().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+    if visible && focused {
+        return Ok(true);
+    }
+    let _ = window.set_overlay_icon(Some(badge_overlay_icon()));
+    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    if let Some(tray) = window.app_handle().tray_by_id("main") {
+        let summary: String = body.trim().chars().take(120).collect();
+        let _ = tray.set_tooltip(Some(&format!("Agent CLI Hub — {summary}")));
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
