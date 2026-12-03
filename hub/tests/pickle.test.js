@@ -55,7 +55,7 @@ test('pickle: secret address, task list, form reply, MCP, follow-up', async () =
     const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
     assert.strictEqual(init.result.serverInfo.name, 'hub-pickle-tasks');
     const tools = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.deepStrictEqual(tools.result.tools.map((x) => x.name), ['list_tasks', 'get_task', 'reply_task']);
+    assert.deepStrictEqual(tools.result.tools.map((x) => x.name), ['list_tasks', 'get_task', 'reply_task', 'new_message']);
     const done = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'reply_task', arguments: { id: 'P1', text: '5곳 정리: …', status: 'done' } } });
     assert.ok(!done.result.isError, JSON.stringify(done));
     assert.strictEqual(store.find('P1').status, 'done');
@@ -143,4 +143,76 @@ test('pickle: sessions that asked are told, app settings and the public-address 
     r = await call('/api/plugins/pickle/config', 'POST', { reset: true });
     assert.strictEqual(r.body.publicUrl, 'https://relay.example:9000');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('pickle: Pickle starts a conversation, asks for a hub session, works only in sessions it may use', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pickle-s-'));
+  const store = createStore(dir);
+  const { createSessions } = require('../plugins/pickle/sessions');
+  const calls = [];
+  let mode = 'ask';
+  const terms = [{ id: '40', title: 'pickle work', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-40' },
+    { id: '7', title: 'mine', status: 'idle', exited: null, needsInput: false, sessionId: 'sid-7' }];
+  const ccd = async (args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'ls') return { code: 0, out: JSON.stringify({ terms }) };
+    if (args[0] === 'new') return { code: 0, out: 't:40 claude ready' };
+    if (args[0] === 'log') return { code: 0, out: JSON.stringify({ messages: [{ role: 'assistant', text: 'done: 3 files', ts: '2026-12-03T05:00:00Z' }] }) };
+    return { code: 0, out: 'ok' };
+  };
+  const told = [];
+  const sessions = createSessions({ dir, approvalsDir: path.join(dir, 'approvals'), ccd, store, tell: (h) => told.push(h), getMode: () => mode, getCwd: () => path.join(dir, 'work') });
+  const key = 'k'.repeat(24);
+  const replies = [];
+  const srv = createPickleServer({ store, getKey: () => key, publicBase: () => 'https://relay.example:8448', onReply: (it) => replies.push(it.id), sessions });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${srv.address().port}/${key}`;
+  const post = (p, b) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  try {
+    // Pickle starts a thread: it waits for the user (blocked), is not on Pickle's own list until the user answers
+    const n = await (await post('/new', { title: '가입 확인', text: '인증 메일을 어느 주소로 받을까요?' })).json();
+    assert.strictEqual(n.status, 'blocked');
+    assert.deepStrictEqual(replies, [n.id]);
+    assert.ok(!store.forPickle(store.find(n.id)));
+    store.say(n.id, '회사 메일로', 'web');
+    assert.ok(store.forPickle(store.find(n.id)));
+    assert.strictEqual((await (await fetch(`${base}/tasks?all=1`, { headers: { accept: 'application/json' } })).json()).tasks.find((x) => x.id === n.id).started_by, 'pickle');
+
+    // nobody's sessions are reachable before a grant
+    assert.strictEqual((await fetch(`${base}/s/7`, { headers: { accept: 'application/json' } })).status, 403);
+    assert.strictEqual((await post('/s/7/send', { text: 'rm -rf' })).status, 403);
+
+    // ask mode: the request waits for the user, an approval file goes to the control bot
+    const r = await (await post('/sessions/new', { title: '폴더 정리', prompt: 'G:/Download 의 pdf 목록을 만들어 줘' })).json();
+    assert.strictEqual(r.status, 'pending');
+    assert.ok(fs.existsSync(path.join(dir, 'approvals', `pickle-${r.id}.json`)));
+    assert.ok(!calls.some((c) => c.startsWith('new')), 'nothing opened before the OK');
+    const opened = await sessions.decide(r.id, true);
+    assert.strictEqual(opened.status, 'open');
+    assert.strictEqual(opened.term, 't:40');
+    assert.ok(calls.some((c) => c.startsWith('send t:40 [Pickle · 사용자 승인')), 'first prompt typed with the Pickle prefix');
+
+    // now Pickle reads and types into t:40, and its input is logged in the thread
+    const x = await (await fetch(`${base}/s/40`, { headers: { accept: 'application/json' } })).json();
+    assert.strictEqual(x.state, 'idle');
+    assert.strictEqual(x.messages[0].text, 'done: 3 files');
+    assert.strictEqual((await post('/s/40/send', { text: '엑셀로도 저장해 줘' })).status, 200);
+    assert.ok(calls.includes('send t:40 [Pickle] 엑셀로도 저장해 줘'));
+    assert.ok(store.find(r.task).messages.some((m) => m.from === 'pickle-act' && /엑셀로도/.test(m.text)));
+
+    // a session the user shared can be used but not closed by Pickle; unsharing cuts it off
+    sessions.share('t:7', true);
+    assert.strictEqual((await post('/s/7/send', { text: '상태 알려 줘' })).status, 200);
+    assert.strictEqual((await post('/s/7/close', {})).status, 403);
+    sessions.share('t:7', false);
+    assert.strictEqual((await post('/s/7/send', { text: 'again' })).status, 403);
+
+    // MCP lists the session tools only while sessions are on
+    const tools = async () => (await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json()).result.tools.map((t) => t.name);
+    assert.ok((await tools()).includes('send_session'));
+    mode = 'off';
+    assert.ok(!(await tools()).includes('send_session'));
+    assert.strictEqual((await post('/sessions/new', { prompt: 'x' })).status, 403);
+    assert.strictEqual((await post('/s/40/send', { text: 'x' })).status, 403);
+  } finally { srv.close(); }
 });

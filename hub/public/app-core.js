@@ -395,6 +395,14 @@ async function notifyTerminal(id, msg, viewing) {
   }
 }
 
+// Taskbar badge + flash for alerts that do not belong to a terminal (plugins such as Pickle). Desktop app only
+// (needs a build with the notify_attention command); returns false in a browser or an older desktop build.
+async function notifyAttention(body) {
+  if (!desktopInvoke || !String(body || '').trim()) return false;
+  try { await desktopInvoke('notify_attention', { body: String(body).trim().slice(0, 500) }); return true; } catch { return false; }
+}
+window.notifyAttention = notifyAttention;
+
 function terminalStartupLabel(t) {
   if (t?.startupBlock === 'folder-trust') return '폴더 신뢰 확인 필요';
   if (t?.startupBlock === 'term-dumb') return '터미널 환경 확인 필요';

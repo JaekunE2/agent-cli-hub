@@ -30,7 +30,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
        [--no-enter]                  type only
   keys <target> <key...>           enter esc tab up down left right backspace ctrl+c (+ shift+tab for t:)
   wait <target> [--timeout 900]    wait until that Claude or Codex session finishes its turn, then print the screen
-  new <claude|codex|agy|cursor|powershell|cmd> [--cwd DIR] [--group ID|NAME] [--resume SESSION_ID] [--no-skip-permissions] [--title T] [--model M]
+  new <claude|codex|agy|cursor|powershell|cmd> [--cwd DIR] [--group ID|NAME] [--resume SESSION_ID] [--no-skip-permissions] [--title T] [--model M] [--account ID|auto]
                                    open a hub terminal (codex --resume = codex resume <id>)
   close t:<id>                     kill a hub terminal
   search <query...> [--agent claude|codex] [--role user|assistant] [--cwd DIR] [--auto] [--no-screens] [-n 20]
@@ -790,7 +790,15 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       if (matched.length !== 1) die(matched.length ? 'ambiguous group name; use its ID' : 'session group not found');
       group = matched[0];
     }
-    const t = await api('/api/term/new', { kind, cwd: flags.cwd || process.cwd(), resume: flags.resume, skipPermissions: !flags['no-skip-permissions'], title: flags.title, model: flags.model, parentTermId: flags.parent || process.env.ACH_HUB_PARENT_TERM });
+    // --account ID | auto (the Claude account with the most headroom, as in ccd accounts / ccd switch)
+    let account = flags.account && flags.account !== true ? String(flags.account) : '';
+    if (account === 'auto') {
+      if (kind !== 'claude') die('--account auto is for claude sessions');
+      const c = (await api('/api/switch/candidates?id=')).candidates || [];
+      const best = c.find((x) => x.best && x.usable !== false);
+      account = best && best.id !== 'default' ? best.id : '';
+    }
+    const t = await api('/api/term/new', { kind, cwd: flags.cwd || process.cwd(), resume: flags.resume, skipPermissions: !flags['no-skip-permissions'], title: flags.title, model: flags.model, parentTermId: flags.parent || process.env.ACH_HUB_PARENT_TERM, ...(account ? { account } : {}) });
     if (t.error || t.id == null) die(`new ${kind} failed: ${t.error || JSON.stringify(t).slice(0, 300)}`);
     if (group) {
       const keys = [`term:${t.id}`, ...(t.sessionId && !t.existing ? [`sid:${t.sessionId}`] : [])];
