@@ -227,3 +227,70 @@ test('pickle: Pickle starts a conversation, asks for a hub session, works only i
     assert.strictEqual((await post('/s/40/send', { text: 'x' })).status, 403);
   } finally { srv.close(); }
 });
+
+test('pickle: files both ways as @F mentions, safe downloads, audio transcribed, @F becomes a path for sessions', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pickle-'));
+  const store = createStore(dir);
+  const { createFiles } = require('../plugins/pickle/files');
+  const runs = [];
+  const files = createFiles({ dir, stt: () => ({ mode: 'auto', python: 'py' }), run: async (argv) => {
+    runs.push(argv);
+    const out = argv[argv.indexOf('--model') - 1];
+    const audio = fs.readdirSync(argv[argv.indexOf('--model') - 2])[0];
+    fs.writeFileSync(path.join(out, `${audio}.txt`), '[00:00] 내일 3시 회의');
+    return { code: 0, out: '' };
+  } });
+  const key = 'k'.repeat(24);
+  const replies = [];
+  const uploads = [];
+  const srv = createPickleServer({ store, getKey: () => key, publicBase: () => 'https://relay.example', onReply: (it) => replies.push(it.id), files,
+    onUpload: (f) => { uploads.push(f.id); if (f.task) store.pickleReply(f.task, `${f.note ? `${f.note}\n` : ''}@${f.id}`); } });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${srv.address().port}/${key}`;
+  try {
+    const t = store.add({ text: '견적 찾아 줘', by: 'test' });
+    // raw upload with ?name= and task → Pickle's reply "@F1" in the task
+    const png = Buffer.from('89504e470d0a1a0a0000', 'hex');
+    const r1 = await (await fetch(`${base}/upload?name=quote.png&task=${t.id}&note=${encodeURIComponent('견적서 캡처')}`, { method: 'POST', body: png, headers: { 'content-type': 'application/octet-stream' } })).json();
+    assert.strictEqual(r1.id, 'F1'); assert.strictEqual(r1.mention, '@F1'); assert.strictEqual(r1.kind, 'image');
+    assert.strictEqual(r1.url, 'https://relay.example/' + key + '/f/F1');
+    assert.match(store.find(t.id).messages.at(-1).text, /견적서 캡처\n@F1/);
+    // the image comes back with safe headers; the task JSON lists the mentioned file
+    const g = await fetch(`${base}/f/F1`);
+    assert.strictEqual(g.headers.get('content-type'), 'image/png');
+    assert.strictEqual(g.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(g.headers.get('content-security-policy'), /sandbox/);
+    assert.deepStrictEqual(Buffer.from(await g.arrayBuffer()), png);
+    const tj = await (await fetch(`${base}/t/${t.id}`, { headers: { accept: 'application/json' } })).json();
+    assert.deepStrictEqual(tj.files.map((f) => f.id), ['F1']);
+    // an HTML file is never served inline
+    const h = await (await fetch(`${base}/upload`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'x.html', data: Buffer.from('<script>1</script>').toString('base64') }) })).json();
+    const hg = await fetch(`${base}/f/${h.id}`);
+    assert.strictEqual(hg.headers.get('content-type'), 'application/octet-stream');
+    assert.match(hg.headers.get('content-disposition'), /^attachment/);
+    // multipart form (the upload form on the task page) with a call recording → transcribed through the queue
+    const fd = new FormData();
+    fd.append('task', t.id); fd.append('note', '통화');
+    fd.append('file', new Blob([Buffer.from('ID3fakeaudio')]), '통화 0312.m4a');
+    const r3 = await fetch(`${base}/upload`, { method: 'POST', body: fd, redirect: 'manual' });
+    assert.strictEqual(r3.status, 303);
+    const a = files.list().at(-1);
+    assert.strictEqual(a.kind, 'audio'); assert.strictEqual(a.name, '통화 0312.m4a');
+    for (let i = 0; i < 50 && files.find(a.id).transcript?.status !== 'done'; i++) await new Promise((ok) => setTimeout(ok, 20));
+    assert.strictEqual(files.find(a.id).transcript.status, 'done');
+    assert.strictEqual(runs[0][0], 'py');
+    assert.strictEqual(await (await fetch(`${base}/f/${a.id}/transcript`)).text(), '[00:00] 내일 3시 회의');
+    // MCP: tools listed, get_file returns the transcript
+    const mcp = async (body) => (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }) })).json();
+    const tl = await mcp({ method: 'tools/list' });
+    assert.ok(['upload_file', 'list_files', 'get_file'].every((n) => tl.result.tools.some((x) => x.name === n)));
+    const gf = JSON.parse((await mcp({ method: 'tools/call', params: { name: 'get_file', arguments: { id: `@${a.id}` } } })).result.content[0].text);
+    assert.strictEqual(gf.transcript_text, '[00:00] 내일 3시 회의');
+    // for a hub session, @F becomes the local path
+    assert.ok(files.expand('이거 봐 @F1').includes(files.find('F1').path));
+    assert.strictEqual(files.expand('@F99 없음'), '@F99 없음');
+    // the guide explains it
+    assert.match(await (await fetch(`${base}/llms.txt`)).text(), /@F3/);
+    assert.deepStrictEqual(uploads.length, 3);
+  } finally { srv.close(); }
+});
