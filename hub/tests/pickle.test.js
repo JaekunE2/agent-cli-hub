@@ -111,3 +111,36 @@ test('pickle: login page, cookie session, Basic auth, lockout', async () => {
     assert.strictEqual((await fetch(`${base}/${key}/tasks`)).status, 200, 'secret address still works');
   } finally { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('pickle: sessions that asked are told, app settings and the public-address override', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pickle-watch-'));
+  try {
+    const store = createStore(dir);
+    const t = store.add({ text: 'from a session', by: 't:5' });
+    assert.deepStrictEqual(t.watch, ['t:5']);
+    assert.deepStrictEqual(store.add({ text: 'from the web', by: 'web' }).watch, []);
+    store.say('P1', 'more', 't:7');
+    assert.deepStrictEqual(store.find('P1').watch, ['t:5', 't:7']);
+    store.watch('P1', 't:5', false);
+    assert.deepStrictEqual(store.find('P1').watch, ['t:7']);
+    assert.throws(() => store.watch('P1', 'c:12'), /t:12/);
+
+    // the plugin as an App Store app: settings instead of config.json, side instance = no listener
+    const plugin = require('../plugins/pickle/server');
+    const p = plugin({ id: 'pickle', config: {}, settings: { PICKLE_PORT: '7999', PICKLE_PUBLIC_URL: 'https://relay.example:9000/' }, instance: { main: false },
+      baseDir: dir, dataDir: dir, routeBase: '/api/plugins/pickle', hub: {}, log() {} });
+    assert.strictEqual(p.enabled, true);
+    const call = (pth, method = 'GET', b = {}) => new Promise((ok) => {
+      p.handleApi(pth, new URL(`http://x${pth}`), { method }, {}, async () => b, (res, code, body) => ok({ code, body }));
+    });
+    let r = await call('/api/plugins/pickle');
+    assert.strictEqual(r.body.publicUrl, 'https://relay.example:9000');
+    assert.strictEqual(r.body.port, 7999);
+    r = await call('/api/plugins/pickle/config', 'POST', { publicUrl: 'https://other.example' });
+    assert.strictEqual(r.body.publicUrl, 'https://other.example');
+    assert.strictEqual((await call('/api/plugins/pickle/config', 'POST', { publicUrl: 'javascript:alert(1)' })).code, 400);
+    assert.strictEqual((await call('/api/plugins/pickle/add')).code, 405);
+    r = await call('/api/plugins/pickle/config', 'POST', { reset: true });
+    assert.strictEqual(r.body.publicUrl, 'https://relay.example:9000');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

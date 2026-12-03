@@ -28,7 +28,8 @@ module.exports = function cli(ctx) {
       const text = await readText(2);
       if (!text) die('usage: ccd pickle add "web task: what to search / sign up / fill in, and what result you want" [--title T]');
       const r = await call(`${R}/add`, { text, title: flags.title, by: me() });
-      return console.log(`${r.item.id} added: ${r.item.title}  (Pickle picks it up at its next check)`);
+      const told = (r.item.watch || []).length ? `; when Pickle replies, ${r.item.watch.join(', ')} gets a notice` : '';
+      return console.log(`${r.item.id} added: ${r.item.title}  (Pickle picks it up at its next check${told})`);
     }
     if (sub === 'show') {
       if (!id) die('usage: ccd pickle show <id>');
@@ -44,8 +45,35 @@ module.exports = function cli(ctx) {
     if (sub === 'say') {
       const text = await readText(3);
       if (!id || !text) die('usage: ccd pickle say <id> "follow-up for Pickle"');
-      const r = await call(`${R}/say`, { id, text });
+      const r = await call(`${R}/say`, { id, text, by: me() });
       return console.log(`${r.item.id} → ${r.item.status}`);
+    }
+    if (sub === 'watch' || sub === 'unwatch') {
+      const term = flags.to || (process.env.ACH_TERM_ID ? `t:${process.env.ACH_TERM_ID}` : '');
+      if (!id || !term) die(`usage: ccd pickle ${sub} <id> [--to t:N]   (inside a hub terminal: the session itself)`);
+      const r = await call(`${R}/watch`, { id, term, on: sub === 'watch' });
+      return console.log(`${r.item.id} notices → ${(r.item.watch || []).join(', ') || 'nobody'}`);
+    }
+    if (sub === 'wait') {
+      if (!id) die('usage: ccd pickle wait <id> [--timeout 3600]   (returns when Pickle writes to the task)');
+      const count = (x) => (x.messages || []).filter((m) => m.from === 'pickle').length;
+      const first = (await call(`${R}/show/${encodeURIComponent(id)}`)).item;
+      const start = count(first), until = Date.now() + Number(flags.timeout || 3600) * 1000;
+      while (Date.now() < until) {
+        await new Promise((ok) => setTimeout(ok, 20000));
+        const x = (await call(`${R}/show/${encodeURIComponent(id)}`)).item;
+        if (count(x) > start) return console.log(`${x.id} [${x.status}] Pickle replied — read it with: ccd pickle show ${x.id}`);
+        if (x.status === 'dropped') return console.log(`${x.id} was cancelled`);
+      }
+      die(`no reply from Pickle on ${id} yet (timeout)`);
+    }
+    if (sub === 'config') {
+      const body = {};
+      if (flags['public-url'] !== undefined) body.publicUrl = flags['public-url'] === true ? '' : flags['public-url'];
+      if (flags.port !== undefined) body.port = Number(flags.port);
+      if (flags.reset) body.reset = true;
+      const r = Object.keys(body).length ? await call(`${R}/config`, body) : await call(R);
+      return console.log(`public: ${r.publicUrl || '(none)'}\nlogin: ${r.loginUrl}${r.loginUser ? ` (user ${r.loginUser})` : ' (no login account yet: hub Pickle view → connection)'}\nlistening: ${r.host}:${r.port} ${r.listening ? 'yes' : `no${r.listenError ? ` (${r.listenError})` : ''}`}`);
     }
     if (['done', 'drop', 'reopen'].includes(sub)) {
       if (!id) die(`usage: ccd pickle ${sub} <id>`);
@@ -55,9 +83,9 @@ module.exports = function cli(ctx) {
     }
     if (sub === 'url') {
       const r = await call(R);
-      return console.log(`${r.address || '(no public address: config pickle.publicUrl)'}\nlocal: ${r.local}  listening: ${r.listening}${r.listenError ? ` (${r.listenError})` : ''}`);
+      return console.log(`${r.address || '(no public address yet: ccd pickle config --public-url https://…)'}\nlocal: ${r.local}  listening: ${r.listening}${r.listenError ? ` (${r.listenError})` : ''}`);
     }
-    die('usage: ccd pickle [ls|add|show|say|done|drop|reopen|url]');
+    die('usage: ccd pickle [ls|add|show|say|watch|unwatch|wait|done|drop|reopen|url|config]');
   }
   return { commands: { pickle } };
 };
