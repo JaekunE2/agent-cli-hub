@@ -1,0 +1,37 @@
+/* Keep mobile rules separate so desktop and preview work can evolve independently. */
+@media (max-width: 760px) {
+  html, body { height: var(--mobile-vh, 100dvh); min-height: 0; }
+  body { overflow: hidden; }
+  main, #view, .chat-shell { min-height: 0; min-width: 0; }
+  .mtop { padding-top: max(4px, env(safe-area-inset-top)); padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  .mtop button { min-width: 44px; min-height: 44px; }
+  .bar:has(.session-head) { padding: 6px max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); }
+  .session-head { gap: 4px; }
+  .session-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-actions, .session-actions:has([data-account-recommend]) { flex: 1 0 100%; width: 100%; min-width: 0; margin: 0; flex-wrap: nowrap; gap: 4px; }
+  .session-actions > button { min-height: 44px; flex-shrink: 0; }
+  .session-actions [data-account-recommend] { flex: 1; min-width: 0; padding-inline: 5px; font-size: 12px; }
+  .session-actions [data-account-choose] { padding-inline: 6px; font-size: 12px; }
+  .session-actions .folder-badge { width: 44px; min-width: 44px; max-width: 44px; height: 44px; justify-content: center; padding: 0; }
+  .session-actions .folder-badge .folder-short { display: none; }
+  .session-actions .icon-btn.btn-sm { width: 44px; height: 44px; min-height: 44px; }
+  .session-views { overscroll-behavior-x: contain; padding-top: 0; }
+  .session-views .seg button, .session-views .bar-face-btn, .session-views [data-ts-subagents] { min-height: 44px; height: 44px; min-width: 44px; }
+  .chat-reply-bar { padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)); }
+  .chat-reply-in { gap: 4px; padding: 4px; }
+  .chat-reply-in textarea { font-size: 16px; min-height: 44px; max-height: min(140px, calc(var(--mobile-vh, 100dvh) * .28)); }
+  .chat-reply-in [data-chat-attach], .chat-reply-in .filebtn, .chat-reply-in [data-chat-app-pick], .chat-reply-in button.primary { width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; }
+  .chat-reply-in button.primary { font-size: 0; }
+  .chat-reply-in button.primary:not(:has(svg))::after { content: '➤'; font-size: 22px; }
+  .chat-reply-in button.primary svg { width: 20px; height: 20px; }
+  .chat-reply-in button.primary:disabled { opacity: .55; }
+  .chat, .drw-body, .side { overscroll-behavior-y: contain; }
+  .side { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); max-height: var(--mobile-vh, 100dvh); box-sizing: border-box; }
+  .side .srow { min-height: 44px; }
+  .side button.snav-item { min-height: 44px; }
+  .drw-panel { height: var(--mobile-vh, 100dvh); max-height: 100%; }
+  .drw-head { padding-top: max(12px, env(safe-area-inset-top)); }
+  .drw-head button, .drw-foot button { min-height: 44px; min-width: 44px; }
+  .drw-body input, .drw-body select, .drw-body textarea { font-size: 16px; }
+  .tdock-comp textarea { max-height: min(140px, calc(var(--mobile-vh, 100dvh) * .28)); }
+}

@@ -10,7 +10,7 @@ This PC runs Agent CLI Hub, a local server ({{HUB}}, http://127.0.0.1:7777) that
 ```
 "{{NODE}}" "{{HUB}}\ccd.js" <command> ...
 ```
-Every command starts the server if it is down. Run it with no arguments for the full help.
+If the server is down, use `ccd up` to start it. Run `ccd --help` for available commands. On PowerShell without a `ccd` alias, use the Node invocation above.
 
 ## Commands
 
@@ -30,9 +30,15 @@ Every command starts the server if it is down. Run it with no arguments for the 
 | Continue a session on another of your accounts | `ccd switch <session\|target> [--account auto\|ID]` (works for codex terminals too) |
 | Second opinion from GPT (Codex CLI, read-only) | `ccd gpt "prompt" [--file a,b] [--image x.png] [--cd DIR]` |
 | Autonomous research projects | `ccd research ls \| show <slug> \| msg <slug> <text> \| pause <slug> \| resume <slug>` |
+| Lightweight hub apps (run & read outputs) | `ccd app ls \| run <id> [--action A] [--wait] \| data <id> [--file latest] [--q K] \| files <id> \| import <dir> \| rm <id>` |
+| Scheduled CLI runs (add/remove/run/pause/resume) | `ccd schedule ls \| add --name N --project P (--every M \| --cron E) --prompt "..." [--cli codex\|claude\|agy] \| rm <id\|name> \| pause <id\|name> \| resume <id\|name> \| run <id\|name> \| runs <id\|name>` |
+| Calendar events and tasks | `ccd calendar ls [--date YYYY-MM-DD]` · `ccd calendar add "title" --date YYYY-MM-DD [--time HH:MM]` · `ccd calendar task "title" --date YYYY-MM-DD [--tags tag1,tag2]` |
 | GPU status and queue | `ccd gpu` · plan: `ccd gpu plan --mem 12G --est 90m` |
 | **Run a GPU job through the queue** | `ccd gpu run --mem 12G [--ram 40G] --est 90m --label <name> -- <command>` → waits its turn, runs with CUDA_VISIBLE_DEVICES set, releases when it ends (`--exclusive` = whole GPU) |
-| Register an output (video, PDF, figure) on your session's "Outputs" tab | `ccd artifact add <path> [--title T]` |
+| Register an output (video, PDF, figure) on your session's "Outputs" tab | `ccd artifact add <path> [--title T] [--session t:N]` |
+| Search file names within a workspace | `ccd files find <name> --cwd DIR --json` |
+| Inspect or deploy Hub-bundled skills and harness | `ccd harness status --json` · `ccd harness sync` |
+| Read locally recorded Codex usage | `ccd codex tokens [account] --week --json` |
 | Browser URL for the user | `ccd url` |
 
 **`<target>`**: `t:<id>` a hub terminal (exact screen, real keys) · `c:<pid>` an existing console window · a session-id prefix, a session name, or part of a window title.
@@ -47,6 +53,8 @@ ccd wait t:<id> --timeout 1800 -n 60
 ccd log <that session's id> -n 10
 ```
 Codex works the same way: `ccd new codex --cwd …`, then `send` / `wait` / `log`.
+
+**Remote GPU work**: `ccd gpu` shows server IDs and `ccd gpu plan --mem 8G --est 30m` shows capacity. Use `ccd gpu run --gpu <server-id> --mem 8G --est 30m --label job -- python train.py` for a project already on the remote server. Remote execution uses an SSH key or the password saved in Hub. Run password-based jobs from the Hub PC. `--gpu auto` requires `--sync <project directory>` unless the command is Windows-only and stays local.
 
 **Continue an old conversation in place**: `ccd new claude --resume <id>` or `ccd new codex --resume <id>` (the hub opens it in the conversation's own folder). `ccd search <id prefix>` finds it.
 

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenClaw 비서 게이트웨이 — Agent CLI Hub</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="title">OpenClaw 비서 게이트웨이</span>
+          <span id="gwBadge" class="badge badge-idle">확인 중</span>
+        </div>
+        <div class="actions">
+          <button id="btnInstall" class="btn btn-secondary" type="button">설치/준비</button>
+          <button id="btnStart" class="btn btn-primary" type="button">Gateway 시작</button>
+          <button id="btnStop" class="btn btn-secondary" type="button">Gateway 중지</button>
+          <a id="btnOpenOrigin" class="btn btn-ghost hidden" href="#" target="_blank" rel="noopener">OpenClaw 대시보드</a>
+          <button id="btnRefresh" class="btn btn-ghost" type="button">새로고침</button>
+        </div>
+      </header>
+
+      <section class="env-strip" aria-label="환경 진단">
+        <div id="envChips" class="chips"></div>
+        <div id="envHint" class="env-hint"></div>
+      </section>
+
+      <main class="grid">
+        <section class="card">
+          <div class="card-head">
+            <h2>비서 작업 지시</h2>
+          </div>
+          <form id="promptForm" class="prompt-form">
+            <label class="sr-only" for="promptInput">OpenClaw 작업 지시</label>
+            <textarea
+              id="promptInput"
+              rows="3"
+              placeholder="OpenClaw에게 맡길 조사·정리·적재 작업을 입력하세요"
+            ></textarea>
+            <textarea
+              id="dataInput"
+              rows="2"
+              placeholder="전달할 데이터(JSON) 또는 참고 파일 경로 (선택)"
+            ></textarea>
+            <div class="form-row">
+              <div class="presets">
+                <button type="button" class="chip-btn" data-preset="오늘 주요 기술 뉴스를 요약해서 정리해줘">뉴스 요약</button>
+                <button type="button" class="chip-btn" data-preset="연결된 스킬과 도구 상태를 확인해줘">상태 점검</button>
+              </div>
+              <button id="btnRun" class="btn btn-primary" type="submit">작업 실행</button>
+            </div>
+          </form>
+
+          <div id="runNotice" class="notice hidden" role="status"></div>
+
+          <div class="subhead">
+            <h3>실행 결과</h3>
+          </div>
+          <pre id="outputBox" class="code-box" aria-label="실행 결과">실행 결과가 여기에 표시됩니다.</pre>
+
+          <div class="subhead">
+            <h3>게이트웨이 &amp; 설치 로그</h3>
+            <button id="btnLogs" class="btn btn-ghost btn-sm" type="button">로그 갱신</button>
+          </div>
+          <pre id="logBox" class="code-box log-box" aria-label="로그"></pre>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>비서용 스킬 · MCP 선택</h2>
+            <button id="btnSaveBindings" class="btn btn-primary btn-sm" type="button">선택 저장</button>
+          </div>
+          <p class="help-text">
+            Hub 통합 볼트에 등록된 스킬과 MCP 중 OpenClaw 비서가 사용할 항목을 지정합니다.
+          </p>
+          <div class="vault-toolbar">
+            <input id="vaultSearch" class="vault-search" type="search" placeholder="스킬 · MCP 검색..." />
+            <span id="vaultBindingMeta" class="badge badge-idle">스킬 0 · MCP 0</span>
+          </div>
+          <div class="vault-cols">
+            <div>
+              <div class="subhead"><h3>스킬 (Skills)</h3></div>
+              <div id="vaultSkillList" class="vault-list" aria-label="비서용 스킬 목록">불러오는 중...</div>
+            </div>
+            <div>
+              <div class="subhead"><h3>MCP 서버</h3></div>
+              <div id="vaultMcpList" class="vault-list" aria-label="비서용 MCP 목록">불러오는 중...</div>
+            </div>
+          </div>
+
+          <div class="subhead">
+            <h3>OpenClaw Skills 상태</h3>
+            <button id="btnSkills" class="btn btn-secondary btn-sm" type="button">스킬 조회</button>
+          </div>
+          <pre id="skillsBox" class="code-box" aria-label="OpenClaw Skills">스킬 조회 버튼을 눌러 연결된 스킬을 확인하세요.</pre>
+
+          <div class="subhead">
+            <h3>최근 산출물</h3>
+            <button id="btnOutputs" class="btn btn-ghost btn-sm" type="button">목록 갱신</button>
+          </div>
+          <pre id="outputsBox" class="code-box log-box" aria-label="산출물 목록"></pre>
+
+          <div class="subhead">
+            <h3>세션 내부에서 호출하기 (Claude / Codex)</h3>
+          </div>
+          <p class="help-text">
+            세션 터미널에서 아래 명령으로 OpenClaw 비서에게 파일·데이터를 넘기고 산출물을 받을 수 있습니다.
+          </p>
+          <div class="cli-box">
+            <code id="cliSnippet">node apps/openclaw/cli.js run "작업 내용" --session t:1</code>
+            <button id="btnCopyCli" class="btn btn-ghost btn-sm" type="button">복사</button>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>

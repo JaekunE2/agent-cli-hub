@@ -1,0 +1,85 @@
+:root {
+  color-scheme: dark;
+  --surface: #0e1117;
+  --panel: #171b24;
+  --canvas: #10131a;
+  --text: #edf0f6;
+  --muted: #aeb8c8;
+  --border: #303846;
+  --primary: #a9c2ff;
+  --primary-text: #141e34;
+  font: 15px/1.55 system-ui, sans-serif;
+  background: var(--surface);
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(100%, 92rem); margin-inline: auto; padding: clamp(1rem, 4vw, 3rem); }
+header, footer { display: flex; justify-content: space-between; align-items: center; gap: .8rem; }
+header { margin-bottom: 1rem; }
+h1 { font-size: clamp(1.15rem, 3vw, 1.8rem); margin: 0; }
+h2 { font-size: 1.2rem; margin: 0 0 1rem; }
+button, select, input { font: inherit; }
+button, select {
+  min-height: 2.75rem; padding: .45rem .8rem; border-radius: .55rem;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+}
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--primary); }
+button:disabled, select:disabled { cursor: default; opacity: .5; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.primary { background: var(--primary); color: var(--primary-text); font-weight: 650; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem); gap: 1rem; align-items: start; }
+.stage {
+  position: relative; overflow: hidden;
+  min-height: 29rem; display: grid; place-items: center; border-radius: .8rem; padding: 1rem;
+  border: 1px solid var(--border); background: var(--canvas); text-align: center;
+}
+canvas {
+  display: block; max-width: 100%; max-height: 72vh; height: auto; object-fit: contain;
+  transform-origin: center center; will-change: transform;
+  background-color: var(--canvas);
+  background-image: conic-gradient(var(--border) 25%, transparent 0 50%, var(--border) 0 75%, transparent 0);
+  background-size: 1rem 1rem; cursor: crosshair;
+}
+.stage-zoom {
+  position: absolute; right: .75rem; bottom: .75rem; z-index: 2;
+  display: inline-flex; align-items: center; gap: .25rem; padding: .25rem;
+  border-radius: .55rem; border: 1px solid var(--border); background: rgb(23 27 36 / .9);
+}
+.stage-zoom button { min-height: 2rem; padding: .2rem .55rem; font-size: .85rem; }
+[hidden] { display: none !important; }
+aside, dialog { background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; padding: 1rem; color: var(--text); }
+aside, #upload, .correction, .view-mode-wrap, .depth-range-row, .download-actions, .bg-mode-wrap { display: grid; gap: .6rem; }
+.bg-mode-row { display: flex; gap: .5rem; align-items: center; }
+.bg-mode-row select { flex: 1; }
+.bg-mode-row input[type=color] { width: 2.75rem; height: 2.75rem; padding: .15rem; border-radius: .55rem; border: 1px solid var(--border); background: var(--panel); cursor: pointer; }
+.only-selected-row { margin-top: .25rem; padding-top: .35rem; border-top: 1px solid var(--border); }
+#depth-controls { display: grid; gap: .5rem; }
+.depth-range-row { gap: .25rem; }
+.depth-range-row label { display: flex; justify-content: space-between; font-size: .9rem; }
+input[type=range] { width: 100%; accent-color: var(--primary); }
+input[type=file], select { min-width: 0; max-width: 100%; }
+input[type=checkbox] { accent-color: var(--primary); }
+fieldset { border: 1px solid var(--border); margin: 0; border-radius: .55rem; }
+fieldset label { display: block; padding-block: .15rem; }
+small, #placeholder, dialog p { color: var(--muted); }
+#status, #settings-status { margin: 0; overflow-wrap: anywhere; }
+#status:empty, #settings-status:empty { display: none; }
+.timings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem; }
+.timing-chip {
+  display: flex; justify-content: space-between; align-items: center; gap: .4rem;
+  padding: .28rem .55rem; border-radius: .45rem; border: 1px solid var(--border);
+  background: var(--canvas); font-size: .8rem;
+}
+.timing-chip span { color: var(--muted); }
+.timing-chip b { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
+.timing-chip.total { grid-column: 1 / -1; border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+dialog { width: min(calc(100% - 2rem), 27rem); }
+dialog::backdrop { background: rgb(0 0 0 / .65); }
+dialog select { width: 100%; margin-top: .35rem; }
+footer { justify-content: flex-end; margin-top: 1rem; }
+@media (max-width: 44rem) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .stage { min-height: 12rem; }
+}

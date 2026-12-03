@@ -1,0 +1,17 @@
+{
+  "id": "openclaw",
+  "name": "OpenClaw 비서",
+  "description": "CHBot(OpenClaw) 개인 비서 위젯 및 Hub 연동 API 플러그인",
+  "apiVersion": 1,
+  "requires": { "ccd": ">=1.0.0" },
+  "server": "server.js",
+  "scripts": ["ui.js"],
+  "styles": ["ui.css"],
+  "routes": [
+    "GET  /api/plugins/openclaw/status   OpenClaw 컨트롤 서버 상태 확인",
+    "POST /api/plugins/openclaw/ask      OpenClaw 비서에게 질문/지시 전송",
+    "POST /api/plugins/openclaw/start    OpenClaw Gateway 시작",
+    "POST /api/plugins/openclaw/stop     OpenClaw Gateway 중지",
+    "GET  /api/plugins/openclaw/outputs  최근 OpenClaw 산출물 목록"
+  ]
+}

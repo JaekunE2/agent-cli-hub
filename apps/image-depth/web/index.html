@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>이미지 레이어 분리</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="editor.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>이미지 레이어 분리</h1>
+      <button id="open-settings" type="button">앱 설정</button>
+    </header>
+    <div class="workspace">
+      <section class="stage" aria-label="이미지 미리보기">
+        <p id="placeholder">사진을 선택하면 이곳에서 레이어를 확인할 수 있습니다.</p>
+        <canvas id="preview" hidden aria-label="레이어 미리보기. 보정할 물체를 클릭하세요."></canvas>
+        <div class="stage-zoom" id="stage-zoom" hidden>
+          <button id="zoom-out" type="button" aria-label="축소" title="축소">−</button>
+          <button id="zoom-reset" type="button" title="원래 크기">100%</button>
+          <button id="zoom-in" type="button" aria-label="확대" title="확대">+</button>
+        </div>
+      </section>
+      <aside>
+        <form id="upload">
+          <label for="file">이미지</label>
+          <input id="file" type="file" accept=".jpg,.jpeg,.png,.webp">
+          <small>JPG, PNG, WebP · 최대 12 MB</small>
+          <button class="primary" id="split">레이어 분리</button>
+        </form>
+        <p id="status" role="status" aria-live="polite"></p>
+        <div id="timings" class="timings-grid" hidden></div>
+        <div class="view-mode-wrap">
+          <label for="view-mode">보기 모드</label>
+          <select id="view-mode">
+            <option value="layers">레이어 분리</option>
+            <option value="source">원본</option>
+            <option value="depth">Depth 컬러맵</option>
+            <option value="depth-overlay">Depth 오버레이</option>
+            <option value="depth-edge">Depth Edge (float32)</option>
+          </select>
+        </div>
+        <fieldset id="depth-controls" hidden disabled>
+          <legend>Depth 필터</legend>
+          <div class="depth-range-row">
+            <label for="depth-min">최소 깊이 <span id="depth-min-val">0%</span></label>
+            <input id="depth-min" type="range" min="0" max="100" value="0">
+          </div>
+          <div class="depth-range-row">
+            <label for="depth-max">최대 깊이 <span id="depth-max-val">100%</span></label>
+            <input id="depth-max" type="range" min="0" max="100" value="100">
+          </div>
+          <small>이미지를 클릭하면 해당 깊이 구간을 제거합니다.</small>
+          <button id="depth-reset" type="button" disabled>Depth 제거 초기화</button>
+        </fieldset>
+        <fieldset id="layers" disabled>
+          <legend>레이어</legend>
+          <label><input type="checkbox" value="1" checked> 전경</label>
+          <label><input type="checkbox" value="2" checked> 중경</label>
+          <label><input type="checkbox" value="3" checked> 배경</label>
+          <label class="only-selected-row"><input id="only-selected" type="checkbox" disabled> 선택한 개체만 보기</label>
+        </fieldset>
+        <div class="bg-mode-wrap">
+          <label for="bg-mode">배경 색상</label>
+          <div class="bg-mode-row">
+            <select id="bg-mode">
+              <option value="transparent">투명</option>
+              <option value="white">흰색</option>
+              <option value="black">검은색</option>
+              <option value="custom">직접 선택</option>
+            </select>
+            <input id="bg-color" type="color" value="#1e2430" hidden aria-label="배경 색상 선택">
+          </div>
+        </div>
+        <div class="correction">
+          <label for="object">보정할 물체</label>
+          <select id="object" disabled><option value="">선택</option></select>
+          <label for="move">옮길 레이어</label>
+          <select id="move" disabled>
+            <option value="1">전경</option>
+            <option value="2">중경</option>
+            <option value="3">배경</option>
+          </select>
+          <button id="reset" type="button" disabled>보정 초기화</button>
+        </div>
+        <div class="download-actions">
+          <button id="download-png" type="button" disabled>보정 이미지 PNG 다운로드</button>
+          <button id="download" type="button" disabled>투명 PNG ZIP 다운로드</button>
+        </div>
+      </aside>
+    </div>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <form id="settings-form">
+        <h2 id="settings-title">앱 설정</h2>
+        <label for="depth-model">Depth 모델</label>
+        <select id="depth-model">
+          <option value="depth-anything-v2">Depth Anything V2 Small (기본 · CPU/GPU)</option>
+          <option value="depth-pro-2-small">Apple Depth Pro 2 Small (경량 · 99 MB · GPU 전용)</option>
+          <option value="depth-pro-2">Apple Depth Pro 2 Base (고정밀 · 240 MB · GPU 전용)</option>
+        </select>
+        <label for="device">처리 장치</label>
+        <select id="device"><option value="cpu">CPU</option></select>
+        <p>Apple Depth Pro 2는 GPU에서만 실행됩니다. GPU 작업은 Hub 대기열에서 실행하며, 원격 GPU를 선택하면 이미지가 해당 서버로 전송됩니다. 장치/모델 첫 실행에는 준비 시간이 필요할 수 있습니다.</p>
+        <p id="settings-status" role="status"></p>
+        <footer>
+          <button id="close-settings" type="button">닫기</button>
+          <button class="primary" id="save-device">저장</button>
+        </footer>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

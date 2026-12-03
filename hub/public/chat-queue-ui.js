@@ -1,0 +1,152 @@
+'use strict';
+
+const chatQueueLabels = {
+  queued: '전송 대기',
+  submitting: 'CLI 제출 시도',
+  'not-sent': '미전송',
+  uncertain: '전달 여부 확인 필요',
+};
+
+let chatQueuePanelId = 0;
+function mountChatQueue(root) {
+  const endpoint = '/api/term/chat-queue';
+  const id = `chat-queue-${++chatQueuePanelId}`;
+  root.innerHTML = `<section id="${id}" class="chat-queue-panel" aria-label="메시지 전송 대기열" hidden>
+    <p class="ums" role="status" data-queue-note></p><ol class="chat-queue-list"></ol>
+  </section><button type="button" class="ghost btn-sm" data-chat-queue aria-controls="${id}" aria-expanded="false"><span></span>${ICO.chevDown || ''}</button>`;
+  const toggle = $('[data-chat-queue]', root);
+  const toggleLabel = $('span', toggle);
+  const panel = $('.chat-queue-panel', root);
+  const note = $('[data-queue-note]', root);
+  const list = $('.chat-queue-list', root);
+  let termId, summary, rendered, lastRead = 0, revision = 0, reading = false, changing = false;
+
+  function label(count) {
+    toggleLabel.textContent = count ? `${'전송 대기'} · ${count}` : '전송 대기';
+    if (!count) {
+      if (root.contains(document.activeElement)) $('[data-chat-prompt]', root.parentElement)?.focus({ preventScroll: true });
+      expand(false);
+    }
+    root.hidden = !count;
+  }
+
+  function render({ items, live }) {
+    label(items.length);
+    const paused = ['not-sent', 'uncertain'].includes(items[0]?.state);
+    note.textContent = paused && items.length > 1 ? '첫 메시지를 처리하면 다음 메시지가 이어서 전송됩니다.' : '';
+    note.hidden = !note.textContent;
+    const html = items.map((item, index) => {
+      const blocked = ['not-sent', 'uncertain'].includes(item.state);
+      const sendNow = live && ['queued', 'not-sent'].includes(item.state);
+      const time = item.at ? new Date(item.at).toLocaleTimeString() : '';
+      return `<li data-queue-id="${esc(item.id)}" data-state="${esc(item.state)}">
+        <div class="chat-queue-row">
+          <span class="ums">${esc(chatQueueLabels[item.state] || item.state)}${time ? ` · ${esc(time)}` : ''}</span>
+          ${item.state !== 'submitting' ? '<button type="button" class="ghost btn-sm" data-queue-action="skip">제거</button>' : ''}
+        </div>
+        <div class="chat-queue-text">${esc(item.text)}</div>
+        ${item.error ? `<p class="ums">${esc(item.error)}</p>` : ''}
+        ${sendNow || blocked ? `<div class="chat-queue-actions">
+          ${sendNow ? '<button type="button" class="btn-sm" data-queue-action="send-now">즉시 보내기</button>' : ''}
+          ${live && item.state === 'uncertain' ? '<button type="button" class="btn-sm" data-queue-action="retry">다시 전송</button>' : ''}
+          ${index === 0 && item.canRecover ? '<button type="button" class="btn-sm primary" data-queue-action="recover">새 세션에서 이어서 전송</button>' : ''}
+          ${item.state === 'uncertain' ? '<button type="button" class="btn-sm" data-queue-action="confirm">받은 것으로 표시</button>' : ''}
+        </div>` : ''}
+      </li>`;
+    }).join('');
+    if (html === rendered) return;
+    const focused = list.contains(document.activeElement) && document.activeElement;
+    const rowId = focused && focused.closest('[data-queue-id]')?.dataset.queueId;
+    const scroll = panel.scrollTop;
+    list.innerHTML = rendered = html;
+    panel.scrollTop = scroll;
+    if (focused) {
+      const next = [...list.children].find(row => row.dataset.queueId === rowId)?.querySelector(`[data-queue-action="${focused.dataset.queueAction}"]`);
+      (next || toggle).focus({ preventScroll: true });
+    }
+  }
+
+  async function load(action, row) {
+    if (!termId || changing || (!action && reading)) return;
+    const request = ++revision;
+    const currentTerm = termId;
+    const current = () => root.isConnected && request === revision && currentTerm === termId;
+    reading = true;
+    changing = Boolean(action);
+    lastRead = Date.now();
+    if (action) list.setAttribute('aria-busy', 'true');
+    try {
+      const response = action
+        ? await api(endpoint, { requireOk: true, method: 'POST', body: { termId, id: row.dataset.queueId, expectedState: row.dataset.state, action } })
+        : await api(`${endpoint}?term=${encodeURIComponent(termId)}`, { requireOk: true });
+      if (current()) render(response);
+      if (action) {
+        void refreshOverview();
+        if (response.recoveredTerm && current()) {
+          openResumedTerm(response.recoveredTerm, { kind: 'codex' }, 'chat');
+          toast('남아 있는 대화 이력과 메시지를 새 Codex 세션에 전달했습니다.');
+        }
+      }
+    } catch (error) {
+      if (current()) {
+        note.hidden = false;
+        note.textContent = error.message;
+      }
+    } finally {
+      if (request === revision) {
+        reading = changing = false;
+        list.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function expand(open) {
+    panel.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      root.hidden = false;
+      void load();
+    }
+  }
+  toggle.onclick = () => expand(panel.hidden);
+  list.onclick = event => {
+    const button = event.target.closest('[data-queue-action]');
+    if (!button || changing) return;
+    const row = button.closest('[data-queue-id]');
+    const action = button.dataset.queueAction;
+    if (action === 'retry' && row.dataset.state === 'uncertain'
+      && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+    if (action === 'skip') {
+      const prompt = row === list.firstElementChild && list.children.length > 1
+        ? '이 메시지를 대기열에서 제외하고 다음 메시지로 진행할까요?'
+        : '이 메시지를 대기열에서 제외할까요?';
+      if (!confirm(prompt)) return;
+    }
+    void load(action, row);
+  };
+  root.openQueue = () => { expand(true); toggle.focus({ preventScroll: true }); };
+  return term => {
+    if (String(term?.id || '') !== termId) {
+      termId = root.dataset.queueTerm = String(term?.id || '');
+      ++revision;
+      reading = changing = false;
+      list.removeAttribute('aria-busy');
+      list.innerHTML = rendered = '';
+      note.textContent = '';
+      expand(false);
+      summary = '';
+    }
+    const state = term?.queuedChatState;
+    const count = term?.queuedChatCount || 0;
+    const next = `${state}:${count}`;
+    if (summary !== next) { summary = next; label(count); lastRead = 0; }
+    if (!panel.hidden && Date.now() - lastRead >= 2500) void load();
+  };
+}
+
+async function openChatQueue(termId) {
+  const find = () => [...document.querySelectorAll('[data-chat-queue-host]')]
+    .find(root => root.dataset.queueTerm === String(termId) && root.getClientRects().length);
+  if (!find()) await select({ kind: 'term', id: termId }, 'chat', true);
+  find()?.openQueue();
+}

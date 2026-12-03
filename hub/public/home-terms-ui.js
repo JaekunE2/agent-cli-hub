@@ -1,0 +1,677 @@
+// ---------- Home: Minimal, Airy, Scannable Overview (Zero Sidebar Clutter) ----------
+const terminalAttentionSince = new Map();
+let activeTerminalListKey = '';
+const sessionListTerms = () => state.terms.filter(t => t.agent || !t.windowParent);
+
+function syncTerminalAttention() {
+  const pending = new Set();
+  for (const term of sessionListTerms()) {
+    const reason = sideAttentionReason(term);
+    if (!reason) continue;
+    pending.add(term.id);
+    if (terminalAttentionSince.get(term.id)?.reason !== reason) {
+      terminalAttentionSince.set(term.id, { reason, at: Date.now() });
+    }
+  }
+  for (const id of terminalAttentionSince.keys()) {
+    if (!pending.has(id)) terminalAttentionSince.delete(id);
+  }
+}
+
+function terminalAttentionAge(term) {
+  const at = terminalAttentionSince.get(term.id)?.at;
+  return at ? ago(at) : '';
+}
+
+function termAttentionBadge(term) {
+  const reason = sideAttentionReason(term);
+  const age = terminalAttentionAge(term);
+  return reason ? '<span class="badge warn">' + esc([reason, age].filter(Boolean).join(' · ')) + '</span>' : '';
+}
+
+function activeTerminalsKey() {
+  return JSON.stringify([
+    sessionListTerms().map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
+    visibleConsoles().map(c => [c.id, consoleStateOf(c)]),
+  ]);
+}
+
+const homeKeyOf = () => visibleConsoles().map((c) => c.id).join(',') + '|' + state.terms.map((t) => t.id + (t.exited === null ? '' : 'x')).join(',');
+
+let homeAttentionExpanded = false;
+
+function homeAttentionHTML() {
+  const { replies, attention } = attentionItems();
+  const total = replies.length + attention.length;
+  if (!total) return '';
+  const shownReplies = homeAttentionExpanded ? replies : replies.slice(0, attention.length ? 4 : 5);
+  const shownAttention = homeAttentionExpanded ? attention : attention.slice(0, Math.max(0, 5 - shownReplies.length));
+  const group = (title, items) => items.length ? `<div class="home-attention-list" role="group" aria-label="${title}">
+    <h3 class="ums">${title}</h3>
+    ${items.map(({ title, reason, key, tab, target }) =>
+      `<button type="button" class="ghost" data-home-attention="${esc(JSON.stringify({ key, tab, target }))}">
+        <strong>${esc(title)}</strong><span class="badge warn">${esc(reason)}</span>
+      </button>`).join('')}
+  </div>` : '';
+  return `<section class="home-attention sheet" aria-labelledby="home-attention-title">
+    <div class="sheet-hd"><h2 id="home-attention-title">확인할 작업 <span class="badge lim">${total}</span></h2></div>
+    <div id="homeAttentionItems">${group('입력 필요', shownReplies)}${group('실패·검토', shownAttention)}</div>
+    ${total > 5 ? `<button type="button" class="ghost btn-sm" data-home-attention-more
+      aria-controls="homeAttentionItems" aria-expanded="${homeAttentionExpanded}">${homeAttentionExpanded ? '접기' : `${total - 5}건 더 보기`}</button>` : ''}
+  </section>`;
+}
+
+function updateHomeWidget(id, html) {
+  const host = document.getElementById(id);
+  if (!host || host.contains(document.activeElement) || host._homeHTML === html) return;
+  host.innerHTML = html;
+  host._homeHTML = html;
+}
+
+function homeStatsHTML() {
+  const cons = visibleConsoles();
+  const runTerms = sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t));
+  const busyN = runTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
+
+  const u = state.usage;
+  const okAccs = (u?.accounts || []).filter((a) => a.ok && a.meters?.length);
+  const swapAccs = state.agySwapAccounts || [];
+  const agyGroups = state.agyQuota?.groups || [];
+  const rems = [];
+  for (const a of okAccs) {
+    const ms = keyMeters(a);
+    const used = ms.map((m) => m.usedPercent).filter((v) => v != null && Number.isFinite(Number(v)));
+    if (used.length) rems.push(Math.max(0, Math.round(100 - Math.max(...used))));
+  }
+  if (swapAccs.length) {
+    for (const sa of swapAccs) {
+      const pcts = (sa.groups || []).flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null);
+      if (pcts.length) rems.push(Math.max(0, Math.round(100 - Math.max(...pcts))));
+    }
+  } else if (agyGroups.length) {
+    const pcts = agyGroups.flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null);
+    if (pcts.length) rems.push(Math.max(0, Math.round(100 - Math.max(...pcts))));
+  }
+  const minRemaining = rems.length ? Math.min(...rems) : null;
+
+  const calendar = typeof CAL !== 'undefined' ? CAL.data : null;
+  const calItems = (calendar?.items || []).filter((x) => !(x.kind === 'task' && x.done));
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayList = calItems.filter((x) => x.date === today).sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
+  const overN = calItems.filter((x) => x.kind === 'task' && !x.done && x.date < today).length;
+  const nextEv = todayList[0] || calItems.filter((x) => x.date > today).sort((a, b) => a.date.localeCompare(b.date))[0];
+
+  const g = state.gpu;
+  const g0 = (g?.gpus || []).find((x) => x.index >= 0 && x.enabled !== false);
+
+  const remColor = minRemaining == null ? '' : minRemaining <= 10 ? ' style="color:var(--danger)"' : minRemaining <= 30 ? ' style="color:var(--warn)"' : ' style="color:var(--ok)"';
+  const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
+  const gpuColor = g0 && (g0.util || 0) >= 90 ? ' style="color:var(--danger)"' : '';
+  return `
+    <button type="button" class="h-stat h-stat-term" data-hnav="terms">
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>
+      <div class="h-stat-val">${runTerms.length + cons.length}개</div>
+      <div class="h-stat-sub">${busyN ? `실행 중 ${busyN}` : '실행 중인 세션 없음'}</div>
+    </button>
+    <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>AI 남은 한도</span></div>
+      <div class="h-stat-val"${remColor}>${minRemaining != null ? `${minRemaining}%` : '—'}</div>
+      <div class="h-stat-sub">${minRemaining != null ? `조회된 ${rems.length}개 계정 중 최저` : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
+    </button>
+    <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}</span>` : ''}</div>
+      <div class="h-stat-val">${calendar && !calendar.error ? todayList.length + '건' : '—'}</div>
+      <div class="h-stat-sub">${!calendar ? '불러오는 중…' : calendar.error ? '일정 조회 실패' : nextEv ? `${nextEv.date === today ? '' : esc(nextEv.date.slice(5)) + ' · '}${nextEv.time ? esc(nextEv.time) + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
+    </button>
+    <button type="button" class="h-stat h-stat-gpu" data-hnav="gpu">
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico gpu">${ICO.gpu}</span>GPU 사용률</span></div>
+      <div class="h-stat-val"${gpuColor}>${g0 ? `${g0.util || 0}%` : '—'}</div>
+      <div class="h-stat-sub">${g?.waiting?.length ? `대기 ${g.waiting.length}` : g0 ? `VRAM ${fmtMB(g0.usedMB)} / ${fmtMB(g0.totalMB)}` : !g ? '확인 중…' : '활성 GPU 없음'}</div>
+    </button>`;
+}
+
+function homeListsHTML() {
+  const cons = sortConsolesByState(visibleConsoles());
+  const terms = sortTermsByState(sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t)));
+  const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
+  const merged = [
+    ...terms.map((t) => ({ kind: 'term', rank: STATE_RANK[termStateOf(t)] ?? 9, item: t })),
+    ...cons.map((c) => ({ kind: 'console', rank: STATE_RANK[consoleStateOf(c)] ?? 9, item: c })),
+  ].sort((a, b) => compareUnifiedEntries(a, b, recentMap)).slice(0, 4);
+  const termRows = merged.map((entry) => {
+    if (entry.kind === 'term') {
+      const t = entry.item;
+      const meta = termStatusMeta(t);
+      const kind = t.operator ? 'operator' : t.agent || 'shell';
+      const pj = projectOfTerm(t);
+      return `<div class="m-row" data-open-term="${esc(t.id)}">
+        ${agentIcon(kind, meta.dot)}
+        <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(pj?.name || termKindLabel(t))}</div></div>
+        <div class="m-row-end">${folderBadge(folderTarget(t, true))}<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span></div>
+      </div>`;
+    }
+    const c = entry.item;
+    const st = consoleStateOf(c);
+    return `<div class="m-row" data-open-con="${esc(c.id)}">
+      ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
+      <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
+    </div>`;
+  }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">열린 터미널이 없습니다. 위에서 바로 시작해 보세요.</div>';
+
+  const liveIds = new Set(state.live.map((s) => s.sessionId));
+  for (const t of terms) liveIds.add(t.sessionId);
+  const recents = state.recent.filter((r) => !liveIds.has(r.sessionId) && !isProjectSubRecent(r)).slice(0, 4);
+  const recentRows = recents.map((r) => {
+    const ag = r.agent || 'claude';
+    return `<div class="m-row" data-hrecent="${esc(r.sessionId)}">
+      ${agentIcon(ag)}
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${esc(ago(r.mtime))}</div></div>
+      <div class="m-row-end"><button class="btn-sm" data-hresume="${esc(r.sessionId)}">이어하기</button></div>
+    </div>`;
+  }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">최근 대화 기록이 없습니다.</div>';
+
+  const appsList = (state.homeApps || []).slice(0, 4);
+  const appRows = appsList.map((a) => {
+    const st = a.status === 'running' ? 'running' : (a.latestRun?.status || a.status || 'idle');
+    const bCls = st === 'running' ? 'warn' : st === 'error' ? 'lim' : st === 'ok' ? 'ok' : '';
+    const bTxt = st === 'running' ? '실행 중' : st === 'error' ? '오류' : st === 'ok' ? '완료' : '대기';
+    return `<div class="m-row" data-open-app="${esc(a.id)}">
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(a.name)}</button><div class="m-row-s">${esc(a.description || a.type || '')}</div></div>
+      <div class="m-row-end"><span class="badge ${bCls}">${bTxt}</span></div>
+    </div>`;
+  }).join('') || `<div class="empty">${state.homeAppsError ? '앱을 불러오지 못했습니다.' : state.homeApps ? '등록된 앱이 없습니다.' : '불러오는 중…'}</div>`;
+
+  const schedList = (state.homeSchedules || []).slice(0, 4);
+  const schedRows = schedList.map((s) => {
+    const active = s.state === 'active';
+    const trig = s.trigger ? formatScheduleCadence(s.trigger) : '';
+    const tgt = s.target?.projectId
+      ? ((state.projects || []).find((p) => p.id === s.target.projectId)?.name || s.target.projectId)
+      : base(s.target?.cwd || '');
+    return `<div class="m-row" data-hnav="schedules">
+      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(s.name)}</button><div class="m-row-s">${esc([tgt, s.target?.cli, trig].filter(Boolean).join(' · '))}</div></div>
+      <div class="m-row-end"><span class="badge ${active ? 'ok' : ''}">${active ? '활성' : '일시정지됨'}</span></div>
+    </div>`;
+  }).join('') || `<div class="empty">${state.homeSchedulesError ? '스케줄을 불러오지 못했습니다.' : state.homeSchedules ? '등록된 스케줄이 없습니다.' : '불러오는 중…'}</div>`;
+
+  return `
+    <section class="sheet">
+      <div class="sheet-hd"><h2><span class="sheet-ico acc">${ICO.terminal}</span>열린 터미널</h2><button class="ghost btn-sm" data-hnav="terms">전체 보기 →</button></div>
+      <div>${termRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2><span class="sheet-ico cal">${ICO.chat}</span>최근 대화</h2><button class="ghost btn-sm" data-hnav="terms-recent">전체 보기 →</button></div>
+      <div>${recentRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2><span class="sheet-ico ok">${ICO.clock}</span>스케줄</h2><button class="ghost btn-sm" data-hnav="schedules">전체 보기 →</button></div>
+      <div>${schedRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2><span class="sheet-ico gpu">${ICO.grid}</span>앱스</h2><button class="ghost btn-sm" data-hnav="apps">전체 보기 →</button></div>
+      <div>${appRows}</div>
+    </section>`;
+}
+
+let homeExtrasAt = 0;
+function loadHomeExtras() {
+  const now = Date.now();
+  if (now - homeExtrasAt < 10_000) return;
+  homeExtrasAt = now;
+  Promise.all([
+    api('/api/apps', { requireOk: true }).then((r) => { state.homeApps = r?.apps || []; state.homeAppsError = false; }).catch(() => { state.homeAppsError = true; }),
+    api('/api/schedules', { requireOk: true }).then((r) => { state.homeSchedules = r?.items || []; state.homeSchedulesError = false; }).catch(() => { state.homeSchedulesError = true; }),
+  ]).then(() => {
+    if (state.sel.kind === 'home') {
+      updateHomeWidget('homeLists', homeListsHTML());
+    }
+  });
+}
+
+function refreshHomeWidgets() {
+  if (state.sel.kind !== 'home') return;
+  updateHomeWidget('homeAttention', homeAttentionHTML());
+  updateHomeWidget('homeStats', homeStatsHTML());
+  updateHomeWidget('homeLists', homeListsHTML());
+  loadHomeExtras();
+}
+
+function termCardHTML(t, extraBadge = '') {
+  const meta = termStatusMeta(t);
+  const st = meta.state;
+  const dot = meta.dot;
+  const kind = t.operator ? 'operator' : t.agent || 'shell';
+  const pj = projectOfTerm(t);
+  const pjBadge = pj && !extraBadge ? `<span class="badge c" title="Project: ${esc(pj.name)}">${esc(pj.name)}</span>` : '';
+  const kindBadge = `<span class="badge">${esc(t.operator ? '관제' : t.agent ? '터미널' : '셸')}</span>`;
+  const stBadge = termAttentionBadge(t) || `<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span>`;
+  const closeBtn = st === 'exited'
+    ? `<button class="ghost icon-btn btn-sm" data-term-close="${esc(t.id)}" aria-label="종료된 터미널 닫기" title="종료된 터미널 제거">${ICO.close}</button>`
+    : '';
+  return `<div class="card" data-term="${t.id}"><div class="hd">${agentIcon(kind, dot)}
+    <span class="t">${esc(termLabel(t))}</span>
+    ${branchTagHTML(t.branch)}${pjBadge}${extraBadge}${kindBadge}${stBadge}${closeBtn}</div>
+    <div class="mini" id="mini-${t.id}"><div class="mini-in"></div></div></div>`;
+}
+function conCardHTML(c) {
+  const s = sessionOfConsole(c);
+  const st = consoleStateOf(c);
+  return `<div class="card" data-id="${c.id}"><div class="hd"><span class="dot ${st === 'busy' ? 'busy' : 'idle'}"></span>
+    <span class="t">${esc(consoleLabel(c))}</span>${s?.limit ? '<span class="badge lim">한도</span>' : ''}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
+    <pre class="screen" id="scr-${c.id}">불러오는 중…</pre></div>`;
+}
+function bindMiniTerminals(gen, terms, cons) {
+  const offSince = new Map();
+  miniObserver?.disconnect();
+  miniObserver = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      const id = en.target.id.slice(5);
+      if (en.isIntersecting) { offSince.delete(id); if (!document.hidden && !minis.some((m) => m.id === id)) { const t = terms.find((x) => String(x.id) === id); if (t) mountMini(t); } }
+      else offSince.set(id, Date.now());
+    }
+  }, { rootMargin: '300px 0px' });
+  for (const t of terms) { const h = $(`#mini-${t.id}`); if (h) miniObserver.observe(h); }
+  const sweep = () => {
+    if (gen !== viewGen) return;
+    for (const m of [...minis]) if (document.hidden || (offSince.has(m.id) && Date.now() - offSince.get(m.id) > 10_000)) unmountMini(m);
+    setTimeout(sweep, 3000);
+  };
+  setTimeout(sweep, 3000);
+  window.onresize = () => minis.forEach(fitMini);
+  const tick = async () => {
+    for (const c of cons) {
+      if (gen !== viewGen) return;
+      const r = await api(`/api/console/read?pid=${c.id}`).catch((e) => ({ error: e.message }));
+      const el = $(`#scr-${c.id}`);
+      if (el && gen === viewGen) paintScreen(el, r, 40);
+    }
+    if (gen === viewGen) viewTimer = setTimeout(tick, 2000);
+  };
+  tick();
+}
+
+async function resumeRecentSession(sid, btn) {
+  const r = recentSession(sid);
+  const body = r?.agent === 'codex'
+    ? { kind: 'codex', resume: sid, cwd: r.cwd, recoverMissingSource: true }
+    : r?.agent === 'agy'
+      ? { kind: 'agy', resume: sid, cwd: r.cwd }
+      : { kind: 'claude', resume: sid, cwd: r?.cwd, skipPermissions: true };
+  if (btn) btn.disabled = true;
+  const t = await api('/api/term/new', { method: 'POST', body }).catch((er) => ({ error: er.message }));
+  if (btn) btn.disabled = false;
+  if (t.error) return toast(t.error, 6000, 'danger');
+  await refreshOverview();
+  return openResumedTerm(t, t.recovered ? { kind: 'codex' } : body);
+}
+
+function viewHome() {
+  homeKey = homeKeyOf();
+  setBar('');
+  $('#view').innerHTML = `<div class="page-wrap">
+    <header class="h-hero">
+      <div class="h-hero-txt">
+        <h1>홈</h1>
+      </div>
+      <button class="primary" data-hopen-new="1">${ICO.plus} 새 터미널</button>
+    </header>
+    <div id="homeAttention">${homeAttentionHTML()}</div>
+    <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
+    <div class="h-two" id="homeLists">${homeListsHTML()}</div>
+  </div>`;
+  loadHomeExtras();
+  $('#view').onclick = async (e) => {
+    if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
+    const attention = e.target.closest('[data-home-attention]');
+    if (attention) return openAttentionItem(JSON.parse(attention.dataset.homeAttention));
+    if (e.target.closest('[data-home-attention-more]')) {
+      homeAttentionExpanded = !homeAttentionExpanded;
+      $('#homeAttention').innerHTML = homeAttentionHTML();
+      $('[data-home-attention-more]')?.focus();
+      return;
+    }
+    const resBtn = e.target.closest('[data-hresume]');
+    if (resBtn) { e.stopPropagation(); return resumeRecentSession(resBtn.dataset.hresume, resBtn); }
+    const openApp = e.target.closest('[data-open-app]');
+    if (openApp) {
+      const appId = openApp.dataset.openApp;
+      return select({ kind: 'apps', id: appId });
+    }
+    const openProj = e.target.closest('[data-open-proj]');
+    if (openProj) return typeof openProject === 'function' ? openProject(openProj.dataset.openProj) : select({ kind: 'projects', id: openProj.dataset.openProj });
+    const openT = e.target.closest('[data-open-term]');
+    if (openT) return select({ kind: 'term', id: openT.dataset.openTerm });
+    const openC = e.target.closest('[data-open-con]');
+    if (openC) return select({ kind: 'console', id: openC.dataset.openCon });
+    const hrec = e.target.closest('[data-hrecent]');
+    if (hrec) return select({ kind: 'recent', id: hrec.dataset.hrecent }, 'chat');
+    const nav = e.target.closest('[data-hnav]');
+    if (nav) {
+      const target = nav.dataset.hnav;
+      if (target === 'terms-recent') { state.termsTab = 'recent'; return select({ kind: 'terms' }); }
+      if (target === 'terms') { state.termsTab = 'active'; return select({ kind: 'terms' }); }
+      return select({ kind: target });
+    }
+  };
+}
+
+// ---------- Unified Terminals & Sessions Workspace (Active | Recent | Favorites) ----------
+const recentPageSize = 20;
+let recentVisibleCount = recentPageSize;
+
+async function setListedFavorite(key, keys, on, trigger) {
+  try {
+    const r = await api('/api/favorites', { method: 'POST', body: on ? { key, on: true } : { key, keys, on: false } });
+    if (!r.favs) return;
+    state.favs = new Set(r.favs);
+    const shouldRestore = document.activeElement === trigger;
+    renderSide();
+    if (state.sel.kind === 'terms') {
+      viewTerms();
+      if (shouldRestore) {
+        const attr = trigger.hasAttribute('data-recent-actions') ? 'data-recent-actions' : 'data-fav';
+        const replacement = $(`#termsBody [${attr}="${CSS.escape(trigger.getAttribute(attr))}"]`);
+        (replacement || $('[data-terms-tab][aria-selected="true"]'))?.focus({ preventScroll: true });
+      }
+    }
+  } catch (error) { toast(error.message, 5000, 'danger'); }
+}
+
+function recentRowHTML(r) {
+  const ag = r.agent || 'claude';
+  const on = state.favs.has(`sid:${r.sessionId}`);
+  const sub = [base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · ') || providerName(ag);
+  return `<div class="m-row" data-key="recent:${esc(r.sessionId)}">
+    ${agentIcon(ag)}
+    <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${on ? '<span class="recent-favorite" role="img" aria-label="즐겨찾기">★</span> ' : ''}${esc(sub)}</div></div>
+    <div class="m-row-end">
+      ${branchTagHTML(r.branch)}
+      <button class="btn-sm" data-hresume="${esc(r.sessionId)}">이어하기</button>
+      <button type="button" class="ghost icon-btn btn-sm" data-recent-actions="${esc(r.sessionId)}" aria-label="${esc(`대화 메뉴: ${sessionLabel(r)}`)}" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
+    </div>
+  </div>`;
+}
+
+function paintTermsBody() {
+  const host = $('#termsBody');
+  if (!host) return;
+  const gen = viewGen;
+  for (const m of [...minis]) unmountMini(m);
+  if (miniObserver) { miniObserver.disconnect(); miniObserver = null; }
+  clearTimeout(viewTimer);
+
+  const tab = state.termsTab || 'active';
+  const cons = sortConsolesByState(visibleConsoles());
+  const terms = sortTermsByState(sessionListTerms());
+
+  if (tab === 'active') {
+    activeTerminalListKey = activeTerminalsKey();
+    const focusedFilter = host.contains(document.activeElement) ? document.activeElement.dataset.tviewFilt : undefined;
+    const tf = state.termFilter || '';
+    const counts = { all: terms.length + cons.length, busy: 0, idle: 0, exited: 0 };
+    for (const t of terms) counts[termStateOf(t)]++;
+    for (const c of cons) counts[consoleStateOf(c)]++;
+    const needingInput = terms.filter(sideAttentionReason);
+    const shownTerms = tf === 'input' ? needingInput : tf ? terms.filter((t) => termStateOf(t) === tf) : terms;
+    const shownCons = tf === 'exited' || tf === 'input' ? [] : tf ? cons.filter((c) => consoleStateOf(c) === tf) : cons;
+    const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
+    const mergedActive = [
+      ...shownTerms.map((t) => ({ kind: 'term', rank: STATE_RANK[termStateOf(t)] ?? 9, item: t })),
+      ...shownCons.map((c) => ({ kind: 'console', rank: STATE_RANK[consoleStateOf(c)] ?? 9, item: c })),
+    ].sort((a, b) => compareUnifiedEntries(a, b, recentMap));
+    const segBtn = (val, label, cnt) => `<button data-tview-filt="${val}" aria-pressed="${tf === val}" class="${tf === val ? 'on' : ''}">${label} <span class="seg-cnt">${cnt}</span></button>`;
+    const controls = `<div class="row terms-controls" style="justify-content:space-between;gap:10px">
+      <div class="seg" role="group" aria-label="터미널 상태 필터">
+        ${segBtn('', '전체', counts.all)}
+        ${segBtn('input', '입력 필요', needingInput.length)}
+        ${segBtn('busy', '실행 중', counts.busy)}
+        ${segBtn('idle', '대기', counts.idle)}
+        ${segBtn('exited', '종료됨', counts.exited)}
+      </div>
+      <div class="row" style="gap:8px">
+        ${counts.exited || state.terms.some(canOfferDormantCleanup) ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 터미널 정리</button>` : ''}
+        <div class="seg" role="tablist" aria-label="보기 방식">
+          <button data-tview-mode="list" class="${state.termsView === 'list' ? 'on' : ''}">목록</button>
+          <button data-tview-mode="cards" class="${state.termsView !== 'list' ? 'on' : ''}">미리보기</button>
+        </div>
+      </div>
+    </div>`;
+
+    let body = '';
+    if (!mergedActive.length) {
+      body = `<div class="h-empty-card"><b>${tf ? '선택한 상태의 터미널이 없습니다' : '열려 있는 터미널이 없습니다'}</b><div class="empty">${tf ? '다른 상태 탭을 선택하거나 새 터미널을 열어보세요.' : '우측 상단 ＋ 새 터미널 버튼으로 세션을 시작하세요.'}</div></div>`;
+    } else if (state.termsView === 'list') {
+      const rows = mergedActive.map((entry) => {
+        if (entry.kind === 'term') {
+          const t = entry.item;
+          const meta = termStatusMeta(t);
+          const st = meta.state;
+          const kind = t.operator ? 'operator' : t.agent || 'shell';
+          const pj = projectOfTerm(t);
+          const fk = favKeyOf(`term:${t.id}`), on = !!fk && (state.favs || new Set()).has(fk);
+          return `<div class="m-row" data-open-term="${esc(t.id)}">
+            ${agentIcon(kind, meta.dot)}
+            <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(termKindLabel(t))}${base(t.cwd) ? ` · ${esc(base(t.cwd))}` : ''}</div></div>
+            <div class="m-row-end">
+              ${branchTagHTML(t.branch)}
+              ${fk ? `<span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0">${on ? ICO.starFill : ICO.star}</span>` : ''}
+              ${pj ? `<span class="badge c">${esc(pj.name)}</span>` : ''}
+              ${termAttentionBadge(t) || `<span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span>`}
+              ${st === 'exited' ? `<button class="ghost icon-btn btn-sm" data-term-close="${esc(t.id)}" aria-label="닫기">${ICO.close}</button>` : ''}
+            </div>
+          </div>`;
+        }
+        const c = entry.item;
+        const st = consoleStateOf(c);
+        return `<div class="m-row" data-open-con="${esc(c.id)}">
+          ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
+          <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
+          <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
+        </div>`;
+      }).join('');
+      body = `<div class="sheet">${rows}</div>`;
+    } else {
+      body = `<div class="grid">${mergedActive.map((e) => (e.kind === 'term' ? termCardHTML(e.item) : conCardHTML(e.item))).join('')}</div>`;
+    }
+    host.innerHTML = `${controls}${body}`;
+    if (focusedFilter !== undefined) {
+      [...host.querySelectorAll('[data-tview-filt]')].find(button => button.dataset.tviewFilt === focusedFilter)
+        ?.focus({ preventScroll: true });
+    }
+    if (state.termsView !== 'list') bindMiniTerminals(gen, shownTerms, shownCons);
+    return;
+  }
+
+  if (tab === 'recent') {
+    const previousFilter = $('#recFilter', host);
+    if (previousFilter?.dataset.composing) return;
+    const restoreFocus = previousFilter && document.activeElement === previousFilter;
+    const rf = state.recentFilter || '';
+    const qTerms = termsOf(state.recentQuery);
+    const fbtn = (val, label) => `<button data-rfilt="${val}" aria-pressed="${rf === val}" class="${rf === val ? 'on' : ''}">${label}</button>`;
+    const list = (state.recentByAgent?.[rf] || state.recent)
+      .filter((r) => (!rf || (r.agent || 'claude') === rf))
+      .filter((r) => !qTerms.length || qTerms.every((q) => `${sessionLabel(r)} ${r.cwd || ''}`.toLowerCase().includes(q)))
+      .slice(0, 60);
+    const bucketOf = (ms) => {
+      if (!ms) return '이전';
+      const d = new Date(ms), now = new Date();
+      const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      if (d.getTime() >= startToday) return '오늘';
+      if (d.getTime() >= startToday - 864e5) return '어제';
+      if (d.getTime() >= startToday - 6 * 864e5) return '이번 주';
+      return '이전';
+    };
+    const grouped = [];
+    for (const r of list.slice(0, recentVisibleCount)) {
+      const b = bucketOf(r.mtime);
+      if (!grouped.length || grouped[grouped.length - 1][0] !== b) grouped.push([b, []]);
+      grouped[grouped.length - 1][1].push(r);
+    }
+    const groupsHTML = grouped.map(([b, xs]) => `<div><div class="dayhdr">${b}</div><div class="sheet">${xs.map(recentRowHTML).join('')}</div></div>`).join('')
+      || '<div class="h-empty-card"><b>일치하는 최근 대화 기록이 없습니다</b></div>';
+    host.innerHTML = `<div class="row" style="justify-content:space-between;gap:10px">
+        <div class="seg" role="group" aria-label="에이전트 필터">${fbtn('', '전체')}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div>
+        <div class="row" style="gap:6px">
+          <input id="recFilter" class="btn-sm" type="search" value="${esc(state.recentQuery || '')}" placeholder="목록 필터…" style="width:190px">
+          <button class="ghost icon-btn btn-sm" data-rrefresh="1" aria-label="새로고침" title="세션 기록 새로고침">${ICO.refresh}</button>
+        </div>
+      </div>
+      ${groupsHTML}
+      ${list.length > recentVisibleCount ? '<button type="button" class="btn-sm recent-more" data-recent-more>이전 대화 더 보기</button>' : ''}`;
+    const inp = $('#recFilter', host);
+    if (inp) {
+      if (restoreFocus) {
+        inp.focus({ preventScroll: true });
+        inp.setSelectionRange(previousFilter.selectionStart, previousFilter.selectionEnd);
+      }
+      inp.oncompositionstart = () => { inp.dataset.composing = '1'; };
+      inp.oncompositionend = inp.oninput = (e) => {
+        if (e.type === 'compositionend') delete inp.dataset.composing;
+        if (e.isComposing || inp.dataset.composing || state.recentQuery === inp.value) return;
+        state.recentQuery = inp.value;
+        recentVisibleCount = recentPageSize;
+        paintTermsBody();
+      };
+    }
+    return;
+  }
+
+  // Favorites tab
+  const favRows = resolvedFavs().map((entry) => {
+    const f = entry.key;
+    if (entry.kind === 'proj') {
+      const p = entry.item;
+      const done = (p.tasks || []).filter((t) => t.stage === 'done').length;
+      return `<div class="m-row" data-open-proj="${esc(p.id)}"><span class="pj-dot" style="margin:0 6px"></span><div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(p.name)}</button><div class="m-row-s">Project · ${done}/${(p.tasks || []).length} 완료</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge c">Project</span></div></div>`;
+    }
+    if (entry.kind === 'term') {
+      const t = entry.item;
+      const meta = termStatusMeta(t);
+      return `<div class="m-row" data-open-term="${esc(t.id)}">${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}<div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(base(t.cwd))}</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" data-fav-keys="${esc((entry.allKeys || [f]).join(','))}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span></div></div>`;
+    }
+    if (entry.kind === 'sid') {
+      const sid = entry.sid;
+      const r = entry.item;
+      if (r) return recentRowHTML(r);
+      return `<div class="m-row" data-key="recent:${esc(sid)}"><span class="dot dead"></span><div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sid.slice(0, 8))}</button><div class="m-row-s">세션 기록</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span></div></div>`;
+    }
+    return '';
+  }).filter(Boolean).join('');
+  host.innerHTML = favRows
+    ? `<div class="sheet">${favRows}</div>`
+    : '<div class="h-empty-card"><b>즐겨찾기한 항목이 없습니다</b><div class="empty">Project·터미널·최근 대화 항목의 별(★)을 눌러 고정할 수 있습니다.</div></div>';
+}
+
+function viewTerms() {
+  homeKey = homeKeyOf();
+  setBar('');
+  const cons = visibleConsoles();
+  const activeN = sessionListTerms().length + cons.length;
+  const favN = resolvedFavs().length;
+  const tab = state.termsTab || 'active';
+  const tbtn = (id, label, cnt = 0) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+
+  $('#view').innerHTML = `<div class="page-wrap">
+    <header class="page-hd">
+      <div class="page-hd-left">
+        <h1>터미널</h1>
+        <div class="seg" role="tablist" data-keyboard-tabs aria-label="터미널 영역">
+          ${tbtn('active', '터미널', activeN)}
+          ${tbtn('recent', '최근 대화')}
+          ${tbtn('favs', '즐겨찾기', favN)}
+        </div>
+      </div>
+      <div class="page-hd-acts">
+        <button data-hopen-new="1" class="primary">${ICO.plus} 새 터미널</button>
+      </div>
+    </header>
+    <div id="termsBody" style="display:flex;flex-direction:column;gap:14px"></div>
+  </div>`;
+  paintTermsBody();
+
+  $('#view').onclick = async (e) => {
+    if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
+    const tabBtn = e.target.closest('[data-terms-tab]');
+    if (tabBtn) {
+      state.termsTab = tabBtn.dataset.termsTab;
+      viewTerms();
+      return $(`[data-terms-tab="${state.termsTab}"]`)?.focus({ preventScroll: true });
+    }
+    const fbtn = e.target.closest('[data-tview-filt]');
+    if (fbtn) {
+      state.termFilter = fbtn.dataset.tviewFilt;
+      paintTermsBody();
+      return $(`[data-tview-filt="${state.termFilter}"]`)?.focus({ preventScroll: true });
+    }
+    const mbtn = e.target.closest('[data-tview-mode]');
+    if (mbtn) {
+      state.termsView = mbtn.dataset.tviewMode;
+      paintTermsBody();
+      return $(`[data-tview-mode="${state.termsView}"]`)?.focus({ preventScroll: true });
+    }
+    if (e.target.closest('#btnCleanExited')) {
+      return openTerminalCleanup(() => { if (state.sel.kind === 'terms') viewTerms(); });
+    }
+    const closeBtn = e.target.closest('[data-term-close]');
+    if (closeBtn) {
+      e.stopPropagation();
+      await api('/api/term/close', { method: 'POST', body: { id: closeBtn.dataset.termClose } });
+      await refreshOverview();
+      return viewTerms();
+    }
+    const rrBtn = e.target.closest('[data-rrefresh]');
+    if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; paintTermsBody(); }); return; }
+    const rfBtn = e.target.closest('[data-rfilt]');
+    if (rfBtn) {
+      state.recentFilter = rfBtn.dataset.rfilt;
+      recentVisibleCount = recentPageSize;
+      paintTermsBody();
+      $(`[data-rfilt="${state.recentFilter}"]`)?.focus({ preventScroll: true });
+      refreshRecent();
+      return;
+    }
+    if (e.target.closest('[data-recent-more]')) {
+      const firstNew = recentVisibleCount;
+      recentVisibleCount += recentPageSize;
+      paintTermsBody();
+      return $('#termsBody').querySelectorAll('.m-row-t')[firstNew]?.focus();
+    }
+    const recentActions = e.target.closest('[data-recent-actions]');
+    if (recentActions) {
+      const id = recentActions.dataset.recentActions;
+      const key = `sid:${id}`;
+      const on = state.favs.has(key);
+      return openMoreMenu(recentActions, [
+        { label: on ? '즐겨찾기 해제' : '즐겨찾기', icon: on ? ICO.starFill : ICO.star, onClick: () => setListedFavorite(key, [key], !on, recentActions) },
+        { label: '기록 삭제', icon: ICO.trash, tone: 'danger', onClick: () => hideRecentRecord(id, recentActions) },
+      ]);
+    }
+    const star = e.target.closest('[data-fav]');
+    if (star) {
+      e.stopPropagation();
+      const key = star.dataset.fav;
+      const keys = star.dataset.favKeys ? star.dataset.favKeys.split(',').filter(Boolean) : [key];
+      const on = !keys.some((k) => (state.favs || new Set()).has(k));
+      return setListedFavorite(key, keys, on, star);
+    }
+    const remove = e.target.closest('[data-hide-record]');
+    if (remove) { e.stopPropagation(); return hideRecentRecord(remove.dataset.hideRecord, remove); }
+    const resBtn = e.target.closest('[data-hresume]');
+    if (resBtn) { e.stopPropagation(); return resumeRecentSession(resBtn.dataset.hresume, resBtn); }
+    const openProj = e.target.closest('[data-open-proj]');
+    if (openProj) return typeof openProject === 'function' ? openProject(openProj.dataset.openProj) : select({ kind: 'projects', id: openProj.dataset.openProj });
+    const openT = e.target.closest('[data-open-term]');
+    if (openT) return select({ kind: 'term', id: openT.dataset.openTerm }, state.termFilter === 'input' ? 'screen' : undefined);
+    const openC = e.target.closest('[data-open-con]');
+    if (openC) return select({ kind: 'console', id: openC.dataset.openCon });
+    const recRow = e.target.closest('[data-key^="recent:"]');
+    if (recRow) return select({ kind: 'recent', id: recRow.dataset.key.slice(7) }, 'chat');
+    const card = e.target.closest('.card');
+    if (!card) return;
+    if (card.dataset.term) select({ kind: 'term', id: card.dataset.term }, state.termFilter === 'input' ? 'screen' : undefined);
+    else select({ kind: 'console', id: card.dataset.id });
+  };
+}
