@@ -1,0 +1,25 @@
+{
+  "id": "pickle",
+  "name": "Pickle",
+  "description": "Hand web work (search, research, sign-ups, web forms) to the Pickle phone agent: write a task in the hub, Pickle checks a secret HTTPS address on its own schedule (HTML pages, JSON or MCP), reads the tasks and writes back progress and results (config pickle: { port, publicUrl })",
+  "apiVersion": 1,
+  "server": "server.js",
+  "cli": "cli.js",
+  "scripts": [
+    "ui.js"
+  ],
+  "valueFlags": [
+    "title",
+    "status"
+  ],
+  "help": [
+    "  pickle [ls] [--all] | add \"task\" [--title T] | show <id> | say <id> \"text\" | done <id> | drop <id> | reopen <id> | url   web tasks for the Pickle agent (plugin pickle)"
+  ],
+  "routes": [
+    "GET  /api/plugins/pickle              tasks + external address + last Pickle visit",
+    "POST /api/plugins/pickle/add          { text, title? }",
+    "POST /api/plugins/pickle/say          { id, text }",
+    "POST /api/plugins/pickle/status       { id, status }",
+    "POST /api/plugins/pickle/rotate       new secret address (the old one stops working)"
+  ]
+}
