@@ -6,6 +6,17 @@ module.exports = function cli(ctx) {
   const { api, die, flags, pos, DIR, BASE, PORT, token, usageDir, readTarget, overview, resolve, sessionIdOf, ago, termLabel, SELF_PID } = ctx;
   let { rest } = ctx;
   const { spawn } = require('child_process');
+  // GX10 measurement hold (llm-agent server.js): 503 + x-llm-hold → say so once, wait and retry (at most 3h)
+  async function holdFetch(url, init) {
+    const end = Date.now() + 3 * 3600e3; let told = false;
+    for (;;) {
+      const r = await fetch(url, init);
+      if (r.status !== 503 || !r.headers.get('x-llm-hold') || Date.now() > end) return r;
+      await r.text().catch(() => {});
+      if (!told) { process.stderr.write(`[llm] GX10 is on hold for a measurement until ${r.headers.get('x-llm-hold')}; waiting, the request goes out when it ends\n`); told = true; }
+      await new Promise((ok) => setTimeout(ok, Math.max(5, Math.min(60, Number(r.headers.get('retry-after')) || 30)) * 1e3));
+    }
+  }
   return {
     commands: {
   // Local LLM (Ollama on the GX10 over Tailscale): cheap bulk work that should not spend Claude quota
@@ -51,7 +62,7 @@ module.exports = function cli(ctx) {
       const mime = (f) => ({ '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' })[path.extname(f).toLowerCase()] || 'image/png';
       const last = messages[messages.length - 1];
       last.content = [{ type: 'text', text: last.content }, ...String(flags.image).split(',').map((f) => f.trim()).map((f) => ({ type: 'image_url', image_url: { url: `data:${mime(f)};base64,${fs.readFileSync(f).toString('base64')}` } }))];
-      const r = await fetch(`${base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      const r = await holdFetch(`${base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, messages, ...keep, ...(flags.json ? { response_format: { type: 'json_object' } } : {}) }) })
         .catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
       const j = await r.json();
@@ -62,7 +73,7 @@ module.exports = function cli(ctx) {
       if (flags.stats && j.usage) console.error(`[llm] ${j.usage.completion_tokens} tokens, prompt ${j.usage.prompt_tokens} tokens`);
       return;
     }
-    const res = await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    const res = await holdFetch(`${base}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, messages, stream: true, ...keep, ...(canThink ? { think: !!flags.think || !flags['no-think'] } : {}), ...(flags.json ? { format: 'json' } : {}) }) })
       .catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
     if (!res.ok) die(`LLM error ${res.status}: ${await res.text()}`);

@@ -434,12 +434,27 @@ If the user says something should hold from now on, record it with update_rules.
   }
 
   // ---------- one streamed model call ----------
+  // GX10 measurement hold (llm-agent server.js): 503 + x-llm-hold → wait and retry until it ends (at most 3h)
+  async function holdFetch(url, init) {
+    const end = Date.now() + 3 * 3600e3;
+    for (;;) {
+      const r = await fetch(url, init);
+      if (r.status !== 503 || !r.headers.get('x-llm-hold') || Date.now() > end) return r;
+      await r.text().catch(() => {});
+      const sec = Math.max(5, Math.min(60, Number(r.headers.get('retry-after')) || 30));
+      await new Promise((ok, bad) => {
+        const t = setTimeout(ok, sec * 1e3);
+        init.signal?.addEventListener('abort', () => { clearTimeout(t); bad(new Error('stopped')); }, { once: true });
+      });
+    }
+  }
+
   async function callModel({ model, wire, specs, think, signal, onDelta }) {
     const body = { model, messages: wire, stream: true, ...(specs?.length ? { tools: specs } : {}) };
     if (think === false || think === 'off') body.reasoning_effort = 'none';
     else if (typeof think === 'string') body.reasoning_effort = think; // low | medium | high
     if (!resident.has(model)) body.keep_alive = '10m';
-    const r = await fetch(`${opts.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+    const r = await holdFetch(`${opts.base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
     if (!r.ok) throw new Error(`LLM error ${r.status}: ${(await r.text()).slice(0, 300)}`);
     const msg = { content: '', reasoning: '', calls: [], finish: null, usage: null };
     let buf = '';
