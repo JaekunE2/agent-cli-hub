@@ -92,7 +92,7 @@ module.exports = function hubCleanupPlugin(api) {
     return busy;
   }
   // ---- NAS archive (nas_archive.py): old, idle experiment data → dNAS when a drive runs low ----
-  //   config hubCleanup.nasArchive: { dest: "\\\\10.241.120.96\\…", roots: [...], drives: { K: { low_gb, target_gb } },
+  //   config hubCleanup.nasArchive: { dest: "\\\\nas\\share\\…", roots: [...], drives: { K: { low_gb, target_gb } },
   //     min_idle_days: 90, min_file_mb: 1, keep_ext: [...], max_gb_per_run: 400, max_hours: 6, at: "02:00", auto: true }
   //   Daily at `at`: if a listed drive is below low_gb, plan; auto → run (copy, read back + sha256, then delete local),
   //   otherwise ask first. Each run writes a report and tells Telegram. Restore: POST /api/cleanup/archive/restore.
