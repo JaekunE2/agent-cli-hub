@@ -50,7 +50,7 @@ module.exports = function cli(ctx) {
     const messages = [...(flags.system ? [{ role: 'system', content: String(flags.system) }] : []), { role: 'user', content: prompt }];
     // Thinking-only models ignore think:false and would print their reasoning into the answer.
     // Asking with think:true makes Ollama return it in a separate field, which we hide unless --think.
-    const show = await fetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }) }).then((x) => x.json()).catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
+    const show = await holdFetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }) }).then((x) => x.json()).catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
     if (show.error) die(`LLM: ${show.error} (models: ccd llm models)`);
     const canThink = (show.capabilities || []).includes('thinking');
     // server default keeps models loaded forever; non-resident ones (abliterated, coder...) get 10 min

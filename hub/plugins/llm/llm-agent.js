@@ -65,7 +65,9 @@ async function main() {
   if (flags.file) for (const f of String(flags.file).split(',')) task += `\n\n--- ${f.trim()} ---\n${fs.readFileSync(f.trim(), 'utf8')}`;
   if (!process.stdin.isTTY) { const c = []; for await (const x of process.stdin) c.push(x); const s = Buffer.concat(c).toString('utf8'); if (s.trim()) task += `\n\n${s}`; }
   if (!task.trim()) die('usage: ccd llm agent "task" [--model M] [--root DIR] [--steps N] [--think] [--quiet] [--trust-new-tools]\n       ccd llm tools [list | show <name> | approve <name> | remove <name>]\n       ccd llm rules [show | edit "text"]');
-  const show = await fetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }) }).then((x) => x.json()).catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
+  // GX10 measurement hold: /api/show also waits; on 503 + x-llm-hold retry until the hold ends (at most 3h)
+  const showOnce = () => fetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }) });
+  const show = await (async () => { const end = Date.now() + 3 * 3600e3; let told = false; for (;;) { const r = await showOnce(); if (r.status !== 503 || !r.headers.get('x-llm-hold') || Date.now() > end) return r; await r.text().catch(() => {}); if (!told) { process.stderr.write(`[agent] GX10 is on hold for a measurement until ${r.headers.get('x-llm-hold')}; waiting\n`); told = true; } await new Promise((ok) => setTimeout(ok, Math.max(5, Math.min(60, Number(r.headers.get('retry-after')) || 30)) * 1e3)); } })().then((x) => x.json()).catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
   if (show.error) die(`LLM: ${show.error}`);
   const caps = show.capabilities || [];
   if (!caps.includes('tools')) die(`${model} has no tool support (capabilities: ${caps.join(', ')})`);
