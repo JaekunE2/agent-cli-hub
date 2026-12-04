@@ -382,6 +382,36 @@ function createAccountSwitchService(hub) {
     return { ok: true, external: true, openMode: 'external' };
   }
 
+  // Follow-up prompt ("계속 진행해" / handoff) for switches that return before the new CLI is ready: the switch dialog,
+  // ccd switch and the background limit watch. Runs on the server, so it does not depend on a browser tab: waits for the
+  // resumed CLI (a long conversation can take minutes to load), submits with the same confirmation as chat input, retries
+  // while nothing has been typed yet, and leaves a notify card when it still cannot deliver (2026-12-04; it used to try
+  // once within 45s and fail silently).
+  async function deliverFollowUp(t, text, cli, from = '') {
+    const spawned = await t.spawnResult;
+    if (spawned && spawned.ok === false) throw new Error(spawned.error || '터미널을 열 수 없습니다.');
+    let lastError = null;
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      if (t.exited !== null || !hub.terms.has(t.id)) return;
+      try {
+        await waitForTerminalInput(hub, t, 180_000);
+        if (t.exited !== null) return;
+        await dispatchTerminalPrompt(hub, t, text, { cli });
+        if (attempt > 1) console.log(`[account] follow-up delivered to t:${t.id} on attempt ${attempt}`);
+        return;
+      } catch (e) {
+        lastError = e;
+        if (e.delivery !== 'not-sent') break; // something was typed or submitted: never send it twice
+        await hub.sleep(5000 * attempt);
+      }
+    }
+    if (t.exited !== null) return;
+    const esc = (s) => String(s).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]);
+    const msg = `⚠ 계정 전환 후 t:${t.id}${from ? ` (${from}에서 전환)` : ''}에 '${esc(text.length > 40 ? `${text.slice(0, 40)}…` : text)}' 입력을 보내지 못했습니다: ${esc(lastError?.message || '입력 준비 안 됨')} — 터미널에서 직접 입력해 주세요.`;
+    console.error('[account] follow-up:', msg);
+    try { fs.mkdirSync(path.join(baseDir, 'notify'), { recursive: true }); fs.writeFileSync(path.join(baseDir, 'notify', `switch-followup-${Date.now()}.json`), JSON.stringify({ html: msg })); } catch {}
+  }
+
   async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, geminiSource = null) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
     if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
@@ -640,16 +670,8 @@ function createAccountSwitchService(hub) {
       }
     }
     const promptToSend = !verifyHandoff && targetAgent === 'claude' ? (!samePlatform ? (nativeConverted ? (nativeInitialPrompt || null) : handoffPrompt) : (cont && samePlatform && sid ? '계속 진행해' : null)) : null;
-    if (promptToSend) (async () => {
-      if (await hub.waitFor(() => t.exited === null && hub.inputReady(t), 45000, 700)) {
-        await hub.sleep(600);
-        const result = await t.proc.write(promptToSend);
-        if (!result?.ok) throw result?.guardError || new Error(result?.error || 'Terminal input failed');
-        await hub.sleep(hub.SUBMIT_DELAY);
-        const submitted = await t.proc.write('\r');
-        if (!submitted?.ok) throw submitted?.guardError || new Error(submitted?.error || 'Terminal input failed');
-      }
-    })().catch((error) => console.error('[account] follow-up:', error.message));
+    if (promptToSend) deliverFollowUp(t, promptToSend, targetAgent, t0 ? `t:${t0.id}` : sid ? sid.slice(0, 8) : '')
+      .catch((error) => console.error('[account] follow-up:', error.message));
 
     return {
       ok: true, term: hub.termInfo(t),
