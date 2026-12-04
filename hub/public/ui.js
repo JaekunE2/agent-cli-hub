@@ -88,7 +88,15 @@
     n.addEventListener('mouseenter', disarm);
     n.addEventListener('mouseleave', arm);
     const origRemove = n.remove.bind(n);
-    n.remove = () => { disarm(); origRemove(); };
+    let removing = false;
+    n.remove = () => {
+      if (removing) return;
+      removing = true;
+      disarm();
+      if (!n.isConnected || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return origRemove();
+      n.classList.add('toast-out');
+      setTimeout(origRemove, 130);
+    };
     if (action && action.label && action.onClick) {
       const b = document.createElement('button');
       b.type = 'button';

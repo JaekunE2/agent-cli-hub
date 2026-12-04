@@ -8,7 +8,9 @@ const path = require('path');
 const os = require('os');
 
 const IMAGE_EXT = 'png|apng|jpe?g|gif|webp|avif|bmp|ico|svg';
-const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwp|zip|7z`;
+const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|cs|csproj|sln|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwp|zip|7z|tar|gz|tgz|exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war`;
+const BINARY_DELIVERABLE_EXT = /^(exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war|zip|7z|tar|gz|tgz)$/i;
+const INTERMEDIATE_EXE_RE = /^(?:apphost|singlefilehost|createdump)\.exe$/i;
 const KIND = [
   [/\.(mp4|webm|mov|mkv|avi|m4v)$/i, 'video'], [/\.(mp3|wav|m4a)$/i, 'audio'], [/\.pdf$/i, 'pdf'],
   [new RegExp(`\\.(${IMAGE_EXT})$`, 'i'), 'image'], [/\.html?$/i, 'html'], [/\.md$/i, 'markdown'],
@@ -214,12 +216,14 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     return found;
   }
 
-  const SKIP_DIRS = new Set(['node_modules', '.git', '.hub-worktrees', '__pycache__', '.venv', 'venv', 'dist', '.next', '.cache', 'preview-cache', 'agy-logs']);
-  function scanWorkspaceModifiedFiles(cwd, sinceMs) {
+  const SKIP_DIRS = new Set(['node_modules', '.git', '.hub-worktrees', '__pycache__', '.venv', 'venv', 'obj', '.next', '.cache', 'preview-cache', 'agy-logs']);
+  function scanWorkspaceModifiedFiles(cwd, sinceMs, untilMs = Infinity) {
     if (!cwd || !sinceMs || sinceMs < Date.now() - 7 * 86400e3) return [];
+    if (path.resolve(cwd) === path.resolve(os.homedir())) return [];
     try { if (!fs.statSync(cwd).isDirectory()) return []; } catch { return []; }
     const out = [];
     const threshold = sinceMs - 5000;
+    const upperBound = Number.isFinite(untilMs) ? untilMs + 30_000 : Infinity;
     const queue = [{ dir: cwd, depth: 0 }];
     let visited = 0;
     while (queue.length && out.length < 80 && visited < 400) {
@@ -232,15 +236,38 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
         const full = path.join(cur, e.name);
         if (e.isDirectory()) {
           if (depth < 3 && !SKIP_DIRS.has(e.name)) queue.push({ dir: full, depth: depth + 1 });
-        } else if (e.isFile() && extRe.test(e.name)) {
+        } else if (e.isFile() && extRe.test(e.name) && !INTERMEDIATE_EXE_RE.test(e.name)) {
           try {
             const st = fs.statSync(full);
-            if (st.mtimeMs >= threshold) out.push(full);
+            if (st.mtimeMs >= threshold && st.mtimeMs <= upperBound) out.push(full);
           } catch {}
         }
       }
     }
     return out;
+  }
+
+  function siblingClaimedPaths(effCwd, currentSid) {
+    const claimed = new Set();
+    if (!effCwd) return claimed;
+    const normCwd = path.resolve(effCwd).toLowerCase();
+    const docsIter = index?.docs instanceof Map ? index.docs.values() : (typeof index?.values === 'function' ? index.values() : []);
+    const cutoff = Date.now() - 7 * 86400e3;
+    const siblings = [];
+    for (const doc of docsIter) {
+      if (!doc || doc.sessionId === currentSid || !doc.cwd) continue;
+      if (path.resolve(doc.cwd).toLowerCase() !== normCwd) continue;
+      if ((doc.mtime || 0) < cutoff) continue;
+      siblings.push(doc);
+    }
+    siblings.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+    for (const doc of siblings.slice(0, 25)) {
+      for (const m of doc.msgs || []) {
+        for (const p of candidates(m.text, doc.cwd)) claimed.add(p.toLowerCase());
+      }
+      for (const x of store[doc.sessionId]?.pinned || []) claimed.add(x.path.toLowerCase());
+    }
+    return claimed;
   }
 
   const cache = new Map(); // cacheKey -> { at, size, items }
@@ -284,7 +311,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     if (d) await index.updateFile(d.file);
     const effCwd = opts.cwd || d?.cwd || liveTerm?.cwd || '';
     const firstMsgTs = d?.msgs?.[0]?.ts ? Date.parse(d.msgs[0].ts) : 0;
+    const lastMsgTs = d?.msgs?.at(-1)?.ts ? Date.parse(d.msgs.at(-1).ts) : 0;
     const sinceMs = Number(opts.since) || Number(liveTerm?.meta?.spawnedAt) || (Number.isFinite(firstMsgTs) ? firstMsgTs : 0);
+    const isLive = Boolean(liveTerm && liveTerm.exited === null);
+    const untilMs = isLive ? Infinity : Math.max(Number.isFinite(lastMsgTs) ? lastMsgTs : 0, Number(d?.mtime) || 0) || Infinity;
     const storeKey = artifactKey(sid, termId);
     const e = entry(storeKey);
     const c = cache.get(storeKey);
@@ -305,9 +335,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
       const k = bp.toLowerCase();
       if (!seen.has(k)) seen.set(k, { path: bp, source: 'auto', msg: null, role: 'assistant' });
     }
-    for (const wp of scanWorkspaceModifiedFiles(effCwd, sinceMs)) {
+    const siblingClaimed = siblingClaimedPaths(effCwd, sid);
+    for (const wp of scanWorkspaceModifiedFiles(effCwd, sinceMs, untilMs)) {
       const k = wp.toLowerCase();
-      if (!seen.has(k)) seen.set(k, { path: wp, source: 'workspace', msg: null, role: 'assistant' });
+      if (!seen.has(k) && !siblingClaimed.has(k)) seen.set(k, { path: wp, source: 'workspace', msg: null, role: 'assistant' });
     }
     for (const x of e.pinned) seen.set(x.path.toLowerCase(), { path: x.path, source: 'pinned', title: x.title, msg: null, addedAt: x.addedAt });
     const hidden = new Set(e.hidden.map((h) => h.toLowerCase()));
@@ -318,8 +349,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
       let st; try { st = fs.statSync(it.path); } catch { continue; }
       if (!st.isFile()) continue;
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();
-      // "main" = human-facing results (media/docs/html/office/3d); code/logs/data live under "all files"
-      const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind) || /^(docx|xlsx|pptx|hwp|ply|glb|gltf|obj|stl)$/.test(ext)
+      // "main" = human-facing results (media/docs/html/office/3d/deliverables); code/logs/data live under "all files"
+      const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
+        || /^(docx|xlsx|pptx|hwp|ply|glb|gltf|obj|stl)$/i.test(ext)
+        || BINARY_DELIVERABLE_EXT.test(ext)
         || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
       const previewIssue = previewIssueOf(kind, ext);
       items.push({ ...it, name: path.basename(it.path), ext, kind, main, size: st.size, mtime: st.mtimeMs, ...(previewIssue ? { previewIssue } : {}) });

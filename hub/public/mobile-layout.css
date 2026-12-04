@@ -6,9 +6,10 @@
   .mtop { padding-top: max(4px, env(safe-area-inset-top)); padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
   .mtop button { min-width: 44px; min-height: 44px; }
   .bar:has(.session-head) { padding: 6px max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); }
-  .session-head { gap: 4px; }
+  .session-head { flex-wrap: wrap; gap: 4px; }
   .session-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-actions, .session-actions:has([data-account-recommend]) { flex: 1 0 100%; width: 100%; min-width: 0; margin: 0; flex-wrap: nowrap; gap: 4px; }
+  .session-actions, .session-actions:has([data-account-recommend]) { flex: 1 0 100%; width: 100%; max-width: 100%; min-width: 0; margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px; }
+  .session-actions::-webkit-scrollbar { display: none; }
   .session-actions > button { min-height: 44px; flex-shrink: 0; }
   .session-actions [data-account-recommend] { flex: 1; min-width: 0; padding-inline: 5px; font-size: 12px; }
   .session-actions [data-account-choose] { padding-inline: 6px; font-size: 12px; }
@@ -27,8 +28,11 @@
   .chat-reply-in button.primary:disabled { opacity: .55; }
   .chat, .drw-body, .side { overscroll-behavior-y: contain; }
   .side { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); max-height: var(--mobile-vh, 100dvh); box-sizing: border-box; }
-  .side .srow { min-height: 44px; }
-  .side button.snav-item { min-height: 44px; }
+  #side { gap: 12px; padding: 8px 10px 14px; }
+  .side .snav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .side button.snav-item { min-height: 36px; height: 36px; padding: 0 9px; gap: 6px; font-size: 12.5px; }
+  .side .snav-kbd { display: none; }
+  .side .srow { min-height: 38px; padding: 5px 9px; }
   .drw-panel { height: var(--mobile-vh, 100dvh); max-height: 100%; }
   .drw-head { padding-top: max(12px, env(safe-area-inset-top)); }
   .drw-head button, .drw-foot button { min-height: 44px; min-width: 44px; }

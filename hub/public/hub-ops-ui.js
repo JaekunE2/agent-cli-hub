@@ -52,13 +52,25 @@
     if (typeof chatSendRecovery !== 'undefined') {
       for (const [key, rec] of chatSendRecovery) {
         if (!rec?.error || key === 'console:null') continue;
+        const term = (state.terms || []).find(t => `term:${t.id}` === key);
+        const recent = !key.includes(':') && typeof recentSession === 'function' ? recentSession(key) : null;
+        const consoleItem = (state.consoles || []).find(c => `console:${c.id}` === key);
+        if (!term && !recent && !consoleItem) continue;
+        const label = term && typeof termLabel === 'function' ? termLabel(term)
+          : recent && typeof sessionLabel === 'function' ? sessionLabel(recent)
+          : consoleItem && typeof consoleLabel === 'function' ? consoleLabel(consoleItem)
+          : key;
         events.push({
           key: `send-error:${key}`,
           cat: 'error',
           severity: 'danger',
-          title: key,
+          title: label,
           reason: rec.uncertain ? '전달 여부 확인 필요' : '메시지 전송 실패',
-          dismissible: false,
+          dismissible: true,
+          onDismiss: () => {
+            chatSendRecovery.delete(key);
+            if (typeof renderSide === 'function') renderSide();
+          },
           onOpen: () => {
             const sp = key.indexOf(':');
             if (sp > 0) select({ kind: key.slice(0, sp), id: key.slice(sp + 1) }, 'chat');
@@ -186,7 +198,10 @@
         const fBtn = e.target.closest('[data-ib-f]');
         if (fBtn) { filter = fBtn.dataset.ibF; return render(); }
         if (e.target.closest('[data-ib-ack-all]')) {
-          for (const ev of dismissible) window.acknowledgeAttention?.(ev.rawAttention);
+          for (const ev of dismissible) {
+            if (ev.rawAttention) window.acknowledgeAttention?.(ev.rawAttention);
+            ev.onDismiss?.();
+          }
           if (typeof renderSide === 'function') renderSide();
           syncInboxBadge();
           toast(`${dismissible.length}개 항목을 확인 처리했습니다`);
@@ -195,8 +210,9 @@
         const ackBtn = e.target.closest('[data-ib-ack]');
         if (ackBtn) {
           const ev = shown[Number(ackBtn.dataset.ibAck)];
-          if (ev?.rawAttention) {
-            window.acknowledgeAttention?.(ev.rawAttention);
+          if (ev?.dismissible) {
+            if (ev.rawAttention) window.acknowledgeAttention?.(ev.rawAttention);
+            ev.onDismiss?.();
             if (typeof renderSide === 'function') renderSide();
             syncInboxBadge();
           }

@@ -61,11 +61,41 @@ function homeAttentionHTML() {
   </section>`;
 }
 
+const homeStatValues = new Map();
+const homeStatRafs = new Map();
+function rollStatText(el, from, to, suffix) {
+  if (homeStatRafs.has(el)) cancelAnimationFrame(homeStatRafs.get(el));
+  const start = performance.now();
+  const dur = 240;
+  const tick = (now) => {
+    const p = Math.min(1, (now - start) / dur);
+    const eased = 1 - Math.pow(1 - p, 3);
+    const cur = Math.round(from + (to - from) * eased);
+    el.textContent = `${cur}${suffix}`;
+    if (p < 1 && el.isConnected) homeStatRafs.set(el, requestAnimationFrame(tick));
+    else { el.textContent = `${to}${suffix}`; homeStatRafs.delete(el); }
+  };
+  homeStatRafs.set(el, requestAnimationFrame(tick));
+}
+
 function updateHomeWidget(id, html) {
   const host = document.getElementById(id);
   if (!host || host.contains(document.activeElement) || host._homeHTML === html) return;
   host.innerHTML = html;
   host._homeHTML = html;
+  if (id === 'homeStats') {
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    for (const card of host.querySelectorAll('.h-stat[data-hnav]')) {
+      const key = card.dataset.hnav;
+      const valEl = card.querySelector('.h-stat-val');
+      const m = valEl && /^(-?\d+)(.*)$/.exec(valEl.textContent.trim());
+      if (!m) continue;
+      const next = Number(m[1]);
+      const prev = homeStatValues.get(key);
+      homeStatValues.set(key, next);
+      if (!reduce && prev !== undefined && prev !== next) rollStatText(valEl, prev, next, m[2]);
+    }
+  }
 }
 
 function homeStatsHTML() {

@@ -1724,6 +1724,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     chatSendRecovery.delete(recoveryKey);
     showSendError();
     renderSide();
+    window.HUB_OPS?.syncInboxBadge?.();
   };
   $('[data-chat-retry]', barHost).onclick = () => sendReply(true);
   let resolvingArtifact = false;

@@ -554,6 +554,7 @@ async function refreshOverview() {
         initialBusyTerms.delete(id);
         state.unreadTerms.delete(id);
         state.justDoneTerms.delete(id);
+        if (typeof chatSendRecovery !== 'undefined') chatSendRecovery.delete('term:' + id);
       }
     }
   }

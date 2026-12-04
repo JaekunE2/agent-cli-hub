@@ -166,8 +166,9 @@
 .pj-board [data-drop=done] h2.pj-lane-hd::before, .pj-board [data-drop=done] h4::before { background: var(--ok); }
 .pj-lane-empty { padding: 20px 8px; text-align: center; color: var(--muted); font-size: 12px; }
 
-.pj-task { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-md); padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; cursor: pointer; box-shadow: var(--shadow-xs); transition: border-color .15s, background .15s, box-shadow .15s; }
-.pj-task:hover { border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong)); background: color-mix(in srgb, var(--panel2) 18%, var(--panel)); box-shadow: var(--shadow-low); }
+.pj-task { background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-md); padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; cursor: pointer; box-shadow: var(--shadow-xs); transition: transform var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+@media (hover: hover) { .pj-task:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 65%, var(--line-strong)); background: color-mix(in srgb, var(--panel2) 18%, var(--panel)); box-shadow: var(--shadow-low); } }
+.pj-task:active:not(.is-dragging) { transform: scale(0.988); }
 .pj-task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
 .pj-card-desc { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: keep-all; }
 .pj-title { background: transparent; border: 0; padding: 1px 0; min-height: 22px; height: auto; justify-content: flex-start; text-align: left; font-size: 13.5px; font-weight: 600; white-space: normal; word-break: keep-all; color: var(--text); border-radius: var(--radius-xs); line-height: 1.38; min-width: 0; box-shadow: none; }

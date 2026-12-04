@@ -446,7 +446,7 @@ function attentionItems() {
   const replies = [], attention = [];
   for (const term of state.terms || []) {
     if (isEphemeralTerm(term) && !term.projectTask) continue;
-    const hasQueueIssue = ['not-sent', 'uncertain'].includes(term.queuedChatState);
+    const hasQueueIssue = term.exited === null && ['not-sent', 'uncertain'].includes(term.queuedChatState);
     const reason = hasQueueIssue ? chatQueueLabels[term.queuedChatState] : sideAttentionReason(term);
     if (!reason) continue;
     replies.push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: hasQueueIssue ? 'chat' : 'screen' });
