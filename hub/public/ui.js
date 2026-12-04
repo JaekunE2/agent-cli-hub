@@ -427,9 +427,8 @@
   function lsWrite(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch {} }
   function promptHistoryList(key) {
     const own = lsRead(`ccd.inputHistory.${key}`, []);
-    const shared = lsRead('ccd.inputHistory', []);
     const out = [];
-    for (const x of [...(Array.isArray(own) ? own : [])].reverse().concat([...(Array.isArray(shared) ? shared : [])].reverse())) {
+    for (const x of [...(Array.isArray(own) ? own : [])].reverse()) {
       if (typeof x === 'string' && x && !out.includes(x)) out.push(x);
     }
     return out;
@@ -437,14 +436,13 @@
   function rememberPrompt(key, sent) {
     const text = String(sent || '');
     if (!text.trim()) return;
-    for (const k of [`ccd.inputHistory.${key}`, 'ccd.inputHistory']) {
-      const h = lsRead(k, []);
-      const list = (Array.isArray(h) ? h : []).filter((x) => x !== text);
-      list.push(text);
-      lsWrite(k, list.slice(-HISTORY_MAX));
-    }
+    const k = `ccd.inputHistory.${key}`;
+    const h = lsRead(k, []);
+    const list = (Array.isArray(h) ? h : []).filter((x) => x !== text);
+    list.push(text);
+    lsWrite(k, list.slice(-HISTORY_MAX));
   }
-  function bindPromptHistory(el, key, { onChange } = {}) {
+  function bindPromptHistory(el, key, { onChange, getValue = () => el.value } = {}) {
     if (!el || !key) return { sent() {} };
     const draftKey = `ccd.draft.${key}`;
     const changed = () => { try { onChange?.(); } catch {} };
@@ -455,7 +453,7 @@
     let pos = -1; // index into the history while browsing, -1 = editing the draft
     let stash = '';
     let shown = '';
-    el.addEventListener('input', () => { pos = -1; lsWrite(draftKey, el.value ? el.value : null); });
+    el.addEventListener('input', () => { pos = -1; lsWrite(draftKey, getValue() || null); });
     el.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -472,7 +470,7 @@
       if (!h.length) return;
       let next;
       if (e.key === 'ArrowUp') {
-        if (pos === -1) stash = v;
+        if (pos === -1) stash = getValue();
         if (pos >= h.length - 1) { e.preventDefault(); e.stopImmediatePropagation(); return; }
         pos += 1;
         next = h[pos];
@@ -483,10 +481,9 @@
       e.preventDefault();
       e.stopImmediatePropagation();
       el.value = next;
-      shown = next;
-      if (pos === -1) shown = '';
       el.setSelectionRange(next.length, next.length);
       changed();
+      shown = pos === -1 ? '' : el.value;
     }, true);
     return {
       sent(text) {

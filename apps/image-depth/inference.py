@@ -215,6 +215,123 @@ def refine_foreground_edges(image, depth, layers, ids):
     return out_layers, cur_ids, out_depth
 
 
+def inspection_edge_map(original):
+    """High-resolution uniform-background subtraction + subpixel gradient + alpha matting (no AI)."""
+    import time
+    t0 = time.perf_counter()
+    image = original.convert("RGBA")
+    rgb = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
+    gray = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
+    h, w = gray.shape
+
+    # 1. Estimate background from lower/outer margins where background dominates (avoid top fixture edges).
+    margin = max(8, min(w, h) // 25)
+    border_mask = np.zeros((h, w), dtype=bool)
+    border_mask[-margin:, :] = True
+    border_mask[h // 2 :, :margin] = True
+    border_mask[h // 2 :, -margin:] = True
+    border_vals = rgb[border_mask]
+    global_bg = np.median(border_vals, axis=0)
+
+    # Row-wise background profile using smooth/non-extreme pixels (handles vertical lighting gradients without mixing bright fixtures).
+    border_dist = np.linalg.norm(rgb - global_bg[None, None, :], axis=2)
+    bg_seed = border_dist < max(float(np.quantile(border_dist[border_mask], 0.95)) * 2.5, 0.14)
+    # Vectorized row profile on 4x downsampled columns for speed.
+    row_bg = np.repeat(global_bg[None, :], h, axis=0)
+    rgb_s = rgb[:, ::4, :]
+    seed_s = bg_seed[:, ::4]
+    valid_rows = np.count_nonzero(seed_s, axis=1) >= 4
+    if np.any(valid_rows):
+        masked = np.where(seed_s[valid_rows, :, None], rgb_s[valid_rows], np.nan)
+        row_bg[valid_rows] = np.nanmedian(masked, axis=1).astype(np.float32)
+    pad = np.pad(row_bg, ((15, 15), (0, 0)), mode="edge")
+    cs = np.cumsum(pad, axis=0, dtype=np.float64)
+    cs = np.vstack([np.zeros((1, 3)), cs])
+    smooth_bg = ((cs[31 : 31 + h] - cs[:h]) / 31.0).astype(np.float32)
+
+    bg_diff = np.linalg.norm(rgb - smooth_bg[:, None, :], axis=2)
+    noise_vals = bg_diff[border_mask & bg_seed]
+    med = float(np.median(noise_vals)) if noise_vals.size else 0.0
+    mad = float(np.median(np.abs(noise_vals - med))) * 1.4826 if noise_vals.size else 0.01
+    low_t = max(med + 3.0 * mad, 0.016)
+    high_t = max(med + 7.0 * mad, 0.05)
+
+    t1 = time.perf_counter()
+    # 2. Subpixel gradient on float32 grayscale + hysteresis connectivity from strong foreground seeds.
+    gy, gx = np.gradient(gray)
+    grad = np.hypot(gx, gy)
+    grad_noise = grad[bg_seed]
+    g_med = float(np.median(grad_noise)) if grad_noise.size else 0.0
+    g_mad = float(np.median(np.abs(grad_noise - g_med))) * 1.4826 if grad_noise.size else 0.005
+    grad_t = max(g_med + 4.0 * g_mad, 0.012)
+
+    from PIL import ImageFilter
+
+    strong_fg = bg_diff > high_t
+    cand_fg = strong_fg | (bg_diff > low_t) | (grad > grad_t)
+    # Close tiny interior specular highlights inside strong foreground using fast C MaxFilter.
+    strong_im = Image.fromarray(strong_fg.astype(np.uint8) * 255)
+    fg_closed = np.asarray(strong_im.filter(ImageFilter.MaxFilter(5))) > 0
+    connected = strong_fg | (fg_closed & cand_fg)
+    conn_im = Image.fromarray(connected.astype(np.uint8) * 255)
+    for _ in range(16):
+        dil = np.asarray(conn_im.filter(ImageFilter.MaxFilter(3))) > 0
+        nxt = dil & cand_fg
+        if np.array_equal(nxt, connected):
+            break
+        connected = nxt
+        conn_im = Image.fromarray(connected.astype(np.uint8) * 255)
+
+    # Fast 4x-downsampled numpy 4-neighbor flood-fill from true background borders only.
+    outer_edge = np.zeros((h, w), dtype=bool)
+    outer_edge[-4:, :] = True
+    outer_edge[h // 2 :, :4] = True
+    outer_edge[h // 2 :, -4:] = True
+    bg_seed_border = outer_edge & (~strong_fg) & (bg_diff < low_t * 1.5)
+    conn_s = connected[::4, ::4]
+    ext_s = bg_seed_border[::4, ::4] & (~conn_s)
+    free_s = ~conn_s
+    sh, sw = conn_s.shape
+    for _ in range(sh + sw):
+        step = ext_s.copy()
+        step[1:, :] |= ext_s[:-1, :]
+        step[:-1, :] |= ext_s[1:, :]
+        step[:, 1:] |= ext_s[:, :-1]
+        step[:, :-1] |= ext_s[:, 1:]
+        step &= free_s
+        if np.array_equal(step, ext_s):
+            break
+        ext_s = step
+    fg_coarse = np.asarray(Image.fromarray((~ext_s).astype(np.uint8) * 255).resize((w, h), Image.Resampling.NEAREST)) > 0
+    # Refine 4px outer contour at full 1x resolution without ever punching holes inside the object.
+    fg_c_im = Image.fromarray(fg_coarse.astype(np.uint8) * 255)
+    outer_band = (np.asarray(fg_c_im.filter(ImageFilter.MaxFilter(9))) > 0) & (~(np.asarray(fg_c_im.filter(ImageFilter.MinFilter(9))) > 0))
+    fg_mask = (fg_coarse & (~outer_band)) | (outer_band & connected)
+
+    # 3. Continuous alpha matting strictly along the 1px outer contour; keep all interior pixels 100% opaque.
+    eroded = np.asarray(Image.fromarray(fg_mask.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(3))) > 0
+    boundary = fg_mask & (~eroded)
+    alpha_f = np.where(fg_mask, 1.0, 0.0).astype(np.float32)
+    edge_alpha = np.clip((bg_diff - low_t) / max(high_t - low_t, 1e-4), 0.2, 1.0)
+    alpha_f[boundary] = np.maximum(edge_alpha[boundary], np.clip(grad[boundary] / max(grad_t * 2.0, 1e-4), 0.2, 1.0))
+    alpha_u8 = np.clip(alpha_f * 255.0, 0, 255).astype(np.uint8)
+
+    # Edge map from float32 gradient masked to foreground boundary.
+    edge_scale = max(float(np.quantile(grad[fg_mask], 0.99)) if np.any(fg_mask) else 0.1, 1e-4)
+    edge_u8 = np.clip(np.power(np.clip(grad / edge_scale, 0.0, 1.0), 0.7) * 255.0, 0, 255).astype(np.uint8)
+
+    layers = np.where(fg_mask, 1, 3).astype(np.uint8)
+    ids = np.where(fg_mask, 1, 0).astype(np.uint8)
+    depth_vis = alpha_u8
+    img_map = Image.fromarray(np.stack((layers, ids, depth_vis), axis=-1))
+    t2 = time.perf_counter()
+    timings = {
+        "depthMs": round((t1 - t0) * 1000),
+        "refineMs": round((t2 - t1) * 1000),
+    }
+    return img_map, Image.fromarray(edge_u8), Image.fromarray(alpha_u8), timings
+
+
 def layer_map(original, sessions, depth_model="depth-anything-v2", return_details=False):
     import time
     t0 = time.perf_counter()

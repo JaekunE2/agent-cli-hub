@@ -8,7 +8,7 @@ const { spawn, execFile } = require('child_process');
 const { Terminal: HeadlessTerminal } = require('@xterm/headless');
 const { createTermScreenMonitor } = require('./term-events');
 const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
-const { composerText, hasCodexPasteDraft, submitPrompt } = require('./prompt-submission');
+const { composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt } = require('./prompt-submission');
 const { prepareAgyPrompt } = require('./project-prompt');
 const { withoutClaudeSuggestion } = require('./claude-composer');
 const { agyStatusFromScreen: explicitAgyStatus } = require('./agy-session');
@@ -36,6 +36,24 @@ const { readAgySubagents } = require('./agy-subagents');
 const { agyBackgroundTasks } = require('./agy-background-tasks');
 const { transcriptFile: subagentTranscriptFile } = require('./subagent-files');
 
+function isFolderTrustPrompt(lines) {
+  const rows = lines.map(line => line.trim().replace(/^[│┃║╎]\s*|\s*[│┃║╎]$/g, '')).filter(Boolean);
+  // A ready composer below a trust dialog means the dialog is an earlier screen, not an input blocker.
+  const composer = rows.findLastIndex(row => {
+    const marker = /^[›❯>](?:\s+|$)(.*)$/.exec(row);
+    return marker && (!marker[1] || isPlaceholder(marker[1]));
+  });
+  const active = rows.slice(composer + 1);
+  const header = /^(?:\?\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Quick safety check\b|Is this a project you created or one you trust\b|이 (?:폴더|디렉터리|작업 공간).{0,35}신뢰)/i;
+  const choices = active.map(row => row.replace(/^(?:[›❯>▶]\s*)?(?:\d+[.)]\s*)?/, ''));
+  const trust = choices.some(row => /^(?:Yes,\s*I trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Trust and continue\b|예[,，]?\s*신뢰)/i.test(row));
+  const decline = choices.some(row => /^(?:No,\s*exit\b|No,?\s*(?:do not|don't) trust\b|Back to Agent Command Center\b|아니요(?:[,，\s.]|$))/i.test(row));
+  const stated = active.some(row => header.test(row));
+  const proceed = choices.some(row => /^Yes,\s*(?:proceed|continue)\b/i.test(row));
+  if (decline && (trust || stated && proceed)) return true;
+  return header.test(active.at(-1) || '') && /[?？]$/.test(active.at(-1));
+}
+
 function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
   if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(lines.at(-1))) return 'hooks-menu';
@@ -45,11 +63,7 @@ function sessionStartupBlock(screen) {
   if (/^\s*(?:🔒\s*)?This\s+conversation\s+is\s+open\s+in\s+another\s+app\b/im.test(bottom)
     && /Close\s+it\s+there\s+and\s+press\s+R\s+to\s+continue\s+here/i.test(bottom)) return 'conversation-lock';
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
-  if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Quick safety check\b|Is this a project you created or one you trust\b)/im.test(bottom)
-    // the "yes" answer must be a menu option line and a "no"/cancel option or trust question must be on screen;
-    // a bare "신뢰"/"trust" in the conversation text (Korean chats say 신뢰 often) is not a trust prompt
-    || (/^\s*(?:[│┃❯›>]\s*)?(?:\d+[.)]\s*)?(?:Yes,\s*(?:I trust|proceed|continue)\b|예,?\s*신뢰)/im.test(bottom)
-      && /^\s*(?:[│┃❯›>]\s*)?(?:\d+[.)]\s*)?(?:No,\s*(?:exit|quit)\b|아니요)|Esc to cancel|(?:trust|신뢰)[^\n]*\?\s*$/im.test(bottom))) return 'folder-trust';
+  if (isFolderTrustPrompt(lines.slice(-14))) return 'folder-trust';
   if (/(?:Sign in with (?:ChatGPT|Google)|Login with Google|Select an authentication method)/i.test(bottom)) return 'login';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
   if (/(?:\[(?:y\/N|Y\/n)\]|\(y\/n\))\s*$/i.test(lines.at(-1))) return 'confirmation';
@@ -675,7 +689,7 @@ function createTermManager(hub) {
 
   function promptState(t) {
     if (t.exited !== null) return {};
-    const screen = stripAnsi(readTerm(t, 40).join('\n'));
+    const screen = stripAnsi(readTerm(t, 40, false, true).join('\n'));
     const startupBlock = sessionStartupBlock(screen);
     return { startupBlock, responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
   }

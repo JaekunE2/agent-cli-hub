@@ -636,7 +636,9 @@
   async function renderViewTab(app, box) {
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       // store web apps go through the hub (/app-<id>/<token>/, web-apps plugin): same URL and token as the hub, phone included
-      const src = app.storeSource && state.webApps ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : (app.viewUrl || app.entryUrl);
+      const rawUrl = app.viewUrl || app.entryUrl;
+      const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
+      const src = (app.storeSource || isLocalUrl) && state.webApps ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : rawUrl;
       box.innerHTML = `<iframe src="${esc(src)}" style="width:100%;height:72vh;border:1px solid var(--line-strong);border-radius:12px;background:#fff;"></iframe>`;
       return;
     }

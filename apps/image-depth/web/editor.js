@@ -151,6 +151,7 @@ $('upload').onsubmit = async event => {
   event.preventDefault();
   const file = $('file').files[0];
   const fromId = !file && base ? base.split('/').pop() : '';
+  const inspection = !!$('inspection-edge')?.checked;
   if (!file && !fromId) { status.textContent = '이미지를 먼저 선택하세요.'; return; }
   if (file && file.size > 12 * 1024 * 1024) { status.textContent = '최대 12 MB까지 올릴 수 있습니다.'; return; }
   $('split').disabled = $('download').disabled = $('download-png').disabled = true;
@@ -158,7 +159,11 @@ $('upload').onsubmit = async event => {
   timingsEl.hidden = true;
   status.textContent = file ? '이미지를 올리는 중입니다.' : '복원된 원본 이미지로 다시 분리하는 중입니다.';
   try {
-    const { id } = await (await request(fromId ? `api/jobs?from=${encodeURIComponent(fromId)}` : 'api/jobs', file || '{}')).json();
+    const qs = new URLSearchParams();
+    if (fromId) qs.set('from', fromId);
+    if (inspection) qs.set('pipeline', 'inspection');
+    const q = qs.toString();
+    const { id } = await (await request(q ? `api/jobs?${q}` : 'api/jobs', file || '{}')).json();
     try { localStorage.setItem('image-depth.lastJobId', id); } catch {}
     await showResult(`api/jobs/${id}`);
   } catch (error) { status.textContent = error.message; }
@@ -201,11 +206,13 @@ async function showResult(target) {
     $('layers').disabled = false;
     checks.forEach(input => { input.checked = true; });
     select(0);
-    const modelLabel = job.depthModel === 'depth-pro-2'
-      ? ' · Depth Pro 2 Base'
-      : job.depthModel === 'depth-pro-2-small'
-        ? ' · Depth Pro 2 Small'
-        : '';
+    const modelLabel = job.pipeline === 'inspection'
+      ? ' · 정밀 Edge (알파 매팅)'
+      : job.depthModel === 'depth-pro-2'
+        ? ' · Depth Pro 2 Base'
+        : job.depthModel === 'depth-pro-2-small'
+          ? ' · Depth Pro 2 Small'
+          : '';
     status.textContent = `${job.mode.toUpperCase()}${modelLabel} · ${job.location || '이 PC'} · ${job.size.join(' × ')}${job.fallback ? ' · ' + job.fallback : ''}`;
     const fmtSec = (ms) => `${(ms / 1000).toFixed(1)}s`;
     const t = job.timings || {};

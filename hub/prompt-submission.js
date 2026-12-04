@@ -154,7 +154,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     if (!hasConfirmedPaste) {
       try {
         require('fs').appendFileSync(require('path').join(__dirname, 'server.log'),
-          `[${new Date().toISOString()}] [submitPrompt:hasPaste-timeout] cli=${pasteMarker} textLen=${text.length} draft=${JSON.stringify(draft)} lastDraft=${JSON.stringify(view?.draft)} cursorLine=${view?.cursorLine}\n`);
+          `[${new Date().toISOString()}] [submitPrompt:hasPaste-timeout] cli=${pasteMarker} textLen=${text.length} draftLen=${draft?.length} lastDraftLen=${view?.draft?.length} cursorLine=${view?.cursorLine}\n`);
       } catch {}
       throw new Error('CLI 입력창에서 전송한 내용을 확인하지 못했습니다.');
     }
@@ -176,7 +176,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     if (view.draft && !isPlaceholder(view.draft)) throw new Error(DRAFT);
     try {
       require('fs').appendFileSync(require('path').join(__dirname, 'server.log'),
-        `[${new Date().toISOString()}] [submitPrompt:sameDraft-fail] cli=${pasteMarker} textLen=${text.length} pasted=${pasted} draft=${JSON.stringify(draft)} viewDraft=${JSON.stringify(view?.draft)} cursorLine=${view?.cursorLine}\n`);
+        `[${new Date().toISOString()}] [submitPrompt:sameDraft-fail] cli=${pasteMarker} textLen=${text.length} pasted=${pasted} draftLen=${draft?.length} viewDraftLen=${view?.draft?.length} cursorLine=${view?.cursorLine}\n`);
     } catch {}
     throw new Error('CLI 입력창에서 전송한 내용을 확인하지 못했습니다.');
   }

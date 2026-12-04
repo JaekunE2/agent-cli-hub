@@ -44,7 +44,7 @@ def read_image(job):
 def save_source(job, image):
     image.save(job / "source.png", compress_level=1)
     preview = image.copy()
-    preview.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
+    preview.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
     preview.save(job / "preview.png", compress_level=1)
 
 
@@ -103,11 +103,31 @@ def infer(job, mode, output=None):
     }), encoding="utf-8")
 
 
+def run_inspection(job):
+    import time
+    from inference import inspection_edge_map
+
+    print("stage cpu", flush=True)
+    image = read_image(job)
+    save_source(job, image)
+    img_map, img_edge, img_alpha, infer_timings = inspection_edge_map(image)
+    t_save0 = time.perf_counter()
+    img_map.save(job / "map.png")
+    img_edge.save(job / "edge.png")
+    img_alpha.save(job / "alpha.png")
+    infer_timings["saveMs"] = round((time.perf_counter() - t_save0) * 1000)
+    (job / "done.json").write_text(json.dumps({
+        "mode": "edge", "pipeline": "inspection", "size": image.size, "inferTimings": infer_timings,
+    }), encoding="utf-8")
+
+
 if __name__ == "__main__":
     job_dir, action = Path(sys.argv[1]), sys.argv[2]
     if action == "export":
         export(job_dir, json.loads((job_dir / "assignments.json").read_text(encoding="utf-8")))
     elif action == "source":
         save_source(job_dir, read_image(job_dir))
+    elif action == "inspection":
+        run_inspection(job_dir)
     else:
         infer(job_dir, action)

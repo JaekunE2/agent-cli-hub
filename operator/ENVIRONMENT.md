@@ -1,16 +1,20 @@
 # ENVIRONMENT — this PC (Agent CLI Hub)
 
-Maintained by the operator session. Facts only; dated per section. Last full check: **2026-11-22 20:40 KST** · last periodic check: **2026-11-29 16:32 KST**.
+Maintained by the operator session. Facts only; dated per section. Last full check: **2026-11-22 20:40 KST** · last periodic check: **2026-12-04 03:15 KST**.
 
-## Machine — 2026-11-29
-- CPU: Intel Core i5-12400F · RAM: 15.9 GB (13.7 GB used, **2.2 GB free** at 16:32 KST). Pagefile: `C:\pagefile.sys` (34,337 MB) + `D:\pagefile.sys` (8,192 MB) active; `AutomaticManagedPagefile=False`, registry `PagingFiles` set to `D:\pagefile.sys 8192 24576` (pending reboot to drop `C:\pagefile.sys`).
+## Machine — 2026-12-04
+- CPU: Intel Core i5-12400F · RAM: 15.9 GB (13.8 GB used, **2.1 GB free** at 03:15 KST). Pagefile: `C:\pagefile.sys` (34,337 MB) + `D:\pagefile.sys` (8,192 MB) active; `AutomaticManagedPagefile=False`, registry `PagingFiles` set to `D:\pagefile.sys 8192 24576` (pending reboot to drop `C:\pagefile.sys`).
 - OS: Windows 11 Pro 10.0.26200
 - WSL2: `Ubuntu-22.04` (default), `docker-desktop` — both stopped at check time
 
-## GPUs — 2026-11-29
-- `local:0` NVIDIA GeForce RTX 3060, **12 GB**, driver 610.88, CUDA (driver) 13.3
-- At check (16:32): 1.5 GB used, 45 °C, util 0%, queue empty (0 active / 0 waiting)
-- Only one GPU → every GPU job goes through `ccd gpu run --mem … --est … --label … -- <cmd>`
+## GPUs — 2026-12-04
+- `local:0` NVIDIA GeForce RTX 3060, **12 GB**, driver 610.88, CUDA (driver) 13.3 — at 03:15: 1.9 GB used, 41 °C, util 0%, queue empty (0 active / 0 waiting)
+- Remote SSH servers (all reachable, all idle `0–1%` at 03:15):
+  - `03` (관악 03): 4× RTX PRO 4500 Blackwell (31.9 GB) — all idle (`0%`, `03:2` cooled to 33 °C); CPU 10% (32c), RAM 48.7G/251.1G
+  - `01` (백두01): Quadro RTX 8000 (48 GB) + RTX 3090 (24 GB) — idle (`0–1%`), CPU 9% (16c), RAM 28.5G/125.7G
+  - `srv-ooua1` (한라): 4× Tesla V100S-PCIE-32GB — all idle (`0%`), CPU 17% (64c), RAM 35.5G/251.5G
+  - `srv-opiwp` (소백): 4× Tesla V100-DGXS-32GB — GPUs idle (`0%`), CPU 75% (40c, load 64.84, 69 °C), RAM 69.8G/251.6G
+- Only one local GPU → every GPU job goes through `ccd gpu run --mem … --est … --label … -- <cmd>`
 
 ## Network — 2026-11-22
 - LAN (이더넷): `10.10.10.106/16`
@@ -18,11 +22,11 @@ Maintained by the operator session. Facts only; dated per section. Last full che
 - Proxy: none (WinHTTP direct; HTTP(S)_PROXY not set)
 - Hyper-V vSwitches: WSL `192.168.128.1/20`, Default Switch `172.25.176.1/20`
 
-## Disks — 2026-11-29
+## Disks — 2026-11-30
 | Drive | Used | Free | Free % |
 |---|---|---|---|
-| C: | 217.3 GB | 67.1 GB | **23.6 %** (2026-11-29 16:32) |
-| D: | 574.5 GB | 93.3 GB | **14.0 %** (2026-11-29 16:32) |
+| C: | 244.1 GB | 40.3 GB | **14.2 %** (2026-12-04 03:15) |
+| D: | 522.4 GB | 145.4 GB | **21.8 %** (2026-12-04 03:15) |
 - Prefer D: for outputs, datasets, checkpoints and caches.
 
 ## Tools — 2026-11-22
@@ -48,16 +52,15 @@ Maintained by the operator session. Facts only; dated per section. Last full che
 - pnpm store: `D:\.pnpm-store`
 - Hub task worktrees: `D:\Gitsource\개인\agent-cli-hub\.hub-worktrees\task-<id>` (seen 2026-11-24)
 
-## Accounts — 2026-11-29 16:32 (usage at check time)
-- Claude Code (Max 20x, this PC): **12 % weekly** (all models) / **10 %** (Fable; resets in 4 d 7 h)
-- Codex — ChatGPT Pro (primary login on this PC): **weekly 100 %** (exhausted, resets in 15 h 4 m, credits 52,810)
-- Codex — second Pro login (`surromindpf@surromind.ai`): weekly **39 %** (resets in 3 d 22 h, credits 53,996)
-- Codex — Plus login (`arscabar@naver.com`): **5 h 100 %** (exhausted, resets in 2 h 16 m), **weekly 31 %** (resets in 6 d 16 h)
-- Antigravity (agy): Gemini 5 h **0 %** (Quota available), weekly **45 %** (resets in 3 d 23 h); Claude/GPT 5 h **0 %**, weekly **8 %** (resets in 4 d 21 h)
+## Accounts — 2026-12-03 18:14 (usage at check time)
+- Claude Code (this PC): **token expired** (`Claude Code를 한 번 실행하면 자동 갱신됩니다`)
+- Codex — Pro login (`surromindpf@surromind.ai`): **weekly 2 %** (reset! `6 d 22 h`, credits 53,669)
+- Codex — Plus login (`arscabar@naver.com`): **5 h 0 %** / **weekly 0 %** (reset! `6 d 23 h`)
+- Antigravity (agy): Gemini 5 h **2 %** (resets in 1 h 59 m), **weekly 20 %** (resets in 4 d 20 h); Claude/GPT 5 h 0 % / weekly 8 %
 - Google API key: valid (quota not queryable)
 
-## Conventions — 2026-11-29
+## Conventions — 2026-11-30
 - Hub: http://127.0.0.1:7777 · CLI `node D:\Gitsource\개인\agent-cli-hub\hub\ccd.js`
 - GPU work only through the queue (`ccd gpu run`); never kill another job
 - Notices board: `ccd notices`
-- Hub terminals (2026-11-29 16:32; 34 open, all running): t:56/t:88/t:90/t:97/t:99/t:100/t:120/t:121 M2N, t:54/t:109 surro-ai-suite, t:87/t:94 agent-cli-hub, t:108 `.hub-worktrees\task-80c8ba95`, t:124/t:126/t:133 `D:\Gitsource\`, t:128 `Temp\hub-agy-result-smoke-*`, t:53/t:80(claude idle)/t:83/t:84/t:92/t:93/t:107/t:110–t:115/t:117/t:118/t:135/t:138 operator. Console windows: 0.
+- Hub terminals (2026-11-30 20:34; 5 running): t:141/t:167 `wgkim_m2n_project_v2`, t:156/t:157/t:169 `operator`. Console windows: 0.

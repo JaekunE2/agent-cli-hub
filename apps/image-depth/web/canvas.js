@@ -129,12 +129,13 @@ function parseBgRgb(bgColor) {
 }
 
 export async function prepare(base) {
-  const [preview, labels, edgeBmp] = await Promise.all([
+  const [preview, labels, edgeBmp, alphaBmp] = await Promise.all([
     load(`${base}/preview`),
     load(`${base}/map`),
     load(`${base}/edge`).catch(() => null),
+    load(`${base}/alpha`).catch(() => null),
   ]);
-  const maxW = Math.min(1100, labels.width);
+  const maxW = Math.min(2200, labels.width);
   const scale = maxW / labels.width;
   const cw = Math.max(1, Math.round(labels.width * scale));
   const ch = Math.max(1, Math.round(labels.height * scale));
@@ -147,10 +148,19 @@ export async function prepare(base) {
   const map = mapContext.getImageData(0, 0, cw, ch).data;
   let edgeData = null;
   if (edgeBmp) {
+    mapContext.imageSmoothingEnabled = true;
     mapContext.clearRect(0, 0, cw, ch);
     mapContext.drawImage(edgeBmp, 0, 0, cw, ch);
     edgeData = mapContext.getImageData(0, 0, cw, ch).data;
     edgeBmp.close();
+  }
+  let alphaData = null;
+  if (alphaBmp) {
+    mapContext.imageSmoothingEnabled = true;
+    mapContext.clearRect(0, 0, cw, ch);
+    mapContext.drawImage(alphaBmp, 0, 0, cw, ch);
+    alphaData = mapContext.getImageData(0, 0, cw, ch).data;
+    alphaBmp.close();
   }
   ctx.drawImage(preview, 0, 0, cw, ch);
   const original = ctx.getImageData(0, 0, cw, ch);
@@ -220,6 +230,19 @@ export async function prepare(base) {
         if (hiddenByFilter) {
           hidePixel(i);
           continue;
+        }
+        if (alphaData && (assignments[object] ?? map[i]) === 1) {
+          const a = alphaData[i] / 255;
+          if (a < 0.995) {
+            if (bgRgb) {
+              output.data[i] = Math.round(output.data[i] * a + bgRgb[0] * (1 - a));
+              output.data[i + 1] = Math.round(output.data[i + 1] * a + bgRgb[1] * (1 - a));
+              output.data[i + 2] = Math.round(output.data[i + 2] * a + bgRgb[2] * (1 - a));
+              output.data[i + 3] = 255;
+            } else {
+              output.data[i + 3] = alphaData[i];
+            }
+          }
         }
         if (selected && selected === object && !options.exporting) {
           output.data[i] = .75 * output.data[i] + 36;

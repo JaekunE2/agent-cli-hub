@@ -65,7 +65,7 @@ async function sweep() {
   }
 }
 
-async function work(job, device, depthModel = 'depth-anything-v2') {
+async function work(job, device, depthModel = 'depth-anything-v2', pipeline = 'ai') {
   let fallback = null;
   let stageStart = job.startedAt || Date.now();
   let curStage = job.stage || 'runtime';
@@ -84,36 +84,42 @@ async function work(job, device, depthModel = 'depth-anything-v2') {
         /^\[gpu\] (sync .* → |staging )/.test(line) ? 'transfer' : null);
     if (stage) markStage(stage);
   }
-  const isPro2 = depthModel.startsWith('depth-pro-2');
-  if (isPro2 && device === 'cpu') {
-    throw new Error('Apple Depth Pro 2는 GPU에서만 실행할 수 있습니다.');
-  }
-  if (device !== 'cpu') {
-    try {
-      const gpu = (await gpus()).find(gpu => gpu.key === device);
-      if (!gpu) throw new Error('선택한 GPU를 사용할 수 없습니다.');
-      await runGpu(job, gpu, progress);
-      await fs.access(path.join(job.dir, 'done.json'));
-      job.location = gpu.location;
-    } catch (error) {
-      if (job.transfer) {
-        job.location = (await gpus()).find(gpu => gpu.key === device)?.location;
-        const { ticket, expires } = job.transfer;
-        await fs.writeFile(path.join(job.dir, 'transfer.json'), JSON.stringify({ ticket, expires, location: job.location }))
-          .catch(error => console.error(error.message));
-        job.stage = 'receiveFailed';
-        return;
-      }
-      if (isPro2) throw error;
-      console.warn('GPU fallback:', error.message);
-      fallback = '선택한 GPU로 처리하지 못해 CPU로 전환했습니다.';
-    }
-  }
-  if (device === 'cpu' || fallback) {
-    job.fallback = fallback;
-    job.stage = 'runtime';
+  if (pipeline === 'inspection') {
+    markStage('cpu');
     const executable = await python('cpu');
-    await run(executable, [worker, job.dir, 'cpu'], progress);
+    await run(executable, [worker, job.dir, 'inspection'], progress);
+  } else {
+    const isPro2 = depthModel.startsWith('depth-pro-2');
+    if (isPro2 && device === 'cpu') {
+      throw new Error('Apple Depth Pro 2는 GPU에서만 실행할 수 있습니다.');
+    }
+    if (device !== 'cpu') {
+      try {
+        const gpu = (await gpus()).find(gpu => gpu.key === device);
+        if (!gpu) throw new Error('선택한 GPU를 사용할 수 없습니다.');
+        await runGpu(job, gpu, progress);
+        await fs.access(path.join(job.dir, 'done.json'));
+        job.location = gpu.location;
+      } catch (error) {
+        if (job.transfer) {
+          job.location = (await gpus()).find(gpu => gpu.key === device)?.location;
+          const { ticket, expires } = job.transfer;
+          await fs.writeFile(path.join(job.dir, 'transfer.json'), JSON.stringify({ ticket, expires, location: job.location }))
+            .catch(error => console.error(error.message));
+          job.stage = 'receiveFailed';
+          return;
+        }
+        if (isPro2) throw error;
+        console.warn('GPU fallback:', error.message);
+        fallback = '선택한 GPU로 처리하지 못해 CPU로 전환했습니다.';
+      }
+    }
+    if (device === 'cpu' || fallback) {
+      job.fallback = fallback;
+      markStage('runtime');
+      const executable = await python('cpu');
+      await run(executable, [worker, job.dir, 'cpu'], progress);
+    }
   }
   Object.assign(job, JSON.parse(await fs.readFile(path.join(job.dir, 'done.json'), 'utf8')));
   const endNow = Date.now();
@@ -129,12 +135,12 @@ async function work(job, device, depthModel = 'depth-anything-v2') {
   job.stage = 'done';
 }
 
-async function create(image, device, depthModel = 'depth-anything-v2', fromJobId = '') {
+async function create(image, device, depthModel = 'depth-anything-v2', fromJobId = '', pipeline = 'ai') {
   if (busy) return null;
   busy = true;
   const id = randomUUID();
   const now = Date.now();
-  const job = { id, dir: path.join(cache, id), stage: 'runtime', depthModel, time: now, startedAt: now };
+  const job = { id, dir: path.join(cache, id), stage: 'runtime', depthModel, pipeline, time: now, startedAt: now };
   try {
     await fs.mkdir(job.dir, { recursive: true });
     if (fromJobId) {
@@ -146,7 +152,7 @@ async function create(image, device, depthModel = 'depth-anything-v2', fromJobId
     await fs.writeFile(path.join(job.dir, 'model.txt'), depthModel);
   } catch (error) { busy = false; throw error; }
   jobs.set(id, job);
-  void work(job, device, depthModel).catch(error => {
+  void work(job, device, depthModel, pipeline).catch(error => {
     job.stage = 'error';
     job.error = error.message.startsWith('Python') || depthModel.startsWith('depth-pro-2') ? error.message :
       '이미지를 처리할 수 없습니다. 1,600만 픽셀 이하의 PNG, JPEG 또는 WebP 파일과 모델 다운로드 연결을 확인하세요.';

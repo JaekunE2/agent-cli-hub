@@ -45,7 +45,7 @@ function hubSlashEntry(token) {
 
 function slashCatalog(agent, discovered = []) {
   const names = (nativeSlashCommands[agent] || '').split(' ').filter(Boolean);
-  const builtins = names.map(name => ({ command: '/' + name, tui: terminalMenuCommands.has(name) }));
+  const builtins = names.map(name => ({ command: '/' + name, tui: terminalMenuCommands.has(name), takesArgs: name === 'goal' }));
   const unique = new Map();
   for (const entry of [...builtins, ...discovered]) {
     const { command } = entry;
@@ -56,7 +56,13 @@ function slashCatalog(agent, discovered = []) {
 }
 
 function nativeSlashEntry(value, catalog) {
-  if (/[\r\n\t]/.test(value)) return null;
   const parsed = slashInput(value);
-  return parsed && !hubSlashEntry(parsed.key) && catalog.find(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key);
+  if (!parsed || hubSlashEntry(parsed.key)) return null;
+  const entry = catalog.find(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key);
+  if (!entry) return null;
+  if (entry.command === '/goal') {
+    const args = parsed.args.replace(/\s*[\r\n\t]\s*/g, ' ');
+    return { ...entry, text: args ? `${entry.command} ${args}` : entry.command };
+  }
+  return /[\r\n\t]/.test(value) ? null : { ...entry, text: value.trim() };
 }

@@ -95,19 +95,20 @@ async function route(req, res) {
   }
   if (req.method === 'POST' && pathname === '/api/jobs') {
     const fromId = url.searchParams.get('from') || '';
+    const pipeline = url.searchParams.get('pipeline') === 'inspection' ? 'inspection' : 'ai';
     const image = fromId ? null : await read(req, 12 * 1024 * 1024);
     const { device, depthModel } = await getSettings();
     if (closing) return send(res, 503, { error: '앱을 중지하는 중입니다.' });
-    const job = await create(image, device, depthModel, fromId);
+    const job = await create(image, device, depthModel, fromId, pipeline);
     return job ? send(res, 202, { id: job.id }) : send(res, 409, { error: '다른 이미지를 처리 중입니다. 잠시 후 다시 시도하세요.' });
   }
-  const match = /^\/api\/jobs\/([0-9a-f-]{36})(?:\/(map|preview|edge|export|retry))?$/.exec(pathname);
+  const match = /^\/api\/jobs\/([0-9a-f-]{36})(?:\/(map|preview|edge|alpha|export|retry))?$/.exec(pathname);
   const job = match && (jobs.get(match[1]) || await restoreJob(match[1]));
   if (!job) return send(res, 404, { error: '작업을 찾을 수 없습니다. 이미지를 다시 올려주세요.' });
   const [, , asset] = match;
   if (req.method === 'GET' && !asset) {
-    const { id, stage, mode, depthModel, location, fallback, error, size, elapsedMs, timings, inferTimings } = job;
-    return send(res, 200, { id, stage, mode, depthModel, location, fallback, error, size, elapsedMs, timings, inferTimings, retainUntil: job.transfer?.expires });
+    const { id, stage, mode, pipeline, depthModel, location, fallback, error, size, elapsedMs, timings, inferTimings } = job;
+    return send(res, 200, { id, stage, mode, pipeline, depthModel, location, fallback, error, size, elapsedMs, timings, inferTimings, retainUntil: job.transfer?.expires });
   }
   if (req.method === 'POST' && asset === 'retry') {
     if (job.stage !== 'receiveFailed' || !job.transfer || job.transfer.expires <= Date.now()) {
@@ -117,7 +118,7 @@ async function route(req, res) {
     return send(res, 202, { ok: true });
   }
   if (job.stage !== 'done') return send(res, 409, { error: '이미지 처리 중입니다.' });
-  if (req.method === 'GET' && ['preview', 'map', 'edge'].includes(asset)) {
+  if (req.method === 'GET' && ['preview', 'map', 'edge', 'alpha'].includes(asset)) {
     return send(res, 200, await fs.readFile(path.join(job.dir, `${asset}.png`)), 'image/png');
   }
   if (req.method === 'POST' && asset === 'export') {

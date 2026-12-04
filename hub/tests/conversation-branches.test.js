@@ -263,6 +263,12 @@ test('sessionStartupBlock detects multi-line folder-trust prompts within bottom 
     '  2. 아니요',
   ].join('\n');
   assert.equal(sessionStartupBlock(koreanTrustPrompt), 'folder-trust');
+  assert.equal(sessionStartupBlock('│ Trust this folder? │\n❯ 1. Trust and continue\n2. Back to Agent Command Center'), 'folder-trust');
+  assert.equal(sessionStartupBlock(`${tallTrustPrompt}\n\n› Ask Codex to do anything\n? for shortcuts`), '');
+  assert.equal(sessionStartupBlock(`${koreanTrustPrompt}\n\n> Plan mode: research & plan only (shift+tab to cycle)`), '');
+  assert.equal(sessionStartupBlock('작업 폴더 신뢰 설정이 이미 적용됐습니다.\n› Ask Codex to do anything'), '');
+  assert.equal(sessionStartupBlock('The earlier folder trust message is in the log.\nYes, continue the review.'), '');
+  assert.equal(sessionStartupBlock('Do you want to run this command?\n› 1. Yes, proceed\n  2. No, exit\nEnter to confirm'), 'permission');
 });
 
 test('autoConfirmBranchStartupPrompts handles trust, bypass, allow-codex, hooks-menu, and skips login', async () => {

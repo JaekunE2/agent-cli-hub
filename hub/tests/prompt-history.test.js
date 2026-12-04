@@ -75,7 +75,7 @@ test('multi-line editing, IME composition and modifiers keep the arrow keys', ()
   assert.equal(el.value, 'old prompt');
 });
 
-test('history is per session first, then shared; drafts survive a remount and clear on send', () => {
+test('history is strictly isolated per session; drafts survive a remount and clear on send', () => {
   const { bind, store } = load();
   const a = textarea();
   const ha = bind(a, 'sid-a');
@@ -86,9 +86,10 @@ test('history is per session first, then shared; drafts survive a remount and cl
   const a2 = textarea();
   bind(a2, 'sid-a');
   a2.key('ArrowUp');
-  assert.equal(a2.value, 'for a', 'own session first');
+  assert.equal(a2.value, 'for a', 'own session history');
   a2.key('ArrowUp');
-  assert.equal(a2.value, 'for b', 'then the shared history');
+  assert.equal(a2.value, 'for a', 'does not leak other session history');
+  assert.equal(store.has('ccd.inputHistory'), false);
   a2.type('unsent');
   const a3 = textarea();
   const ha3 = bind(a3, 'sid-a');

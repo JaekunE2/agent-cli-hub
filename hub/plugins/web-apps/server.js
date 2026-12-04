@@ -27,7 +27,7 @@ module.exports = function webAppsPlugin(api) {
   const storeApps = () => {
     let reg = {};
     try { reg = JSON.parse(fs.readFileSync(path.join(baseDir, 'data', 'apps.json'), 'utf8')); } catch {}
-    return (reg.apps || []).filter((a) => a.storeSource && a.type === 'url' && a.entryUrl).map((a) => {
+    return (reg.apps || []).filter((a) => a.type === 'url' && a.entryUrl).map((a) => {
       const vals = { APP_DIR: a.cwd || '', HUB_DIR: baseDir };
       for (const st of a.settings || []) vals[st.key] = a.env && a.env[st.key] !== undefined ? a.env[st.key] : st.default;
       const url = String(a.entryUrl).replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (m, k) => (vals[k] !== undefined ? String(vals[k]) : ''));

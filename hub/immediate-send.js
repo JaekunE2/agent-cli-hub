@@ -26,6 +26,27 @@ const AGY_ALTM_RE = /alt\s*\+\s*m\s*(?:to\s*)?send(?:\s*immediately)?|queued.*al
 const CODEX_QUEUE_RE = /tab to (?:queue|steer)/i;
 const CLAUDE_QUEUE_RE = /up to edit|^\s*queued:/im;
 
+function agyQueuedPromptAdded(screen, previous, text) {
+  const expected = normScreenText(text);
+  const readQueue = (frame) => {
+    const lines = frame.split('\n').slice(-24);
+    const end = lines.findLastIndex(line => /^\s*▸\s/.test(line) && AGY_ALTM_RE.test(line));
+    const queue = [];
+    for (let i = end; i >= 0 && /^\s*▸\s/.test(lines[i]); i--) {
+      const label = normScreenText(lines[i].replace(/^\s*▸\s+(?:\/plan\s+)?/, '')
+        .replace(/\s*\(alt\s*\+\s*m to send immediately\)\s*$/i, ''));
+      queue.unshift(label);
+    }
+    return queue;
+  };
+  const matches = label => {
+    const prefix = label.replace(/(?:\.{3}|…)$/, '');
+    return label === expected || (prefix !== label && prefix.length >= 12 && expected.startsWith(prefix));
+  };
+  const queue = readQueue(screen), before = readQueue(previous);
+  return queue.length > before.length && matches(queue.at(-1));
+}
+
 async function flushNewAgyQueue(view, baseline, write) {
   const hasQueue = ({ screen }) => AGY_ALTM_RE.test(screen.split('\n').slice(-12).join('\n'));
   if (hasQueue(baseline) || !hasQueue(view)) return false;
@@ -81,4 +102,4 @@ async function dispatchImmediatePrompt({
   return { handled: false };
 }
 
-module.exports = { PTY_KEYS, dispatchImmediatePrompt, flushNewAgyQueue, normScreenText, AGY_ALTM_RE, codexHistorySearchActive };
+module.exports = { PTY_KEYS, dispatchImmediatePrompt, flushNewAgyQueue, agyQueuedPromptAdded, normScreenText, AGY_ALTM_RE, codexHistorySearchActive };

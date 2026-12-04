@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 const { createSessionRoutes } = require('../routes-sessions');
 const { dispatchTerminalPrompt } = require('../term-manager');
 const { PTY_KEYS } = require('../immediate-send');
+const { prepareAgyPrompt } = require('../project-prompt');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const message = 'Build and test this change.';
 const ready = ['› Ask Codex to do anything'];
@@ -12,7 +16,7 @@ const hook = ['SessionStart hooks', 'space/enter toggle · esc back'];
 const unknown = ['Do you want to use this API key?', '  Yes', '❯ No (recommended)', 'Enter to confirm · Esc to cancel'];
 
 async function replay(target, frames, { resend = false, cli = 'codex', text = message, immediate = false,
-  resendFrames, beforeReady = [] } = {}) {
+  resendFrames, beforeReady = [], baseDir } = {}) {
   const writes = [];
   const term = { id: '1', exited: null, meta: { projectTask: {} } };
   let offset = 0;
@@ -24,6 +28,7 @@ async function replay(target, frames, { resend = false, cli = 'codex', text = me
   term.proc = { write };
   const status = () => read().includes(running[0]) ? 'busy' : 'idle';
   const hub = {
+    baseDir,
     PTY_KEYS, terms: new Map([[term.id, term]]), agentOf: () => cli, isCodexTerm: () => cli === 'codex',
     readTerm: read, touchUserInput() {}, codexStatus: status, claudeStatus: status, agyStatus: status,
     waitFor: async (check) => check(), sleep: async () => {}, consoleSubmitDelay: () => 0, consoleInputAt: new Map(),
@@ -49,10 +54,45 @@ async function replay(target, frames, { resend = false, cli = 'codex', text = me
   return { ok, writes };
 }
 
+test('Windows AGY submits a UTF-8 file reference when PTY paste would lose punctuation', { skip: process.platform !== 'win32' }, async (t) => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-agy-prompt-'));
+  const original = '원격 GPU 실행 오류: Model checksum mismatch — depthpro2\nKeep “quotes”, · and 🙂.';
+  const reference = prepareAgyPrompt(baseDir, original, 'agy.exe');
+  const file = reference.match(/"([^"]+)"/)[1];
+  t.after(() => {
+    fs.unlinkSync(file);
+    fs.rmdirSync(path.dirname(file));
+    fs.rmdirSync(path.join(baseDir, 'data'));
+    fs.rmdirSync(baseDir);
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(prepareAgyPrompt(baseDir, '한국어 café: no change', 'agy.exe'), '한국어 café: no change');
+  for (const target of ['term', 'automatic']) {
+    const frames = [['>'], [`> ${reference}`], ['esc to cancel']];
+    assert.deepEqual(await replay(target, frames, { cli: 'agy', text: original, baseDir }),
+      { ok: true, writes: [reference, PTY_KEYS.enter] });
+  }
+});
+
 test('AGY Send Now submits an existing draft and flushes the new queue without pasting', async () => {
   const frames = [[running[0], ...draft], [running[0], 'alt+m to send immediately', ...ready]];
   for (const target of ['term', 'console']) {
     assert.deepEqual(await replay(target, frames, { cli: 'agy', immediate: true }), { ok: true, writes: [PTY_KEYS.enter, PTY_KEYS['alt+m']] });
+  }
+});
+
+test('Antigravity confirms a second native queued prompt while the same queue controls remain visible', async () => {
+  const first = 'Review the first browser fixture.';
+  const second = 'Review the second browser fixture.';
+  const control = ' (alt+m to send immediately)';
+  const footer = '────────────────────────';
+  const before = [`▸ /plan ${first}${control}`, '>', footer];
+  const frames = [before, [`▸ /plan ${first}${control}`, `> ${second}`, footer],
+    [`▸ /plan ${first}`, '▸ /plan Review the second browser...'+control, '>', footer]];
+  for (const target of ['term', 'automatic', 'console']) {
+    assert.deepEqual(await replay(target, frames, { cli: 'agy', text: second }), { ok: true, writes: [second, '\r'] }, target);
+    const unrelated = [...frames.slice(0, 2), [`▸ /plan ${first}`, '▸ /plan Another update appeared.'+control, '>', footer]];
+    assert.deepEqual(await replay(target, unrelated, { cli: 'agy', text: second }), { ok: false, writes: [second, '\r'] }, target);
   }
 });
 
@@ -86,6 +126,7 @@ for (const [name, frames, writes, ok] of [
   ['same draft is already present', [draft, running], ['\r'], true],
   ['different draft', [['› Build and test this change. Also deploy it.']], [], false],
   ['submitted on the first Enter', [ready, draft, running], [message, '\r'], true],
+  ['ordinary output mentions folder trust', [['기존 작업 폴더 신뢰 설정을 확인했습니다.', ...ready], draft, running], [message, '\r'], true],
   ['unclassified confirmation after paste', [ready, unknown], [message], false],
   ['unclassified confirmation after Enter', [ready, draft, unknown], [message, '\r'], false],
   ['old busy status', [running, [running[0], ...draft], running], [message, '\r'], false],

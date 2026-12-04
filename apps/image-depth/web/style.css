@@ -55,6 +55,8 @@ aside, #upload, .correction, .view-mode-wrap, .depth-range-row, .download-action
 .bg-mode-row select { flex: 1; }
 .bg-mode-row input[type=color] { width: 2.75rem; height: 2.75rem; padding: .15rem; border-radius: .55rem; border: 1px solid var(--border); background: var(--panel); cursor: pointer; }
 .only-selected-row { margin-top: .25rem; padding-top: .35rem; border-top: 1px solid var(--border); }
+.row-check { display: flex; align-items: flex-start; gap: .45rem; font-size: .86rem; cursor: pointer; }
+.row-check input { margin-top: .22rem; flex: none; }
 #depth-controls { display: grid; gap: .5rem; }
 .depth-range-row { gap: .25rem; }
 .depth-range-row label { display: flex; justify-content: space-between; font-size: .9rem; }
