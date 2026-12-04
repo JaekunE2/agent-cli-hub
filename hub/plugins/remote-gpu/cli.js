@@ -309,7 +309,7 @@ module.exports = function cli(ctx) {
       const r = await sshRun(`cd ${q(pos[2] ? remoteOf(pos[2]) : ROOT)} 2>/dev/null && du -sh --apparent-size * 2>/dev/null | sort -h | tail -40`);
       return console.log(r.out.trim() || '(nothing mirrored there yet)');
     }
-    if (sub !== 'push') die('usage: ccd nas push <dir...> [--dry] [--exclude a,b] [--quiet]  |  ccd nas where <path>  |  ccd nas ls [dir]');
+    if (sub !== 'push') die('usage: ccd nas push <dir...> [--dry] [--exclude a,b] [--quiet] [--max-gib n] [--max-file-gib n] [--rate MB/s]  |  ccd nas where <path>  |  ccd nas ls [dir]');
     const dirs = pos.slice(2);
     if (!dirs.length) die('usage: ccd nas push <dir...>');
     // one push at a time on this PC (several sessions pushing at once saturated the NAS and the uplink)
@@ -330,7 +330,12 @@ module.exports = function cli(ctx) {
       ...String(flags.exclude || '').split(',').map((x) => x.trim()).filter(Boolean)]);
     const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
     const say = (...a) => { if (!flags.quiet) console.error(...a); };
-    let total = 0, sent = 0;
+    let total = 0, sent = 0, left = 0, leftBytes = 0;
+    const GiB = 2 ** 30, SMALL = 50 * 2 ** 20;
+    const capBytes = flags['max-gib'] ? Number(flags['max-gib']) * GiB : 0;
+    const maxFile = flags['max-file-gib'] ? Number(flags['max-file-gib']) * GiB : 0;
+    const rate = flags.rate ? Number(flags.rate) * 2 ** 20 : 0; // --rate MB/s
+    let budget = capBytes;
     for (const d of dirs) {
       const local = path.resolve(d);
       if (!fs.existsSync(local) || !fs.statSync(local).isDirectory()) { console.error(`[nas] skip (not a folder): ${d}`); continue; }
@@ -351,23 +356,60 @@ module.exports = function cli(ctx) {
       const have = new Map();
       const ls = await sshRun(`[ -d ${q(remote)} ] && cd ${q(remote)} && find . -type f -printf '%s %T@ %P\\n'`);
       for (const l of ls.out.split('\n')) { const m = /^(\d+) (\d+)(?:\.\d+)? (.+)$/.exec(l); if (m) have.set(m[3], { size: Number(m[1]), mtime: Number(m[2]) }); }
-      const todo = files.filter((f) => { const h = have.get(f.r); return !h || h.size !== f.size || f.mtime > h.mtime + 2; });
+      let todo = files.filter((f) => { const h = have.get(f.r); return !h || h.size !== f.size || f.mtime > h.mtime + 2; });
+      const pending = todo.length, pendingBytes = todo.reduce((a, f) => a + f.size, 0);
+      // trickle mode (scheduled backup while the NAS link is slow): small files first, newest first,
+      // at most --max-gib per run across all folders; files over --max-file-gib are left for a direct SMB copy
+      if (capBytes || maxFile) {
+        const big = maxFile ? todo.filter((f) => f.size > maxFile) : [];
+        if (big.length) console.log(`[nas] ${big.length} files over ${flags['max-file-gib']} GiB skipped in ${local} (copy them to the NAS directly), e.g. ${big.slice(0, 3).map((f) => f.r).join(', ')}`);
+        todo = todo.filter((f) => !maxFile || f.size <= maxFile)
+          .sort((a, b) => (a.size > SMALL) - (b.size > SMALL) || b.mtime - a.mtime);
+        if (capBytes) {
+          const keep = [];
+          for (const f of todo) {
+            // a single file bigger than the whole cap still goes, alone, so it is never stuck forever
+            if (f.size <= budget || budget === capBytes) { budget = Math.max(0, budget - f.size); keep.push(f); }
+            if (budget <= 0) break;
+          }
+          todo = keep;
+        }
+      }
       const bytes = todo.reduce((a, f) => a + f.size, 0);
-      total += files.length; sent += todo.length;
-      say(`[nas] ${local} → ${remote}: ${files.length} files, ${todo.length} new/changed (${(bytes / 2 ** 30).toFixed(2)} GiB)`);
+      total += files.length; sent += todo.length; left += pending - todo.length; leftBytes += pendingBytes - bytes;
+      say(`[nas] ${local} → ${remote}: ${files.length} files, ${pending} new/changed (${(pendingBytes / 2 ** 30).toFixed(2)} GiB), sending ${todo.length} (${(bytes / 2 ** 30).toFixed(2)} GiB)`);
       if (!todo.length || flags.dry) continue;
-      const lst = path.join(require('os').tmpdir(), `ccd-nas-${process.pid}.lst`);
-      fs.writeFileSync(lst, todo.map((f) => f.r).join('\n') + '\n', 'utf8');
       const t0 = Date.now();
-      const tar = spawn(TAR, ['-cf', '-', '-C', local, '-T', lst], { stdio: ['ignore', 'pipe', 'inherit'] });
-      const up = spawn('ssh', [...sshArgs, `mkdir -p ${q(remote)} && tar -xf - -C ${q(remote)}`], { stdio: ['pipe', 'inherit', 'inherit'] });
-      tar.stdout.pipe(up.stdin);
-      const codes = await Promise.all([new Promise((r) => tar.on('exit', r)), new Promise((r) => up.on('exit', r))]);
-      try { fs.unlinkSync(lst); } catch {}
-      if (codes.some((c) => c !== 0)) { console.error(`[nas] upload of ${local} failed (tar ${codes[0]}, ssh ${codes[1]})`); process.exitCode = 1; continue; }
+      // Windows bsdtar reads a -T list in the ANSI code page, so Korean file names failed ("Can't convert a path
+      // to a wchar_t string"). Pass the names as arguments instead (Unicode-safe), in chunks that fit a command
+      // line, and send the tar archives back to back into one ssh; GNU tar -i reads concatenated archives.
+      const chunks = []; let cur = [], len = 0;
+      for (const f of todo) { const a = `./${f.r}`; if (cur.length && len + a.length + 3 > 24000) { chunks.push(cur); cur = []; len = 0; } cur.push(a); len += a.length + 3; }
+      if (cur.length) chunks.push(cur);
+      const up = spawn('ssh', [...sshArgs, `mkdir -p ${q(remote)} && tar -xif - -C ${q(remote)}`], { stdio: ['pipe', 'inherit', 'inherit'] });
+      const upDone = new Promise((r) => up.on('exit', r));
+      // simple pacing so a backup never takes the whole (shared, currently slow) NAS link
+      const { Transform, PassThrough } = require('stream');
+      let t1 = Date.now(), n = 0;
+      const pace = rate ? new Transform({ transform(chunk, _e, cb) {
+        n += chunk.length; const wait = (n / rate) * 1000 - (Date.now() - t1);
+        setTimeout(() => cb(null, chunk), Math.max(0, wait));
+      } }) : new PassThrough();
+      pace.pipe(up.stdin);
+      let tarFail = 0;
+      for (const c of chunks) {
+        const tar = spawn(TAR, ['-cf', '-', '-C', local, ...c], { stdio: ['ignore', 'pipe', 'inherit'] });
+        tar.stdout.pipe(pace, { end: false });
+        const code = await new Promise((r) => tar.on('exit', r));
+        await new Promise((r) => (tar.stdout.readableEnded ? r() : tar.stdout.on('end', r)));
+        if (code !== 0) tarFail++;
+      }
+      pace.end();
+      const sshCode = await upDone;
+      if (tarFail || sshCode !== 0) { console.error(`[nas] upload of ${local} had errors (tar failed in ${tarFail}/${chunks.length} parts, ssh ${sshCode}); the rest was sent, the next run retries what is missing`); process.exitCode = 1; continue; }
       say(`[nas] done in ${Math.round((Date.now() - t0) / 1000)}s (${(bytes / 2 ** 20 / Math.max(1, (Date.now() - t0) / 1000)).toFixed(1)} MB/s)`);
     }
-    if (flags.quiet) console.log(`nas push: ${sent}/${total} files sent`);
+    if (flags.quiet) console.log(`nas push: ${sent}/${total} files sent${left ? `, ${left} left for later runs (${(leftBytes / GiB).toFixed(2)} GiB)` : ''}`);
   },
     },
     hooks: {

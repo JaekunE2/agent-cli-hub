@@ -12,7 +12,10 @@
     "stage",
     "node",
     "server",
-    "exclude"
+    "exclude",
+    "max-gib",
+    "max-file-gib",
+    "rate"
   ],
   "help": [
     "  gpu run --gpu <server-id|auto> [--sync DIR] [--temporary-sync] [--fetch out] [--stage a,b] [--env NAME] -- <command>   jobs on gpu.servers   (plugin remote-gpu)",
