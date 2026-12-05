@@ -28,6 +28,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
   read <target> [-n 60]            current screen text of a window / terminal
   send <target> <text...>          type text and press Enter (Enter is sent separately)
        [--no-enter]                  type only
+       [--clear-draft] [--resend]    clear a stuck draft first · keep confirming Enter until the turn starts
   keys <target> <key...>           enter esc tab up down left right backspace ctrl+c (+ shift+tab for t:)
   wait <target> [--timeout 900]    wait until that Claude or Codex session finishes its turn, then print the screen
   new <claude|codex|agy|cursor|powershell|cmd> [--cwd DIR] [--group ID|NAME] [--resume SESSION_ID] [--no-skip-permissions] [--title T] [--model M] [--account ID|auto]
@@ -734,8 +735,13 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     if (prompt && !flags.force) die(`${r.label} is showing a ${prompt} — typing now would answer it.\n` +
       `Read it (ccd read ${pos[1]}) and answer with ccd keys, or re-run with --force.\n\n${screen.split('\n').slice(-12).join('\n')}`);
     const submit = !flags['no-enter'];
+    // --clear-draft: wipe any leftover unsubmitted text in the composer first (so a stuck draft doesn't block us)
+    // --resend: keep confirming the Enter if the first one didn't register (text landed but the turn never started)
+    const extra = r.kind === 'term'
+      ? { clearDraft: !!flags['clear-draft'], resendIfMissing: !!flags.resend, ...(flags.immediate ? { immediate: true } : {}) }
+      : {};
     const d = r.kind === 'term'
-      ? await api('/api/term/send', text ? { id: r.id, text, submit } : { id: r.id, keys: ['enter'] })
+      ? await api('/api/term/send', text ? { id: r.id, text, submit, ...extra } : { id: r.id, keys: ['enter'] })
       : await api('/api/console/send', text ? { pid: r.pid, text, submit } : { pid: r.pid, keys: ['enter'] });
     if (!d.ok) die(`send failed: ${d.error}`);
     console.log(`sent to ${r.label}${submit ? ' (+Enter)' : ''}`);
