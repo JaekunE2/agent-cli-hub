@@ -577,6 +577,7 @@
     PRESETS,
     applyLayoutPreset,
     openEventInbox,
+    openCHBookWeb,
     openMultiMonitor,
     openShortcutsModal,
     openWebhookSettings,
