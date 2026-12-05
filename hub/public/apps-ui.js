@@ -1045,13 +1045,11 @@
     setBar(`<h2 style="flex:none">${ICO.grid} Apps</h2>
       ${appId ? '<button type="button" class="btn-sm" id="btnAppList">앱 목록</button>' : ''}
       <button type="button" class="btn-sm" id="btnAppStore">앱 스토어</button>
-      <button type="button" class="btn-sm" id="btnAppsCHBook" title="CHBook 웹으로 바로 이동">CHBook ↗</button>
       <button type="button" class="primary btn-sm" id="btnNewApp">${ICO.plus} 앱 추가</button>`);
     $('#view').innerHTML = '<div id="appsBody" style="padding:12px 16px 40px;">불러오는 중…</div>';
     const body = $('#appsBody');
     $('#btnNewApp').onclick = () => showAppFormModal();
     $('#btnAppStore').onclick = () => (window.viewAppStore ? window.viewAppStore() : showAppStore());
-    $('#btnAppsCHBook')?.addEventListener('click', () => window.HUB_OPS?.openCHBookWeb?.());
     $('#btnAppList')?.addEventListener('click', () => viewApps());
 
     try { await fetchApps(); }

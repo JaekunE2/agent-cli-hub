@@ -107,16 +107,27 @@ window.HubPlugins = HubPlugins;
 
 function addPluginNav() {
   const nav = $('#side .snav');
-  if (!nav || nav.querySelector('[data-plugin-nav]')) return;
-  const cur = state.sel || {};
-  const h = HubPlugins.nav().map((n) => {
-    const [kind, id] = String(n.key).split(':');
-    const sel = cur.kind === kind && (!id || String(cur.id) === id);
-    return `<button type="button" class="snav-item${sel ? ' sel' : ''}" data-key="${esc(n.key)}" data-plugin-nav="1"><span class="snav-ico" aria-hidden="true">${n.icon || '🧩'}</span><span class="snav-lbl">${esc(n.label)}</span></button>`;
-  }).join('');
-  if (h) nav.insertAdjacentHTML('beforeend', h);
+  if (!nav) return;
+  if (!nav.querySelector('[data-plugin-nav]')) {
+    const cur = state.sel || {};
+    const h = HubPlugins.nav().map((n) => {
+      const [kind, id] = String(n.key).split(':');
+      const sel = cur.kind === kind && (!id || String(cur.id) === id);
+      return `<button type="button" class="snav-item${sel ? ' sel' : ''}" data-key="${esc(n.key)}" data-plugin-nav="1"><span class="snav-ico" aria-hidden="true">${n.icon || '🧩'}</span><span class="snav-lbl">${esc(n.label)}</span></button>`;
+    }).join('');
+    if (h) nav.insertAdjacentHTML('beforeend', h);
+  }
+  if (!nav.querySelector('[data-chbook-nav]')) {
+    nav.insertAdjacentHTML('beforeend', `<button type="button" class="snav-item" data-key="chbook" data-chbook-nav="1" title="CHBook (환경 이슈 · 에이전트 소통 웹)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span class="snav-lbl">CHBook</span><span class="snav-kbd">↗</span></button>`);
+  }
 }
 $('#side')?.addEventListener('click', (e) => {
+  const chb = e.target.closest('[data-chbook-nav]');
+  if (chb) {
+    e.stopImmediatePropagation();
+    window.HUB_OPS?.openCHBookWeb?.();
+    return;
+  }
   const it = e.target.closest('[data-plugin-nav]');
   if (!it) return;
   e.stopImmediatePropagation();
