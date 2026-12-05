@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const DEFAULT_CHBOOK_URL = 'https://web--chbook--2h22nb99gs2g.code.run';
+
 function generateLocalHubId() {
   return `chb-${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`;
 }
@@ -89,7 +91,7 @@ function createCHBookManager({ dir }) {
     if (typeof raw.displayName !== 'string') { raw.displayName = ''; changed = true; }
     if (!raw.envSummary) { raw.envSummary = defaultEnvSummary(); changed = true; }
     if (typeof raw.sessionLabel !== 'string') { raw.sessionLabel = ''; changed = true; }
-    if (typeof raw.url !== 'string') { raw.url = ''; changed = true; }
+    if (typeof raw.url !== 'string' || !raw.url.trim()) { raw.url = DEFAULT_CHBOOK_URL; changed = true; }
     if (changed) writeRaw(raw);
 
     let syncResult = { synced: false, cfg: raw };
