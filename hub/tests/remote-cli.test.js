@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createRemoteCliManager, SUPPORTED_REMOTE_CLIS } = require('../remote-cli');
+const { createRemoteCliManager, SUPPORTED_REMOTE_CLIS, resolveRemoteCwd, shPathExpr } = require('../remote-cli');
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hub-remote-cli-test-'));
@@ -94,4 +94,48 @@ test('installCli rejects unsupported CLIs and unknown hosts', async () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('listHosts loads workdir, remotePaths, and filters disabled remoteCliEnabled hosts', () => {
+  const dir = makeTempDir();
+  try {
+    const mgr = createRemoteCliManager({
+      dir,
+      config: {
+        gpu: {
+          servers: [
+            { id: 'gpu-1', name: 'GPU 01', ssh: 'u@10.0.0.1', workdir: '/work/main', remotePaths: ['/work/repo-a', '/work/repo-b'] },
+            { id: 'gpu-off', name: 'GPU Off', ssh: 'u@10.0.0.2', remoteCliEnabled: false },
+          ],
+        },
+      },
+    });
+    const enabled = mgr.listHosts();
+    assert.equal(enabled.length, 1);
+    assert.equal(enabled[0].id, 'gpu-1');
+    assert.equal(enabled[0].remoteDir, '/work/main');
+    assert.deepEqual(enabled[0].remotePaths, ['/work/repo-a', '/work/repo-b']);
+    const all = mgr.listHosts({ includeDisabled: true });
+    assert.equal(all.length, 2);
+    assert.equal(all.find((x) => x.id === 'gpu-off').remoteCliEnabled, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveRemoteCwd supports subfolder creation under root and explicit paths', () => {
+  // Empty -> server root or default $HOME/hub-workspaces
+  assert.equal(resolveRemoteCwd('', '/data/work'), '/data/work');
+  assert.equal(resolveRemoteCwd('', ''), '$HOME/hub-workspaces');
+  // Relative folder name -> created under root
+  assert.equal(resolveRemoteCwd('exp-01', '/data/work'), '/data/work/exp-01');
+  assert.equal(resolveRemoteCwd('team/exp-02', ''), '$HOME/hub-workspaces/team/exp-02');
+  // Path traversal sanitized
+  assert.equal(resolveRemoteCwd('../../etc', '/data/work'), '/data/work/etc');
+  // Explicit absolute or ~/ path -> used directly
+  assert.equal(resolveRemoteCwd('/mnt/ssd/repo', '/data/work'), '/mnt/ssd/repo');
+  assert.equal(resolveRemoteCwd('~/projects/app', '/data/work'), '$HOME/projects/app');
+  // Safe shell path quoting
+  assert.equal(shPathExpr('$HOME/hub-workspaces/exp-01'), '"$HOME"/\'hub-workspaces/exp-01\'');
+  assert.equal(shPathExpr('/data/work/exp-01'), '\'/data/work/exp-01\'');
 });

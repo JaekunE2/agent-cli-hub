@@ -409,6 +409,41 @@ function viewGpu() {
       }
       return;
     }
+    const rcliProbe = e.target.closest('[data-rcli-probe]');
+    if (rcliProbe) {
+      e.stopPropagation();
+      const id = rcliProbe.dataset.rcliProbe;
+      rcliProbe.disabled = true;
+      try {
+        const r = await api('/api/remote-cli/probe', { method: 'POST', body: { id, force: true } });
+        state.remoteCliProbes = state.remoteCliProbes || {};
+        state.remoteCliProbes[id] = r;
+        toast(r?.ok ? `${id} 원격 CLI 상태 확인 완료` : `${id}: ${r?.error || '연결 실패'}`, 4000, r?.ok ? 'default' : 'danger');
+        renderGpu();
+      } finally {
+        if (rcliProbe.isConnected) rcliProbe.disabled = false;
+      }
+      return;
+    }
+    const rcliInstall = e.target.closest('[data-rcli-install]');
+    if (rcliInstall) {
+      e.stopPropagation();
+      const id = rcliInstall.dataset.rcliHost;
+      const cli = rcliInstall.dataset.rcliInstall;
+      rcliInstall.disabled = true;
+      const origTxt = rcliInstall.textContent;
+      rcliInstall.textContent = '설치 중…';
+      try {
+        const r = await api('/api/remote-cli/install', { method: 'POST', body: { id, cli } });
+        state.remoteCliProbes = state.remoteCliProbes || {};
+        if (r?.probe) state.remoteCliProbes[id] = r.probe;
+        toast(r?.ok ? `${id}에 ${cli} 설치 완료` : `${cli} 설치 실패: ${r?.error || '알 수 없는 오류'}`, 5000, r?.ok ? 'default' : 'danger');
+        renderGpu();
+      } finally {
+        if (rcliInstall.isConnected) { rcliInstall.disabled = false; rcliInstall.textContent = origTxt; }
+      }
+      return;
+    }
     const delSrv = e.target.closest('[data-gpu-del-srv]');
     if (delSrv) {
       e.stopPropagation();
@@ -582,15 +617,17 @@ function paintGpu() {
       const remoteGroups = serverList.map((v) => {
         const srvGpus = validGpus.filter((g) => g.host === v.id);
         const hs = v.hostStats || srvGpus[0] || {};
+        const pathCnt = (v.workdir ? 1 : 0) + (Array.isArray(v.remotePaths) ? v.remotePaths.length : 0);
         const quickStats = [
           Number.isFinite(hs.cpuPct) ? `CPU ${hs.cpuPct}%` : '',
           hs.ramTotalMB ? `RAM ${fmtMB(hs.ramUsedMB)}/${fmtMB(hs.ramTotalMB)}` : '',
           srvGpus.length ? `GPU ${srvGpus.length}개` : '',
+          pathCnt ? `경로 ${pathCnt}개` : '',
         ].filter(Boolean).join(' · ');
         return `<section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd">
             <div style="min-width:0">
-              <h2 style="display:flex;align-items:center;gap:7px"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span></h2>
+              <h2 style="display:flex;align-items:center;gap:7px;flex-wrap:wrap"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span>${v.remoteCliEnabled !== false ? '<span class="badge c">원격 CLI</span>' : ''}</h2>
               <div class="ums" style="margin:3px 0 0">${v.reachable == null ? '확인 중' : v.reachable ? (quickStats || '연결됨') : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -629,6 +666,33 @@ function paintGpu() {
         ${bar(d.pct)}
         <div class="ums">${d.usedGB} GB / ${d.totalGB} GB (여유 ${d.availGB} GB)</div>
       </div>`).join('');
+      const rp = state.remoteCliProbes?.[srv.id];
+      const rPaths = [srv.workdir, ...(Array.isArray(srv.remotePaths) ? srv.remotePaths : [])].filter(Boolean);
+      const rCliStrip = (() => {
+        if (srv.remoteCliEnabled === false) {
+          return `<div style="padding:10px 16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--muted)"><span>원격 CLI 실행 비활성 (수정에서 켤 수 있음)</span></div>`;
+        }
+        const clis = rp?.clis || {};
+        const hubTmux = Array.isArray(rp?.tmuxSessions) ? rp.tmuxSessions.filter((s) => /^hub-(claude|codex)-/.test(s)) : [];
+        const statusTxt = !rp
+          ? 'CLI 상태 미확인 (우측 버튼으로 확인)'
+          : !rp.ok
+            ? `확인 실패: ${rp.error || 'SSH 오류'}`
+            : `Claude ${clis.claude ? '✓' : '미설치'} · Codex ${clis.codex ? '✓' : '미설치'} · tmux ${clis.tmux ? '✓' : '없음'} · 활성 세션 ${hubTmux.length}`;
+        const installBtns = rp?.ok && clis.npm
+          ? `${!clis.claude ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="claude">Claude 설치</button>` : ''}${!clis.codex ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="codex">Codex 설치</button>` : ''}`
+          : '';
+        return `<div style="padding:10px 16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
+          <div style="min-width:0;display:flex;flex-direction:column;gap:2px">
+            <div><b>원격 CLI</b> <span style="color:var(--muted)">· ${esc(statusTxt)} · Hub 계정 격리</span></div>
+            ${rPaths.length ? `<div class="ums" style="margin:0">경로: ${rPaths.map((p) => `<code>${esc(p)}</code>`).join(' ')}</div>` : ''}
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="ghost btn-sm" data-rcli-probe="${esc(srv.id)}">CLI 확인</button>
+            ${installBtns}
+          </div>
+        </div>`;
+      })();
       content = `<h1 class="sr-only">${esc(srv.name || srv.id)} 상세 자원</h1>${hostTabs}${addRemoteRow}
         <section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd">
@@ -643,6 +707,7 @@ function paintGpu() {
               ${sw(srv.id, srv.enabled)}
             </div>
           </div>
+          ${rCliStrip}
         </section>
         <section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd"><h2>CPU · 메모리</h2></div>
@@ -708,9 +773,28 @@ function openGpuServerDrawer(existing = null) {
       <label style="display:flex;flex-direction:column;gap:4px"><span>SSH 키 경로 (선택 · 키 방식일 때)</span>
         <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
       </label>
-      <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (선택)</span>
+      <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (기본 경로 · 선택)</span>
         <input type="text" data-gsrv-in="workdir" placeholder="/home/user/work" value="${esc(existing?.workdir || '')}">
       </label>
+      <details style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600">원격 CLI 설정 (Claude · Codex)</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <label class="row" style="gap:8px;align-items:center;cursor:pointer">
+            <input type="checkbox" data-gsrv-rcli ${existing?.remoteCliEnabled !== false ? 'checked' : ''}>
+            <span>새 세션에서 이 서버로 원격 CLI 실행 허용</span>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px"><span>자주 쓰는 원격 저장소 경로 (줄바꿈 구분 · 선택)</span>
+            <textarea rows="3" data-gsrv-in="remotePaths" placeholder="/home/user/repo-a&#10;/data/project-b">${esc(Array.isArray(existing?.remotePaths) ? existing.remotePaths.join('\n') : '')}</textarea>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px"><span>추가 PATH (nvm · conda 등 · 선택)</span>
+            <input type="text" data-gsrv-in="remoteExtraPath" placeholder="$HOME/.nvm/versions/node/v20/bin" value="${esc(existing?.remoteExtraPath || '')}">
+          </label>
+          <label class="row" style="gap:8px;align-items:center;cursor:pointer">
+            <input type="checkbox" data-gsrv-vault ${existing?.syncVault !== false ? 'checked' : ''}>
+            <span>AGENTS.md · CLAUDE.md 자동 동기화 (Hub 계정 격리)</span>
+          </label>
+        </div>
+      </details>
       <label style="display:flex;flex-direction:column;gap:4px"><span>Python 실행 경로 (선택)</span>
         <input type="text" data-gsrv-in="python" placeholder="/home/user/venv/bin/python" value="${esc(existing?.python || '')}">
       </label>
@@ -733,6 +817,8 @@ function openGpuServerDrawer(existing = null) {
         if (k !== 'password' || v !== '') payload[k] = v;
       });
       payload.auto = !!$('[data-gsrv-auto]', drw)?.checked;
+      payload.remoteCliEnabled = !!$('[data-gsrv-rcli]', drw)?.checked;
+      payload.syncVault = !!$('[data-gsrv-vault]', drw)?.checked;
       try {
         const r = await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: payload });
         state.gpuHostTab = r.id;

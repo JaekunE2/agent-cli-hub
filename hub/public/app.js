@@ -669,7 +669,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
             </span>
           </div>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)">원격 작업 폴더
-            <input id="nRemoteCwd" style="width:100%;font-weight:400;color:var(--text)" placeholder="/home/user/project (비우면 원격 기본 경로)">
+            <input id="nRemoteCwd" list="nRemoteCwdList" style="width:100%;font-weight:400;color:var(--text)" placeholder="폴더명(루트 하위에 자동 생성) 또는 /절대경로">
+            <datalist id="nRemoteCwdList"></datalist>
           </label>
           <div style="font-size:11px;color:var(--muted)">Claude Code · Codex 전용 · Hub 계정·스킬 격리 주입 (원격 계정 미사용)</div>
         </div>
@@ -717,6 +718,13 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const remoteProbeBtn = $('#nRemoteProbe', d);
   const remoteInstallBtn = $('#nRemoteInstall', d);
   const remoteCwdIn = $('#nRemoteCwd', d);
+  const remoteCwdList = $('#nRemoteCwdList', d);
+  const syncRemotePathOptions = (hid) => {
+    const host = remoteHosts.find((h) => h.id === hid);
+    const paths = [...new Set([host?.remoteDir, ...(Array.isArray(host?.remotePaths) ? host.remotePaths : [])].filter(Boolean))];
+    if (remoteCwdList) remoteCwdList.innerHTML = paths.map((p) => `<option value="${esc(p)}">`).join('');
+    if (remoteCwdIn && host) remoteCwdIn.value = host.remoteDir || paths[0] || '';
+  };
   const remoteHosts = [];
   const remoteProbes = new Map();
   const remoteHostId = () => remoteHostSel?.value || '';
@@ -837,8 +845,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     syncKindUI();
     const hid = remoteHostId();
     if (hid) {
-      const host = remoteHosts.find((h) => h.id === hid);
-      if (host?.remoteDir && remoteCwdIn) remoteCwdIn.value = host.remoteDir;
+      syncRemotePathOptions(hid);
       if (!remoteProbes.has(hid)) runRemoteProbe(false);
     }
   });

@@ -272,7 +272,8 @@ function createSystemRoutes(hub) {
       return true;
     }
     if (p === '/api/remote-cli/hosts' && req.method === 'GET') {
-      send(res, 200, { ok: true, hosts: hub.remoteCli ? hub.remoteCli.listHosts() : [] });
+      const includeDisabled = url.searchParams.get('all') === '1';
+      send(res, 200, { ok: true, hosts: hub.remoteCli ? hub.remoteCli.listHosts({ includeDisabled }) : [] });
       return true;
     }
     if (p === '/api/remote-cli/probe' && req.method === 'POST') {

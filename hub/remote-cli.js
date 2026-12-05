@@ -17,6 +17,28 @@ function shQuote(s) {
   return `'${String(s ?? '').replace(/'/g, `'\\''`)}'`;
 }
 
+function resolveRemoteCwd(rawCwd, defaultDir = '') {
+  const input = String(rawCwd || '').trim().replace(/\\/g, '/');
+  const rootRaw = String(defaultDir || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = rootRaw || '$HOME/hub-workspaces';
+  if (!input) return root;
+  if (input.startsWith('/')) return path.posix.normalize(input);
+  if (input === '~') return '$HOME';
+  if (input.startsWith('~/')) {
+    const sub = path.posix.normalize(input.slice(2)).replace(/^(\.\.\/)+/, '').replace(/^\.\/?/, '');
+    return sub ? `$HOME/${sub}` : '$HOME';
+  }
+  const rel = path.posix.normalize(input).replace(/^(\.\.\/)+/, '').replace(/^\/+/, '').replace(/^\.\/?/, '');
+  if (!rel || rel === '..') return root;
+  return `${root}/${rel}`;
+}
+
+function shPathExpr(remotePath) {
+  if (remotePath === '$HOME') return '"$HOME"';
+  if (remotePath.startsWith('$HOME/')) return `"$HOME"/${shQuote(remotePath.slice(6))}`;
+  return shQuote(remotePath);
+}
+
 function createRemoteCliManager({ dir, config, getVaultDir }) {
   const probeCache = new Map(); // id -> { at, data }
 
@@ -31,17 +53,33 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
 
   function sanitizeServer(s) {
     const cached = probeCache.get(s.id)?.data || null;
+    const remoteDir = s.workdir || s.remoteDir || '';
+    const remotePaths = Array.isArray(s.remotePaths) ? s.remotePaths.filter(Boolean) : [];
     return {
       id: s.id,
       name: s.name || s.id,
       ssh: s.ssh,
       port: Number(s.port) || 22,
-      remoteDir: s.remoteDir || '',
+      remoteDir,
+      remotePaths,
+      remoteCliEnabled: s.remoteCliEnabled !== false,
+      remoteExtraPath: s.remoteExtraPath || '',
+      syncVault: s.syncVault !== false,
       hasKey: Boolean(s.key),
       hasPassword: Boolean(s.password),
       source: s.source || 'config',
       probe: cached,
     };
+  }
+
+  function pathExportCmd(s) {
+    const extra = String(s?.remoteExtraPath || '').trim();
+    const extraClean = extra && !/[\r\n"'`$;&|<>]/.test(extra) ? `${extra}:` : '';
+    return [
+      `export PATH="${extraClean}$HOME/.local/hub-bin/node_modules/.bin:$HOME/.local/hub-bin:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/miniconda3/bin:$HOME/anaconda3/bin:$HOME/.fnm/current/bin:$PATH"`,
+      'for _d in "$HOME/.nvm/versions/node/"*/bin; do [ -d "$_d" ] && PATH="$_d:$PATH"; done',
+      'export PATH',
+    ].join('; ');
   }
 
   function sshBaseArgs(s, interactive = false) {
@@ -121,7 +159,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     if (!force && cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.data;
 
     const probeCmd = [
-      'export PATH="$HOME/.local/hub-bin/node_modules/.bin:$HOME/.local/hub-bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"',
+      pathExportCmd(s),
       'printf "OS=%s\\nUSER=%s\\nHOME=%s\\n" "$(uname -s 2>/dev/null || echo unknown)" "$(whoami 2>/dev/null || true)" "$HOME"',
       'for bin in claude codex tmux node npm; do printf "BIN_%s=%s\\n" "$bin" "$(command -v "$bin" 2>/dev/null || true)"; done',
       'free -m 2>/dev/null | awk \'/^Mem:/{printf "RAM_TOTAL=%s\\nRAM_AVAIL=%s\\n",$2,$7}\' || true',
@@ -171,7 +209,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     if (!s) return { ok: false, error: `원격 호스트 '${id}'를 찾을 수 없습니다.` };
     const pkg = cli === 'claude' ? '@anthropic-ai/claude-code' : '@openai/codex';
     const cmd = [
-      'export PATH="$HOME/.local/hub-bin/node_modules/.bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"',
+      pathExportCmd(s),
       'command -v npm >/dev/null 2>&1 || { echo "npm이 원격 서버에 설치되어 있지 않습니다." >&2; exit 2; }',
       'mkdir -p "$HOME/.local/hub-bin"',
       `npm install --no-audit --no-fund --prefix "$HOME/.local/hub-bin" ${pkg}`,
@@ -219,6 +257,9 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     }
     const server = getServer(hostId);
     if (!server) throw Object.assign(new Error(`원격 호스트 '${hostId}'를 찾을 수 없습니다.`), { status: 404 });
+    if (server.remoteCliEnabled === false) {
+      throw Object.assign(new Error(`원격 호스트(${server.name || server.id})는 원격 CLI 실행이 비활성화되어 있습니다.`), { status: 400 });
+    }
 
     const probe = await probeHost(hostId);
     if (!probe.ok) throw Object.assign(new Error(`원격 호스트 연결 실패: ${probe.error}`), { status: 502 });
@@ -228,7 +269,8 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
 
     const runId = crypto.randomBytes(6).toString('hex');
     const remoteRunDir = `$HOME/.cache/hub-remote/run-${runId}`;
-    const remoteCwd = (cwd && cwd.startsWith('/')) ? cwd : (server.remoteDir || '$HOME');
+    const defaultDir = server.workdir || server.remoteDir || '';
+    const remoteCwd = resolveRemoteCwd(cwd, defaultDir);
 
     // Prepare isolated auth + vault payload sent over SSH stdin (never in process argv)
     const envLines = ['export LANG=C.UTF-8', 'export LC_ALL=C.UTF-8'];
@@ -245,7 +287,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
       try { if (fs.existsSync(authFile)) codexAuthJson = fs.readFileSync(authFile, 'utf8'); } catch {}
     }
 
-    const vaultFiles = collectVaultPayload();
+    const vaultFiles = server.syncVault === false ? {} : collectVaultPayload();
     const stagePayload = JSON.stringify({ env: envLines.join('\n') + '\n', codexAuthJson, vaultFiles });
     const stageCmd = [
       `mkdir -p "${remoteRunDir}/claude-config" "${remoteRunDir}/codex-home" && chmod 700 "${remoteRunDir}" "${remoteRunDir}/claude-config" "${remoteRunDir}/codex-home"`,
@@ -259,11 +301,12 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
 
     const cliBin = cli === 'claude' ? 'claude' : 'codex';
     const quotedArgs = args.map(shQuote).join(' ');
+    const cwdExpr = shPathExpr(remoteCwd);
     const innerRun = [
-      'export PATH="$HOME/.local/hub-bin/node_modules/.bin:$HOME/.local/hub-bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"',
+      pathExportCmd(server),
       `trap 'rm -rf "${remoteRunDir}/env.sh" "${remoteRunDir}/codex-home/auth.json"' EXIT`,
       `source "${remoteRunDir}/env.sh" && rm -f "${remoteRunDir}/env.sh"`,
-      `cd ${remoteCwd === '$HOME' ? '"$HOME"' : shQuote(remoteCwd)} 2>/dev/null || cd "$HOME"`,
+      `mkdir -p ${cwdExpr} 2>/dev/null; cd ${cwdExpr} 2>/dev/null || cd "$HOME"`,
       `${cliBin}${quotedArgs ? ' ' + quotedArgs : ''}`,
     ].join('; ');
 
@@ -296,7 +339,9 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
   }
 
   return {
-    listHosts: () => listRawServers().map(sanitizeServer),
+    listHosts: ({ includeDisabled = false } = {}) => listRawServers()
+      .filter((s) => includeDisabled || s.remoteCliEnabled !== false)
+      .map(sanitizeServer),
     getServer,
     probeHost,
     installCli,
@@ -304,4 +349,4 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
   };
 }
 
-module.exports = { createRemoteCliManager, SUPPORTED_REMOTE_CLIS };
+module.exports = { createRemoteCliManager, SUPPORTED_REMOTE_CLIS, resolveRemoteCwd, shPathExpr };

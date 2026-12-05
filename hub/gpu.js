@@ -806,6 +806,10 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
           return {
             id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
             key: x.key || '', hasPassword: Boolean(x.password), canLaunch: true, workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            remotePaths: Array.isArray(x.remotePaths) ? x.remotePaths : [],
+            remoteCliEnabled: x.remoteCliEnabled !== false,
+            remoteExtraPath: x.remoteExtraPath || '',
+            syncVault: x.syncVault !== false,
             enabled: isEnabled(x.id),
             reachable: r ? !r.list[0]?.error : null,
             error: r?.list[0]?.error || null,
@@ -894,6 +898,13 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       }
       const prevEntry = cfg.servers.find((x) => x.id === id) || {};
       const nextPassword = b.clearPassword ? '' : (typeof b.password === 'string' && b.password !== '' ? b.password : (prevEntry.password || ''));
+      const rawRemotePaths = Array.isArray(b.remotePaths)
+        ? b.remotePaths
+        : (typeof b.remotePaths === 'string' ? b.remotePaths.split(/\r?\n/) : (Array.isArray(prevEntry.remotePaths) ? prevEntry.remotePaths : []));
+      const remotePaths = [...new Set(rawRemotePaths.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 20);
+      const remoteExtraPath = typeof b.remoteExtraPath === 'string' ? b.remoteExtraPath.trim() : (prevEntry.remoteExtraPath || '');
+      const remoteCliEnabled = typeof b.remoteCliEnabled === 'boolean' ? b.remoteCliEnabled : (prevEntry.remoteCliEnabled !== false);
+      const syncVault = typeof b.syncVault === 'boolean' ? b.syncVault : (prevEntry.syncVault !== false);
       const entry = {
         id,
         name: String(b.name || (ssh.includes('@') ? ssh.split('@')[1] : ssh)).trim().slice(0, 60) || id,
@@ -904,6 +915,10 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         ...(String(b.workdir || '').trim() ? { workdir: String(b.workdir).trim() } : {}),
         ...(String(b.python || '').trim() ? { python: String(b.python).trim() } : {}),
         ...(b.auto ? { auto: true } : {}),
+        ...(remotePaths.length ? { remotePaths } : {}),
+        ...(remoteCliEnabled === false ? { remoteCliEnabled: false } : {}),
+        ...(remoteExtraPath ? { remoteExtraPath } : {}),
+        ...(syncVault === false ? { syncVault: false } : {}),
       };
       serverStore.removedIds = (serverStore.removedIds || []).filter((x) => x !== id);
       const idx = (serverStore.servers || []).findIndex((x) => x.id === id);
