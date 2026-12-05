@@ -592,14 +592,33 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const preferredKind = initialKind || savedKind || 'claude';
   const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor'].includes(kind);
   const showGemini = typeof viewGeminiChat === 'function' && !groupName && !onCreated && !windowParent;
-  const resolvedKind = (groupName && !agentKind(preferredKind)) ||
+  const usageAccs = Array.isArray(state.usage?.accounts) ? state.usage.accounts : [];
+  const agySwapCount = Array.isArray(state.agySwapAccounts) ? state.agySwapAccounts.length : 0;
+  const usageKnown = usageAccs.length > 0 || agySwapCount > 0;
+  const countAcc = (re) => usageAccs.filter((a) => re.test(String(a.provider || ''))).length;
+  const claudeCnt = countAcc(/claude|anthropic/i);
+  const codexCnt = countAcc(/chatgpt|codex|openai/i);
+  const agyCnt = agySwapCount || countAcc(/antigravity|agy/i);
+  const geminiCnt = countAcc(/gemini|google/i);
+  const cursorCnt = countAcc(/cursor/i);
+  const enabledAgent = {
+    claude: !usageKnown || claudeCnt > 0,
+    codex: !usageKnown || codexCnt > 0,
+    agy: state.features?.agy !== false && (!usageKnown || agyCnt > 0),
+    cursor: !usageKnown || cursorCnt > 0,
+    gemini: showGemini && (!usageKnown || geminiCnt > 0),
+  };
+  let resolvedKind = (groupName && !agentKind(preferredKind)) ||
     (preferredKind === 'gemini' && !showGemini) ? 'claude' : preferredKind;
+  if (resolvedKind in enabledAgent && !enabledAgent[resolvedKind]) {
+    resolvedKind = ['claude', 'codex', 'agy', 'gemini', 'cursor'].find((k) => enabledAgent[k]) || 'claude';
+  }
   const cwds = [...new Set([...state.live.map((s) => s.cwd), ...state.recent.map((r) => r.cwd)].filter(Boolean))].slice(0, 15);
   const chk = (v) => (resolvedKind === v ? 'checked' : '');
-  const agTile = (val, icoKind, name, sub, tip = '') => `<label class="nt-tile"${tip ? ` title="${esc(tip)}"` : ''}>
-    <input type="radio" name="k" value="${val}" ${chk(val)}>
+  const agTile = (val, icoKind, name, sub, tip = '', enabled = true) => `<label class="nt-tile${enabled ? '' : ' is-disabled'}"${tip ? ` title="${esc(tip)}"` : ''}>
+    <input type="radio" name="k" value="${val}" ${chk(val)} ${enabled ? '' : 'disabled'}>
     ${agentIcon(icoKind)}
-    <span class="nt-tile-txt"><span class="nt-tile-name">${esc(name)}</span><span class="nt-tile-sub">${esc(sub)}</span></span>
+    <span class="nt-tile-txt"><span class="nt-tile-name">${esc(name)}</span><span class="nt-tile-sub">${esc(enabled ? sub : '계정 미등록 · 설정에서 추가')}</span></span>
   </label>`;
   const shTile = (val, name) => `<label class="nt-tile">
     <input type="radio" name="k" value="${val}" ${chk(val)}>
@@ -608,15 +627,23 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   </label>`;
   const body = `
     <div class="nt-sec">
-      <div class="drw-lbl">AI 에이전트</div>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="drw-lbl">AI CLI 에이전트 (계정 등록된 항목만 활성)</div>
+        <button type="button" class="ghost btn-sm" id="nManageAcc" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">계정 관리 →</button>
+      </div>
       <div class="nt-grid">
-        ${agTile('claude', 'claude', 'Claude Code', 'Anthropic CLI 에이전트')}
-        ${agTile('codex', 'codex', 'GPT (Codex)', 'OpenAI 코딩 에이전트', 'ChatGPT 계정(Codex 앱 로그인)으로 GPT 대화형 세션')}
-        ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', 'Google 에이전트 CLI (agy)')}
-        ${showGemini ? agTile('gemini', 'agy', 'Gemini API', 'API 대화 · CLI로 이어가기') : ''}
-        ${agTile('cursor', 'cursor', 'Cursor', 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (처음 한 번 cursor-agent login 필요)')}
+        ${agTile('claude', 'claude', 'Claude Code', claudeCnt ? `Anthropic CLI · 계정 ${claudeCnt}` : 'Anthropic CLI 에이전트', '', enabledAgent.claude)}
+        ${agTile('codex', 'codex', 'GPT (Codex)', codexCnt ? `OpenAI CLI · 계정 ${codexCnt}` : 'OpenAI 코딩 에이전트', 'ChatGPT 계정(Codex 앱 로그인)으로 GPT 대화형 세션', enabledAgent.codex)}
+        ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', agyCnt ? `Google CLI · 계정 ${agyCnt}` : 'Google 에이전트 CLI (agy)', '', enabledAgent.agy)}
+        ${agTile('cursor', 'cursor', 'Cursor', cursorCnt ? `cursor-agent · 계정 ${cursorCnt}` : 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (계정 등록 필요)', enabledAgent.cursor)}
       </div>
     </div>
+    ${showGemini ? `<div class="nt-sec">
+      <div class="drw-lbl">API 전용 (로컬 CLI 프로세스 없이 실행)</div>
+      <div class="nt-grid">
+        ${agTile('gemini', 'agy', 'Gemini API', geminiCnt ? `API 키 ${geminiCnt}개 · CLI 없이 바로 대화` : 'API 대화 · CLI로 이어가기', '로컬 CLI 프로세스 없이 API 키만으로 가볍게 대화', enabledAgent.gemini)}
+      </div>
+    </div>` : ''}
     ${groupName ? '' : `<div class="nt-sec">
       <div class="drw-lbl">시스템 터미널 셸${state.researchEnabled ? ' · 자율 연구' : ''}</div>
       <div class="nt-grid shells">
@@ -686,6 +713,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
   };
   d.querySelectorAll('input[name=k]').forEach((r) => (r.onchange = syncKindUI));
+  $('#nManageAcc', d)?.addEventListener('click', () => { d.close(); select({ kind: 'usage' }); });
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
   syncKindUI();
   const onEnterSubmit = (e) => {

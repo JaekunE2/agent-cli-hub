@@ -102,7 +102,7 @@ async function viewPickle(keepScroll = false) {
   const visit = r.visits?.last ? `피클 마지막 확인 ${esc(day(r.visits.last))}` : '피클이 아직 주소를 열어 보지 않았습니다';
   setBar(`<h2>🥒 피클</h2><span class="empty" style="padding:0 10px;font-size:12px">${visit}${r.listening ? '' : ` · <span class="err">수신 꺼짐${r.listenError ? `: ${esc(r.listenError)}` : ''}</span>`}</span><span class="sp"></span>`
     + `<select id="pkFilter" class="btn-sm">${[['active', '처리할 것'], ['done', '끝난 것'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === pkFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`
-    + `<button class="btn-sm" id="pkFloatBtn" title="다른 화면에서도 오른쪽 아래에 🥒 버튼을 띄웁니다">${localStorage.getItem('pickle.float') === 'off' ? '플로팅 켜기' : '플로팅 끄기'}</button>` + '<button class="btn-sm" id="pkConnBtn">피클 연결</button>');
+    + `<button class="btn-sm" id="pkFloatBtn" title="다른 화면에서도 오른쪽 아래에 🥒 버튼을 띄웁니다">${localStorage.getItem('pickle.float') === 'off' ? '플로팅 켜기' : '플로팅 끄기'}</button>` + `<button class="btn-sm${r.publicUrl ? '' : ' primary'}" id="pkConnBtn">${r.publicUrl ? '피클 연결' : '피클 연결 설정'}</button>`);
 
   const terms = (state.terms || []).filter((t) => t.exited === null && t.agent);
   const termOf = (id) => terms.find((x) => `t:${x.id}` === id);
@@ -246,8 +246,19 @@ async function viewPickle(keepScroll = false) {
   };
   $('#pkConnBtn').onclick = () => pkConnection(r);
   $('#pkFloatBtn').onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 오른쪽 아래)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
-  // replies arrive while the view is open (not while typing a draft in the connection panel)
-  pkTimer = setTimeout(() => { if (gen === viewGen && state.sel?.kind === 'pickle' && $('#pkConn')?.style.display === 'none') viewPickle(true); }, pend.length ? 5000 : 15000);
+  // replies arrive while the view is open (never steal focus while typing in the view or connection panel)
+  const schedulePoll = (delay) => {
+    clearTimeout(pkTimer);
+    pkTimer = setTimeout(() => {
+      if (gen !== viewGen || state.sel?.kind !== 'pickle') return;
+      const ae = document.activeElement;
+      const typing = !!(ae && $('#pickleChat')?.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName));
+      const connVisible = $('#pkConn')?.style.display !== 'none';
+      if (typing || connVisible) return schedulePoll(3000);
+      viewPickle(true);
+    }, delay);
+  };
+  schedulePoll(pend.length ? 5000 : 15000);
 }
 
 function pkConnection(r) {
@@ -257,23 +268,66 @@ function pkConnection(r) {
   const sessOn = r.sessions && r.sessions.mode !== 'off';
   const base = r.standardPort ? PK_GUIDE_FAST : PK_GUIDE_INTRO;   // port 443: Pickle can poll with a script every 5 minutes
   const intro = sessOn ? `${base} ${PK_GUIDE_SESS}` : base;
+  const guideBody = r.loginUser
+    ? `${intro}\n로그인 주소: ${r.loginUrl}\n아이디: ${r.loginUser} (비밀번호는 따로 알려 줄게)\n(로그인 대신 이 주소를 바로 열어도 돼: ${addr}/ · MCP: ${addr}/mcp)`
+    : `${intro}\n${addr}/\n(MCP를 쓸 수 있으면: ${addr}/mcp)`;
   box.style.display = '';
-  box.innerHTML = `<div class="rcard" style="margin-top:10px"><b>피클 연결</b>
-    <div class="empty" style="padding:0;font-size:12px">피클 앱에 아래 안내를 한 번 보내 두세요. 주소나 계정을 아는 사람은 작업을 읽고 답장할 수 있으니 다른 곳에 공유하지 마세요.${r.publicUrl ? '' : ' 바깥 주소가 아직 없어 이 PC 안에서만 열립니다. 앱의 「바깥 주소 연결」 동작이나 <code>ccd pickle config --public-url https://…</code> 로 등록하세요.'}</div>
-    <pre id="pkGuide" style="white-space:pre-wrap;margin:6px 0">${esc(r.loginUser
-      ? `${intro}\n로그인 주소: ${r.loginUrl}\n아이디: ${r.loginUser} (비밀번호는 따로 알려 줄게)\n(로그인 대신 이 주소를 바로 열어도 돼: ${addr}/ · MCP: ${addr}/mcp)`
-      : `${intro}\n${addr}/\n(MCP를 쓸 수 있으면: ${addr}/mcp)`)}</pre>
-    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn-sm primary" id="pkCopy">안내문 복사</button><button class="btn-sm" id="pkOpen">주소 열어 보기</button><button class="btn-sm" id="pkRotate">주소 바꾸기</button></div>
-    <div class="empty" style="padding:0;margin-top:10px;font-size:12px"><b>로그인 계정</b> · ${r.loginUser ? `아이디 ${esc(r.loginUser)} · 로그인 주소 ${esc(r.loginUrl)}` : '아직 없음 (비밀 주소로만 열립니다)'}</div>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkUser" placeholder="아이디" value="${esc(r.loginUser || '')}" autocomplete="off" style="width:140px">
-      <input id="pkPass" type="password" placeholder="새 비밀번호 (10자 이상)" autocomplete="new-password" style="width:200px"><button class="btn-sm" id="pkSetLogin">${r.loginUser ? '비밀번호 바꾸기' : '계정 만들기'}</button></div>
-    <div class="empty" style="padding:0;margin-top:10px;font-size:12px"><b>바깥 주소</b> · ${r.publicUrl ? esc(r.publicUrl) : '없음'} · 수신 ${esc(r.host)}:${esc(r.port)}${r.publicUrl ? (r.standardPort ? ' · 443: 피클이 스크립트로 5분마다 확인' : ' · 443이 아니라 피클은 브라우저로 30~60분마다 확인') : ''}${r.publicMode === '443' && r.publicUrl && !r.standardPort ? ' · <span class="err">설정은 443인데 주소가 443이 아닙니다 (「바깥 주소 연결」 다시 실행)</span>' : ''}</div>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkPub" placeholder="https://… (인증서 정상인 공개 주소)" value="${esc(r.publicUrl || '')}" style="width:320px"><button class="btn-sm" id="pkSetPub">저장</button></div>
-    ${r.sessions ? `<div class="empty" style="padding:0;margin-top:10px;font-size:12px"><b>피클 세션</b> · ${esc(PK_MODE[r.sessions.mode] || r.sessions.mode)} · 새 세션 폴더</div>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkCwd" value="${esc(r.sessions.cwd || '')}" style="width:320px"><button class="btn-sm" id="pkSetCwd">저장</button></div>` : ''}
+  box.innerHTML = `<div class="rcard" style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+        <b>피클 간편 연결</b>
+        <span class="badge ${r.publicUrl ? 'ok' : 'warn'}">${r.publicUrl ? '외부 HTTPS 연결됨' : '외부 주소 미연결'}</span>
+        <span class="badge ${r.visits?.last ? 'ok' : ''}">${r.visits?.last ? '피클 접속 확인됨' : '피클 미접속'}</span>
+      </div>
+      <button type="button" class="ghost btn-sm" id="pkConnClose">닫기</button>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:color-mix(in srgb,var(--panel2) 35%,var(--panel))">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div><b>1. 외부 HTTPS 주소 (Tailscale Funnel)</b> <span class="pk-sub">${r.publicUrl ? esc(r.publicUrl) : `로컬 ${esc(r.host)}:${esc(r.port)} (외부 미노출)`}</span></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn-sm" id="pkFunnelCheck">상태 확인</button>
+          <button type="button" class="btn-sm${r.publicUrl ? '' : ' primary'}" id="pkFunnel">${r.publicUrl ? 'Funnel 연결' : 'Funnel 켜기 · 연결'}</button>
+          <button type="button" class="btn-sm danger ghost" id="pkFunnelOff" style="display:none">Funnel 끄기</button>
+        </div>
+      </div>
+      <div class="pk-sub" id="pkFunnelStatus">Tailscale Funnel 상태를 확인하는 중…</div>
+      <div class="pk-sub">${r.publicUrl ? (r.standardPort ? '443 포트 연결됨 · 피클이 스크립트로 5분마다 자동 확인합니다.' : '비표준 포트 연결됨 · 피클이 브라우저로 30~60분마다 확인합니다.') : '「상태 확인」으로 현재 Funnel 유무를 확인하고, 필요할 때만 「Funnel 켜기 · 연결」로 열 수 있습니다.'}${r.publicMode === '443' && r.publicUrl && !r.standardPort ? ' · <span class="err">설정은 443인데 주소가 443이 아닙니다</span>' : ''}</div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:color-mix(in srgb,var(--panel2) 35%,var(--panel))">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div><b>2. 피클 앱에 연결 안내 보내기</b> <span class="pk-sub">복사 후 피클 대화창에 1회 붙여넣기</span></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn-sm${r.publicUrl ? ' primary' : ''}" id="pkCopy">안내문 복사</button>
+          <button type="button" class="btn-sm" id="pkOpen">주소 열어 보기</button>
+          <button type="button" class="btn-sm" id="pkRotate">주소 바꾸기</button>
+        </div>
+      </div>
+      <details><summary class="pk-sub" style="cursor:pointer">안내문 미리보기 (외부 공유 금지)</summary><pre id="pkGuide" style="white-space:pre-wrap;margin:6px 0 0;font-size:11.5px">${esc(guideBody)}</pre></details>
+    </div>
+
+    <details style="padding:2px 0">
+      <summary class="pk-sub" style="cursor:pointer;font-weight:600">고급 설정 (직접 주소 입력 · 로그인 계정 · 세션 폴더)</summary>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px">
+        <div>
+          <div class="pk-sub"><b>바깥 주소 직접 입력</b> · 수신 ${esc(r.host)}:${esc(r.port)}</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkPub" placeholder="https://… (인증서 정상인 공개 주소)" value="${esc(r.publicUrl || '')}" style="width:min(320px,100%)"><button type="button" class="btn-sm" id="pkSetPub">저장</button></div>
+        </div>
+        <div>
+          <div class="pk-sub"><b>로그인 계정</b> · ${r.loginUser ? `아이디 ${esc(r.loginUser)} · ${esc(r.loginUrl)}` : '미설정 (비밀 주소로만 접근)'}</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkUser" placeholder="아이디" value="${esc(r.loginUser || '')}" autocomplete="off" style="width:140px"><input id="pkPass" type="password" placeholder="새 비밀번호 (10자 이상)" autocomplete="new-password" style="width:200px"><button type="button" class="btn-sm" id="pkSetLogin">${r.loginUser ? '비밀번호 바꾸기' : '계정 만들기'}</button></div>
+        </div>
+        ${r.sessions ? `<div>
+          <div class="pk-sub"><b>피클 세션 폴더</b> · 현재 모드: ${esc(PK_MODE[r.sessions.mode] || r.sessions.mode)}</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px"><input id="pkCwd" value="${esc(r.sessions.cwd || '')}" style="width:min(320px,100%)"><button type="button" class="btn-sm" id="pkSetCwd">저장</button></div>
+        </div>` : ''}
+      </div>
+    </details>
   </div>`;
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
-  $('#pkCopy').onclick = () => navigator.clipboard.writeText($('#pkGuide').textContent).then(() => toast('복사했습니다', 2000), () => toast('복사하지 못했습니다', 3000));
+  $('#pkConnClose').onclick = () => { box.style.display = 'none'; };
+  $('#pkCopy').onclick = () => navigator.clipboard.writeText(guideBody).then(() => toast('안내문을 복사했습니다. 피클 앱에 붙여 넣어 보내 주세요', 3000), () => toast('복사하지 못했습니다', 3000));
   $('#pkOpen').onclick = () => window.open(`${addr}/`, '_blank', 'noopener');
   $('#pkSetLogin').onclick = async () => {
     const x = await post('/api/plugins/pickle/login', { user: $('#pkUser').value.trim(), password: $('#pkPass').value });
@@ -284,6 +338,68 @@ function pkConnection(r) {
     const x = await post('/api/plugins/pickle/config', { publicUrl: $('#pkPub').value.trim() });
     toast(x.error || '바깥 주소를 저장했습니다. 안내문을 다시 복사해 피클에게 보내 주세요', 4000);
     if (!x.error) { box.style.display = 'none'; viewPickle(); }
+  };
+  const checkFunnel = async (notify = false) => {
+    const stEl = $('#pkFunnelStatus');
+    const offBtn = $('#pkFunnelOff');
+    const checkBtn = $('#pkFunnelCheck');
+    if (checkBtn) checkBtn.disabled = true;
+    if (stEl) stEl.textContent = 'Tailscale Funnel 상태를 확인하는 중…';
+    try {
+      const f = await api('/api/plugins/pickle/funnel').catch((e) => ({ ok: false, error: e.message }));
+      if (!stEl?.isConnected) return;
+      if (!f.ok) {
+        stEl.innerHTML = `<span class="err">⚠ ${esc(f.error || 'Tailscale 상태를 확인하지 못했습니다.')}</span>`;
+        if (offBtn) offBtn.style.display = 'none';
+      } else if (f.active) {
+        stEl.innerHTML = `<span style="color:var(--ok);font-weight:600">● Funnel 켜짐</span> · ${esc(f.existingUrl)} → 127.0.0.1:${esc(r.port)}`;
+        if (offBtn) offBtn.style.display = '';
+        if (notify) toast(`Funnel 켜짐: ${f.existingUrl}`, 3000);
+      } else {
+        stEl.textContent = `○ Funnel 꺼짐 · Tailscale(${f.dnsName}) 정상 · 사용 가능 포트: ${f.nextPort || '없음'}`;
+        if (offBtn) offBtn.style.display = 'none';
+        if (notify) toast('현재 피클용 Tailscale Funnel이 꺼져 있습니다.', 3000);
+      }
+    } finally {
+      if (checkBtn?.isConnected) checkBtn.disabled = false;
+    }
+  };
+  void checkFunnel(false);
+  $('#pkFunnelCheck').onclick = () => checkFunnel(true);
+  $('#pkFunnelOff').onclick = async () => {
+    if (!confirm('피클용 Tailscale Funnel 외부 노출을 끌까요?')) return;
+    const btn = $('#pkFunnelOff');
+    btn.disabled = true;
+    try {
+      const x = await post('/api/plugins/pickle/funnel', { action: 'off' });
+      toast(x.error || 'Tailscale Funnel을 껐습니다.', 4000, x.error ? 'danger' : 'default');
+      if (!x.error) { box.style.display = 'none'; viewPickle(); }
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
+  $('#pkFunnel').onclick = async () => {
+    const btn = $('#pkFunnel');
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = '연결 확인 중…';
+    try {
+      const x = await post('/api/plugins/pickle/funnel', {});
+      if (x.ok) {
+        toast(x.alreadyExisted ? `기존 Tailscale Funnel 연결됨: ${x.publicUrl}` : `Tailscale Funnel 설정 완료: ${x.publicUrl}`, 5000);
+        box.style.display = 'none';
+        viewPickle();
+      } else if (x.enableUrl) {
+        toast('Tailscale 관리자 페이지에서 Funnel을 먼저 허용해 주세요.', 8000, 'default', {
+          label: 'Funnel 허용 열기',
+          onClick: () => window.open(x.enableUrl, '_blank', 'noopener'),
+        });
+      } else {
+        toast(x.error || 'Tailscale Funnel 연결에 실패했습니다.', 6000, 'danger');
+      }
+    } finally {
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = prev; }
+    }
   };
   if ($('#pkSetCwd')) $('#pkSetCwd').onclick = async () => {
     const x = await post('/api/plugins/pickle/sessions/mode', { cwd: $('#pkCwd').value.trim() });
@@ -384,6 +500,8 @@ HubPlugins.register({
     badge.hidden = !n; badge.textContent = n > 99 ? '99+' : String(n);
     box.style.display = state.sel?.kind === 'pickle' || localStorage.getItem('pickle.float') === 'off' ? 'none' : '';
     if (!open) return;
+    const activeInPanel = document.activeElement && panel.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/i.test(document.activeElement.tagName);
+    if (!scroll && activeInPanel) return;
     const items = data.items.filter((x) => !['done', 'dropped'].includes(x.status) || x.id === sel || unreadOf(x)).slice(0, 30);
     if (sel && !data.items.some((x) => x.id === sel)) sel = '';
     const cur = sel ? data.items.find((x) => x.id === sel) : null;

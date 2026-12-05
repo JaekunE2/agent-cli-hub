@@ -26,6 +26,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const { execFile } = require('child_process');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { createSessions } = require('./sessions');
@@ -696,6 +697,86 @@ module.exports = function picklePlugin(api) {
   };
 
   const auth = createAuth(api.dataDir);
+  const tailscaleExe = () => [
+    'C:\\Program Files\\Tailscale\\tailscale.exe',
+    'C:\\Program Files (x86)\\Tailscale\\tailscale.exe',
+    'tailscale',
+  ].find((p) => p === 'tailscale' || fs.existsSync(p));
+  const runTailscale = (args, timeout = 10000) => new Promise((resolve) => {
+    const exe = tailscaleExe();
+    if (!exe) return resolve({ ok: false, stdout: '', stderr: 'Tailscale이 설치되어 있지 않습니다.' });
+    execFile(exe, args, { timeout, windowsHide: true, encoding: 'utf8' }, (err, stdout, stderr) => {
+      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || err?.message || '') });
+    });
+  });
+  async function detectTailscaleFunnel(localPort) {
+    const stRes = await runTailscale(['status', '--json'], 6000);
+    if (!stRes.ok) return { ok: false, error: stRes.stderr.trim() || 'Tailscale 상태를 읽지 못했습니다.' };
+    let st; try { st = JSON.parse(stRes.stdout); } catch { return { ok: false, error: 'Tailscale 상태 JSON 파싱 실패' }; }
+    const dnsName = String(st?.Self?.DNSName || '').replace(/\.$/, '');
+    if (!dnsName) return { ok: false, error: 'Tailscale MagicDNS 이름을 찾을 수 없습니다.' };
+    const fnRes = await runTailscale(['funnel', 'status', '--json'], 6000);
+    let fn = {};
+    if (fnRes.ok && fnRes.stdout.trim()) { try { fn = JSON.parse(fnRes.stdout); } catch {} }
+    const usedPorts = new Set();
+    for (const p of Object.keys(fn.TCP || {})) usedPorts.add(Number(p));
+    let existingUrl = '';
+    let existingPort = null;
+    const targetRe = new RegExp(`^https?://(?:127\\.0\\.0\\.1|localhost):${localPort}(?:/|$)`, 'i');
+    for (const [hostPort, cfg] of Object.entries(fn.Web || {})) {
+      const pm = /:(\d+)$/.exec(hostPort);
+      const portNum = pm ? Number(pm[1]) : null;
+      if (portNum) usedPorts.add(portNum);
+      const isFunnel = fn.AllowFunnel?.[hostPort] === true;
+      const proxy = String(cfg?.Handlers?.['/']?.Proxy || '');
+      if (isFunnel && targetRe.test(proxy)) {
+        existingUrl = hostPort.endsWith(':443') ? `https://${hostPort.slice(0, -4)}` : `https://${hostPort}`;
+        existingPort = portNum || 443;
+        break;
+      }
+    }
+    const nextPort = [443, 8443, 10000].find((p) => !usedPorts.has(p)) || null;
+    return { ok: true, dnsName, active: !!existingUrl, existingUrl, funnelPort: existingPort, nextPort, usedPorts };
+  }
+  async function disableTailscaleFunnel(localPort) {
+    const det = await detectTailscaleFunnel(localPort);
+    if (!det.ok) return det;
+    if (!det.active || !det.funnelPort) return { ok: true, alreadyOff: true };
+    const res = await runTailscale(['funnel', `--https=${det.funnelPort}`, 'off'], 15000);
+    if (!res.ok) return { ok: false, error: `${res.stdout}\n${res.stderr}`.trim() || 'Tailscale Funnel 종료에 실패했습니다.' };
+    const o = override();
+    if (o.publicUrl && cleanUrl(o.publicUrl) === cleanUrl(det.existingUrl)) {
+      delete o.publicUrl;
+      fs.writeFileSync(OVERRIDE, JSON.stringify(o, null, 1));
+    }
+    return { ok: true, stopped: true, funnelPort: det.funnelPort };
+  }
+  async function ensureTailscaleFunnel(localPort) {
+    const det = await detectTailscaleFunnel(localPort);
+    if (!det.ok) return det;
+    const savePub = (u) => {
+      const o = override();
+      o.publicUrl = cleanUrl(u);
+      fs.writeFileSync(OVERRIDE, JSON.stringify(o, null, 1));
+    };
+    if (det.existingUrl) {
+      savePub(det.existingUrl);
+      return { ok: true, publicUrl: det.existingUrl, alreadyExisted: true };
+    }
+    const funnelPort = [443, 8443, 10000].find((p) => !det.usedPorts.has(p));
+    if (!funnelPort) return { ok: false, error: '사용 가능한 Tailscale Funnel 포트(443, 8443, 10000)가 모두 사용 중입니다.' };
+    const setRes = await runTailscale(['funnel', '--bg', `--https=${funnelPort}`, `http://127.0.0.1:${localPort}`], 15000);
+    if (!setRes.ok) {
+      const combined = `${setRes.stdout}\n${setRes.stderr}`.trim();
+      const m = combined.match(/https:\/\/login\.tailscale\.com\/[^\s]+/i);
+      return { ok: false, error: combined || 'Tailscale Funnel 설정에 실패했습니다.', ...(m ? { enableUrl: m[0] } : {}) };
+    }
+    const verify = await detectTailscaleFunnel(localPort);
+    const finalUrl = verify.existingUrl || (funnelPort === 443 ? `https://${det.dnsName}` : `https://${det.dnsName}:${funnelPort}`);
+    savePub(finalUrl);
+    return { ok: true, publicUrl: finalUrl, created: true, funnelPort };
+  }
+
   const R = api.routeBase;
   const info = () => ({ port, host, publicUrl: publicUrl(), address: publicUrl() ? `${publicUrl()}/${getKey()}` : '', local: `http://${host}:${port}/${getKey()}`,
     loginUrl: `${publicUrl() || `http://${host}:${port}`}/login`, loginUser: auth.user(), listening: !!srv?.listening, listenError, visits: store.visits(), main,
@@ -707,6 +788,16 @@ module.exports = function picklePlugin(api) {
       // the host may build this plugin more than once in one process: share one listener
       if (SHARED) { srv = SHARED; return; }
       listen();
+      if (!publicUrl()) {
+        detectTailscaleFunnel(port).then((det) => {
+          if (det.ok && det.existingUrl && !publicUrl()) {
+            const o = override();
+            o.publicUrl = cleanUrl(det.existingUrl);
+            try { fs.writeFileSync(OVERRIDE, JSON.stringify(o, null, 1)); } catch {}
+            api.log?.(`[pickle] auto-detected Tailscale Funnel: ${o.publicUrl}`);
+          }
+        }).catch(() => {});
+      }
       retry = setInterval(flush, 120000);
       retry.unref?.();
       sessPoll = setInterval(() => { sessions.poll().catch((e) => api.log?.(`[pickle] sessions: ${e.message}`)); }, 5000);
@@ -724,6 +815,10 @@ module.exports = function picklePlugin(api) {
         const fm = /^\/f\/(F\d+)(\/transcript)?$/i.exec(p.slice(R.length));
         if (fm && req.method === 'GET') { files.send(res, fm[1], { transcriptOnly: !!fm[2] }); return true; }
         if (p === `${R}/files` && req.method === 'GET') { send(res, 200, { files: files.list().slice().reverse().slice(0, 300).map((f) => ({ ...files.pub(f), path: f.path, ...(f.transcript?.status === 'done' ? { transcriptPath: f.transcript.path } : {}) })), stt: sttCfg() }); return true; }
+        if (p === `${R}/funnel` && req.method === 'GET') {
+          const det = await detectTailscaleFunnel(port);
+          send(res, 200, { ...det, usedPorts: det.usedPorts ? [...det.usedPorts] : [], ...info() }); return true;
+        }
         if (req.method !== 'POST') { send(res, 405, { error: 'use POST' }); return true; }
         // the user uploads (raw bytes, ?name=&task=&note=): the file is mentioned in the task as the user's message
         if (p === `${R}/upload`) {
@@ -757,6 +852,10 @@ module.exports = function picklePlugin(api) {
           const want = Number(override().port) || Number(C.port) || 7792;
           if (main && want !== port) { port = want; if (srv && srv === SHARED) { try { srv.close(); } catch {} SHARED = null; } listen(); }
           send(res, 200, { ok: true, ...info() }); return true;
+        }
+        if (p === `${R}/funnel`) {
+          const out = b.action === 'off' ? await disableTailscaleFunnel(port) : await ensureTailscaleFunnel(port);
+          send(res, out.ok ? 200 : 400, { ...out, ...info() }); return true;
         }
         if (p === `${R}/sessions/decide`) { send(res, 200, { ok: true, request: await sessions.decide(String(b.id || ''), !!b.ok) }); return true; }
         if (p === `${R}/sessions/share` && b.all !== undefined) {   // every running agent session at once
