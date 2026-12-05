@@ -409,6 +409,11 @@ function viewGpu() {
       }
       return;
     }
+    const goProj = e.target.closest('[data-gpu-go-proj]');
+    if (goProj) {
+      e.stopPropagation();
+      return select({ kind: 'projects', id: goProj.dataset.gpuGoProj, tab: 'resources' });
+    }
     const rcliProbe = e.target.closest('[data-rcli-probe]');
     if (rcliProbe) {
       e.stopPropagation();
@@ -614,6 +619,12 @@ function paintGpu() {
         ${gpuListHTML(localGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div></div>`}
       </section>`;
 
+      const projectsForHost = (hid) => (state.projects || []).filter((p) => Array.isArray(p.resources) && p.resources.some((r) => r.hostId === hid));
+      const linkedProjBadges = (hid) => {
+        const list = projectsForHost(hid);
+        if (!list.length) return '';
+        return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px;align-items:center"><span class="ums" style="margin:0;font-size:11.5px">연결 프로젝트:</span>${list.map((p) => `<button type="button" class="badge c" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer" title="프로젝트 리소스 보기">${esc(p.name)} ↗</button>`).join('')}</div>`;
+      };
       const remoteGroups = serverList.map((v) => {
         const srvGpus = validGpus.filter((g) => g.host === v.id);
         const hs = v.hostStats || srvGpus[0] || {};
@@ -629,6 +640,7 @@ function paintGpu() {
             <div style="min-width:0">
               <h2 style="display:flex;align-items:center;gap:7px;flex-wrap:wrap"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span>${v.remoteCliEnabled !== false ? '<span class="badge c">원격 CLI</span>' : ''}</h2>
               <div class="ums" style="margin:3px 0 0">${v.reachable == null ? '확인 중' : v.reachable ? (quickStats || '연결됨') : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
+              ${linkedProjBadges(v.id)}
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button type="button" class="ghost btn-sm" data-ghost-tab="${esc(v.id)}">상세</button>
@@ -674,18 +686,26 @@ function paintGpu() {
         }
         const clis = rp?.clis || {};
         const hubTmux = Array.isArray(rp?.tmuxSessions) ? rp.tmuxSessions.filter((s) => /^hub-(claude|codex)-/.test(s)) : [];
+        const allTmux = Array.isArray(rp?.tmuxSessions) ? rp.tmuxSessions : [];
+        const procs = Array.isArray(rp?.processes) ? rp.processes : [];
+        const procSummary = procs.length
+          ? Object.entries(procs.reduce((m, pr) => { m[pr.comm] = (m[pr.comm] || 0) + 1; return m; }, {})).map(([k, n]) => `${k}(${n})`).join(', ')
+          : '';
         const statusTxt = !rp
           ? 'CLI 상태 미확인 (우측 버튼으로 확인)'
           : !rp.ok
             ? `확인 실패: ${rp.error || 'SSH 오류'}`
-            : `Claude ${clis.claude ? '✓' : '미설치'} · Codex ${clis.codex ? '✓' : '미설치'} · tmux ${clis.tmux ? '✓' : '없음'} · 활성 세션 ${hubTmux.length}`;
+            : `Claude ${clis.claude ? '✓' : '미설치'} · Codex ${clis.codex ? '✓' : '미설치'} · tmux ${clis.tmux ? `✓ (${allTmux.length})` : '없음'} · Hub 세션 ${hubTmux.length}`;
         const installBtns = rp?.ok && clis.npm
           ? `${!clis.claude ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="claude">Claude 설치</button>` : ''}${!clis.codex ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="codex">Codex 설치</button>` : ''}`
           : '';
+        const srvProjects = (state.projects || []).filter((p) => Array.isArray(p.resources) && p.resources.some((r) => r.hostId === srv.id));
         return `<div style="padding:10px 16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
-          <div style="min-width:0;display:flex;flex-direction:column;gap:2px">
+          <div style="min-width:0;display:flex;flex-direction:column;gap:3px">
             <div><b>원격 CLI</b> <span style="color:var(--muted)">· ${esc(statusTxt)} · Hub 계정 격리</span></div>
+            ${procSummary ? `<div class="ums" style="margin:0">실행 중 프로세스: <code>${esc(procSummary)}</code></div>` : ''}
             ${rPaths.length ? `<div class="ums" style="margin:0">경로: ${rPaths.map((p) => `<code>${esc(p)}</code>`).join(' ')}</div>` : ''}
+            ${srvProjects.length ? `<div class="row" style="gap:5px;flex-wrap:wrap;align-items:center"><span class="ums" style="margin:0">연결 프로젝트:</span>${srvProjects.map((p) => `<button type="button" class="badge c" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer">${esc(p.name)} ↗</button>`).join('')}</div>` : ''}
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <button type="button" class="ghost btn-sm" data-rcli-probe="${esc(srv.id)}">CLI 확인</button>

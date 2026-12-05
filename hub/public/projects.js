@@ -8,6 +8,7 @@ const projectViews = [
   ['floorplan', '코드 구조', '코드 구성과 주요 연결을 확인합니다.'],
   ['git', 'Git 현황', '브랜치 노선도와 변경분(Diff)을 읽기 전용으로 확인합니다.'],
   ['refs', '산출물', '사용자와 AI 태스크가 공용으로 읽고 쓰는 산출물·레퍼런스 저장소입니다.'],
+  ['resources', '리소스 · 서버', '이 프로젝트가 사용하는 서버 · 데이터 · 프로그램 · 활성 세션과 GPU 작업을 묶어서 확인합니다.'],
   ['terms', '터미널 모아보기', '이 프로젝트에서 열린 터미널을 확인합니다.'],
   ['versions', '버전 이력', '작업 파일을 버전으로 저장하고 이전 버전에서 이어 작업합니다.'],
 ];
@@ -636,6 +637,162 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
   if (focusSubChat) setTimeout(() => inEl.focus(), 60);
 }
 
+function projectResourcesView(p) {
+  const host = $('#projectContent');
+  if (!host) return;
+  const ROLE_LABEL = { dataset: '데이터셋', workspace: '작업 폴더', model: '모델 · 가중치', server: '웹 · API 서버', program: '프로그램 · 도구', other: '기타 리소스' };
+  const servers = Array.isArray(state.gpu?.servers) ? state.gpu.servers : [];
+  const srvMap = new Map(servers.map((s) => [s.id, s]));
+  const resources = Array.isArray(p.resources) ? [...p.resources] : [];
+  const linkedHostIds = new Set(resources.map((r) => r.hostId).filter((id) => id && id !== 'local'));
+
+  const normPath = (s) => String(s || '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  const pCwd = normPath(p.cwd);
+  const matchTerms = (state.terms || []).filter((t) => {
+    if (t.exited !== null) return false;
+    if (t.meta?.projectTask?.projectId === p.id) return true;
+    const tc = normPath(t.cwd);
+    if (pCwd && tc && (tc === pCwd || tc.startsWith(`${pCwd}/`))) return true;
+    const title = String(t.title || '');
+    for (const hid of linkedHostIds) {
+      const s = srvMap.get(hid);
+      if (title.includes(`☁ ${s?.name || hid}`)) return true;
+    }
+    return false;
+  });
+
+  const gpuJobs = [...(state.gpu?.active || []), ...(state.gpu?.waiting || [])].filter((j) => {
+    const jc = normPath(j.cwd);
+    if (pCwd && jc && (jc === pCwd || jc.startsWith(`${pCwd}/`))) return true;
+    const gHost = String(j.gpu || j.asked || '').split(':')[0];
+    return gHost && linkedHostIds.has(gHost);
+  });
+
+  const serverLabel = (hid) => {
+    if (!hid || hid === 'local') return '이 PC (로컬)';
+    const s = srvMap.get(hid);
+    return s ? `${s.name || s.id} (${s.ssh || s.id})` : hid;
+  };
+  const serverBadge = (hid) => {
+    if (!hid || hid === 'local') return '<span class="badge c">로컬</span>';
+    const s = srvMap.get(hid);
+    if (!s) return `<span class="badge">${esc(hid)}</span>`;
+    const dot = s.reachable === true ? 'ok' : s.reachable === false ? 'lim' : '';
+    return `<button type="button" class="badge ${dot}" data-pj-go-srv="${esc(s.id)}" style="cursor:pointer" title="서버 상세 보기">${esc(s.name || s.id)} · ${s.reachable ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'} ↗</button>`;
+  };
+
+  const resRows = resources.length
+    ? resources.map((r) => `<div class="m-row" style="cursor:default;align-items:center">
+        <div class="m-row-main" style="min-width:0">
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+            <span class="badge">${esc(ROLE_LABEL[r.role] || r.role)}</span>
+            ${serverBadge(r.hostId)}
+            ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
+          </div>
+          ${r.note ? `<div class="m-row-s" style="margin-top:2px">${esc(r.note)}</div>` : ''}
+        </div>
+        <button type="button" class="danger ghost btn-sm" data-pj-del-res="${esc(r.id)}">삭제</button>
+      </div>`).join('')
+    : '<div class="empty" style="padding:14px">연결된 서버·데이터·프로그램 리소스가 없습니다. 우측 버튼으로 추가하세요.</div>';
+
+  const termRows = matchTerms.length
+    ? matchTerms.map((t) => `<div class="m-row" data-pj-go-term="${esc(t.id)}" role="button" tabindex="0">
+        <span class="dot ${termStateOf(t) === 'busy' ? 'busy' : 'idle'}"></span>
+        <div class="m-row-main"><div class="m-row-t">${esc(termLabel(t))}</div><div class="m-row-s">${esc(t.cwd || '')}</div></div>
+        <span class="badge">${esc(t.agent || 'term')}</span>
+      </div>`).join('')
+    : '<div class="empty" style="padding:12px">이 프로젝트에 실행 중인 활성 세션이 없습니다.</div>';
+
+  const jobRows = gpuJobs.length
+    ? gpuJobs.map((j) => `<div class="m-row" style="cursor:default">
+        <span class="dot ${j.status === 'active' ? 'busy' : 'idle'}"></span>
+        <div class="m-row-main"><div class="m-row-t">${esc(j.label || j.id)}</div><div class="m-row-s">${esc(j.gpu || j.asked || 'auto')} · ${j.memMB ? `${j.memMB}MB` : 'VRAM 자동'}</div></div>
+        <span class="badge">${j.status === 'active' ? '실행 중' : '대기'}</span>
+      </div>`).join('')
+    : '<div class="empty" style="padding:12px">이 프로젝트와 연결된 GPU 작업이 없습니다.</div>';
+
+  host.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px;padding-bottom:24px">
+    <section class="sheet">
+      <div class="sheet-hd">
+        <h2>연결된 서버 · 데이터 · 프로그램 <span class="badge">${resources.length}</span></h2>
+        <button type="button" class="primary btn-sm" id="pjAddRes">+ 리소스 연결</button>
+      </div>
+      <div>${resRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2>활성 세션 <span class="badge">${matchTerms.length}</span></h2></div>
+      <div>${termRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2>GPU 점유 · 대기 작업 <span class="badge">${gpuJobs.length}</span></h2></div>
+      <div>${jobRows}</div>
+    </section>
+  </div>`;
+
+  host.querySelectorAll('[data-pj-go-srv]').forEach((b) => {
+    b.onclick = () => { state.gpuTab = 'devices'; state.gpuHostTab = b.dataset.pjGoSrv; select({ kind: 'gpu' }); };
+  });
+  host.querySelectorAll('[data-pj-go-term]').forEach((b) => {
+    b.onclick = () => select({ kind: 'term', id: b.dataset.pjGoTerm });
+  });
+  host.querySelectorAll('[data-pj-del-res]').forEach((b) => {
+    b.onclick = async () => {
+      const next = resources.filter((x) => x.id !== b.dataset.pjDelRes);
+      const r = await api('/api/projects/resources', { method: 'POST', requireOk: true, body: { projectId: p.id, resources: next } }).catch((e) => ({ error: e.message }));
+      if (r.error) return toast(r.error, 5000, 'danger');
+      p.resources = r.resources;
+      projectResourcesView(p);
+    };
+  });
+  $('#pjAddRes', host)?.addEventListener('click', () => {
+    const srvOpts = `<option value="local">이 PC (로컬)</option>${servers.map((s) => `<option value="${esc(s.id)}">${esc(serverLabel(s.id))}</option>`).join('')}`;
+    const roleOpts = Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+    const d = openDrawer({
+      title: `리소스 · 서버 연결 · ${p.name}`,
+      width: 440,
+      focus: true,
+      bodyHTML: `<form id="pjResForm" style="display:flex;flex-direction:column;gap:10px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">종류
+          <select id="pjResRole">${roleOpts}</select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">호스트 / 서버
+          <select id="pjResHost">${srvOpts}</select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">경로 · 프로그램명 · 주소
+          <input id="pjResPath" type="text" required placeholder="예: /data/replica-3dgs, Blender 4.2, http://localhost:3001">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">메모 (선택)
+          <input id="pjResNote" type="text" placeholder="예: 학습용 원본 데이터셋 / 전처리 도구">
+        </label>
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+          <button type="button" data-drw-close>취소</button>
+          <button type="submit" class="primary">연결 추가</button>
+        </div>
+      </form>`,
+    });
+    const form = $('#pjResForm', d);
+    if (form) {
+      form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const item = {
+          id: `res-${Date.now().toString(36)}`,
+          role: $('#pjResRole', form).value,
+          hostId: $('#pjResHost', form).value,
+          path: $('#pjResPath', form).value.trim(),
+          note: $('#pjResNote', form).value.trim(),
+        };
+        if (!item.path) return;
+        const r = await api('/api/projects/resources', { method: 'POST', requireOk: true, body: { projectId: p.id, resources: [...resources, item] } }).catch((e) => ({ error: e.message }));
+        if (r.error) return toast(r.error, 5000, 'danger');
+        p.resources = r.resources;
+        d.close();
+        toast('프로젝트 리소스를 연결했습니다');
+        projectResourcesView(p);
+      };
+    }
+  });
+}
+
 async function viewProjects() {
   const gen = viewGen;
   projectTab = projectViews.some(([id]) => id === state.tab) ? state.tab : projectTab;
@@ -780,6 +937,7 @@ async function viewProjects() {
     else if (projectTab === 'floorplan' && typeof projectFloorplan === 'function') projectFloorplan(p, gen);
     else if (projectTab === 'git' && typeof projectGitView === 'function') projectGitView(p, gen);
     else if (projectTab === 'refs' && typeof projectRefsView === 'function') projectRefsView(p, gen);
+    else if (projectTab === 'resources') projectResourcesView(fullProject);
     else if (projectTab === 'terms') projectTerminals(p, gen);
     else projectBoard(p);
     if (state.sel.task) {

@@ -129,6 +129,28 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       write(data);
       return true;
     },
+    getResources: (projectId) => {
+      const list = read().links[projectId]?.resources;
+      return Array.isArray(list) ? list : [];
+    },
+    saveResources(projectId, resources) {
+      if (!projectId) return [];
+      const data = read();
+      const link = data.links[projectId] ||= { ids: [] };
+      const clean = (Array.isArray(resources) ? resources : [])
+        .map((r, i) => ({
+          id: String(r?.id || `res-${Date.now().toString(36)}-${i}`).slice(0, 40),
+          hostId: String(r?.hostId || 'local').trim().slice(0, 40) || 'local',
+          role: ['dataset', 'workspace', 'model', 'server', 'program', 'other'].includes(r?.role) ? r.role : 'dataset',
+          path: String(r?.path || '').trim().slice(0, 260),
+          note: String(r?.note || '').trim().slice(0, 140),
+        }))
+        .filter((r) => r.path || r.note || r.hostId !== 'local')
+        .slice(0, 30);
+      link.resources = clean;
+      write(data);
+      return clean;
+    },
     hide(id) {
       const data = read();
       if (add(data.hidden, id)) write(data);

@@ -889,11 +889,19 @@ function createProjectRoutes(hub) {
       }
     }
 
+    if (p === '/api/projects/resources' && req.method === 'POST') {
+      const b = await body(req);
+      if (!b.projectId) { send(res, 400, { ok: false, error: 'projectId가 필요합니다.' }); return true; }
+      const saved = projects.saveResources(String(b.projectId), b.resources);
+      send(res, 200, { ok: true, resources: saved });
+      return true;
+    }
+
     if (p === '/api/projects') {
       if (req.method === 'GET') {
         for (const t of hub.terms.values()) if (t.meta?.projectTask) hub.rememberProjectTerm(t);
         const list = projects.list().map((pr) => ({
-          ...pr, sessionIds: projects.records(pr.id), tokens: projects.tokenSummary(pr.id, (sid) => index.get(sid)?.tokens), subChats: projects.allSubChats(pr.id),
+          ...pr, sessionIds: projects.records(pr.id), tokens: projects.tokenSummary(pr.id, (sid) => index.get(sid)?.tokens), subChats: projects.allSubChats(pr.id), resources: projects.getResources(pr.id),
         }));
         send(res, 200, { projects: list, defaultCwd: PROJECTS_DIR, harness: hub.projectHarness.get() });
         return true;

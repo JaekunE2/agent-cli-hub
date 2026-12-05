@@ -164,6 +164,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
       'for bin in claude codex tmux node npm; do printf "BIN_%s=%s\\n" "$bin" "$(command -v "$bin" 2>/dev/null || true)"; done',
       'free -m 2>/dev/null | awk \'/^Mem:/{printf "RAM_TOTAL=%s\\nRAM_AVAIL=%s\\n",$2,$7}\' || true',
       'tmux ls -F "#{session_name}" 2>/dev/null | head -n 20 | sed \'s/^/TMUX=/\' || true',
+      'ps -eo pid=,comm=,pcpu=,pmem= 2>/dev/null | awk \'$2 ~ /^(claude|codex|python|python3|node|uvicorn|torchrun)$/ { printf "PROC=%s|%s|%s|%s\\n",$1,$2,$3,$4 }\' | head -n 12 || true',
     ].join('; ');
 
     const res = await runSsh(s, probeCmd, { timeout: 12000 });
@@ -175,10 +176,15 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
 
     const kv = {};
     const tmuxSessions = [];
+    const processes = [];
     for (const line of res.out.split(/\r?\n/)) {
       const m = /^([A-Z_]+)=(.*)$/.exec(line.trim());
       if (!m) continue;
       if (m[1] === 'TMUX') { if (m[2]) tmuxSessions.push(m[2]); }
+      else if (m[1] === 'PROC') {
+        const [pid, comm, cpu, mem] = m[2].split('|');
+        if (pid && comm) processes.push({ pid: Number(pid) || pid, comm, cpu: Number(cpu) || 0, mem: Number(mem) || 0 });
+      }
       else kv[m[1]] = m[2].trim();
     }
     const data = {
@@ -197,6 +203,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
       },
       ram: kv.RAM_TOTAL ? { totalMB: Number(kv.RAM_TOTAL) || 0, availMB: Number(kv.RAM_AVAIL) || 0 } : null,
       tmuxSessions,
+      processes,
       probedAt: Date.now(),
     };
     probeCache.set(s.id, { at: Date.now(), data });
