@@ -86,7 +86,7 @@ function createCHBookManager({ dir }) {
       changed = true;
     }
     if (!raw.pcName) { raw.pcName = pcName; changed = true; }
-    if (!raw.displayName) { raw.displayName = `${pcName}-${raw.hubId.slice(-4)}`; changed = true; }
+    if (typeof raw.displayName !== 'string') { raw.displayName = ''; changed = true; }
     if (!raw.envSummary) { raw.envSummary = defaultEnvSummary(); changed = true; }
     if (typeof raw.sessionLabel !== 'string') { raw.sessionLabel = ''; changed = true; }
     if (typeof raw.url !== 'string') { raw.url = ''; changed = true; }
