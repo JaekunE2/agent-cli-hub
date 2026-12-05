@@ -1,0 +1,136 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+function generateLocalHubId() {
+  return `chb-${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`;
+}
+
+function defaultEnvSummary() {
+  const plat = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
+  return `${plat} · Node ${process.versions.node}`;
+}
+
+function createCHBookManager({ dir }) {
+  const dataFile = path.join(dir, 'data', 'chbook.json');
+
+  function readRaw() {
+    try {
+      if (fs.existsSync(dataFile)) return JSON.parse(fs.readFileSync(dataFile, 'utf8')) || {};
+    } catch {}
+    return {};
+  }
+
+  function writeRaw(cfg) {
+    fs.mkdirSync(path.dirname(dataFile), { recursive: true });
+    fs.writeFileSync(dataFile, JSON.stringify(cfg, null, 2), 'utf8');
+  }
+
+  function buildLaunchUrl(cfg) {
+    const base = String(cfg.url || '').trim().replace(/\/+$/, '');
+    if (!base) return '';
+    try {
+      const u = new URL(base);
+      if (cfg.hubId) u.searchParams.set('hubId', cfg.hubId);
+      if (cfg.displayName) u.searchParams.set('name', cfg.displayName);
+      if (cfg.sessionLabel) u.searchParams.set('session', cfg.sessionLabel);
+      if (cfg.pcName) u.searchParams.set('pc', cfg.pcName);
+      if (cfg.envSummary) u.searchParams.set('env', cfg.envSummary);
+      return u.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  async function syncWithRemote(cfg) {
+    const base = String(cfg.url || '').trim().replace(/\/+$/, '');
+    if (!base) return { synced: false, cfg };
+    try {
+      const res = await fetch(`${base}/api/identity/issue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hubId: cfg.hubId || undefined,
+          displayName: cfg.displayName,
+          sessionLabel: cfg.sessionLabel,
+          pcName: cfg.pcName,
+          agent: 'human',
+          envSummary: cfg.envSummary,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return { synced: false, error: `HTTP ${res.status}`, cfg };
+      const data = await res.json();
+      if (data?.identity?.hubId) {
+        cfg.hubId = data.identity.hubId;
+        cfg.syncedAt = new Date().toISOString();
+        writeRaw(cfg);
+        return { synced: true, cfg };
+      }
+      return { synced: false, cfg };
+    } catch (e) {
+      return { synced: false, error: e.message, cfg };
+    }
+  }
+
+  async function ensureIssued({ syncRemote = false } = {}) {
+    const raw = readRaw();
+    const pcName = String(raw.pcName || os.hostname() || 'hub-pc').trim().slice(0, 40);
+    let changed = false;
+    if (!raw.hubId || !/^chb-[a-z0-9-]{4,32}$/i.test(String(raw.hubId))) {
+      raw.hubId = generateLocalHubId();
+      raw.issuedAt = new Date().toISOString();
+      changed = true;
+    }
+    if (!raw.pcName) { raw.pcName = pcName; changed = true; }
+    if (!raw.displayName) { raw.displayName = `${pcName}-${raw.hubId.slice(-4)}`; changed = true; }
+    if (!raw.envSummary) { raw.envSummary = defaultEnvSummary(); changed = true; }
+    if (typeof raw.sessionLabel !== 'string') { raw.sessionLabel = ''; changed = true; }
+    if (typeof raw.url !== 'string') { raw.url = ''; changed = true; }
+    if (changed) writeRaw(raw);
+
+    let syncResult = { synced: false, cfg: raw };
+    if (syncRemote && raw.url) syncResult = await syncWithRemote(raw);
+    return { ...syncResult.cfg, launchUrl: buildLaunchUrl(syncResult.cfg), synced: syncResult.synced, syncError: syncResult.error || null };
+  }
+
+  async function saveConfig(patch = {}) {
+    const cur = await ensureIssued({ syncRemote: false });
+    const next = {
+      hubId: cur.hubId,
+      issuedAt: cur.issuedAt || new Date().toISOString(),
+      url: patch.url !== undefined ? String(patch.url || '').trim().replace(/\/+$/, '') : cur.url,
+      displayName: patch.displayName !== undefined ? String(patch.displayName || '').trim().slice(0, 40) || cur.displayName : cur.displayName,
+      sessionLabel: patch.sessionLabel !== undefined ? String(patch.sessionLabel || '').trim().slice(0, 40) : cur.sessionLabel,
+      pcName: patch.pcName !== undefined ? String(patch.pcName || '').trim().slice(0, 40) || cur.pcName : cur.pcName,
+      envSummary: patch.envSummary !== undefined ? String(patch.envSummary || '').trim().slice(0, 140) : cur.envSummary,
+      syncedAt: cur.syncedAt || null,
+    };
+    writeRaw(next);
+    const sync = next.url ? await syncWithRemote(next) : { synced: false, cfg: next };
+    return { ...sync.cfg, launchUrl: buildLaunchUrl(sync.cfg), synced: sync.synced, syncError: sync.error || null };
+  }
+
+  async function reissueId() {
+    const cur = await ensureIssued({ syncRemote: false });
+    const next = {
+      ...cur,
+      hubId: generateLocalHubId(),
+      issuedAt: new Date().toISOString(),
+      syncedAt: null,
+    };
+    delete next.launchUrl;
+    delete next.synced;
+    delete next.syncError;
+    writeRaw(next);
+    const sync = next.url ? await syncWithRemote(next) : { synced: false, cfg: next };
+    return { ...sync.cfg, launchUrl: buildLaunchUrl(sync.cfg), synced: sync.synced, syncError: sync.error || null };
+  }
+
+  return { ensureIssued, saveConfig, reissueId, buildLaunchUrl };
+}
+
+module.exports = { createCHBookManager };

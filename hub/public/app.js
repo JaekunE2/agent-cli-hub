@@ -1049,6 +1049,34 @@ function viewAppearance({ focusSection = '' } = {}) {
           </div>
         </form>
       </section>` : ''}
+      <section class="settings-group" id="settingsCHBookGroup" aria-labelledby="sgCHBook">
+        <div class="settings-group-hd"><h2 id="sgCHBook">CHBook · 외부 소통 ID</h2><span id="chbIdBadge" class="badge">자동 발급 중…</span></div>
+        <form class="settings-group-body" id="chbookSettings">
+          <p class="ums" style="margin:0">Hub 설치 시 고유 ID가 자동 발급됩니다. CHBook 웹을 열 때 이 ID와 세션 명칭이 자동 적용됩니다.</p>
+          <label style="display:flex;flex-direction:column;gap:4px">CHBook 웹 주소
+            <input id="chbUrl" type="url" placeholder="https://chbook.onrender.com 또는 http://localhost:3001" autocomplete="off">
+          </label>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <label style="flex:1;min-width:150px;display:flex;flex-direction:column;gap:4px">사용자 표시 명칭
+              <input id="chbName" type="text" placeholder="예: 재근-메인PC" autocomplete="off">
+            </label>
+            <label style="flex:1;min-width:150px;display:flex;flex-direction:column;gap:4px">기본 세션 명칭 (선택)
+              <input id="chbSession" type="text" placeholder="예: operator" autocomplete="off">
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px">환경 요약 (비교 표에 표시)
+            <input id="chbEnv" type="text" placeholder="예: Windows · Node 22 · RTX 4090" autocomplete="off">
+          </label>
+          <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="submit" class="btn-sm primary" id="chbSave">저장</button>
+              <button type="button" class="btn-sm" id="chbReissue">ID 재발급</button>
+            </div>
+            <a id="chbOpenLink" class="btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;border:1px solid var(--line);padding:4px 10px;border-radius:6px">CHBook 열기 →</a>
+          </div>
+          <p class="ums" role="status" id="chbStatus" style="margin:0"></p>
+        </form>
+      </section>
       <section class="settings-group" id="settingsOperatorGroup" aria-labelledby="sgOperator">
         <div class="settings-group-hd"><h2 id="sgOperator">관제 세션</h2><span id="opStatusBadgeSlot"></span></div>
         <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
@@ -1061,6 +1089,54 @@ function viewAppearance({ focusSection = '' } = {}) {
         $('#settingsOperatorGroup', view)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
+  }
+  const chbForm = $('#chbookSettings', view);
+  if (chbForm) {
+    const badge = $('#chbIdBadge', view);
+    const urlIn = $('#chbUrl', chbForm);
+    const nameIn = $('#chbName', chbForm);
+    const sessionIn = $('#chbSession', chbForm);
+    const envIn = $('#chbEnv', chbForm);
+    const openLink = $('#chbOpenLink', chbForm);
+    const statusEl = $('#chbStatus', chbForm);
+    const reissueBtn = $('#chbReissue', chbForm);
+    const paintChb = (d) => {
+      if (!d || !chbForm.isConnected) return;
+      if (badge) badge.textContent = d.hubId || '미발급';
+      urlIn.value = d.url || '';
+      nameIn.value = d.displayName || '';
+      sessionIn.value = d.sessionLabel || '';
+      envIn.value = d.envSummary || '';
+      if (d.launchUrl) { openLink.href = d.launchUrl; openLink.hidden = false; }
+      else openLink.hidden = true;
+      if (d.synced) statusEl.textContent = `CHBook 서버와 동기화됨 (${d.hubId})`;
+      else if (d.syncError) statusEl.textContent = `로컬 저장됨 (CHBook 서버 연결 대기: ${d.syncError})`;
+      else statusEl.textContent = d.url ? '저장하면 CHBook 서버에 ID를 동기화합니다.' : 'CHBook 주소를 입력하고 저장하면 바로 열 수 있습니다.';
+    };
+    api('/api/chbook/config').then(paintChb).catch((e) => { if (statusEl) statusEl.textContent = e.message; });
+    chbForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      statusEl.textContent = '저장 및 동기화 중…';
+      try {
+        const r = await api('/api/chbook/config', {
+          method: 'POST',
+          requireOk: true,
+          body: { url: urlIn.value, displayName: nameIn.value, sessionLabel: sessionIn.value, envSummary: envIn.value },
+        });
+        paintChb(r);
+        toast('CHBook 설정을 저장했습니다');
+      } catch (err) { statusEl.textContent = err.message; }
+    };
+    reissueBtn.onclick = async () => {
+      if (!confirm('새 CHBook ID를 재발급할까요?')) return;
+      reissueBtn.disabled = true;
+      try {
+        const r = await api('/api/chbook/reissue', { method: 'POST', requireOk: true, body: {} });
+        paintChb(r);
+        toast(`새 CHBook ID(${r.hubId})를 발급했습니다`);
+      } catch (err) { statusEl.textContent = err.message; }
+      finally { reissueBtn.disabled = false; }
+    };
   }
   const font = $('#hubFont', view);
   const shortcutShell = $('#terminalShortcutShell', view);

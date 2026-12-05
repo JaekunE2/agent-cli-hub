@@ -290,6 +290,25 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    if (p === '/api/chbook/config' && req.method === 'GET') {
+      if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.chbook.ensureIssued({ syncRemote: false });
+      send(res, 200, { ok: true, ...data });
+      return true;
+    }
+    if (p === '/api/chbook/config' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.chbook.saveConfig(b || {});
+      send(res, 200, { ok: true, ...data });
+      return true;
+    }
+    if (p === '/api/chbook/reissue' && req.method === 'POST') {
+      if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.chbook.reissueId();
+      send(res, 200, { ok: true, ...data });
+      return true;
+    }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }
     if (p === '/api/agy/add' && req.method === 'POST') {
