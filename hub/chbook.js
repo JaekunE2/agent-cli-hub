@@ -38,8 +38,6 @@ function createCHBookManager({ dir }) {
       const u = new URL(base);
       if (cfg.hubId) u.searchParams.set('hubId', cfg.hubId);
       if (cfg.displayName) u.searchParams.set('name', cfg.displayName);
-      if (cfg.sessionLabel) u.searchParams.set('session', cfg.sessionLabel);
-      if (cfg.pcName) u.searchParams.set('pc', cfg.pcName);
       if (cfg.envSummary) u.searchParams.set('env', cfg.envSummary);
       return u.toString();
     } catch {
