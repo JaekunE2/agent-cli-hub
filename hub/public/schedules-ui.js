@@ -2,7 +2,11 @@ let stopSchedulesView = () => {};
 
 function viewSchedules() {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  setBar(`<h2>스케줄</h2><button type="button" class="primary" data-schedule-create disabled>스케줄 만들기</button>`);
+  setBar(`<div class="tablist" role="tablist" aria-label="일정 메뉴">
+    <button type="button" role="tab" data-go-calendar aria-selected="false">${ICO.calendar || ''} <span>캘린더</span></button>
+    <button type="button" role="tab" class="on" aria-selected="true">${ICO.clock || ''} <span>스케줄</span></button>
+  </div><button type="button" class="primary btn-sm" data-schedule-create disabled>스케줄 만들기</button>`);
+  $('[data-go-calendar]', $('#bar'))?.addEventListener('click', () => select({ kind: 'calendar' }));
   const view = $('#view');
   view.innerHTML = `<section class="schedules-page"><p role="status" data-schedule-error>스케줄 불러오는 중…</p>
     <p class="schedule-notice" data-schedule-note></p><div data-schedule-list></div></section>`;

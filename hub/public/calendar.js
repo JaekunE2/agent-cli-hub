@@ -52,7 +52,8 @@ async function loadCalendar() {
 function viewCalendar() {
   const gen = viewGen;
   if (!CAL.month) { const d = new Date(); CAL.month = new Date(d.getFullYear(), d.getMonth(), 1); }
-  $('#view').innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
+  if (CAL.data) paintCalendar();
+  else $('#view').innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
   $('#view').onclick = calClick;
   loadCalendar().then(() => { if (gen === viewGen) paintCalendar(); });
 }
@@ -86,7 +87,10 @@ function paintCalendar() {
   const items = d.items || [], byDate = new Map();
   const overN = items.filter((x) => x.kind === 'task' && !x.done && x.date < t).length;
   const sysTop = `<div class="sys-top">
-    <div class="row" style="gap:8px;align-items:center">${ico.calendar || ''}<h2 style="margin:0;font-size:15px;font-weight:700">캘린더</h2>${overN ? `<span class="badge lim">지연 ${overN}</span>` : ''}</div>
+    <div class="tablist" role="tablist" aria-label="일정 메뉴">
+      <button type="button" role="tab" class="on" aria-selected="true">${ico.calendar || ''} <span>캘린더</span>${overN ? ` <span class="badge lim" style="margin-left:3px">${overN}</span>` : ''}</button>
+      <button type="button" role="tab" data-cal="schedules" aria-selected="false">${ico.clock || ''} <span>스케줄</span></button>
+    </div>
     <div class="sys-acts">${calActs}</div>
   </div>`;
 
@@ -163,6 +167,7 @@ async function calClick(e) {
       paintCalendar();
       return $(`[data-cal="${a}"]`)?.focus({ preventScroll: true });
     }
+    if (a === 'schedules') return select({ kind: 'schedules' });
     if (a === 'today') { const d = new Date(); CAL.month = new Date(d.getFullYear(), d.getMonth(), 1); CAL.day = todayStr(); paintCalendar(); return $('[data-cal="today"]')?.focus({ preventScroll: true }); }
     if (a === 'addev') return calEventDialog({ date: CAL.day || todayStr() });
     if (a === 'addtask') return calTaskDialog(CAL.day || todayStr());

@@ -504,14 +504,18 @@ function renderSide() {
   const fTerms = termsOf(state.sideFilter);
   const matchSide = (...parts) => !fTerms.length || fTerms.every((q) => parts.join(' ').toLowerCase().includes(q));
 
+  const isPlan = curKind === 'calendar' || curKind === 'schedules';
   const navigation = `<nav class="snav" aria-label="주요 메뉴">
+    <div class="snav-search-row">
+      <button type="button" class="snav-search-btn" data-key="cmdk" aria-haspopup="dialog" title="빠른 이동 · 검색 (Ctrl+K)">${ICO.search}<span class="snav-lbl">검색…</span><span class="snav-kbd">Ctrl K</span></button>
+      <button type="button" class="snav-search-file" data-key="file-search" aria-haspopup="dialog" aria-label="파일 검색 (Ctrl+P)" title="파일 검색 (Ctrl+P)">${ICO.folder}</button>
+    </div>
     <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home">${ICO.home}<span class="snav-lbl">홈</span></button>
-    <button type="button" class="snav-item${curKind === 'search' ? ' sel' : ''}" data-key="cmdk" aria-haspopup="dialog">${ICO.search}<span class="snav-lbl">빠른 이동 · 검색</span><span class="snav-kbd">Ctrl K</span></button>
-    <button type="button" class="snav-item" data-key="file-search" aria-haspopup="dialog">${ICO.folder}<span class="snav-lbl">파일 검색</span><span class="snav-kbd">Ctrl P</span></button>
+    <button type="button" class="snav-item${isPlan ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">일정</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
     <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
-    <button type="button" class="snav-item${curKind === 'calendar' ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">캘린더</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
-    <button type="button" class="snav-item${curKind === 'schedules' ? ' sel' : ''}" data-key="schedules">${ICO.clock || ICO.calendar}<span class="snav-lbl">스케줄</span></button>
-    <button type="button" class="snav-item${curKind === 'apps' ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
+    <div class="snav-chips" data-snav-chips="1" aria-label="연동 도구">
+      <button type="button" class="snav-chip${curKind === 'apps' ? ' sel' : ''}" data-key="apps" title="Apps">${ICO.grid}<span>Apps</span></button>
+    </div>
   </nav>`;
 
   // Section 0: Dedicated Favorites (Projects + Terminals + Recent Sessions — resolved live items only!)

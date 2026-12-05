@@ -1347,6 +1347,10 @@ $('#btnSideMore').onclick = (e) => {
       icon: ICO.settings,
       onClick: () => { state.showDesktop = !state.showDesktop; try { localStorage.setItem('ccd-show-desktop', state.showDesktop ? '1' : ''); } catch {} renderSide(); },
     },
+    { divider: true },
+    { label: '테마 전환 (시스템 · 라이트 · 다크)', icon: ICO.sun || ICO.settings, onClick: () => $('#btnTheme')?.click() },
+    { label: '언어 전환 (KO / EN)', icon: ICO.settings, onClick: () => toggleLang() },
+    { label: '단축키 · 레이아웃 프리셋 (?)', icon: ICO.clock || ICO.settings, onClick: () => window.HUB_OPS?.openShortcutsModal?.() },
   ]);
 };
 
