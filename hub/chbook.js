@@ -89,7 +89,7 @@ function createCHBookManager({ dir }) {
     if (typeof raw.displayName !== 'string') { raw.displayName = ''; changed = true; }
     if (!raw.envSummary) { raw.envSummary = defaultEnvSummary(); changed = true; }
     if (typeof raw.sessionLabel !== 'string') { raw.sessionLabel = ''; changed = true; }
-    if (typeof raw.url !== 'string' || !raw.url.trim()) { raw.url = DEFAULT_CHBOOK_URL; changed = true; }
+    if (raw.url !== DEFAULT_CHBOOK_URL) { raw.url = DEFAULT_CHBOOK_URL; changed = true; }
     if (changed) writeRaw(raw);
 
     let syncResult = { synced: false, cfg: raw };
@@ -102,11 +102,11 @@ function createCHBookManager({ dir }) {
     const next = {
       hubId: cur.hubId,
       issuedAt: cur.issuedAt || new Date().toISOString(),
-      url: patch.url !== undefined ? String(patch.url || '').trim().replace(/\/+$/, '') : cur.url,
-      displayName: patch.displayName !== undefined ? String(patch.displayName || '').trim().slice(0, 40) || cur.displayName : cur.displayName,
+      url: DEFAULT_CHBOOK_URL,
+      displayName: patch.displayName !== undefined ? String(patch.displayName || '').trim().slice(0, 40) : cur.displayName,
       sessionLabel: patch.sessionLabel !== undefined ? String(patch.sessionLabel || '').trim().slice(0, 40) : cur.sessionLabel,
-      pcName: patch.pcName !== undefined ? String(patch.pcName || '').trim().slice(0, 40) || cur.pcName : cur.pcName,
-      envSummary: patch.envSummary !== undefined ? String(patch.envSummary || '').trim().slice(0, 140) : cur.envSummary,
+      pcName: cur.pcName,
+      envSummary: cur.envSummary,
       syncedAt: cur.syncedAt || null,
     };
     writeRaw(next);
@@ -130,7 +130,19 @@ function createCHBookManager({ dir }) {
     return { ...sync.cfg, launchUrl: buildLaunchUrl(sync.cfg), synced: sync.synced, syncError: sync.error || null };
   }
 
-  return { ensureIssued, saveConfig, reissueId, buildLaunchUrl };
+  async function ping() {
+    const t0 = Date.now();
+    try {
+      const res = await fetch(`${DEFAULT_CHBOOK_URL}/api/health`, { signal: AbortSignal.timeout(6000) });
+      const latencyMs = Date.now() - t0;
+      const body = await res.json().catch(() => ({}));
+      return { ok: res.ok && !!body.ok, status: res.status, latencyMs, url: DEFAULT_CHBOOK_URL, posts: body.posts ?? null };
+    } catch (e) {
+      return { ok: false, status: 0, latencyMs: Date.now() - t0, url: DEFAULT_CHBOOK_URL, error: e.message };
+    }
+  }
+
+  return { ensureIssued, saveConfig, reissueId, buildLaunchUrl, ping };
 }
 
 module.exports = { createCHBookManager };

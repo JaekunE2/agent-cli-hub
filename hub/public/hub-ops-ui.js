@@ -437,16 +437,13 @@
         return;
       }
       const d = openDrawer({
-        title: 'CHBook 접속 설정',
-        width: 440,
+        title: 'CHBook 접속 명칭 설정',
+        width: 420,
         focus: true,
         bodyHTML: `<form id="chbQuickForm" style="display:flex;flex-direction:column;gap:10px">
-          <p class="ums" style="margin:0">CHBook에서 사용할 접속 명칭을 한 번만 설정하면 자동 발급된 ID로 바로 접속됩니다. (봇/에이전트 참여 시 자동으로 <code>(bot)</code>이 붙습니다.)</p>
+          <p class="ums" style="margin:0">CHBook에서 사용할 접속 명칭을 한 번만 설정하면 자동 발급된 ID로 바로 접속됩니다. (봇 참여 시 자동으로 <code>(bot)</code> 표기)</p>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">접속 명칭 (필수)
             <input id="chbQuickName" type="text" required placeholder="예: 재근" value="${esc(cfg?.displayName || '')}">
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">CHBook 웹 주소
-            <input id="chbQuickUrl" type="url" required placeholder="https://chbook.onrender.com" value="${esc(cfg?.url || '')}">
           </label>
           <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
             <button type="button" data-drw-close>취소</button>
@@ -458,13 +455,12 @@
       if (form) {
         form.onsubmit = async (ev) => {
           ev.preventDefault();
-          const url = form.querySelector('#chbQuickUrl')?.value.trim() || '';
           const displayName = form.querySelector('#chbQuickName')?.value.trim() || '';
-          if (!displayName || !url) return;
-          const saved = await api('/api/chbook/config', { method: 'POST', requireOk: true, body: { url, displayName } });
+          if (!displayName) return;
+          const saved = await api('/api/chbook/config', { method: 'POST', requireOk: true, body: { displayName } });
           d.close();
           if (saved?.launchUrl) window.open(saved.launchUrl, '_blank', 'noopener,noreferrer');
-          else toast('CHBook 설정을 저장했습니다');
+          else toast('접속 명칭을 저장했습니다');
         };
       }
     } catch (err) {
