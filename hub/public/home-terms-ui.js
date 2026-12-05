@@ -260,11 +260,149 @@ function loadHomeExtras() {
   });
 }
 
+const GROUP_RES_ROLES = {
+  dataset: '데이터셋',
+  workspace: '작업 폴더',
+  model: '모델 · 가중치',
+  server: '웹 · API 서버',
+  program: '프로그램 · 도구',
+  other: '기타 리소스',
+};
+
+function homeGroupResourcesHTML() {
+  const sg = typeof getSessionGroupsData === 'function' ? getSessionGroupsData() : (state.sessionGroups || { groups: [], assignments: {} });
+  const groups = Array.isArray(sg.groups) ? sg.groups.filter((g) => !g.hidden) : [];
+  const servers = Array.isArray(state.gpu?.servers) ? state.gpu.servers : [];
+  const srvMap = new Map(servers.map((s) => [s.id, s]));
+  const runTerms = (state.terms || []).filter((t) => t.exited === null && !t.operator);
+  const assignments = sg.assignments || {};
+
+  const groupTerms = (gid) => runTerms.filter((t) => {
+    const k1 = `term:${t.id}`;
+    const k2 = t.sessionId ? `sid:${t.sessionId}` : '';
+    return assignments[k1] === gid || (k2 && assignments[k2] === gid);
+  });
+
+  const srvBadge = (hid) => {
+    if (!hid || hid === 'local') return '<span class="badge c">로컬</span>';
+    const s = srvMap.get(hid);
+    if (!s) return `<span class="badge">${esc(hid)}</span>`;
+    const cls = s.reachable === true ? 'ok' : s.reachable === false ? 'lim' : '';
+    return `<button type="button" class="badge ${cls}" data-hgrp-go-srv="${esc(s.id)}" style="cursor:pointer" title="서버 상세 보기">${esc(s.name || s.id)} · ${s.reachable ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'} ↗</button>`;
+  };
+
+  const gpuAll = [...(state.gpu?.active || []), ...(state.gpu?.waiting || [])];
+  const cards = groups.map((g) => {
+    const terms = groupTerms(g.id);
+    const resList = Array.isArray(g.resources) ? g.resources : [];
+    const hostIds = new Set(resList.map((r) => r.hostId).filter((x) => x && x !== 'local'));
+    const cwds = new Set(terms.map((t) => String(t.cwd || '').replace(/\\/g, '/').toLowerCase()).filter(Boolean));
+    const jobs = gpuAll.filter((j) => {
+      const jc = String(j.cwd || '').replace(/\\/g, '/').toLowerCase();
+      if (jc && [...cwds].some((c) => jc === c || jc.startsWith(`${c}/`))) return true;
+      const gh = String(j.gpu || j.asked || '').split(':')[0];
+      return gh && hostIds.has(gh);
+    });
+    const resRows = resList.length
+      ? resList.map((r) => `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-top:1px solid var(--line)">
+          <div class="row" style="gap:6px;flex-wrap:wrap;min-width:0;align-items:center">
+            <span class="badge">${esc(GROUP_RES_ROLES[r.role] || r.role)}</span>
+            ${srvBadge(r.hostId)}
+            ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
+            ${r.note ? `<span class="ums" style="margin:0">${esc(r.note)}</span>` : ''}
+          </div>
+          <button type="button" class="danger ghost btn-sm" data-hgrp-del-res="${esc(r.id)}" data-hgrp-id="${esc(g.id)}" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">삭제</button>
+        </div>`).join('')
+      : '<div class="ums" style="margin:2px 0 0">연결된 서버·데이터·프로그램 없음</div>';
+    const termChips = terms.length
+      ? `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px">${terms.map((t) => `<button type="button" class="badge" data-open-term="${esc(t.id)}" style="cursor:pointer"><span class="dot ${termStateOf(t) === 'busy' ? 'busy' : 'idle'}" style="margin-right:4px"></span>${esc(termLabel(t))}</button>`).join('')}</div>`
+      : '';
+    const gpuLine = jobs.length
+      ? `<div class="ums" style="margin:4px 0 0">GPU 작업 ${jobs.length}건: ${jobs.map((j) => `${esc(j.label || j.id)} (${j.status === 'active' ? '실행' : '대기'})`).join(', ')}</div>`
+      : '';
+    return `<div class="m-row" data-home-grp-card="${esc(g.id)}" style="cursor:default;flex-direction:column;align-items:stretch;gap:6px;padding:12px 14px">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div class="row" style="gap:7px;align-items:center">
+          <span style="width:9px;height:9px;border-radius:50%;background:${esc(g.color || 'var(--accent)')};display:inline-block"></span>
+          <b>${esc(g.name)}</b>
+          <span class="badge">${terms.length ? `활성 세션 ${terms.length}` : '세션 대기'}</span>
+          <span class="badge c">리소스 ${resList.length}</span>
+        </div>
+        <button type="button" class="btn-sm" data-hgrp-add-res="${esc(g.id)}">+ 리소스 연결</button>
+      </div>
+      ${termChips}
+      ${gpuLine}
+      <div style="margin-top:2px">${resRows}</div>
+    </div>`;
+  }).join('');
+
+  return `<section class="sheet" style="margin-top:14px">
+    <div class="sheet-hd">
+      <h2>세션 그룹별 사용 리소스 <span class="badge">${groups.length}</span></h2>
+      <button type="button" class="ghost btn-sm" data-hgrp-manage="1">그룹 관리</button>
+    </div>
+    <div>${cards || '<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 서버 · 데이터 · 프로그램 리소스를 묶어 볼 수 있습니다.</div>'}</div>
+  </section>`;
+}
+
+function openGroupResourceDrawer(groupId) {
+  const sg = typeof getSessionGroupsData === 'function' ? getSessionGroupsData() : (state.sessionGroups || { groups: [] });
+  const grp = (sg.groups || []).find((g) => g.id === groupId);
+  if (!grp) return;
+  const servers = Array.isArray(state.gpu?.servers) ? state.gpu.servers : [];
+  const srvOpts = `<option value="local">이 PC (로컬)</option>${servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name || s.id)} (${esc(s.ssh || s.id)})</option>`).join('')}`;
+  const roleOpts = Object.entries(GROUP_RES_ROLES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  const d = openDrawer({
+    title: `리소스 연결 · ${grp.name}`,
+    width: 440,
+    focus: true,
+    bodyHTML: `<form id="grpResForm" style="display:flex;flex-direction:column;gap:10px">
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">종류
+        <select id="grpResRole">${roleOpts}</select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">호스트 / 서버
+        <select id="grpResHost">${srvOpts}</select>
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">경로 · 프로그램명 · 주소
+        <input id="grpResPath" type="text" required placeholder="예: /data/dataset, Blender 4.2, http://localhost:3001">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">메모 (선택)
+        <input id="grpResNote" type="text" placeholder="예: 학습 데이터셋 / 전처리 도구">
+      </label>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+        <button type="button" data-drw-close>취소</button>
+        <button type="submit" class="primary">연결 추가</button>
+      </div>
+    </form>`,
+  });
+  const form = $('#grpResForm', d);
+  if (form) {
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const item = {
+        id: `gres-${Date.now().toString(36)}`,
+        role: $('#grpResRole', form).value,
+        hostId: $('#grpResHost', form).value,
+        path: $('#grpResPath', form).value.trim(),
+        note: $('#grpResNote', form).value.trim(),
+      };
+      if (!item.path) return;
+      const cur = Array.isArray(grp.resources) ? grp.resources : [];
+      const r = await mutateSessionGroups({ action: 'set-resources', id: grp.id, resources: [...cur, item] }).catch((e) => ({ error: e.message }));
+      if (r?.error) return toast(r.error, 5000, 'danger');
+      d.close();
+      toast(`'${grp.name}'에 리소스를 연결했습니다`);
+      refreshHomeWidgets();
+    };
+  }
+}
+
 function refreshHomeWidgets() {
   if (state.sel.kind !== 'home') return;
   updateHomeWidget('homeAttention', homeAttentionHTML());
   updateHomeWidget('homeStats', homeStatsHTML());
   updateHomeWidget('homeLists', homeListsHTML());
+  updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
   loadHomeExtras();
 }
 
@@ -350,10 +488,33 @@ function viewHome() {
     <div id="homeAttention">${homeAttentionHTML()}</div>
     <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
     <div class="h-two" id="homeLists">${homeListsHTML()}</div>
+    <div id="homeGroupResources">${homeGroupResourcesHTML()}</div>
   </div>`;
   loadHomeExtras();
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
+    if (e.target.closest('[data-hgrp-manage]')) return typeof openSessionGroupsManager === 'function' && openSessionGroupsManager();
+    const addGrpRes = e.target.closest('[data-hgrp-add-res]');
+    if (addGrpRes) { e.stopPropagation(); return openGroupResourceDrawer(addGrpRes.dataset.hgrpAddRes); }
+    const delGrpRes = e.target.closest('[data-hgrp-del-res]');
+    if (delGrpRes) {
+      e.stopPropagation();
+      const gid = delGrpRes.dataset.hgrpId;
+      const rid = delGrpRes.dataset.hgrpDelRes;
+      const sg = typeof getSessionGroupsData === 'function' ? getSessionGroupsData() : (state.sessionGroups || { groups: [] });
+      const grp = (sg.groups || []).find((g) => g.id === gid);
+      if (!grp) return;
+      const next = (grp.resources || []).filter((x) => x.id !== rid);
+      await mutateSessionGroups({ action: 'set-resources', id: gid, resources: next }).catch((err) => toast(err.message, 5000, 'danger'));
+      return refreshHomeWidgets();
+    }
+    const goGrpSrv = e.target.closest('[data-hgrp-go-srv]');
+    if (goGrpSrv) {
+      e.stopPropagation();
+      state.gpuTab = 'devices';
+      state.gpuHostTab = goGrpSrv.dataset.hgrpGoSrv;
+      return select({ kind: 'gpu' });
+    }
     const attention = e.target.closest('[data-home-attention]');
     if (attention) return openAttentionItem(JSON.parse(attention.dataset.homeAttention));
     if (e.target.closest('[data-home-attention-more]')) {
@@ -624,6 +785,28 @@ function viewTerms() {
 
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
+    if (e.target.closest('[data-hgrp-manage]')) return typeof openSessionGroupsManager === 'function' && openSessionGroupsManager();
+    const addGrpRes = e.target.closest('[data-hgrp-add-res]');
+    if (addGrpRes) { e.stopPropagation(); return openGroupResourceDrawer(addGrpRes.dataset.hgrpAddRes); }
+    const delGrpRes = e.target.closest('[data-hgrp-del-res]');
+    if (delGrpRes) {
+      e.stopPropagation();
+      const gid = delGrpRes.dataset.hgrpId;
+      const rid = delGrpRes.dataset.hgrpDelRes;
+      const sg = typeof getSessionGroupsData === 'function' ? getSessionGroupsData() : (state.sessionGroups || { groups: [] });
+      const grp = (sg.groups || []).find((g) => g.id === gid);
+      if (!grp) return;
+      const next = (grp.resources || []).filter((x) => x.id !== rid);
+      await mutateSessionGroups({ action: 'set-resources', id: gid, resources: next }).catch((err) => toast(err.message, 5000, 'danger'));
+      return refreshHomeWidgets();
+    }
+    const goGrpSrv = e.target.closest('[data-hgrp-go-srv]');
+    if (goGrpSrv) {
+      e.stopPropagation();
+      state.gpuTab = 'devices';
+      state.gpuHostTab = goGrpSrv.dataset.hgrpGoSrv;
+      return select({ kind: 'gpu' });
+    }
     const tabBtn = e.target.closest('[data-terms-tab]');
     if (tabBtn) {
       state.termsTab = tabBtn.dataset.termsTab;

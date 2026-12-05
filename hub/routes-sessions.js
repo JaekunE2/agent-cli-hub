@@ -1654,6 +1654,26 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         send(res, 200, { ok: true, group: grp, sessionGroups: data });
         return true;
       }
+      if (action === 'set-resources') {
+        const id = String(b.id || '').trim();
+        const grp = data.groups.find((g) => g.id === id);
+        if (!grp) { send(res, 404, { error: '그룹을 찾을 수 없습니다' }); return true; }
+        const allowedRoles = new Set(['dataset', 'workspace', 'model', 'server', 'program', 'other']);
+        grp.resources = (Array.isArray(b.resources) ? b.resources : [])
+          .map((r, i) => ({
+            id: String(r?.id || `gres-${Date.now().toString(36)}-${i}`).slice(0, 40),
+            hostId: String(r?.hostId || 'local').trim().slice(0, 40) || 'local',
+            role: allowedRoles.has(r?.role) ? r.role : 'dataset',
+            path: String(r?.path || '').trim().slice(0, 260),
+            note: String(r?.note || '').trim().slice(0, 140),
+          }))
+          .filter((r) => r.path || r.note || r.hostId !== 'local')
+          .slice(0, 30);
+        hub.saveSessionGroups(data);
+        overviewStale();
+        send(res, 200, { ok: true, group: grp, sessionGroups: data });
+        return true;
+      }
       if (action === 'delete') {
         const id = String(b.id || '').trim();
         const before = data.groups.length;

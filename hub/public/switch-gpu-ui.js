@@ -414,6 +414,14 @@ function viewGpu() {
       e.stopPropagation();
       return select({ kind: 'projects', id: goProj.dataset.gpuGoProj, tab: 'resources' });
     }
+    const goGrp = e.target.closest('[data-gpu-go-grp]');
+    if (goGrp) {
+      e.stopPropagation();
+      const gid = goGrp.dataset.gpuGoGrp;
+      await select({ kind: 'home' });
+      setTimeout(() => document.querySelector(`[data-home-grp-card="${CSS.escape(gid)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+      return;
+    }
     const rcliProbe = e.target.closest('[data-rcli-probe]');
     if (rcliProbe) {
       e.stopPropagation();
@@ -619,11 +627,15 @@ function paintGpu() {
         ${gpuListHTML(localGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div></div>`}
       </section>`;
 
+      const groupsForHost = (hid) => ((state.sessionGroups?.groups) || []).filter((g) => Array.isArray(g.resources) && g.resources.some((r) => r.hostId === hid));
       const projectsForHost = (hid) => (state.projects || []).filter((p) => Array.isArray(p.resources) && p.resources.some((r) => r.hostId === hid));
       const linkedProjBadges = (hid) => {
-        const list = projectsForHost(hid);
-        if (!list.length) return '';
-        return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px;align-items:center"><span class="ums" style="margin:0;font-size:11.5px">연결 프로젝트:</span>${list.map((p) => `<button type="button" class="badge c" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer" title="프로젝트 리소스 보기">${esc(p.name)} ↗</button>`).join('')}</div>`;
+        const gList = groupsForHost(hid);
+        const pList = projectsForHost(hid);
+        if (!gList.length && !pList.length) return '';
+        const gHtml = gList.map((g) => `<button type="button" class="badge c" data-gpu-go-grp="${esc(g.id)}" style="cursor:pointer" title="홈에서 세션 그룹 리소스 보기"><span style="width:7px;height:7px;border-radius:50%;background:${esc(g.color || 'var(--accent)')};display:inline-block;margin-right:4px"></span>${esc(g.name)} ↗</button>`).join('');
+        const pHtml = pList.map((p) => `<button type="button" class="badge" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer" title="프로젝트 리소스 보기">${esc(p.name)} ↗</button>`).join('');
+        return `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px;align-items:center"><span class="ums" style="margin:0;font-size:11.5px">사용 중:</span>${gHtml}${pHtml}</div>`;
       };
       const remoteGroups = serverList.map((v) => {
         const srvGpus = validGpus.filter((g) => g.host === v.id);
@@ -699,13 +711,14 @@ function paintGpu() {
         const installBtns = rp?.ok && clis.npm
           ? `${!clis.claude ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="claude">Claude 설치</button>` : ''}${!clis.codex ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="codex">Codex 설치</button>` : ''}`
           : '';
+        const srvGroups = ((state.sessionGroups?.groups) || []).filter((g) => Array.isArray(g.resources) && g.resources.some((r) => r.hostId === srv.id));
         const srvProjects = (state.projects || []).filter((p) => Array.isArray(p.resources) && p.resources.some((r) => r.hostId === srv.id));
         return `<div style="padding:10px 16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
           <div style="min-width:0;display:flex;flex-direction:column;gap:3px">
             <div><b>원격 CLI</b> <span style="color:var(--muted)">· ${esc(statusTxt)} · Hub 계정 격리</span></div>
             ${procSummary ? `<div class="ums" style="margin:0">실행 중 프로세스: <code>${esc(procSummary)}</code></div>` : ''}
             ${rPaths.length ? `<div class="ums" style="margin:0">경로: ${rPaths.map((p) => `<code>${esc(p)}</code>`).join(' ')}</div>` : ''}
-            ${srvProjects.length ? `<div class="row" style="gap:5px;flex-wrap:wrap;align-items:center"><span class="ums" style="margin:0">연결 프로젝트:</span>${srvProjects.map((p) => `<button type="button" class="badge c" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer">${esc(p.name)} ↗</button>`).join('')}</div>` : ''}
+            ${(srvGroups.length || srvProjects.length) ? `<div class="row" style="gap:5px;flex-wrap:wrap;align-items:center"><span class="ums" style="margin:0">사용 중:</span>${srvGroups.map((g) => `<button type="button" class="badge c" data-gpu-go-grp="${esc(g.id)}" style="cursor:pointer"><span style="width:7px;height:7px;border-radius:50%;background:${esc(g.color || 'var(--accent)')};display:inline-block;margin-right:4px"></span>${esc(g.name)} ↗</button>`).join('')}${srvProjects.map((p) => `<button type="button" class="badge" data-gpu-go-proj="${esc(p.id)}" style="cursor:pointer">${esc(p.name)} ↗</button>`).join('')}</div>` : ''}
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <button type="button" class="ghost btn-sm" data-rcli-probe="${esc(srv.id)}">CLI 확인</button>
