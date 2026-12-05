@@ -17,17 +17,31 @@ function defaultEnvSummary() {
 }
 
 function createCHBookManager({ dir }) {
-  const dataFile = path.join(dir, 'data', 'chbook.json');
+  // Store CHBook identity in user home (~/.agent-cli-hub/chbook.json) so reinstalling
+  // or resetting the Hub workspace never changes the issued hubId or displayName.
+  const persistentDir = path.join(os.homedir(), '.agent-cli-hub');
+  const dataFile = path.join(persistentDir, 'chbook.json');
+  const legacyFile = path.join(dir, 'data', 'chbook.json');
 
   function readRaw() {
     try {
       if (fs.existsSync(dataFile)) return JSON.parse(fs.readFileSync(dataFile, 'utf8')) || {};
     } catch {}
+    try {
+      if (fs.existsSync(legacyFile)) {
+        const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8')) || {};
+        if (legacy.hubId) {
+          fs.mkdirSync(persistentDir, { recursive: true });
+          fs.writeFileSync(dataFile, JSON.stringify(legacy, null, 2), 'utf8');
+        }
+        return legacy;
+      }
+    } catch {}
     return {};
   }
 
   function writeRaw(cfg) {
-    fs.mkdirSync(path.dirname(dataFile), { recursive: true });
+    fs.mkdirSync(persistentDir, { recursive: true });
     fs.writeFileSync(dataFile, JSON.stringify(cfg, null, 2), 'utf8');
   }
 
