@@ -271,6 +271,24 @@ function createSystemRoutes(hub) {
       send(res, 200, hub.termInfo(t));
       return true;
     }
+    if (p === '/api/remote-cli/hosts' && req.method === 'GET') {
+      send(res, 200, { ok: true, hosts: hub.remoteCli ? hub.remoteCli.listHosts() : [] });
+      return true;
+    }
+    if (p === '/api/remote-cli/probe' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.remoteCli || !b.id) { send(res, 400, { ok: false, error: '호스트 ID가 필요합니다.' }); return true; }
+      const data = await hub.remoteCli.probeHost(String(b.id), { force: !!b.force });
+      send(res, data.ok ? 200 : 502, data);
+      return true;
+    }
+    if (p === '/api/remote-cli/install' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.remoteCli || !b.id || !b.cli) { send(res, 400, { ok: false, error: '호스트 ID와 CLI 종류가 필요합니다.' }); return true; }
+      const data = await hub.remoteCli.installCli(String(b.id), String(b.cli));
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }
     if (p === '/api/agy/add' && req.method === 'POST') {

@@ -838,7 +838,37 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (!!current !== !!workspaceLaunch) throw new WorkspaceError(409, 'REVISION_CONFLICT', 'Folder settings changed during launch');
       workspaceLaunch = current;
     }
-    const t = reuseTerm || hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind });
+    let remoteLaunch = null;
+    if (!reuseTerm && b.remoteHost) {
+      if (!hub.remoteCli) return send(res, 400, { error: '원격 CLI 모듈이 비활성화되어 있습니다.' });
+      try {
+        remoteLaunch = await hub.remoteCli.prepareIsolatedLaunch({
+          hostId: String(b.remoteHost),
+          cli: b.kind,
+          cwd: String(b.remoteCwd || ''),
+          args,
+          authEnv: launchAccount?.env || {},
+          accountLabel: launchAccount?.account?.label || '',
+        });
+      } catch (error) {
+        return send(res, error.status || 400, { error: error.message });
+      }
+    }
+    const t = reuseTerm || (remoteLaunch
+      ? hub.createTerm({
+        cwd: os.homedir(),
+        cmd: remoteLaunch.cmd,
+        args: remoteLaunch.args,
+        env: remoteLaunch.env,
+        title: b.title || remoteLaunch.title,
+        account: launchAccount?.account || null,
+        model: b.model || '',
+        effort: b.effort || '',
+        parentTermId,
+        windowParent,
+        agent: b.kind,
+      })
+      : hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind }));
     const result = await t.spawnResult;
     if (result?.error || (!result && !reuseTerm)) {
       if (!reuseTerm) hub.terms.delete(t.id);

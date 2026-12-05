@@ -166,9 +166,11 @@ refreshIndex().then(() => console.log('search index ready:', index.docs.size, 's
 setInterval(() => refreshIndex(), 10000).unref?.();
 const watchAutopilot = () => checkAutopilotCompletions(hub).catch((e) => console.error('[autopilot-watch]', e));
 
+const { createRemoteCliManager } = require('./remote-cli');
 let consoleTitleCache = new Map();
 const hub = {
   getVaultDir: () => unifiedVault.getVaultDir(),
+  remoteCli: createRemoteCliManager({ dir: __dirname, config: CONFIG, getVaultDir: () => unifiedVault.getVaultDir() }),
   baseDir: __dirname, port: PORT, token: TOKEN, hookToken: HOOK_TOKEN, config: CONFIG, instance: INSTANCE, agyEnabled: AGY_ON, buildId: SERVER_BUILD_ID, claudeDir: CLAUDE_DIR, I18N,
   index, projects, accountPrefs, projectHarness, projectRefs, unifiedVault, conversationBranches, termEvents, sessionDisplayTitle, branchBackupDir: BRANCH_BACKUP_DIR,
   CA, codexRecoveryArgs, cliModelEffortArgs, buildRecoveryLaunchArgs, cleanModelEffort,

@@ -652,7 +652,29 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       </div>
     </div>`}
     <div id="nTerm" style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
-      <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">작업 폴더
+      <div id="nRemoteRow" style="display:flex;flex-direction:column;gap:5px">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <span style="font-size:12.5px;font-weight:600;color:var(--muted)">실행 위치</span>
+          <button type="button" class="ghost btn-sm" id="nManageHosts" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">원격 호스트 관리 →</button>
+        </div>
+        <select id="nRemoteHost" style="width:100%;font-weight:400;color:var(--text)">
+          <option value="">로컬 PC (기본)</option>
+        </select>
+        <div id="nRemoteBox" hidden style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2, var(--bg-2, transparent));font-size:12px">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <span id="nRemoteStatus" style="color:var(--muted)">호스트 상태를 확인하세요.</span>
+            <span class="row" style="gap:4px">
+              <button type="button" class="btn-sm" id="nRemoteProbe">상태 확인</button>
+              <button type="button" class="btn-sm primary" id="nRemoteInstall" hidden>원격 설치</button>
+            </span>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)">원격 작업 폴더
+            <input id="nRemoteCwd" style="width:100%;font-weight:400;color:var(--text)" placeholder="/home/user/project (비우면 원격 기본 경로)">
+          </label>
+          <div style="font-size:11px;color:var(--muted)">Claude Code · Codex 전용 · Hub 계정·스킬 격리 주입 (원격 계정 미사용)</div>
+        </div>
+      </div>
+      <label id="nLocalCwdRow" style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">작업 폴더
         <div class="fp-input-row">
           <input id="nCwd" list="cwdl" style="width:100%;font-weight:400;color:var(--text)" value="${esc(projectCwd || cwds[0] || '')}" placeholder="비우면 홈 폴더">
           <button type="button" class="btn-sm" id="nPickDir" title="호스트 컴퓨터 경로 탐색기 열기">${ICO.folder || ''} 폴더 선택</button>
@@ -688,33 +710,166 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       persistDefaults: true,
     })
     : null;
+  const isRemoteCli = (k) => k === 'claude' || k === 'codex';
+  const remoteHostSel = $('#nRemoteHost', d);
+  const remoteBox = $('#nRemoteBox', d);
+  const remoteStatus = $('#nRemoteStatus', d);
+  const remoteProbeBtn = $('#nRemoteProbe', d);
+  const remoteInstallBtn = $('#nRemoteInstall', d);
+  const remoteCwdIn = $('#nRemoteCwd', d);
+  const remoteHosts = [];
+  const remoteProbes = new Map();
+  const remoteHostId = () => remoteHostSel?.value || '';
+  d.querySelectorAll('input[name=k]').forEach((r) => {
+    r.dataset.origDisabled = r.disabled ? '1' : '';
+    const tile = r.closest('.nt-tile');
+    if (tile) tile.dataset.origTitle = tile.title || '';
+  });
+  const updateRemoteTiles = () => {
+    const isRemote = !!remoteHostId();
+    d.querySelectorAll('input[name=k]').forEach((r) => {
+      const tile = r.closest('.nt-tile');
+      const origDis = r.dataset.origDisabled === '1';
+      if (isRemote && !isRemoteCli(r.value)) {
+        r.disabled = true;
+        tile?.classList.add('is-disabled');
+        if (tile) tile.title = '원격 격리 실행은 Claude Code · Codex만 지원합니다';
+      } else {
+        r.disabled = origDis;
+        tile?.classList.toggle('is-disabled', origDis);
+        if (tile) tile.title = tile.dataset.origTitle || '';
+      }
+    });
+    if (isRemote && !isRemoteCli(kindOf())) {
+      const fallback = [...d.querySelectorAll('input[name=k]')].find((r) => isRemoteCli(r.value) && !r.disabled);
+      if (fallback) fallback.checked = true;
+    }
+  };
+  const renderRemoteStatus = () => {
+    const hid = remoteHostId();
+    const localRow = $('#nLocalCwdRow', d);
+    if (remoteBox) {
+      remoteBox.hidden = !hid;
+      remoteBox.style.display = hid ? 'flex' : 'none';
+    }
+    if (localRow) localRow.hidden = !!hid;
+    if (!hid || !remoteStatus) return;
+    const k = kindOf();
+    const p = remoteProbes.get(hid);
+    if (!p) {
+      remoteStatus.style.color = 'var(--muted)';
+      remoteStatus.textContent = '호스트 상태를 확인하세요.';
+      if (remoteInstallBtn) remoteInstallBtn.hidden = true;
+      return;
+    }
+    if (p.loading) {
+      remoteStatus.style.color = 'var(--muted)';
+      remoteStatus.textContent = 'SSH 연결 및 CLI 상태 확인 중…';
+      if (remoteProbeBtn) remoteProbeBtn.disabled = true;
+      if (remoteInstallBtn) remoteInstallBtn.hidden = true;
+      return;
+    }
+    if (remoteProbeBtn) remoteProbeBtn.disabled = false;
+    if (p.error || !p.ok) {
+      remoteStatus.style.color = 'var(--danger)';
+      remoteStatus.textContent = `연결 실패: ${p.error || 'SSH 응답 없음'}`;
+      if (remoteInstallBtn) remoteInstallBtn.hidden = true;
+      return;
+    }
+    const clis = p.clis || {};
+    const cliReady = k === 'claude' ? !!clis.claude : k === 'codex' ? !!clis.codex : false;
+    const ram = p.ram?.totalMB ? `RAM ${p.ram.availMB}/${p.ram.totalMB}MB` : '';
+    const tmuxTxt = clis.tmux ? 'tmux ✓' : 'tmux 없음';
+    const cliName = k === 'claude' ? 'Claude' : 'Codex';
+    const cliTxt = `${cliName}: ${cliReady ? '✓' : '미설치'}`;
+    remoteStatus.style.color = cliReady ? 'var(--ok, var(--text))' : 'var(--warn, var(--text))';
+    remoteStatus.textContent = [p.os || 'Linux', ram, tmuxTxt, cliTxt].filter(Boolean).join(' · ');
+    if (remoteInstallBtn) {
+      remoteInstallBtn.hidden = cliReady || !clis.npm;
+      remoteInstallBtn.textContent = `원격에 ${cliName} 설치`;
+    }
+  };
+  const runRemoteProbe = async (force = false) => {
+    const hid = remoteHostId();
+    if (!hid) return;
+    const host = remoteHosts.find((h) => h.id === hid);
+    if (host?.remoteDir && remoteCwdIn && !remoteCwdIn.value.trim()) remoteCwdIn.value = host.remoteDir;
+    remoteProbes.set(hid, { loading: true });
+    renderRemoteStatus();
+    const r = await api('/api/remote-cli/probe', { method: 'POST', body: { id: hid, force } }).catch((e) => ({ ok: false, error: e.message }));
+    remoteProbes.set(hid, r?.ok ? r : { ok: false, error: r?.error || '상태 확인 실패' });
+    renderRemoteStatus();
+  };
   const syncKindUI = () => {
+    updateRemoteTiles();
     const k = kindOf();
     const isRes = k === 'research';
     const isGemini = k === 'gemini';
     const isAgent = supportsME(k);
+    const isRemote = !!remoteHostId() && !isRes && !isGemini;
     $('#nTerm', d).hidden = isRes;
     $('#nTerm', d).style.display = isRes ? 'none' : 'flex';
     $('#nRes', d).hidden = !isRes;
     $('#nRes', d).style.display = isRes ? 'flex' : 'none';
+    const remoteRow = $('#nRemoteRow', d);
+    if (remoteRow) remoteRow.style.display = isRes || isGemini ? 'none' : 'flex';
     $('.new-term-options', d).hidden = !isAgent;
     const skipRow = $('#nSkip', d)?.closest('label');
     if (skipRow) skipRow.hidden = !isAgent;
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
-    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell ? 'none' : '';
+    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell || isRemote ? 'none' : '';
     const adminBox = $('#nAdmin', d);
     if (adminBox) {
-      adminBox.closest('label').hidden = ownedShell || isGemini;
-      if (ownedShell || isGemini) adminBox.checked = false;
+      adminBox.closest('label').hidden = ownedShell || isGemini || isRemote;
+      if (ownedShell || isGemini || isRemote) adminBox.checked = false;
     }
     const okBtn = $('#nOk', d);
-    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
+    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : isRemote ? '원격 세션 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
+    renderRemoteStatus();
   };
   d.querySelectorAll('input[name=k]').forEach((r) => (r.onchange = syncKindUI));
   $('#nManageAcc', d)?.addEventListener('click', () => { d.close(); select({ kind: 'usage' }); });
+  $('#nManageHosts', d)?.addEventListener('click', () => { d.close(); select({ kind: 'gpu' }); });
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
+  remoteHostSel?.addEventListener('change', () => {
+    syncKindUI();
+    const hid = remoteHostId();
+    if (hid) {
+      const host = remoteHosts.find((h) => h.id === hid);
+      if (host?.remoteDir && remoteCwdIn) remoteCwdIn.value = host.remoteDir;
+      if (!remoteProbes.has(hid)) runRemoteProbe(false);
+    }
+  });
+  remoteProbeBtn?.addEventListener('click', () => runRemoteProbe(true));
+  remoteInstallBtn?.addEventListener('click', async () => {
+    const hid = remoteHostId();
+    const cli = kindOf();
+    if (!hid || !isRemoteCli(cli)) return;
+    remoteInstallBtn.disabled = true;
+    remoteInstallBtn.textContent = '설치 중…';
+    const r = await api('/api/remote-cli/install', { method: 'POST', body: { id: hid, cli } }).catch((e) => ({ error: e.message }));
+    remoteInstallBtn.disabled = false;
+    if (r?.error || !r?.ok) {
+      toast(r?.error || '원격 CLI 설치에 실패했습니다', 6000, 'danger');
+      return renderRemoteStatus();
+    }
+    if (r.probe) remoteProbes.set(hid, r.probe);
+    toast(`${cli === 'claude' ? 'Claude Code' : 'Codex'} 원격 설치 완료`);
+    renderRemoteStatus();
+  });
+  api('/api/remote-cli/hosts').then((r) => {
+    if (!d.isConnected || !remoteHostSel || !Array.isArray(r?.hosts)) return;
+    remoteHosts.push(...r.hosts);
+    for (const h of r.hosts) {
+      const opt = document.createElement('option');
+      opt.value = h.id;
+      opt.textContent = `원격 · ${h.name || h.id}${h.ssh ? ` (${h.ssh})` : ''}`;
+      remoteHostSel.appendChild(opt);
+      if (h.probe) remoteProbes.set(h.id, h.probe);
+    }
+  }).catch(() => {});
   syncKindUI();
   const onEnterSubmit = (e) => {
     if (e.key === 'Enter' && !e.isComposing && e.target?.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'radio') {
@@ -734,11 +889,13 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const launchParams = (kind) => {
     try { localStorage.setItem('ach.lastNewTermKind', kind); } catch {}
     const me = supportsME(kind) && nMeCtl ? nMeCtl.getValues() : { model: '', effort: '' };
+    const rHost = remoteHostId();
     return {
       kind,
       cwd: $('#nCwd', d).value,
       skipPermissions: $('#nSkip', d).checked,
-      admin: !!$('#nAdmin', d)?.checked,
+      admin: rHost ? false : !!$('#nAdmin', d)?.checked,
+      ...(rHost ? { remoteHost: rHost, remoteCwd: remoteCwdIn?.value.trim() || '' } : {}),
       ...(me.model ? { model: me.model } : {}),
       ...(me.effort ? { effort: me.effort } : {}),
     };
