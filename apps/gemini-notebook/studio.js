@@ -125,10 +125,44 @@ const ALLOWED_GEN_TYPES = new Set([
   'audio', 'report', 'quiz', 'flashcards', 'slide-deck', 'mind-map', 'infographic', 'data-table', 'video',
 ]);
 
-async function generateArtifact(notebookId, type, instructions = '') {
+const GEN_ENUMS = {
+  audio: { format: ['deep-dive', 'brief', 'critique', 'debate'], length: ['short', 'default', 'long'] },
+  video: { format: ['explainer', 'brief', 'short', 'cinematic'], style: ['auto', 'classic', 'whiteboard', 'anime', 'watercolor', 'paper-craft', 'retro-print', 'heritage', 'kawaii'] },
+  report: { format: ['briefing-doc', 'study-guide', 'blog-post', 'custom'] },
+  quiz: { difficulty: ['easy', 'medium', 'hard'], quantity: ['fewer', 'standard', 'more'] },
+  flashcards: { difficulty: ['easy', 'medium', 'hard'], quantity: ['fewer', 'standard', 'more'] },
+  'slide-deck': { format: ['detailed', 'presenter'], length: ['default', 'short'] },
+  infographic: { orientation: ['landscape', 'portrait', 'square'], detail: ['concise', 'standard', 'detailed'], style: ['auto', 'professional', 'bento-grid', 'editorial', 'sketch-note', 'instructional', 'scientific', 'clay', 'anime'] },
+  'mind-map': {},
+  'data-table': {},
+};
+
+async function generateArtifact(notebookId, type, instructions = '', options = {}) {
   if (!ALLOWED_GEN_TYPES.has(type)) throw new Error(`지원하지 않는 결과물 유형입니다: ${type}`);
+  const enums = GEN_ENUMS[type] || {};
   const args = ['generate', type];
-  if (instructions && instructions.trim()) args.push(instructions.trim());
+  const inst = String(instructions || '').trim();
+  const fmt = options?.format && enums.format?.includes(options.format) ? options.format : '';
+
+  if (type === 'report') {
+    if (fmt) args.push('--format', fmt);
+    if (inst) {
+      if (fmt === 'custom') args.push(inst);
+      else args.push('--append', inst);
+    }
+  } else {
+    if (inst) args.push(inst);
+    if (fmt) args.push('--format', fmt);
+  }
+
+  for (const key of ['length', 'difficulty', 'quantity', 'orientation', 'detail', 'style']) {
+    if (type === 'video' && key === 'style' && (fmt === 'cinematic' || fmt === 'short')) continue;
+    const val = options?.[key];
+    if (val && enums[key]?.includes(val)) args.push(`--${key}`, val);
+  }
+  const lang = String(options?.language || '').trim();
+  if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(lang)) args.push('--language', lang);
+
   args.push('-n', notebookId, '--json');
   const { stdout } = await runCli(args, { timeoutMs: 60000 });
   return parseJsonLoose(stdout);

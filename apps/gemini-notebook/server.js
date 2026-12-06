@@ -185,7 +185,12 @@ const server = http.createServer(async (req, res) => {
     if (genMatch && req.method === 'POST') {
       const id = decodeURIComponent(genMatch[1]);
       const body = await readBody(req);
-      const result = await studio.generateArtifact(id, String(body.type || ''), String(body.instructions || ''));
+      const result = await studio.generateArtifact(
+        id,
+        String(body.type || ''),
+        String(body.instructions || ''),
+        body.options && typeof body.options === 'object' ? body.options : {}
+      );
       return sendJson(res, 201, { ok: true, result });
     }
 

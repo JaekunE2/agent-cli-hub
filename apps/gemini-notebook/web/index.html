@@ -134,9 +134,11 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .seg-tab:hover { color: var(--text); }
 .seg-tab.active { background: var(--accent-dim); color: var(--text); border-color: rgba(91, 147, 255, 0.55); }
 
-.gen-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-@media (max-width: 960px) { .gen-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.gen-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 @media (max-width: 520px) { .gen-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.opt-group { display: flex; flex-direction: column; gap: 5px; }
+.opt-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.opt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .gen-btn {
   min-height: 38px; padding: 7px 10px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
@@ -370,6 +372,7 @@ let state = {
   showRename: false,
   showGenPanel: false,
   selectedGenType: '',
+  genOpts: {},
   showNewNote: false,
   preview: null, // { title, kind: 'text'|'audio'|'image', content, url }
   qaByNotebook: {}, // { [id]: [{ from, text }] }
@@ -530,6 +533,71 @@ function studioConnectCardHTML() {
     </section>`;
 }
 
+const LANG_CHOICES = [['ko', '한국어'], ['en', '영어'], ['ja', '일본어']];
+const GEN_SCHEMAS = {
+  audio: [
+    { key: 'format', label: '진행 형식', def: 'deep-dive', items: [['deep-dive', '심층 분석'], ['brief', '핵심 요약'], ['critique', '비평'], ['debate', '토론']] },
+    { key: 'length', label: '길이', def: 'default', items: [['short', '짧게'], ['default', '보통'], ['long', '길게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  report: [
+    { key: 'format', label: '문서 형식', def: 'briefing-doc', items: [['briefing-doc', '브리핑 문서'], ['study-guide', '학습 가이드'], ['blog-post', '블로그 글'], ['custom', '직접 지정']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  quiz: [
+    { key: 'difficulty', label: '난이도', def: 'medium', items: [['easy', '쉬움'], ['medium', '보통'], ['hard', '어려움']] },
+    { key: 'quantity', label: '문항 수', def: 'standard', items: [['fewer', '적게'], ['standard', '보통'], ['more', '많게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  flashcards: [
+    { key: 'difficulty', label: '난이도', def: 'medium', items: [['easy', '쉬움'], ['medium', '보통'], ['hard', '어려움']] },
+    { key: 'quantity', label: '카드 수', def: 'standard', items: [['fewer', '적게'], ['standard', '보통'], ['more', '많게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'slide-deck': [
+    { key: 'format', label: '슬라이드 형식', def: 'detailed', items: [['detailed', '상세 자료'], ['presenter', '발표자용 간결']] },
+    { key: 'length', label: '분량', def: 'default', items: [['default', '보통'], ['short', '짧게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'mind-map': [
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  infographic: [
+    { key: 'orientation', label: '화면 비율', def: 'landscape', items: [['landscape', '가로형'], ['portrait', '세로형'], ['square', '정사각형']] },
+    { key: 'detail', label: '정보량', def: 'standard', items: [['concise', '간결하게'], ['standard', '보통'], ['detailed', '상세하게']] },
+    { key: 'style', label: '스타일', def: 'auto', items: [['auto', '자동'], ['professional', '비즈니스'], ['bento-grid', '벤토 그리드'], ['editorial', '에디토리얼'], ['sketch-note', '스케치노트'], ['scientific', '학술']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'data-table': [
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  video: [
+    { key: 'format', label: '영상 형식', def: 'explainer', items: [['explainer', '설명형'], ['brief', '핵심 요약'], ['short', '쇼츠'], ['cinematic', '시네마틱']] },
+    { key: 'style', label: '비주얼 스타일', def: 'auto', items: [['auto', '자동'], ['classic', '클래식'], ['whiteboard', '화이트보드'], ['anime', '애니메이션'], ['watercolor', '수채화'], ['paper-craft', '페이퍼']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+};
+
+function defaultGenOpts(type) {
+  const out = {};
+  for (const g of (GEN_SCHEMAS[type] || [])) out[g.key] = g.def;
+  return out;
+}
+
+function renderGenOptionsHTML(type) {
+  const groups = GEN_SCHEMAS[type] || [];
+  return groups.map((g) => {
+    if (type === 'video' && g.key === 'style' && ['cinematic', 'short'].includes(state.genOpts.format)) return '';
+    const cur = state.genOpts[g.key] ?? g.def;
+    return `<div class="opt-group">
+      <div class="opt-label">${esc(g.label)}</div>
+      <div class="opt-chips">
+        ${g.items.map(([v, l]) => `<button type="button" class="chip-btn${cur === v ? ' active' : ''}" data-gen-opt="${esc(g.key)}" data-gen-val="${esc(v)}">${esc(l)}</button>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
 function renderMain(nb) {
   const id = nbUuid(nb.name);
   const sources = state.sources;
@@ -556,11 +624,14 @@ function renderMain(nb) {
     } else {
       const genItems = [
         ['audio', '🎙️ 오디오 요약'],
-        ['report', '📄 요약 보고서'],
+        ['report', '📄 보고서'],
         ['quiz', '❓ 퀴즈'],
         ['flashcards', '🃏 플래시카드'],
         ['slide-deck', '📊 슬라이드'],
         ['mind-map', '🧠 마인드맵'],
+        ['infographic', '🖼️ 인포그래픽'],
+        ['data-table', '📋 데이터 표'],
+        ['video', '🎬 비디오'],
       ];
       const showGen = state.showGenPanel || (state.studioLoaded && state.artifacts.length === 0);
       tabContent = `
@@ -596,8 +667,9 @@ function renderMain(nb) {
               ${genItems.map(([k, lbl]) => `<button type="button" class="gen-btn${state.selectedGenType === k ? ' active' : ''}" data-gen-pick="${k}">${lbl}</button>`).join('')}
             </div>
             ${state.selectedGenType ? `
-            <form style="display:flex;flex-direction:column;gap:8px;margin-top:4px" id="genForm">
-              <input id="genPrompt" class="input" type="text" placeholder="원하는 방향이나 강조할 주제 (비워두면 자동 생성)">
+            <form style="display:flex;flex-direction:column;gap:10px;margin-top:8px;padding-top:10px;border-top:1px solid var(--line)" id="genForm">
+              ${renderGenOptionsHTML(state.selectedGenType)}
+              <input id="genPrompt" class="input" type="text" placeholder="추가 요청사항 (예: 초보자 눈높이로 핵심만 정리 · 비워두면 기본 생성)">
               <div class="actions">
                 <button type="submit" class="btn primary">${esc(artifactTypeLabel(state.selectedGenType))} 만들기 요청</button>
                 <button type="button" class="btn" id="btnCancelGen">취소</button>
@@ -792,22 +864,32 @@ function renderMain(nb) {
   });
   $('#mainView').querySelectorAll('[data-gen-pick]').forEach((btn) => {
     btn.onclick = () => {
-      state.selectedGenType = state.selectedGenType === btn.dataset.genPick ? '' : btn.dataset.genPick;
+      const next = state.selectedGenType === btn.dataset.genPick ? '' : btn.dataset.genPick;
+      state.selectedGenType = next;
+      state.genOpts = next ? defaultGenOpts(next) : {};
       state.showNewNote = false;
       renderMain(nb);
       if (state.selectedGenType) $('#genPrompt')?.focus();
     };
   });
-  $('#btnCancelGen')?.addEventListener('click', () => { state.selectedGenType = ''; renderMain(nb); });
+  $('#mainView').querySelectorAll('[data-gen-opt]').forEach((btn) => {
+    btn.onclick = () => {
+      state.genOpts[btn.dataset.genOpt] = btn.dataset.genVal;
+      renderMain(nb);
+    };
+  });
+  $('#btnCancelGen')?.addEventListener('click', () => { state.selectedGenType = ''; state.genOpts = {}; renderMain(nb); });
   $('#genForm')?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const t = state.selectedGenType;
     const instructions = $('#genPrompt')?.value.trim() || '';
+    const options = { ...state.genOpts };
     const subBtn = $('#genForm button[type="submit"]');
     if (subBtn) subBtn.disabled = true;
     try {
-      await api(`/api/notebooks/${encodeURIComponent(id)}/generate`, { method: 'POST', body: { type: t, instructions } });
+      await api(`/api/notebooks/${encodeURIComponent(id)}/generate`, { method: 'POST', body: { type: t, instructions, options } });
       state.selectedGenType = '';
+      state.genOpts = {};
       showToast(`${artifactTypeLabel(t)} 만들기를 요청했습니다! 잠시 후 새로고침해 확인하세요.`);
       await loadStudioData(id);
     } catch (err) {
