@@ -123,33 +123,49 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 /* Main section tabs */
 .seg-tabs {
-  display: flex; gap: 6px; padding: 4px; border-radius: 11px;
+  display: flex; gap: 4px; padding: 4px; border-radius: 11px;
   background: var(--panel); border: 1px solid var(--line);
 }
 .seg-tab {
-  flex: 1; min-height: 36px; padding: 6px 10px; border-radius: 8px;
-  border: 0; background: transparent; color: var(--muted); cursor: pointer;
-  font-size: 13.5px; font-weight: 600; transition: background .12s, color .12s;
+  flex: 1; min-height: 36px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
 }
 .seg-tab:hover { color: var(--text); }
-.seg-tab.active { background: var(--accent); color: #fff; }
+.seg-tab.active { background: var(--accent-dim); color: var(--text); border-color: rgba(91, 147, 255, 0.55); }
 
-.gen-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+.gen-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+@media (max-width: 960px) { .gen-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .gen-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .gen-btn {
-  min-height: 40px; padding: 8px 10px; border-radius: 10px;
+  min-height: 38px; padding: 7px 10px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
-  cursor: pointer; font-size: 13px; font-weight: 500; text-align: left;
-  display: flex; align-items: center; gap: 7px; transition: border-color .15s, background .15s;
+  cursor: pointer; font-size: 12.5px; font-weight: 500; text-align: left;
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; transition: border-color .15s, background .15s;
 }
 .gen-btn:hover { border-color: var(--accent); background: var(--accent-dim); }
 .gen-btn.active { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
 
 .preview-box {
-  margin-top: 12px; padding: 14px; border-radius: 10px;
+  margin-top: 12px; padding: 14px 16px; border-radius: 10px;
   background: var(--bg); border: 1px solid var(--line);
-  white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.6;
-  max-height: 420px; overflow-y: auto;
+  word-break: break-word; font-size: 13.5px; line-height: 1.6;
+  max-height: 460px; overflow-y: auto;
 }
+.md-view p { margin: 0 0 8px; white-space: pre-wrap; }
+.md-view p:last-child, .md-view ul:last-child, .md-view ol:last-child, .md-view pre:last-child { margin-bottom: 0; }
+.md-view h3, .md-view h4, .md-view h5 { margin: 12px 0 6px; font-size: 14.5px; font-weight: 700; line-height: 1.35; }
+.md-view h3:first-child, .md-view h4:first-child { margin-top: 0; }
+.md-view ul, .md-view ol { margin: 4px 0 8px; padding-left: 20px; }
+.md-view li { margin: 3px 0; }
+.md-view code { padding: 1px 5px; border-radius: 4px; background: rgba(91,147,255,.15); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.md-view pre { margin: 8px 0; padding: 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
+.md-view pre code { padding: 0; background: transparent; }
+.md-view blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--accent); color: var(--muted); }
+.md-view table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
+.md-view th, .md-view td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; }
+.md-view a { color: var(--accent); text-decoration: underline; }
+.nowrap { white-space: nowrap; }
 
 .qa-feed { display: flex; flex-direction: column; gap: 10px; max-height: 440px; overflow-y: auto; margin-bottom: 12px; }
 .qa-msg { padding: 11px 14px; border-radius: 11px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
@@ -198,7 +214,7 @@ details.more-info > summary:hover { color: var(--text); }
     <span id="connPill" class="conn-pill"><span class="conn-dot"></span><span>확인 중…</span></span>
   </div>
   <div class="actions">
-    <button type="button" class="btn primary" id="btnNewNb">+ 새 노트북</button>
+    <button type="button" class="btn" id="btnNewNb">+ 새 노트북</button>
     <button type="button" class="btn ghost" id="btnRefresh" title="목록 새로고침">새로고침</button>
   </div>
 </header>
@@ -234,8 +250,65 @@ details.more-info > summary:hover { color: var(--text); }
 <script>
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString('ko-KR', { year: 'numeric', month: 'short', day: 'numeric' }) : '-';
+const fmtDate = (iso) => {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+};
 const nbUuid = (name) => String(name || '').replace(/^notebooks\//, '');
+
+function renderMd(raw) {
+  const src = String(raw ?? '').replace(/\r\n?/g, '\n');
+  const cbs = [];
+  const text = src.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_, code) => {
+    cbs.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+    return `\n\x00CB_${cbs.length - 1}\x00\n`;
+  });
+  const fmtIn = (line) => {
+    const ics = [], lks = [];
+    const stash = (arr, h, p) => { arr.push(h); return `\x00${p}_${arr.length - 1}\x00`; };
+    let s = line.replace(/`([^`\n]+)`/g, (_, c) => {
+      const tr = c.trim();
+      if (/^https?:\/\/[^\s<>"']+$/.test(tr)) return stash(lks, `<a href="${esc(tr)}" target="_blank" rel="noopener noreferrer"><code>${esc(tr)}</code></a>`, 'LK');
+      return stash(ics, `<code>${esc(c)}</code>`, 'IC');
+    });
+    s = esc(s)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, l, h) => stash(lks, `<a href="${h}" target="_blank" rel="noopener noreferrer">${l}</a>`, 'LK'))
+      .replace(/(^|[^\w"'=\\/])(https?:\/\/[^\s<>"'\x00]+)/g, (m, pre, u) => `${pre}${stash(lks, `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`, 'LK')}`)
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+    return s.replace(/\x00LK_(\d+)\x00/g, (_, i) => lks[Number(i)] || '').replace(/\x00IC_(\d+)\x00/g, (_, i) => ics[Number(i)] || '');
+  };
+  const lines = text.split('\n'), out = [];
+  let i = 0;
+  const listRe = /^([ \t]*)(?:([-*+])|(\d+)\.)\s+(.+)$/;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    const cb = l.trim().match(/^\x00CB_(\d+)\x00$/);
+    if (cb) { out.push(cbs[Number(cb[1])] || ''); i++; continue; }
+    const hm = l.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (hm) { const lv = Math.min(5, hm[1].length + 2); out.push(`<h${lv}>${fmtIn(hm[2])}</h${lv}>`); i++; continue; }
+    if (/^\s*>\s?/.test(l)) {
+      const qs = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) { qs.push(fmtIn(lines[i++].replace(/^\s*>\s?/, ''))); }
+      out.push(`<blockquote>${qs.join('<br>')}</blockquote>`); continue;
+    }
+    if (listRe.test(l)) {
+      const tag = l.match(listRe)[3] ? 'ol' : 'ul';
+      const items = [];
+      while (i < lines.length && listRe.test(lines[i])) items.push(`<li>${fmtIn(lines[i++].match(listRe)[4])}</li>`);
+      out.push(`<${tag}>${items.join('')}</${tag}>`); continue;
+    }
+    const ps = [];
+    while (i < lines.length && lines[i].trim() && !/^\x00CB_\d+\x00$/.test(lines[i].trim()) && !/^\s*#{1,4}\s+/.test(lines[i]) && !/^\s*>\s?/.test(lines[i]) && !listRe.test(lines[i])) {
+      ps.push(fmtIn(lines[i++]));
+    }
+    out.push(`<p>${ps.join('<br>')}</p>`);
+  }
+  return out.join('');
+}
 
 let toastTimer = null;
 function showToast(msg, isErr = false) {
@@ -295,6 +368,7 @@ let state = {
   srcTypeFilter: 'ALL',
   showAddSource: false,
   showRename: false,
+  showGenPanel: false,
   selectedGenType: '',
   showNewNote: false,
   preview: null, // { title, kind: 'text'|'audio'|'image', content, url }
@@ -390,6 +464,7 @@ async function selectNotebook(id) {
   state.showAddSource = false;
   state.showRename = false;
   state.showNewNote = false;
+  state.showGenPanel = false;
   state.selectedGenType = '';
   state.preview = null;
   state.srcFilter = '';
@@ -487,37 +562,8 @@ function renderMain(nb) {
         ['slide-deck', '📊 슬라이드'],
         ['mind-map', '🧠 마인드맵'],
       ];
+      const showGen = state.showGenPanel || (state.studioLoaded && state.artifacts.length === 0);
       tabContent = `
-        <section class="card">
-          <div class="hero-hd" style="align-items:center">
-            <strong style="font-size:15px">새로 만들기 요청</strong>
-            <div class="actions">
-              <button type="button" class="btn sm" id="btnToggleNewNote">📝 새 노트 쓰기</button>
-              <button type="button" class="btn sm ghost" id="btnReloadStudio">새로고침</button>
-            </div>
-          </div>
-          <div class="gen-grid">
-            ${genItems.map(([k, lbl]) => `<button type="button" class="gen-btn${state.selectedGenType === k ? ' active' : ''}" data-gen-pick="${k}">${lbl}</button>`).join('')}
-          </div>
-          ${state.selectedGenType ? `
-          <form class="form-panel" id="genForm">
-            <input id="genPrompt" class="input" type="text" placeholder="원하는 방향이나 강조할 주제 (비워두면 자동 생성)">
-            <div class="actions">
-              <button type="submit" class="btn primary">${esc(artifactTypeLabel(state.selectedGenType))} 만들기 요청</button>
-              <button type="button" class="btn" id="btnCancelGen">취소</button>
-            </div>
-          </form>` : ''}
-          ${state.showNewNote ? `
-          <form class="form-panel" id="newNoteForm">
-            <input id="noteTitle" class="input" type="text" placeholder="노트 제목 (선택)">
-            <textarea id="noteContent" class="input" rows="4" placeholder="노트 내용을 입력하세요…" required></textarea>
-            <div class="actions">
-              <button type="submit" class="btn primary">노트 저장</button>
-              <button type="button" class="btn" id="btnCancelNote">취소</button>
-            </div>
-          </form>` : ''}
-        </section>
-
         ${state.preview ? `
         <section class="card">
           <div class="hero-hd" style="align-items:center">
@@ -531,11 +577,44 @@ function renderMain(nb) {
             ? `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(state.preview.url)}"></audio>`
             : state.preview.kind === 'image'
               ? `<img src="${esc(state.preview.url)}" alt="${esc(state.preview.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`
-              : `<div class="preview-box">${esc(state.preview.content)}</div>`}
+              : `<div class="preview-box md-view">${renderMd(state.preview.content)}</div>`}
         </section>` : ''}
 
         <section class="card">
-          <strong style="font-size:15px">만들어진 결과물 (${state.artifacts.length})</strong>
+          <div class="hero-hd" style="align-items:center">
+            <strong style="font-size:15px">만들어진 결과물 (${state.artifacts.length})</strong>
+            <div class="actions">
+              <button type="button" class="btn sm${showGen ? ' active' : ''}" id="btnToggleGenPanel">+ 새로 만들기</button>
+              <button type="button" class="btn sm" id="btnToggleNewNote">📝 새 노트</button>
+              <button type="button" class="btn sm ghost" id="btnReloadStudio">새로고침</button>
+            </div>
+          </div>
+
+          ${showGen ? `
+          <div class="form-panel">
+            <div class="gen-grid">
+              ${genItems.map(([k, lbl]) => `<button type="button" class="gen-btn${state.selectedGenType === k ? ' active' : ''}" data-gen-pick="${k}">${lbl}</button>`).join('')}
+            </div>
+            ${state.selectedGenType ? `
+            <form style="display:flex;flex-direction:column;gap:8px;margin-top:4px" id="genForm">
+              <input id="genPrompt" class="input" type="text" placeholder="원하는 방향이나 강조할 주제 (비워두면 자동 생성)">
+              <div class="actions">
+                <button type="submit" class="btn primary">${esc(artifactTypeLabel(state.selectedGenType))} 만들기 요청</button>
+                <button type="button" class="btn" id="btnCancelGen">취소</button>
+              </div>
+            </form>` : ''}
+          </div>` : ''}
+
+          ${state.showNewNote ? `
+          <form class="form-panel" id="newNoteForm">
+            <input id="noteTitle" class="input" type="text" placeholder="노트 제목 (선택)">
+            <textarea id="noteContent" class="input" rows="4" placeholder="노트 내용을 입력하세요…" required></textarea>
+            <div class="actions">
+              <button type="submit" class="btn primary">노트 저장</button>
+              <button type="button" class="btn" id="btnCancelNote">취소</button>
+            </div>
+          </form>` : ''}
+
           <div class="src-list">
             ${!state.studioLoaded ? '<div class="empty">결과물을 불러오는 중…</div>' : state.artifacts.length ? state.artifacts.map((a) => {
               const aid = a.id || a.artifact_id || '';
@@ -545,11 +624,11 @@ function renderMain(nb) {
               return `<div class="src-row">
                 <div style="min-width:0;flex:1">
                   <div class="src-name">${esc(a.title || artifactTypeLabel(atype))}</div>
-                  <div class="src-sub">${esc(artifactTypeLabel(atype))}${a.created_at ? ` · ${esc(fmtDate(a.created_at))}` : ''}</div>
+                  <div class="src-sub">${esc(artifactTypeLabel(atype))}${a.created_at ? ` · <span class="nowrap">${esc(fmtDate(a.created_at))}</span>` : ''}</div>
                 </div>
                 <div class="actions">
                   ${stateBadge(status)}
-                  ${ready && aid ? `<button type="button" class="btn sm primary" data-view-art="${esc(aid)}" data-art-type="${esc(atype)}" data-art-title="${esc(a.title || artifactTypeLabel(atype))}">보기</button>` : ''}
+                  ${ready && aid ? `<button type="button" class="btn sm" data-view-art="${esc(aid)}" data-art-type="${esc(atype)}" data-art-title="${esc(a.title || artifactTypeLabel(atype))}">보기</button>` : ''}
                 </div>
               </div>`;
             }).join('') : '<div class="empty">아직 만들어진 결과물이 없습니다. 위 버튼으로 오디오 요약이나 보고서를 만들어 보세요.</div>'}
@@ -581,7 +660,7 @@ function renderMain(nb) {
           <strong style="font-size:15px">이 노트북에 질문하기</strong>
           <p class="summary-line" style="margin:4px 0 12px">담긴 자료 ${sources.length}개를 근거로 답변합니다.</p>
           <div class="qa-feed" id="qaFeed">
-            ${qaList.length ? qaList.map((m) => `<div class="qa-msg ${m.from}">${esc(m.text)}</div>`).join('') : '<div class="empty">궁금한 내용을 입력해 보세요. 예: "핵심 내용 5줄로 요약해 줘"</div>'}
+            ${qaList.length ? qaList.map((m) => `<div class="qa-msg ${m.from}${m.from === 'ai' ? ' md-view' : ''}">${m.from === 'ai' ? renderMd(m.text) : esc(m.text)}</div>`).join('') : '<div class="empty">궁금한 내용을 입력해 보세요. 예: "핵심 내용 5줄로 요약해 줘"</div>'}
           </div>
           <form id="qaForm" style="display:flex;flex-direction:column;gap:8px">
             <textarea id="qaInput" class="input" rows="2" placeholder="질문을 입력하세요…" required></textarea>
@@ -663,8 +742,8 @@ function renderMain(nb) {
     </section>
 
     <div class="seg-tabs" role="tablist">
-      <button type="button" class="seg-tab${state.activeTab === 'studio' ? ' active' : ''}" data-tab="studio" role="tab">결과물 · 노트${studioCount ? ` (${studioCount})` : ''}</button>
-      <button type="button" class="seg-tab${state.activeTab === 'qa' ? ' active' : ''}" data-tab="qa" role="tab">질문하기 (Q&A)</button>
+      <button type="button" class="seg-tab${state.activeTab === 'studio' ? ' active' : ''}" data-tab="studio" role="tab">결과물${studioCount ? ` (${studioCount})` : ''}</button>
+      <button type="button" class="seg-tab${state.activeTab === 'qa' ? ' active' : ''}" data-tab="qa" role="tab">질문</button>
       <button type="button" class="seg-tab${state.activeTab === 'sources' ? ' active' : ''}" data-tab="sources" role="tab">자료 (${sources.length})</button>
     </div>
 
@@ -704,7 +783,13 @@ function renderMain(nb) {
     }
   });
 
-  // Generate artifact
+  // Toggle generate panel & pick type
+  $('#btnToggleGenPanel')?.addEventListener('click', () => {
+    state.showGenPanel = !state.showGenPanel;
+    state.showNewNote = false;
+    if (!state.showGenPanel) state.selectedGenType = '';
+    renderMain(nb);
+  });
   $('#mainView').querySelectorAll('[data-gen-pick]').forEach((btn) => {
     btn.onclick = () => {
       state.selectedGenType = state.selectedGenType === btn.dataset.genPick ? '' : btn.dataset.genPick;
