@@ -81,7 +81,7 @@
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
-        <button type="button" class="float-hide" id="btnToggleInsights" title="Dot 플랜·사용량·연결 PC·자동화·스레드 확인">상태 · 자동화</button>
+        <button type="button" id="btnToggleInsights" title="Dot 플랜·사용량·연결 PC·자동화·스레드 확인">상태 · 자동화</button>
         <button type="button" class="float-hide" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
           <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
         </button>
@@ -89,8 +89,8 @@
       </div>
     </header>
 
-    <!-- Collapsible Dot MCP/Skill Insights panel (full-page only) -->
-    <section class="settings-panel float-hide" id="insightsPanel" hidden>
+    <!-- Collapsible Dot MCP/Skill Insights panel -->
+    <section class="settings-panel" id="insightsPanel" hidden>
       <div class="row" style="justify-content:space-between">
         <b>Dot 현황 · 자동화 · 연결 PC (MCP 조회)</b>
         <button type="button" id="btnReloadInsights">다시 조회</button>
