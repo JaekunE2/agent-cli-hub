@@ -60,19 +60,26 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px; }
     .step { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); font-size: 12px; }
     .empty { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
+    .app.is-float { padding: 8px; gap: 8px; }
+    .app.is-float .topbar { padding: 6px 10px; }
+    .app.is-float .float-hide { display: none !important; }
+    .app.is-float .dot-card { padding: 6px 10px; min-width: 140px; }
+    .app.is-float .chat-hd { padding: 7px 10px; }
+    .app.is-float .chat-feed { padding: 10px; }
+    .app.is-float .composer { padding: 8px 10px; }
   </style>
 </head>
 <body>
-  <div class="app">
+  <div class="app" id="appRoot">
     <!-- Top bar -->
     <header class="topbar">
-      <div class="row">
-        <b style="font-size:15px">ChatGPT Dots</b>
-        <select id="selAccount" aria-label="ChatGPT 계정 선택" style="min-width:210px"></select>
+      <div class="row" style="flex:1;min-width:0">
+        <b class="float-hide" style="font-size:15px">ChatGPT Dots</b>
+        <select id="selAccount" aria-label="ChatGPT 계정 선택" style="min-width:170px;flex:1;max-width:280px"></select>
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
-        <button type="button" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
+        <button type="button" class="float-hide" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
           <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
         </button>
         <button type="button" id="btnRefresh" title="Dot 목록 및 대화 새로고침">새로고침</button>
@@ -106,8 +113,7 @@
           <span class="badge ok" id="curDotStatus" hidden>활성</span>
         </div>
         <div class="row" style="gap:6px">
-          <button type="button" id="btnToClaude" title="이 Dot의 최근 대화를 바탕으로 Hub에 새 Claude 세션 열기">Claude로 이어받기</button>
-          <button type="button" id="btnToCodex" title="이 Dot의 최근 대화를 바탕으로 Hub에 새 Codex 세션 열기">Codex로 이어받기</button>
+          <button type="button" id="btnToggleSessionHandoff" title="Hub 세션 내용을 Dot에 전달하거나 Dot 내용을 Hub 세션으로 보냅니다">Hub 세션 연동</button>
         </div>
       </div>
 
@@ -117,7 +123,6 @@
 
       <div class="composer">
         <div class="tools-bar">
-          <button type="button" id="btnToggleSessionHandoff">세션 넘기기</button>
           <button type="button" id="btnPickFile">파일 · 산출물 전달</button>
           <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
           <span class="muted" id="toastMsg"></span>
@@ -125,9 +130,12 @@
 
         <div class="handoff-drawer" id="sessionHandoffBox" hidden>
           <div class="row">
-            <select id="selHubSession" style="flex:1;min-width:200px"></select>
-            <input id="handoffNote" placeholder="Dot에게 함께 전할 요청 (선택)" style="flex:1;min-width:160px" />
-            <button type="button" class="primary" id="btnSendSession">이 세션 전달</button>
+            <select id="selHubSession" style="flex:1;min-width:180px"></select>
+            <input id="handoffNote" placeholder="함께 전할 메모 (선택)" style="flex:1;min-width:140px" />
+          </div>
+          <div class="row" style="justify-content:flex-end;gap:6px">
+            <button type="button" class="primary" id="btnSendSession">세션 → Dot 전달</button>
+            <button type="button" id="btnDotToSession">Dot → 세션으로 보내기</button>
             <button type="button" class="ghost" id="btnCloseHandoff">닫기</button>
           </div>
         </div>
@@ -141,7 +149,9 @@
   </div>
 
   <script>
-    const qsToken = new URLSearchParams(location.search).get('t') || new URLSearchParams(location.search).get('token') || '';
+    const qs = new URLSearchParams(location.search);
+    const qsToken = qs.get('t') || qs.get('token') || '';
+    if (qs.get('float') === '1') document.getElementById('appRoot')?.classList.add('is-float');
     function getToken() {
       if (qsToken) return qsToken;
       try {
@@ -443,20 +453,23 @@
       await sendText(payload);
     };
 
-    // Handoff 3: Dot -> Hub Claude/Codex session
-    async function openHubFromDot(kind) {
+    // Handoff 3: Dot -> selected Hub session
+    document.getElementById('btnDotToSession').onclick = async () => {
       const dot = currentDot();
+      const termId = document.getElementById('selHubSession').value;
       if (!dot) return toast('먼저 Dot을 선택하세요.');
+      if (!termId) return toast('대상 Hub 세션을 선택하세요.');
+      const note = document.getElementById('handoffNote').value.trim();
       const recent = lastMessages.slice(-4).map((m) => `${m.from === 'dot' ? dot.name : '사용자'}: ${m.text}`).join('\n');
-      const context = `다음은 ChatGPT Dot(${dot.name})의 최근 대화 내용입니다. 이어서 작업해 주세요:\n\n${recent}`;
+      const context = `[ChatGPT Dot(${dot.name}) 전달]${note ? ` ${note}` : ''}\n${recent}`;
       try {
-        const r = await api('/api/dots/open-hub-session', { method: 'POST', body: { kind, dotName: dot.name, context } });
-        toast(`${kind} 세션을 열었습니다.`);
+        const r = await api('/api/dots/open-hub-session', { method: 'POST', body: { termId, dotName: dot.name, context } });
+        document.getElementById('sessionHandoffBox').hidden = true;
+        document.getElementById('handoffNote').value = '';
+        toast('선택한 Hub 세션으로 전달했습니다.');
         if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
-      } catch (err) { toast(`세션 열기 실패: ${err.message}`); }
-    }
-    document.getElementById('btnToClaude').onclick = () => openHubFromDot('claude');
-    document.getElementById('btnToCodex').onclick = () => openHubFromDot('codex');
+      } catch (err) { toast(`세션 전달 실패: ${err.message}`); }
+    };
 
     boot();
   </script>

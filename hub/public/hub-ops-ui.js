@@ -502,7 +502,7 @@
         panel.hidden = !panel.hidden;
         if (!panel.hidden && !loaded) {
           loaded = true;
-          frame.src = `/api/dots/app?t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
+          frame.src = `/api/dots/app?float=1&t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
         }
       };
       // Drag support

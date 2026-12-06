@@ -429,9 +429,17 @@ function createSystemRoutes(hub) {
     }
     if (p === '/api/dots/open-hub-session' && req.method === 'POST') {
       const b = await body(req);
-      const kind = b.kind === 'claude' ? 'claude' : 'codex';
+      const termId = String(b.termId || '').trim();
       const dotName = String(b.dotName || 'Dot').trim().slice(0, 40);
       const context = String(b.context || '').trim().slice(0, 4000);
+      if (termId) {
+        const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
+        if (!existing) { send(res, 404, { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' }); return true; }
+        if (context) { try { existing.write?.(`${context}\r`); } catch {} }
+        send(res, 200, { ok: true, term: hub.termInfo(existing) });
+        return true;
+      }
+      const kind = b.kind === 'claude' ? 'claude' : 'codex';
       const cwd = String(b.cwd || os.homedir()).trim();
       const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
       const args = process.platform === 'win32' ? ['/c', kind] : [];
