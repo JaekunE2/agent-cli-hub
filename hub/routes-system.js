@@ -386,6 +386,68 @@ function createSystemRoutes(hub) {
       send(res, 200, { ok: true, term: hub.termInfo(t) });
       return true;
     }
+    if (p === '/api/dots/list' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.listDots(b || {});
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
+    if (p === '/api/dots/messages' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.getMessages(b || {});
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
+    if (p === '/api/dots/send' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.sendMessage(b || {});
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
+    if (p === '/api/dots/handoff-session' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const t = hub.terms.get(String(b.termId || '')) || [...hub.terms.values()].find((x) => String(x.id) === String(b.termId || ''));
+      if (!t) { send(res, 404, { ok: false, error: '세션을 찾을 수 없습니다.' }); return true; }
+      const rawLog = typeof t.recentText === 'function' ? t.recentText(4000) : String(t.buf || '').slice(-4000);
+      const cleanLog = typeof hub.stripAnsi === 'function' ? hub.stripAnsi(rawLog) : rawLog;
+      const note = String(b.note || '').trim();
+      const msg = [
+        `[Agent CLI Hub 세션 전달] ${t.title || `t:${t.id}`}`,
+        `작업 경로: ${t.cwd || '-'}`,
+        ...(note ? [`요청 사항: ${note}`] : []),
+        '',
+        '--- 최근 세션 내용 (발췌) ---',
+        cleanLog.trim().slice(-2800) || '(출력 없음)',
+      ].join('\n');
+      const data = await hub.dots.sendMessage({ codexHome: b.codexHome || '', dotId: b.dotId || '', message: msg });
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
+    if (p === '/api/dots/open-hub-session' && req.method === 'POST') {
+      const b = await body(req);
+      const kind = b.kind === 'claude' ? 'claude' : 'codex';
+      const dotName = String(b.dotName || 'Dot').trim().slice(0, 40);
+      const context = String(b.context || '').trim().slice(0, 4000);
+      const cwd = String(b.cwd || os.homedir()).trim();
+      const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
+      const args = process.platform === 'win32' ? ['/c', kind] : [];
+      const t = hub.createTerm({
+        cwd: fs.existsSync(cwd) ? cwd : os.homedir(),
+        cmd,
+        args,
+        title: `${dotName} → ${kind}`,
+        agent: kind,
+      });
+      if (context) {
+        setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
+      }
+      send(res, 200, { ok: true, term: hub.termInfo(t) });
+      return true;
+    }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }
     if (p === '/api/agy/add' && req.method === 'POST') {

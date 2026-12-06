@@ -10,84 +10,133 @@
       --text: #eef1f7; --muted: #98a2b3; --accent: #6c8cff; --ok: #34d399; --warn: #fbbf24;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
-    .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
-    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-    .hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
+    .app { display: flex; flex-direction: column; height: 100vh; max-width: 1040px; margin: 0 auto; padding: 12px; gap: 10px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    h1 { margin: 0; font-size: 16px; }
-    h2 { margin: 0; font-size: 14px; }
-    .muted { color: var(--muted); font-size: 12px; }
-    button, select, input { font: inherit; color: var(--text); }
-    button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 5px 11px; font-size: 12.5px; }
+    button, select, input, textarea { font: inherit; color: var(--text); }
+    button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; transition: border-color .15s, background .15s; }
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    select, input { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 13px; }
-    .prog-track { width: 100%; height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--line); }
-    .prog-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.3s ease; }
-    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
-    .badge.ok { color: var(--ok); border-color: rgba(52,211,153,0.4); }
-    .badge.warn { color: var(--warn); border-color: rgba(251,191,36,0.4); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
-    .step { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
-    .step-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .step-d { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    pre { margin: 0; padding: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; min-height: 110px; max-height: 300px; overflow: auto; }
-    details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
-    summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--muted); }
+    button.ghost { background: transparent; border-color: transparent; }
+    button.ghost:hover { background: var(--surface-2); }
+    select, input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(52,211,153,.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.4); }
+    .dot-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+    .dot-card { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; min-width: 170px; max-width: 260px; flex: none; text-align: left; }
+    .dot-card:hover { border-color: var(--accent); }
+    .dot-card.active { border-color: var(--accent); background: rgba(108,140,255,.12); }
+    .dot-av { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--surface-2); flex: none; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: var(--accent); border: 1px solid var(--line); }
+    .dot-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .dot-name { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dot-prev { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; flex: none; }
+    .status-dot.paused { background: var(--warn); }
+
+    .chat-box { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .chat-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+    .chat-feed { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 82%; display: flex; flex-direction: column; gap: 3px; }
+    .msg.dot { align-self: flex-start; }
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .bubble { padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; }
+    .msg.dot .bubble { background: var(--surface-2); border: 1px solid var(--line); border-top-left-radius: 4px; }
+    .msg.user .bubble { background: var(--accent); color: #fff; border-top-right-radius: 4px; }
+    .msg-meta { font-size: 11px; color: var(--muted); padding: 0 4px; }
+
+    .composer { border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
+    .tools-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .handoff-drawer { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+    .compose-row { display: flex; gap: 8px; align-items: flex-end; }
+    .compose-row textarea { flex: 1; resize: none; min-height: 38px; max-height: 120px; }
+
+    .settings-panel { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .prog-track { width: 100%; height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .prog-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .3s; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px; }
+    .step { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); font-size: 12px; }
+    .empty { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <!-- 1. Single account selector + progress -->
-    <section class="card">
-      <div class="hd">
-        <div class="row" style="gap:8px">
-          <h1>ChatGPT Dots</h1>
-          <span class="badge" id="progBadge">0%</span>
-          <span class="muted" id="progLabel">확인 중…</span>
-        </div>
-        <div class="row">
-          <button type="button" id="btnRefresh">새로고침</button>
-          <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
-          <button type="button" class="primary" id="btnAutoSetup">AI CLI 자동 연결</button>
-        </div>
-      </div>
-      <div class="row" style="gap:8px">
-        <label for="selAccount" class="muted">사용할 계정:</label>
-        <select id="selAccount" style="flex:1;min-width:220px"></select>
-        <span class="badge" id="authBadge">확인 중</span>
-      </div>
-      <div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progBar">
-        <div class="prog-fill" id="progFill" style="width:0%"></div>
-      </div>
-      <details>
-        <summary>설치 · MCP 상세 현황 및 계정 추가</summary>
-        <div class="grid" id="stepsGrid" style="margin-top:8px"></div>
-        <div class="grid" id="mcpGrid" style="margin-top:8px"></div>
-        <form id="addAccForm" class="row" style="margin-top:8px;gap:6px">
-          <input id="accLabel" required placeholder="다른 ChatGPT 계정 추가 (별칭 예: 개인 Plus)" style="flex:1;min-width:180px" />
-          <button type="submit">+ 계정 추가</button>
-        </form>
-      </details>
-    </section>
-
-    <!-- 2. Dot query & send -->
-    <section class="card">
-      <div class="hd">
-        <h2>Dot 조회 · 지시 전송</h2>
-        <div class="row">
-          <button type="button" data-dot-act="list">Dot 목록</button>
-          <button type="button" data-dot-act="summary">요약</button>
-          <button type="button" data-dot-act="messages">최근 메시지</button>
-        </div>
+  <div class="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <div class="row">
+        <b style="font-size:15px">ChatGPT Dots</b>
+        <select id="selAccount" aria-label="ChatGPT 계정 선택" style="min-width:210px"></select>
+        <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
-        <input id="dotMsg" placeholder="선택한 계정의 Dot에 보낼 지시 메시지 입력…" style="flex:1;min-width:200px" />
-        <button type="button" class="primary" id="btnSend">전송</button>
+        <button type="button" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
+          <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
+        </button>
+        <button type="button" id="btnRefresh" title="Dot 목록 및 대화 새로고침">새로고침</button>
       </div>
-      <pre id="outBox">상단에서 계정을 선택한 뒤 [Dot 목록] 또는 [요약]을 눌러 확인하세요.</pre>
+    </header>
+
+    <!-- Collapsible Setup & MCP panel -->
+    <section class="settings-panel" id="settingsPanel" hidden>
+      <div class="row" style="justify-content:space-between">
+        <b id="progLabel">설치 · MCP 진행률</b>
+        <button type="button" class="primary" id="btnAutoSetup">AI CLI(MCP) 자동 연결</button>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="progFill" style="width:0%"></div></div>
+      <div class="grid" id="stepsGrid"></div>
+      <form id="addAccForm" class="row" style="gap:6px">
+        <input id="accLabel" required placeholder="다른 ChatGPT 계정 추가 (별칭 예: 개인 Plus)" style="flex:1;min-width:180px" />
+        <button type="submit">+ 계정 추가</button>
+      </form>
+    </section>
+
+    <!-- Auto-generated Dot cards strip -->
+    <div class="dot-strip" id="dotStrip">
+      <div class="muted" style="padding:8px 4px">계정의 Dot 목록을 불러오는 중…</div>
+    </div>
+
+    <!-- Pickle-style Dot workspace -->
+    <section class="chat-box">
+      <div class="chat-hd">
+        <div class="row" style="gap:8px">
+          <b id="curDotTitle">Dot을 선택하세요</b>
+          <span class="badge ok" id="curDotStatus" hidden>활성</span>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" id="btnToClaude" title="이 Dot의 최근 대화를 바탕으로 Hub에 새 Claude 세션 열기">Claude로 이어받기</button>
+          <button type="button" id="btnToCodex" title="이 Dot의 최근 대화를 바탕으로 Hub에 새 Codex 세션 열기">Codex로 이어받기</button>
+        </div>
+      </div>
+
+      <div class="chat-feed" id="chatFeed">
+        <div class="empty">계정을 선택하면 Dot 카드와 대화가 자동으로 표시됩니다.</div>
+      </div>
+
+      <div class="composer">
+        <div class="tools-bar">
+          <button type="button" id="btnToggleSessionHandoff">세션 넘기기</button>
+          <button type="button" id="btnPickFile">파일 · 산출물 전달</button>
+          <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
+          <span class="muted" id="toastMsg"></span>
+        </div>
+
+        <div class="handoff-drawer" id="sessionHandoffBox" hidden>
+          <div class="row">
+            <select id="selHubSession" style="flex:1;min-width:200px"></select>
+            <input id="handoffNote" placeholder="Dot에게 함께 전할 요청 (선택)" style="flex:1;min-width:160px" />
+            <button type="button" class="primary" id="btnSendSession">이 세션 전달</button>
+            <button type="button" class="ghost" id="btnCloseHandoff">닫기</button>
+          </div>
+        </div>
+
+        <div class="compose-row">
+          <textarea id="msgInput" rows="1" placeholder="선택한 Dot에게 작업 지시 또는 메시지 입력… (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+          <button type="button" class="primary" id="btnSend">전송</button>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -111,127 +160,198 @@
       return data;
     }
 
-    let lastStatus = null;
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const fmtTime = (iso) => {
+      if (!iso) return '';
+      try { return new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
+    };
+
+    let statusData = null;
+    let dots = [];
+    let selectedDotId = '';
+    let lastMessages = [];
+
+    function toast(msg) {
+      const el = document.getElementById('toastMsg');
+      el.textContent = msg;
+      setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 4000);
+    }
 
     function currentAccount() {
       const sel = document.getElementById('selAccount');
-      return (lastStatus?.accounts || []).find((a) => a.id === sel.value) || (lastStatus?.accounts || [])[0] || null;
+      return (statusData?.accounts || []).find((a) => a.id === sel.value) || (statusData?.accounts || [])[0] || null;
     }
 
-    function syncAccountControls() {
-      const acc = currentAccount();
-      const authBadge = document.getElementById('authBadge');
-      const loginBtn = document.getElementById('btnLogin');
-      const setupBtn = document.getElementById('btnAutoSetup');
-      if (!acc) return;
-      authBadge.textContent = acc.hasAuth ? '로그인됨 ✓' : '로그인 필요';
-      authBadge.className = `badge ${acc.hasAuth ? 'ok' : 'warn'}`;
-      loginBtn.hidden = !!acc.hasAuth;
-      setupBtn.hidden = !acc.hasAuth;
+    function currentDot() {
+      return dots.find((d) => d.id === selectedDotId) || dots[0] || null;
     }
 
-    function renderStatus(st) {
-      lastStatus = st;
+    function renderSettings(st) {
+      statusData = st;
       const p = st.progress || { done: 0, total: 7, percent: 0 };
-      document.getElementById('progLabel').textContent = `${p.done} / ${p.total} 완료`;
       const badge = document.getElementById('progBadge');
       badge.textContent = `${p.percent}%`;
-      badge.className = `badge ${p.percent === 100 ? 'ok' : p.percent >= 50 ? 'warn' : ''}`;
+      badge.className = `badge ${p.percent === 100 ? 'ok' : 'warn'}`;
+      document.getElementById('progLabel').textContent = `설치 · MCP 진행률 (${p.done} / ${p.total} 완료)`;
       document.getElementById('progFill').style.width = `${p.percent}%`;
-      document.getElementById('progBar').setAttribute('aria-valuenow', String(p.percent));
+      document.getElementById('stepsGrid').innerHTML = (st.steps || []).map((s) =>
+        `<div class="step"><span>${esc(s.label)}</span><span class="badge ${s.done ? 'ok' : 'warn'}">${s.done ? '✓' : '대기'}</span></div>`
+      ).join('');
 
       const accounts = st.accounts || [];
       const sel = document.getElementById('selAccount');
-      const prevId = sel.value;
-      const defAcc = accounts.find((a) => a.isDefault) || accounts[0];
+      const prev = sel.value;
+      const def = accounts.find((a) => a.isDefault) || accounts[0];
       sel.innerHTML = accounts.map((a) =>
-        `<option value="${esc(a.id)}">${esc(a.label)} — ${a.hasAuth ? '로그인됨 ✓' : '로그인 필요'}</option>`
+        `<option value="${esc(a.id)}">${esc(a.label)}${a.hasAuth ? '' : ' (로그인 필요)'}</option>`
       ).join('');
-      sel.value = prevId && accounts.some((a) => a.id === prevId) ? prevId : (defAcc?.id || '');
-      syncAccountControls();
+      sel.value = prev && accounts.some((a) => a.id === prev) ? prev : (def?.id || '');
+      const acc = currentAccount();
+      document.getElementById('btnLogin').hidden = !acc || !!acc.hasAuth;
+    }
 
-      document.getElementById('stepsGrid').innerHTML = (st.steps || []).map((s) => `
-        <div class="step">
-          <div class="step-l"><b>${esc(s.label)}</b><span class="step-d" title="${esc(s.detail)}">${esc(s.detail)}</span></div>
-          <span class="badge ${s.done ? 'ok' : 'warn'}">${s.done ? '✓' : '대기'}</span>
-        </div>`).join('');
-
-      const clients = [
-        ['claude', 'Claude Code', st.mcps?.claude],
-        ['codex', 'Codex CLI', st.mcps?.codex],
-        ['agy', 'Antigravity', st.mcps?.agy],
-      ];
-      document.getElementById('mcpGrid').innerHTML = clients.map(([id, title, info]) => `
-        <div class="step">
-          <div class="step-l"><b>${esc(title)}</b><span class="step-d">${info?.registered ? esc(info.entries.join(', ')) : '미등록'}</span></div>
-          <button type="button" data-reg="${id}">${info?.registered ? '갱신' : '등록'}</button>
-        </div>`).join('');
-      document.querySelectorAll('[data-reg]').forEach((b) => {
-        b.onclick = () => registerMcp(b.dataset.reg, b);
+    function renderDotStrip() {
+      const strip = document.getElementById('dotStrip');
+      if (!dots.length) {
+        strip.innerHTML = '<div class="muted" style="padding:8px 4px">이 계정에 생성된 Dot이 없습니다.</div>';
+        return;
+      }
+      strip.innerHTML = dots.map((d) => {
+        const active = d.id === selectedDotId;
+        const av = d.avatarUrl
+          ? `<img class="dot-av" src="${esc(d.avatarUrl)}" alt="" />`
+          : `<span class="dot-av">${esc(d.name.slice(0, 1).toUpperCase())}</span>`;
+        return `<button type="button" class="dot-card${active ? ' active' : ''}" data-dot-id="${esc(d.id)}">
+          ${av}
+          <span class="dot-info">
+            <span class="dot-name"><span class="status-dot${d.status === 'paused' ? ' paused' : ''}"></span>${esc(d.name)}</span>
+            <span class="dot-prev">${esc(d.preview || '대화 없음')}</span>
+          </span>
+        </button>`;
+      }).join('');
+      strip.querySelectorAll('[data-dot-id]').forEach((btn) => {
+        btn.onclick = () => {
+          selectedDotId = btn.dataset.dotId;
+          renderDotStrip();
+          loadMessages();
+        };
       });
     }
 
-    async function loadStatus() {
-      try { renderStatus(await api('/api/dots/status')); }
-      catch (e) { document.getElementById('progLabel').textContent = `조회 실패: ${e.message}`; }
+    function renderMessages(msgs) {
+      lastMessages = msgs || [];
+      const dot = currentDot();
+      document.getElementById('curDotTitle').textContent = dot ? dot.name : 'Dot을 선택하세요';
+      const stBadge = document.getElementById('curDotStatus');
+      if (dot) {
+        stBadge.hidden = false;
+        stBadge.textContent = dot.status === 'paused' ? '일시정지' : '활성';
+        stBadge.className = `badge ${dot.status === 'paused' ? 'warn' : 'ok'}`;
+      } else stBadge.hidden = true;
+
+      const feed = document.getElementById('chatFeed');
+      if (!lastMessages.length) {
+        feed.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래 입력창에서 작업을 지시해 보세요.</div>';
+        return;
+      }
+      feed.innerHTML = lastMessages.map((m) => `
+        <div class="msg ${m.from}">
+          <div class="msg-meta">${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</div>
+          <div class="bubble">${esc(m.text)}</div>
+        </div>`).join('');
+      feed.scrollTop = feed.scrollHeight;
     }
 
-    async function registerMcp(client, btn) {
-      if (btn) btn.disabled = true;
+    async function loadDotsForCurrentAccount() {
       const acc = currentAccount();
-      const out = document.getElementById('outBox');
-      out.textContent = `${acc?.label || '선택 계정'}으로 AI CLI MCP 연결 중…`;
+      const strip = document.getElementById('dotStrip');
+      const feed = document.getElementById('chatFeed');
+      if (!acc || !acc.hasAuth) {
+        dots = [];
+        selectedDotId = '';
+        strip.innerHTML = '<div class="muted" style="padding:8px 4px">로그인이 필요한 계정입니다. 상단 [로그인하기]를 눌러주세요.</div>';
+        feed.innerHTML = '<div class="empty">로그인 후 Dot 목록과 대화가 자동으로 열립니다.</div>';
+        return;
+      }
+      strip.innerHTML = '<div class="muted" style="padding:8px 4px">Dot 불러오는 중…</div>';
       try {
-        const r = await api('/api/dots/mcp-register', {
-          method: 'POST',
-          body: { client, codexHome: acc?.codexHome || '', name: 'chatgpt-dot' },
-        });
-        if (r.status) renderStatus(r.status);
-        out.textContent = `연결 완료! (${acc?.label || ''}) Claude · Codex · Antigravity 재시작 후 바로 사용 가능합니다.`;
-      } catch (e) { out.textContent = `연결 실패: ${e.message}`; }
-      finally { if (btn) btn.disabled = false; }
+        const r = await api('/api/dots/list', { method: 'POST', body: { codexHome: acc.codexHome } });
+        dots = r.dots || [];
+        selectedDotId = dots.find((d) => d.id === selectedDotId)?.id || dots.find((d) => d.isPrimary)?.id || dots[0]?.id || '';
+        renderDotStrip();
+        if (selectedDotId) await loadMessages();
+        else renderMessages([]);
+      } catch (err) {
+        dots = [];
+        strip.innerHTML = `<div class="muted" style="padding:8px 4px">Dot 조회 실패: ${esc(err.message)}</div>`;
+      }
+    }
+
+    async function loadMessages() {
+      const acc = currentAccount();
+      const dot = currentDot();
+      if (!acc || !dot) return;
+      document.getElementById('curDotTitle').textContent = dot.name;
+      document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
+      try {
+        const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 20 } });
+        renderMessages(r.messages || []);
+      } catch (err) {
+        document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
+      }
+    }
+
+    async function boot() {
+      try {
+        const st = await api('/api/dots/status');
+        renderSettings(st);
+        await loadDotsForCurrentAccount();
+      } catch (err) {
+        toast(`초기화 실패: ${err.message}`);
+      }
     }
 
     document.getElementById('selAccount').onchange = async () => {
-      syncAccountControls();
       const acc = currentAccount();
-      if (!acc) return;
-      try {
-        await api('/api/dots/profiles', {
+      document.getElementById('btnLogin').hidden = !acc || !!acc.hasAuth;
+      if (acc) {
+        api('/api/dots/profiles', {
           method: 'POST',
           body: { action: 'set-default', id: acc.id, label: acc.label, codexHome: acc.codexHome, mcpName: 'chatgpt-dot' },
-        });
-        document.getElementById('outBox').textContent = `사용 계정을 '${acc.label}'(으)로 전환했습니다.`;
-      } catch {}
+        }).catch(() => {});
+      }
+      await loadDotsForCurrentAccount();
     };
 
-    document.getElementById('btnRefresh').onclick = loadStatus;
-    document.getElementById('btnLogin').onclick = async (e) => {
-      const btn = e.currentTarget;
+    document.getElementById('btnToggleSettings').onclick = () => {
+      const p = document.getElementById('settingsPanel');
+      p.hidden = !p.hidden;
+    };
+    document.getElementById('btnRefresh').onclick = boot;
+
+    document.getElementById('btnLogin').onclick = async () => {
       const acc = currentAccount();
       if (!acc) return;
-      btn.disabled = true;
-      try {
-        const r = await api('/api/dots/login', { method: 'POST', body: { codexHome: acc.codexHome, label: acc.label } });
-        document.getElementById('outBox').textContent = `로그인 터미널을 열었습니다 (${acc.label}). 완료 후 [새로고침]을 누르세요.`;
-        if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
-      } catch (err) { document.getElementById('outBox').textContent = `로그인 시작 실패: ${err.message}`; }
-      finally { btn.disabled = false; }
+      const r = await api('/api/dots/login', { method: 'POST', body: { codexHome: acc.codexHome, label: acc.label } });
+      toast('로그인 터미널을 열었습니다.');
+      if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
     };
 
     document.getElementById('btnAutoSetup').onclick = async (e) => {
       const btn = e.currentTarget;
+      const acc = currentAccount();
       btn.disabled = true;
-      const out = document.getElementById('outBox');
       try {
-        if (!lastStatus?.steps?.[1]?.done || !lastStatus?.steps?.[2]?.done) {
-          out.textContent = '1/2. chatgpt-dot-cli[mcp] 설치 중…';
-          const ins = await api('/api/dots/install', { method: 'POST', body: {} });
-          if (ins.status) renderStatus(ins.status);
+        if (!statusData?.steps?.[1]?.done || !statusData?.steps?.[2]?.done) {
+          await api('/api/dots/install', { method: 'POST', body: {} });
         }
-        await registerMcp('all', btn);
-      } catch (err) { out.textContent = `자동 연결 실패: ${err.message}`; }
+        const r = await api('/api/dots/mcp-register', {
+          method: 'POST',
+          body: { client: 'all', codexHome: acc?.codexHome || '', name: 'chatgpt-dot' },
+        });
+        if (r.status) renderSettings(r.status);
+        toast('Claude · Codex · Antigravity MCP 연결 완료');
+      } catch (err) { toast(`연결 실패: ${err.message}`); }
       finally { btn.disabled = false; }
     };
 
@@ -242,27 +362,103 @@
           method: 'POST',
           body: { action: 'upsert', label: document.getElementById('accLabel').value, setDefault: true },
         });
-        if (r.status) renderStatus(r.status);
+        if (r.status) renderSettings(r.status);
         ev.target.reset();
-        document.getElementById('outBox').textContent = `'${r.profile?.label}' 계정을 추가했습니다. [로그인하기] 버튼을 눌러 로그인하세요.`;
-      } catch (err) { document.getElementById('outBox').textContent = `계정 추가 실패: ${err.message}`; }
+        await loadDotsForCurrentAccount();
+        toast('계정을 추가했습니다. [로그인하기]를 눌러주세요.');
+      } catch (err) { toast(`추가 실패: ${err.message}`); }
     };
 
-    async function runDot(action) {
+    // Send text message
+    async function sendText(text) {
       const acc = currentAccount();
-      const message = document.getElementById('dotMsg').value.trim();
-      const out = document.getElementById('outBox');
-      out.textContent = `실행 중 (${acc?.label || ''}): ${action}…`;
+      const dot = currentDot();
+      if (!acc || !dot || !text.trim()) return;
+      const btn = document.getElementById('btnSend');
+      btn.disabled = true;
+      toast(`${dot.name}에게 전송 중…`);
       try {
-        const r = await api('/api/dots/run', { method: 'POST', body: { action, codexHome: acc?.codexHome || '', message } });
-        out.textContent = r.output || '(출력 없음)';
-        if (action === 'send') document.getElementById('dotMsg').value = '';
-      } catch (err) { out.textContent = `오류: ${err.message}`; }
+        await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: text } });
+        toast('전송 완료');
+        await loadMessages();
+      } catch (err) { toast(`전송 실패: ${err.message}`); }
+      finally { btn.disabled = false; }
     }
-    document.querySelectorAll('[data-dot-act]').forEach((b) => { b.onclick = () => runDot(b.dataset.dotAct); });
-    document.getElementById('btnSend').onclick = () => runDot('send');
 
-    loadStatus();
+    const msgInput = document.getElementById('msgInput');
+    document.getElementById('btnSend').onclick = () => {
+      const txt = msgInput.value.trim();
+      if (!txt) return;
+      msgInput.value = '';
+      sendText(txt);
+    };
+    msgInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        document.getElementById('btnSend').click();
+      }
+    });
+
+    // Handoff 1: Hub session -> Dot
+    document.getElementById('btnToggleSessionHandoff').onclick = async () => {
+      const box = document.getElementById('sessionHandoffBox');
+      box.hidden = !box.hidden;
+      if (!box.hidden) {
+        try {
+          const ov = await api('/api/overview');
+          const terms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
+          const sel = document.getElementById('selHubSession');
+          sel.innerHTML = terms.length
+            ? terms.map((t) => `<option value="${esc(t.id)}">t:${esc(t.id)} · ${esc(t.title || t.cwd || '세션')}</option>`).join('')
+            : '<option value="">열려 있는 Hub 세션 없음</option>';
+        } catch (err) { toast(`세션 목록 조회 실패: ${err.message}`); }
+      }
+    };
+    document.getElementById('btnCloseHandoff').onclick = () => { document.getElementById('sessionHandoffBox').hidden = true; };
+    document.getElementById('btnSendSession').onclick = async () => {
+      const acc = currentAccount();
+      const dot = currentDot();
+      const termId = document.getElementById('selHubSession').value;
+      if (!acc || !dot || !termId) return toast('전달할 Hub 세션을 선택하세요.');
+      const note = document.getElementById('handoffNote').value.trim();
+      toast('세션 내용을 Dot에 전달 중…');
+      try {
+        await api('/api/dots/handoff-session', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, termId, note } });
+        document.getElementById('sessionHandoffBox').hidden = true;
+        document.getElementById('handoffNote').value = '';
+        toast('세션 내용을 Dot에 전달했습니다.');
+        await loadMessages();
+      } catch (err) { toast(`세션 전달 실패: ${err.message}`); }
+    };
+
+    // Handoff 2: Local file / artifact -> Dot
+    const fileIn = document.getElementById('fileInput');
+    document.getElementById('btnPickFile').onclick = () => fileIn.click();
+    fileIn.onchange = async () => {
+      const f = fileIn.files?.[0];
+      fileIn.value = '';
+      if (!f) return;
+      const text = (await f.text()).slice(0, 6000);
+      const payload = `[산출물 · 파일 전달] ${f.name} (${f.size} bytes)\n\n${text}`;
+      await sendText(payload);
+    };
+
+    // Handoff 3: Dot -> Hub Claude/Codex session
+    async function openHubFromDot(kind) {
+      const dot = currentDot();
+      if (!dot) return toast('먼저 Dot을 선택하세요.');
+      const recent = lastMessages.slice(-4).map((m) => `${m.from === 'dot' ? dot.name : '사용자'}: ${m.text}`).join('\n');
+      const context = `다음은 ChatGPT Dot(${dot.name})의 최근 대화 내용입니다. 이어서 작업해 주세요:\n\n${recent}`;
+      try {
+        const r = await api('/api/dots/open-hub-session', { method: 'POST', body: { kind, dotName: dot.name, context } });
+        toast(`${kind} 세션을 열었습니다.`);
+        if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
+      } catch (err) { toast(`세션 열기 실패: ${err.message}`); }
+    }
+    document.getElementById('btnToClaude').onclick = () => openHubFromDot('claude');
+    document.getElementById('btnToCodex').onclick = () => openHubFromDot('codex');
+
+    boot();
   </script>
 </body>
 </html>

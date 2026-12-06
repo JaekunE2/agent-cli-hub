@@ -7,14 +7,17 @@ const { spawn } = require('node:child_process');
 
 const INSTALL_SPEC = 'chatgpt-dot-cli[mcp] @ git+https://gitlab.com/aa22396584/chatgpt-dot-cli.git@v0.2.6';
 
-function runExec(cmd, args, { env = process.env, timeout = 15000 } = {}) {
+function runExec(cmd, args, { env = process.env, timeout = 15000, stdinText = null } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { env, timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { env, timeout, windowsHide: true, stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout?.on('data', (d) => { out += String(d); });
     child.stderr?.on('data', (d) => { err += String(d); });
     child.on('error', (e) => resolve({ ok: false, code: -1, out, err: e.message }));
     child.on('close', (code) => resolve({ ok: code === 0, code, out: out.trim(), err: err.trim() }));
+    if (stdinText !== null) {
+      try { child.stdin.write(stdinText); child.stdin.end(); } catch {}
+    }
   });
 }
 
@@ -388,7 +391,65 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     return { ok: res.ok, action, output: res.out || res.err || '(출력 없음)', error: res.ok ? '' : (res.err || res.out || '실행 실패') };
   }
 
-  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts };
+  async function listDots({ codexHome = '' } = {}) {
+    if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', dots: [] };
+    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+    const res = await runExec(cliBin, ['--json', 'list'], { env, timeout: 25_000 });
+    if (!res.ok) return { ok: false, error: res.err || res.out || 'Dot 목록 조회 실패', dots: [] };
+    try {
+      const raw = JSON.parse(res.out || '[]');
+      const arr = Array.isArray(raw) ? raw : [];
+      const dots = arr.map((d) => ({
+        id: String(d.id || ''),
+        name: String(d.display_name || d.name || 'Dot'),
+        avatarUrl: String(d.avatar_url || ''),
+        status: d.is_paused ? 'paused' : String(d.status || 'active'),
+        isPrimary: !!d.is_primary,
+        preview: String(d.messaging_room_preview?.message_preview?.preview || ''),
+        updatedAt: d.messaging_room_preview?.message_preview?.latest_item_timestamp || d.updated_at || '',
+      }));
+      return { ok: true, dots };
+    } catch (e) {
+      return { ok: false, error: `Dot JSON 파싱 실패: ${e.message}`, dots: [] };
+    }
+  }
+
+  async function getMessages({ codexHome = '', dotId = '', limit = 20 } = {}) {
+    if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', messages: [] };
+    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+    const lim = Math.min(32, Math.max(1, Number(limit) || 20));
+    const args = ['--json', 'messages', '--limit', String(lim), ...(dotId ? ['--dot-id', String(dotId)] : [])];
+    const res = await runExec(cliBin, args, { env, timeout: 25_000 });
+    if (!res.ok) return { ok: false, error: res.err || res.out || '메시지 조회 실패', messages: [] };
+    try {
+      const raw = JSON.parse(res.out || '{}');
+      const list = Array.isArray(raw.messages) ? raw.messages : [];
+      const messages = list
+        .filter((m) => !m.deleted_at)
+        .map((m) => ({
+          id: String(m.id || ''),
+          from: String(m.account_user_id || '').startsWith('calpico-member-') ? 'dot' : 'user',
+          text: String(m.content?.text || m.preview || '').trim(),
+          createdAt: m.created_at || '',
+        }))
+        .filter((m) => m.text);
+      return { ok: true, name: raw.name || '', messages };
+    } catch (e) {
+      return { ok: false, error: `메시지 JSON 파싱 실패: ${e.message}`, messages: [] };
+    }
+  }
+
+  async function sendMessage({ codexHome = '', dotId = '', message = '' } = {}) {
+    if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
+    const msg = String(message || '').trim();
+    if (!msg) return { ok: false, error: '전송할 메시지를 입력하세요.' };
+    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+    const args = ['send', ...(dotId ? ['--dot-id', String(dotId)] : []), '--stdin'];
+    const res = await runExec(cliBin, args, { env, timeout: 30_000, stdinText: msg });
+    return { ok: res.ok, output: res.out || '', error: res.ok ? '' : (res.err || res.out || '전송 실패') };
+  }
+
+  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage };
 }
 
 module.exports = { createDotsManager };
