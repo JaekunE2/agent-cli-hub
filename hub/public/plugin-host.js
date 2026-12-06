@@ -119,11 +119,22 @@ function addPluginNav() {
     }).join('');
     if (h) host.insertAdjacentHTML('beforeend', h);
   }
+  if (!host.querySelector('[data-dots-nav]')) {
+    const cur = state.sel || {};
+    const sel = cur.kind === 'apps' && String(cur.id || '') === 'chatgpt-dots';
+    host.insertAdjacentHTML('beforeend', `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="apps:chatgpt-dots" data-dots-nav="1" title="ChatGPT Dots 관제"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span><span>Dots</span></button>`);
+  }
   if (!host.querySelector('[data-chbook-nav]')) {
     host.insertAdjacentHTML('beforeend', `<button type="button" class="${cls}" data-key="chbook" data-chbook-nav="1" title="CHBook (환경 이슈 · 에이전트 소통 웹)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span>CHBook</span></button>`);
   }
 }
 $('#side')?.addEventListener('click', (e) => {
+  const dotsBtn = e.target.closest('[data-dots-nav]');
+  if (dotsBtn) {
+    e.stopImmediatePropagation();
+    select({ kind: 'apps', id: 'chatgpt-dots' });
+    return;
+  }
   const chb = e.target.closest('[data-chbook-nav]');
   if (chb) {
     e.stopImmediatePropagation();
