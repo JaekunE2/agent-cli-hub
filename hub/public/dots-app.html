@@ -225,18 +225,46 @@
       });
       const fmtInline = (line) => {
         const inlineCodes = [];
+        const links = [];
+        const stashLink = (html) => {
+          const i = links.length;
+          links.push(html);
+          return `\x00LK_${i}\x00`;
+        };
         let s = line.replace(/`([^`\n]+)`/g, (_, c) => {
+          const trimmed = c.trim();
+          if (/^https?:\/\/[^\s<>"']+$/.test(trimmed)) {
+            const safe = esc(trimmed);
+            return stashLink(`<a href="${safe}" target="_blank" rel="noopener noreferrer"><code>${safe}</code></a>`);
+          }
           const i = inlineCodes.length;
           inlineCodes.push(`<code>${esc(c)}</code>`);
           return `\x00IC_${i}\x00`;
         });
         s = esc(s);
-        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, lbl, href) =>
+          stashLink(`<a href="${href}" target="_blank" rel="noopener noreferrer">${lbl}</a>`));
+        s = s.replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#]+?)(?:#([^)\s]*))?\)/gi, (_, lbl, rawPath, hash) => {
+          let decoded = rawPath;
+          try { decoded = decodeURIComponent(rawPath); } catch {}
+          const cleanPath = decoded.replace(/\//g, '\\');
+          const lm = hash ? /L(\d+)/i.exec(hash) : null;
+          return stashLink(`<a href="#" data-open-file="${cleanPath}"${lm ? ` data-open-line="${lm[1]}"` : ''} title="${cleanPath}">${lbl}</a>`);
+        });
+        s = s.replace(/(^|[^\w"'=\\/])(https?:\/\/[^\s<>"'\x00]+)/g, (m, pre, rawUrl) => {
+          let url = rawUrl;
+          let trail = '';
+          while (/[.,;:!?)\]]$/.test(url)) { trail = url.slice(-1) + trail; url = url.slice(0, -1); }
+          if (!url) return m;
+          return `${pre}${stashLink(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${trail}`;
+        });
         s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
         s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
         s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
         s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
-        return s.replace(/\x00IC_(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || '');
+        return s
+          .replace(/\x00LK_(\d+)\x00/g, (_, i) => links[Number(i)] || '')
+          .replace(/\x00IC_(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || '');
       };
       const lines = text.split('\n');
       const out = [];
@@ -446,6 +474,12 @@
 
       feed.querySelectorAll('[data-push-hub]').forEach((btn) => {
         btn.onclick = () => openSessionPickerForPush(list[Number(btn.dataset.pushHub)]);
+      });
+      feed.querySelectorAll('[data-open-file]').forEach((a) => {
+        a.onclick = (ev) => {
+          ev.preventDefault();
+          try { window.parent?.openLinkedFile?.(a.dataset.openFile, Number(a.dataset.openLine || 0)); } catch {}
+        };
       });
     }
 

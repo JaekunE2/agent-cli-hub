@@ -1538,37 +1538,50 @@ function md(src) {
   const lines = String(src || '').replace(/\r/g, '').split('\n');
   const inline = (t) => {
     const spans = [];
+    const linkTokens = [];
+    const stashLink = (html) => {
+      linkTokens.push(html);
+      return `\u0000L${linkTokens.length - 1}\u0000`;
+    };
+    const fmtLabel = (s) => s
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/~~([^~]+)~~/g, '<s>$1</s>')
+      .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
     const masked = esc(t).replace(/`([^`]+)`/g, (_, code) => {
+      const trimmed = code.trim();
+      if (/^https?:\/\/[^\s<>"']+$/.test(trimmed)) {
+        return stashLink(`<a href="${trimmed}" target="_blank" rel="noopener noreferrer"><code>${trimmed}</code></a>`);
+      }
       spans.push(`<code>${code}</code>`);
       return `\u0000C${spans.length - 1}\u0000`;
     });
-    const linkTokens = [];
     const withMdLinks = masked
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-      .replace(/~~([^~]+)~~/g, '<s>$1</s>')
-      .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, lbl, href) => {
-        linkTokens.push(`<a href="${href}" target="_blank" rel="noopener noreferrer">${lbl}</a>`);
-        return `\u0000L${linkTokens.length - 1}\u0000`;
-      })
-      .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#\s]+)(?:#([^)\s]*))?\)/gi, (_, lbl, rawPath, hash) => {
-        const cleanPath = rawPath.replace(/\//g, '\\');
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, lbl, href) =>
+        stashLink(`<a href="${href}" target="_blank" rel="noopener noreferrer">${fmtLabel(lbl)}</a>`))
+      .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#]+?)(?:#([^)\s]*))?\)/gi, (_, lbl, rawPath, hash) => {
+        let decoded = rawPath;
+        try { decoded = decodeURIComponent(rawPath); } catch {}
+        const cleanPath = decoded.replace(/\//g, '\\');
         const lm = hash ? /L(\d+)/i.exec(hash) : null;
         const lineAttr = lm ? ` data-aline="${lm[1]}"` : '';
-        linkTokens.push(`<a class="filechip artlink" data-apath="${cleanPath}" data-file-url="1" draggable="true"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${lbl}</a>`);
-        return `\u0000L${linkTokens.length - 1}\u0000`;
+        return stashLink(`<a href="#" class="filechip artlink" data-apath="${cleanPath}" data-file-url="1" draggable="true"${lineAttr} title="${cleanPath}${lm ? `:${lm[1]}` : ''}">${fmtLabel(lbl)}</a>`);
       })
-      .replace(/\[([^\]]+)\]\(conversation:\/\/[^)\s]+\)/gi, (_, lbl) => {
-        linkTokens.push(`<span class="filechip">${lbl}</span>`);
-        return `\u0000L${linkTokens.length - 1}\u0000`;
-      })
-      .replace(/(^|[\s(>])(https?:\/\/[^\s<>"'\u0000]+)/g, (m, pre, rawUrl) => {
+      .replace(/\[([^\]]+)\]\(conversation:\/\/[^)\s]+\)/gi, (_, lbl) =>
+        stashLink(`<span class="filechip">${fmtLabel(lbl)}</span>`))
+      .replace(/(^|[^\w"'=\\/])(https?:\/\/[^\s<>"'\u0000]+)/g, (m, pre, rawUrl) => {
         let url = rawUrl;
         let trail = '';
-        while (/[.,;:!?)\]]$/.test(url)) { trail = url.slice(-1) + trail; url = url.slice(0, -1); }
+        while (/[.,;:!?)\]&]+$/.test(url) && !/&amp;$/.test(url)) {
+          if (url.endsWith('&gt;') || url.endsWith('&lt;') || url.endsWith('&quot;')) break;
+          trail = url.slice(-1) + trail;
+          url = url.slice(0, -1);
+        }
         if (!url) return m;
-        return `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${trail}`;
-      });
+        return `${pre}${stashLink(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${trail}`;
+      })
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/~~([^~]+)~~/g, '<s>$1</s>')
+      .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
     return withMdLinks
       .replace(/\u0000L(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '')
       .replace(/\u0000C(\d+)\u0000/g, (_, idx) => spans[Number(idx)] || '');

@@ -524,10 +524,28 @@ function setSessionBar(identity, views, actions, subagents, folders) {
             const fmtDotMiniMd = (raw) => {
               const clipped = String(raw || '').slice(0, 320) + (String(raw || '').length > 320 ? '…' : '');
               const lines = clipped.replace(/\r\n?/g, '\n').split('\n');
-              const fmtIn = (s) => esc(s)
-                .replace(/`([^`\n]+)`/g, '<code style="padding:1px 4px;border-radius:4px;background:rgba(108,140,255,.15);font-size:11.5px">$1</code>')
-                .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-                .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+              const fmtIn = (s) => {
+                const toks = [];
+                const stash = (h) => { toks.push(h); return `\u0000T${toks.length - 1}\u0000`; };
+                let out = esc(s)
+                  .replace(/`([^`\n]+)`/g, (_, c) => {
+                    const tr = c.trim();
+                    if (/^https?:\/\/[^\s<>"']+$/.test(tr)) {
+                      return stash(`<a href="${tr}" target="_blank" rel="noopener noreferrer"><code style="padding:1px 4px;border-radius:4px;background:rgba(108,140,255,.15);font-size:11.5px">${tr}</code></a>`);
+                    }
+                    return stash(`<code style="padding:1px 4px;border-radius:4px;background:rgba(108,140,255,.15);font-size:11.5px">${c}</code>`);
+                  })
+                  .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, lbl, href) =>
+                    stash(`<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline">${lbl}</a>`))
+                  .replace(/(^|[^\w"'=\\/])(https?:\/\/[^\s<>"'\u0000]+)/g, (m, pre, rawUrl) => {
+                    let u = rawUrl, tr = '';
+                    while (/[.,;:!?)\]]$/.test(u)) { tr = u.slice(-1) + tr; u = u.slice(0, -1); }
+                    return u ? `${pre}${stash(`<a href="${u}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline">${u}</a>`)}${tr}` : m;
+                  })
+                  .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+                  .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+                return out.replace(/\u0000T(\d+)\u0000/g, (_, i) => toks[Number(i)] || '');
+              };
               let out = '', inUl = false;
               for (const l of lines) {
                 const lm = l.match(/^([ \t]*)[-*+]\s+(.+)$/);
