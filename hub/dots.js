@@ -83,23 +83,43 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
         });
       }
     }
-    addDir('default', '기본 (.codex)', path.join(home, '.codex'));
-    if (process.env.CODEX_HOME) addDir('env', '환경변수 CODEX_HOME', process.env.CODEX_HOME);
+    // Scan ~/.codex-accounts/* (Hub's managed Codex account folders) for real logged-in accounts
+    const userCodexAccountsDir = path.join(home, '.codex-accounts');
+    try {
+      if (fs.existsSync(userCodexAccountsDir)) {
+        for (const name of fs.readdirSync(userCodexAccountsDir)) {
+          if (/^(_new-|log$|skills$|tmp$)/i.test(name)) continue;
+          const full = path.join(userCodexAccountsDir, name);
+          if (!fs.statSync(full).isDirectory()) continue;
+          if (!fs.existsSync(path.join(full, 'auth.json'))) continue;
+          addDir(`acc:${name}`, name, full);
+        }
+      }
+    } catch {}
+    // Scan custom ~/.codex-* folders (excluding .codex-accounts container)
     try {
       for (const name of fs.readdirSync(home)) {
-        if (/^\.codex[-_]/i.test(name)) {
+        if (/^\.codex[-_]/i.test(name) && name.toLowerCase() !== '.codex-accounts') {
           const full = path.join(home, name);
           if (fs.statSync(full).isDirectory()) addDir(name, name, full);
         }
       }
     } catch {}
+    // Include default ~/.codex only if it has auth.json or no other logged-in account exists
+    const defaultAuth = fs.existsSync(path.join(home, '.codex', 'auth.json'));
+    if (defaultAuth || !found.some((x) => x.hasAuth)) {
+      addDir('default', '기본 계정 (.codex)', path.join(home, '.codex'));
+    }
+    if (process.env.CODEX_HOME) addDir('env', '환경변수 계정', process.env.CODEX_HOME);
     // Also scan Hub's managed codex account homes if present (read-only path/size check only)
     const hubCodexDir = path.join(dir, 'data', 'codex-accounts');
     try {
       if (fs.existsSync(hubCodexDir)) {
         for (const name of fs.readdirSync(hubCodexDir)) {
           const full = path.join(hubCodexDir, name);
-          if (fs.statSync(full).isDirectory()) addDir(`hub:${name}`, `Hub 계정 (${name})`, full);
+          if (fs.statSync(full).isDirectory() && fs.existsSync(path.join(full, 'auth.json'))) {
+            addDir(`hub:${name}`, name, full);
+          }
         }
       }
     } catch {}

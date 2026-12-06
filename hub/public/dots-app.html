@@ -70,14 +70,17 @@
     <!-- 2. Simple per-account Dot cards -->
     <section class="card">
       <div class="hd">
-        <h2>계정별 Dot · 앱 기본 설정</h2>
+        <div>
+          <h2>내 ChatGPT 계정 (Dot 선택)</h2>
+          <div class="muted">이 PC에 로그인된 ChatGPT 계정을 자동으로 불러옵니다. 사용할 계정을 골라 Dot을 조회하거나 AI CLI에 연결하세요.</div>
+        </div>
         <div class="row">
           <button type="button" id="btnQueryAll">전체 계정 Dot 조회</button>
         </div>
       </div>
       <div class="grid" id="accountsGrid"></div>
       <form id="addAccForm" class="row" style="gap:6px">
-        <input id="accLabel" required placeholder="새 계정 이름만 입력 (예: 회사 계정, 개인 계정)" style="flex:1;min-width:180px" />
+        <input id="accLabel" required placeholder="다른 ChatGPT 계정 추가 (별칭 입력 예: 개인 Plus)" style="flex:1;min-width:180px" />
         <button type="submit">+ 계정 추가</button>
       </form>
     </section>
@@ -163,15 +166,14 @@
           <div class="hd">
             <div class="row" style="gap:6px">
               <b>${esc(a.label)}</b>
-              ${a.isDefault ? '<span class="badge accent">★ 앱 기본</span>' : ''}
-              <span class="badge ${a.hasAuth ? 'ok' : 'warn'}">${a.hasAuth ? '로그인됨' : '로그인 필요'}</span>
+              ${a.isDefault ? '<span class="badge accent">★ 기본 사용</span>' : ''}
+              <span class="badge ${a.hasAuth ? 'ok' : 'warn'}">${a.hasAuth ? '로그인됨 ✓' : '로그인 필요'}</span>
             </div>
-            <span class="badge" title="MCP 이름">${esc(a.mcpName)}</span>
           </div>
           <div class="row" style="gap:6px">
-            ${!a.hasAuth ? `<button type="button" class="primary" data-acc-login="${esc(a.id)}">로그인하기</button>` : `<button type="button" data-acc-list="${esc(a.id)}">Dot 조회</button>`}
-            ${a.isDefault ? '' : `<button type="button" data-acc-def="${esc(a.id)}">앱 기본으로</button>`}
-            <button type="button" data-acc-mcp="${esc(a.id)}">MCP 연결</button>
+            ${!a.hasAuth ? `<button type="button" class="primary" data-acc-login="${esc(a.id)}">로그인하기</button>` : `<button type="button" class="primary" data-acc-list="${esc(a.id)}">Dot 조회</button>`}
+            ${a.isDefault ? '' : `<button type="button" data-acc-def="${esc(a.id)}">기본으로 사용</button>`}
+            <button type="button" data-acc-mcp="${esc(a.id)}" title="Claude · Codex · Antigravity에 이 계정 Dot 연결">AI CLI에 연결</button>
             ${a.isCustom ? `<button type="button" class="danger" data-acc-del="${esc(a.id)}">삭제</button>` : ''}
           </div>
           ${cached ? `<pre style="max-height:110px">${esc(cached)}</pre>` : ''}
