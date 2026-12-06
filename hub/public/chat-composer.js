@@ -465,18 +465,75 @@ function setSessionBar(identity, views, actions, subagents, folders) {
     dotActionBtn.onclick = () => {
       const termId = subagents?.termId || (state.sel?.kind === 'term' ? state.sel.id : '');
       const d = openDrawer({
-        title: 'ChatGPT Dot에 작업 지시',
-        width: 440,
+        title: 'ChatGPT Dot · 현황 및 세션 전달',
+        width: 480,
         focus: true,
-        bodyHTML: `<form id="sessDotForm" style="display:flex;flex-direction:column;gap:10px">
-          <textarea id="sessDotMsg" rows="4" required placeholder="Dot에게 시킬 작업이나 전달할 내용을 입력하세요…"></textarea>
-          ${termId ? `<label class="row" style="gap:6px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="sessDotHere" checked> 현재 세션(t:${esc(termId)}) 최근 내용 함께 첨부</label>` : ''}
-          <div class="row" style="justify-content:space-between;gap:8px;margin-top:4px">
-            <button type="button" class="ghost btn-sm" id="sessDotOpen">Dot 창 열기 ↗</button>
-            <div class="row" style="gap:6px"><button type="button" data-drw-close>취소</button><button type="submit" class="primary">Dot에 전송</button></div>
+        bodyHTML: `<div style="display:flex;flex-direction:column;gap:12px">
+          <div id="sessDotInsights" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2, var(--bg-2, transparent));font-size:12px">
+            <span class="ums" style="margin:0">Dot 상태 · 자동화 불러오는 중…</span>
           </div>
-        </form>`,
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div class="row" style="justify-content:space-between;align-items:center">
+              <span style="font-size:12px;font-weight:600;color:var(--muted)" id="sessDotName">최근 Dot 대화</span>
+              <button type="button" class="ghost btn-sm" id="sessDotReload" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">새로고침</button>
+            </div>
+            <div id="sessDotFeed" style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12.5px">
+              <div class="ums" style="margin:0">최근 대화 불러오는 중…</div>
+            </div>
+          </div>
+          <form id="sessDotForm" style="display:flex;flex-direction:column;gap:8px">
+            <textarea id="sessDotMsg" rows="3" required placeholder="Dot에게 시킬 작업이나 전달할 내용을 입력하세요…"></textarea>
+            ${termId ? `<label class="row" style="gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="sessDotHere" checked> 현재 세션(t:${esc(termId)}) 최근 내용 함께 첨부</label>` : ''}
+            <div class="row" style="justify-content:space-between;gap:8px">
+              <button type="button" class="ghost btn-sm" id="sessDotOpen">전체 화면 ↗</button>
+              <div class="row" style="gap:6px"><button type="button" data-drw-close>닫기</button><button type="submit" class="primary">Dot에 전송</button></div>
+            </div>
+          </form>
+        </div>`,
       });
+      const insBox = $('#sessDotInsights', d);
+      const feedBox = $('#sessDotFeed', d);
+      const nameEl = $('#sessDotName', d);
+      const unwrap = (x) => (x && typeof x === 'object' && 'body' in x ? x.body : x);
+      const loadSessionDotPanel = async () => {
+        try {
+          const [ins, msgs] = await Promise.all([
+            api('/api/dots/insights', { method: 'POST', body: {} }).catch(() => null),
+            api('/api/dots/messages', { method: 'POST', body: { limit: 6 } }).catch(() => null),
+          ]);
+          if (!d.isConnected) return;
+          if (ins?.ok) {
+            const u = unwrap(ins.usage?.data) || {};
+            const plan = u.plan_type ? String(u.plan_type).toUpperCase() : 'ChatGPT';
+            const rl = u.rate_limit || {};
+            const p5 = rl.primary_window?.used_percent;
+            const comps = unwrap(ins.computers?.data);
+            const compArr = Array.isArray(comps) ? comps : (comps?.items || comps?.computers || comps?.data || []);
+            const autos = unwrap(ins.automations?.data);
+            const autoArr = Array.isArray(autos) ? autos : (autos?.items || autos?.automations || autos?.data || []);
+            insBox.innerHTML = `
+              <div><div class="ums" style="margin:0;font-size:11px">플랜 · 한도</div><b>${esc(plan)}${p5 != null ? ` · 5h ${p5}%` : ''}</b></div>
+              <div><div class="ums" style="margin:0;font-size:11px">연결 PC</div><b>${Array.isArray(compArr) ? compArr.length : 0}대</b></div>
+              <div><div class="ums" style="margin:0;font-size:11px">자동화</div><b>${Array.isArray(autoArr) ? autoArr.length : 0}개</b></div>`;
+          } else {
+            insBox.innerHTML = '<span class="ums" style="margin:0">Dot 상태 확인 불가 (Apps → ChatGPT Dots에서 로그인 확인)</span>';
+          }
+          if (msgs?.ok) {
+            if (nameEl && msgs.name) nameEl.textContent = `${msgs.name} · 최근 대화`;
+            const list = (msgs.messages || []).slice(-6);
+            feedBox.innerHTML = list.length
+              ? list.map((m) => `<div style="padding:6px 8px;border-radius:7px;background:${m.from === 'user' ? 'color-mix(in srgb, var(--accent) 16%, transparent)' : 'var(--surface-2, transparent)'};border:1px solid var(--line);white-space:pre-wrap;word-break:break-word"><div class="ums" style="margin:0 0 2px;font-size:10.5px">${m.from === 'dot' ? esc(msgs.name || 'Dot') : '나'}</div>${esc(m.text.slice(0, 260))}${m.text.length > 260 ? '…' : ''}</div>`).join('')
+              : '<div class="ums" style="margin:0">최근 대화가 없습니다.</div>';
+            feedBox.scrollTop = feedBox.scrollHeight;
+          } else {
+            feedBox.innerHTML = `<div class="ums" style="margin:0">${esc(msgs?.error || '대화 조회 실패')}</div>`;
+          }
+        } catch (err) {
+          if (insBox.isConnected) insBox.innerHTML = `<span class="ums" style="margin:0">${esc(err.message)}</span>`;
+        }
+      };
+      loadSessionDotPanel();
+      $('#sessDotReload', d)?.addEventListener('click', loadSessionDotPanel);
       const form = $('#sessDotForm', d);
       $('#sessDotOpen', d)?.addEventListener('click', () => { d.close(); select({ kind: 'apps', id: 'chatgpt-dots' }); });
       if (form) {
@@ -493,8 +550,11 @@ function setSessionBar(identity, views, actions, subagents, folders) {
               ? await api('/api/dots/handoff-session', { method: 'POST', requireOk: true, body: { termId, note: msg } })
               : await api('/api/dots/send', { method: 'POST', requireOk: true, body: { message: msg } });
             if (r.error) throw new Error(r.error);
-            d.close();
+            $('#sessDotMsg', form).value = '';
+            btn.disabled = false;
+            btn.textContent = 'Dot에 전송';
             toast(withHere ? '현재 세션 내용과 지시를 Dot에 전달했습니다' : 'Dot에 작업 지시를 전달했습니다');
+            setTimeout(loadSessionDotPanel, 1500);
           } catch (err) {
             btn.disabled = false;
             btn.textContent = 'Dot에 전송';

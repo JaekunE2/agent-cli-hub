@@ -416,7 +416,8 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
 
   async function getMessages({ codexHome = '', dotId = '', limit = 20 } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', messages: [] };
-    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+    const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
+    const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const lim = Math.min(32, Math.max(1, Number(limit) || 20));
     const args = ['--json', 'messages', '--limit', String(lim), ...(dotId ? ['--dot-id', String(dotId)] : [])];
     const res = await runExec(cliBin, args, { env, timeout: 25_000 });
