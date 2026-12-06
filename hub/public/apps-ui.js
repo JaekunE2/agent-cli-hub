@@ -637,9 +637,12 @@
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       // store web apps go through the hub (/app-<id>/<token>/, web-apps plugin): same URL and token as the hub, phone included
       const rawUrl = app.viewUrl || app.entryUrl;
+      const isHubBuiltin = /^http:\/\/(127\.0\.0\.1|localhost):7777\/(dots-app\.html|api\/dots\/app)$/i.test(rawUrl);
       const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
-      const src = (app.storeSource || isLocalUrl) && state.webApps ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : rawUrl;
-      box.innerHTML = `<iframe src="${esc(src)}" style="width:100%;height:72vh;border:1px solid var(--line-strong);border-radius:12px;background:#fff;"></iframe>`;
+      const src = isHubBuiltin
+        ? `/api/dots/app?t=${encodeURIComponent(TOKEN)}`
+        : ((app.storeSource || isLocalUrl) && state.webApps ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : rawUrl);
+      box.innerHTML = `<iframe src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }
     const { views = [] } = await api(`/api/apps/${encodeURIComponent(app.id)}/files`).catch(() => ({ views: [] }));

@@ -315,6 +315,43 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 502, data);
       return true;
     }
+    if (p === '/api/dots/app' && req.method === 'GET') {
+      const fp = path.join(baseDir, 'public', 'dots-app.html');
+      if (fs.existsSync(fp)) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(fs.readFileSync(fp));
+        return true;
+      }
+    }
+    if (p === '/api/dots/status' && req.method === 'GET') {
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      send(res, 200, await hub.dots.getStatus());
+      return true;
+    }
+    if (p === '/api/dots/install' && req.method === 'POST') {
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.installCli();
+      send(res, data.ok ? 200 : 500, data);
+      return true;
+    }
+    if (p === '/api/dots/mcp-register' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      try {
+        const data = await hub.dots.registerMcp(b || {});
+        send(res, data.ok ? 200 : 400, data);
+      } catch (err) {
+        send(res, 400, { ok: false, error: err.message });
+      }
+      return true;
+    }
+    if (p === '/api/dots/run' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.runDotCommand(b || {});
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }
     if (p === '/api/agy/add' && req.method === 'POST') {

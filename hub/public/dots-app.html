@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ChatGPT Dots 관제 · Agent CLI Hub App</title>
+  <style>
+    :root {
+      --bg: #0f1115; --surface: #171a21; --surface-2: #1f242e; --line: #2a303d;
+      --text: #eef1f7; --muted: #98a2b3; --accent: #6c8cff; --ok: #34d399; --warn: #fbbf24; --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
+    .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 16px; }
+    h2 { margin: 0; font-size: 14px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    button, select, input { font: inherit; color: var(--text); }
+    button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 5px 11px; font-size: 12.5px; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    select, input { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 13px; }
+    .prog-track { width: 100%; height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--line); }
+    .prog-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.3s ease; }
+    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
+    .badge.ok { color: var(--ok); border-color: rgba(52,211,153,0.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(251,191,36,0.4); }
+    .badge.danger { color: var(--danger); border-color: rgba(248,113,113,0.4); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .step { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+    .step-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .step-d { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <section class="card">
+      <div class="hd">
+        <div>
+          <h1>ChatGPT Dots · 설치 및 MCP 관제</h1>
+          <div class="muted" id="subSummary">상태를 불러오는 중…</div>
+        </div>
+        <div class="row">
+          <button type="button" id="btnRefresh">새로고침</button>
+          <button type="button" id="btnInstall">CLI 설치/업데이트</button>
+          <button type="button" class="primary" id="btnRegAll">MCP 일괄 등록 (3종)</button>
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <b id="progLabel">진행률 확인 중…</b>
+        <span class="badge" id="progBadge">0%</span>
+      </div>
+      <div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progBar">
+        <div class="prog-fill" id="progFill" style="width:0%"></div>
+      </div>
+      <div class="grid" id="stepsGrid"></div>
+    </section>
+
+    <section class="card">
+      <div class="hd">
+        <h2>클라이언트별 MCP 연결 현황</h2>
+        <div class="row">
+          <label class="muted">적용할 계정(CODEX_HOME):</label>
+          <select id="selAccount"></select>
+        </div>
+      </div>
+      <div class="grid" id="mcpGrid"></div>
+    </section>
+
+    <section class="card">
+      <div class="hd">
+        <h2>Dot 실시간 조회 · 지시 전송</h2>
+        <div class="row">
+          <button type="button" data-dot-act="list">목록 조회 (list)</button>
+          <button type="button" data-dot-act="summary">요약 (summary)</button>
+          <button type="button" data-dot-act="messages">최근 메시지</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="dotId" placeholder="dot_id (선택 · 비우면 기본 Dot)" style="width:200px" />
+        <input id="dotMsg" placeholder="선택한 계정의 Dot에 보낼 지시 메시지…" style="flex:1;min-width:200px" />
+        <button type="button" class="primary" id="btnSend">전송</button>
+      </div>
+      <pre id="outBox">조회 버튼을 누르면 선택한 계정의 ChatGPT Dot 상태가 여기에 표시됩니다.</pre>
+    </section>
+  </div>
+
+  <script>
+    const qsToken = new URLSearchParams(location.search).get('t') || new URLSearchParams(location.search).get('token') || '';
+    function getToken() {
+      if (qsToken) return qsToken;
+      try {
+        const pt = new URLSearchParams(window.parent?.location?.search || '');
+        if (pt.get('t') || pt.get('token')) return pt.get('t') || pt.get('token');
+      } catch {}
+      return '';
+    }
+    async function api(path, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      const tok = getToken();
+      if (tok) headers['X-Token'] = tok;
+      const res = await fetch(path, { credentials: 'same-origin', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    let lastStatus = null;
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    function renderStatus(st) {
+      lastStatus = st;
+      const p = st.progress || { done: 0, total: 7, percent: 0 };
+      document.getElementById('progLabel').textContent = `설치 · 연동 진행률 (${p.done} / ${p.total} 완료)`;
+      const badge = document.getElementById('progBadge');
+      badge.textContent = `${p.percent}%`;
+      badge.className = `badge ${p.percent === 100 ? 'ok' : p.percent >= 50 ? 'warn' : ''}`;
+      document.getElementById('progFill').style.width = `${p.percent}%`;
+      document.getElementById('progBar').setAttribute('aria-valuenow', String(p.percent));
+      document.getElementById('subSummary').textContent = p.percent === 100
+        ? '모든 CLI 설치, 로그인, 3종 MCP 연동이 완료되었습니다.'
+        : '아래 체크리스트에서 미완료 항목을 클릭해 바로 완료할 수 있습니다.';
+
+      document.getElementById('stepsGrid').innerHTML = (st.steps || []).map((s) => `
+        <div class="step">
+          <div class="step-l">
+            <b>${esc(s.label)}</b>
+            <span class="step-d" title="${esc(s.detail)}">${esc(s.detail)}</span>
+          </div>
+          <span class="badge ${s.done ? 'ok' : 'warn'}">${s.done ? '완료 ✓' : '대기'}</span>
+        </div>`).join('');
+
+      const sel = document.getElementById('selAccount');
+      const prev = sel.value;
+      sel.innerHTML = (st.accounts || []).map((a) =>
+        `<option value="${esc(a.codexHome)}">${esc(a.label)} — ${a.hasAuth ? '로그인됨 ✓' : '로그인 필요'}</option>`
+      ).join('');
+      if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+
+      const clients = [
+        ['claude', 'Claude Code', st.mcps?.claude],
+        ['codex', 'Codex CLI', st.mcps?.codex],
+        ['agy', 'Antigravity (agy)', st.mcps?.agy],
+      ];
+      document.getElementById('mcpGrid').innerHTML = clients.map(([id, title, info]) => `
+        <div class="step">
+          <div class="step-l">
+            <b>${esc(title)}</b>
+            <span class="step-d">${info?.registered ? `등록됨: ${esc(info.entries.join(', '))}` : 'chatgpt-dot 미등록'}</span>
+          </div>
+          <div class="row" style="gap:6px">
+            <span class="badge ${info?.registered ? 'ok' : 'warn'}">${info?.registered ? '연결됨' : '미등록'}</span>
+            <button type="button" data-reg="${id}">${info?.registered ? '갱신' : '등록'}</button>
+          </div>
+        </div>`).join('');
+
+      document.querySelectorAll('[data-reg]').forEach((b) => {
+        b.onclick = () => registerMcp(b.dataset.reg, b);
+      });
+    }
+
+    async function loadStatus() {
+      try {
+        const st = await api('/api/dots/status');
+        renderStatus(st);
+      } catch (e) {
+        document.getElementById('subSummary').textContent = `상태 조회 실패: ${e.message}`;
+      }
+    }
+
+    async function registerMcp(client, btn) {
+      if (btn) btn.disabled = true;
+      const codexHome = document.getElementById('selAccount').value;
+      const out = document.getElementById('outBox');
+      out.textContent = `${client} MCP 등록 중…`;
+      try {
+        const r = await api('/api/dots/mcp-register', { method: 'POST', body: { client, codexHome } });
+        if (r.status) renderStatus(r.status);
+        out.textContent = `MCP 등록 완료 (${client}). 클라이언트를 재시작하면 chatgpt-dot 도구가 활성화됩니다.`;
+      } catch (e) {
+        out.textContent = `MCP 등록 실패: ${e.message}`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    document.getElementById('btnRefresh').onclick = loadStatus;
+    document.getElementById('btnInstall').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      document.getElementById('outBox').textContent = 'chatgpt-dot-cli[mcp] v0.2.6 설치 중…';
+      try {
+        const r = await api('/api/dots/install', { method: 'POST', body: {} });
+        if (r.status) renderStatus(r.status);
+        document.getElementById('outBox').textContent = r.output || '설치 완료';
+      } catch (err) {
+        document.getElementById('outBox').textContent = `설치 실패: ${err.message}`;
+      } finally { btn.disabled = false; }
+    };
+    document.getElementById('btnRegAll').onclick = (e) => registerMcp('all', e.currentTarget);
+
+    async function runDot(action) {
+      const codexHome = document.getElementById('selAccount').value;
+      const dotId = document.getElementById('dotId').value.trim();
+      const message = document.getElementById('dotMsg').value.trim();
+      const out = document.getElementById('outBox');
+      out.textContent = `실행 중: chatgpt-dot-cli ${action}…`;
+      try {
+        const r = await api('/api/dots/run', { method: 'POST', body: { action, codexHome, dotId, message } });
+        out.textContent = r.output || '(출력 없음)';
+        if (action === 'send') document.getElementById('dotMsg').value = '';
+      } catch (err) {
+        out.textContent = `오류: ${err.message}`;
+      }
+    }
+    document.querySelectorAll('[data-dot-act]').forEach((b) => { b.onclick = () => runDot(b.dataset.dotAct); });
+    document.getElementById('btnSend').onclick = () => runDot('send');
+
+    loadStatus();
+  </script>
+</body>
+</html>
