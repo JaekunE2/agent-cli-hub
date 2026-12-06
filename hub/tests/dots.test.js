@@ -85,3 +85,27 @@ test('registerMcp refuses to overwrite corrupted JSON config files', async () =>
     fs.rmSync(sb.root, { recursive: true, force: true });
   }
 });
+
+test('saveProfileAction manages multiple accounts, default app Dot, and distinct MCP names', async () => {
+  const sb = makeSandbox();
+  try {
+    const mgr = createDotsManager({ dir: sb.hubDir, homeDir: sb.homeDir });
+    mgr.saveProfileAction({ action: 'upsert', label: '회사 Plus', mcpName: 'dot-work', defaultDotId: 'dot_111', setDefault: true });
+    mgr.saveProfileAction({ action: 'upsert', label: '개인 Pro', mcpName: 'dot-home', defaultDotId: 'dot_222' });
+    const st = await mgr.getStatus();
+    const work = st.accounts.find((a) => a.mcpName === 'dot-work');
+    const pers = st.accounts.find((a) => a.mcpName === 'dot-home');
+    assert.ok(work && pers);
+    assert.equal(work.isDefault, true);
+    assert.equal(pers.isDefault, false);
+
+    // Register both accounts simultaneously under distinct MCP names
+    await mgr.registerMcp({ client: 'codex', codexHome: work.codexHome, name: work.mcpName });
+    await mgr.registerMcp({ client: 'codex', codexHome: pers.codexHome, name: pers.mcpName });
+    const toml = fs.readFileSync(path.join(sb.homeDir, '.codex', 'config.toml'), 'utf8');
+    assert.match(toml, /\[mcp_servers\.dot-work\]/);
+    assert.match(toml, /\[mcp_servers\.dot-home\]/);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});

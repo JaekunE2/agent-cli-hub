@@ -24,11 +24,36 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
   const isWin = process.platform === 'win32';
   const cliBin = path.join(localBin, isWin ? 'chatgpt-dot-cli.exe' : 'chatgpt-dot-cli');
   const mcpBin = path.join(localBin, isWin ? 'chatgpt-dot-cli-mcp.exe' : 'chatgpt-dot-cli-mcp');
+  const profilesFile = path.join(dir, 'data', 'dots-profiles.json');
+
+  function readProfiles() {
+    try {
+      if (fs.existsSync(profilesFile)) {
+        const j = JSON.parse(fs.readFileSync(profilesFile, 'utf8'));
+        return {
+          defaultProfileId: String(j?.defaultProfileId || ''),
+          profiles: Array.isArray(j?.profiles) ? j.profiles : [],
+        };
+      }
+    } catch {}
+    return { defaultProfileId: '', profiles: [] };
+  }
+
+  function writeProfiles(data) {
+    fs.mkdirSync(path.dirname(profilesFile), { recursive: true });
+    fs.writeFileSync(profilesFile, JSON.stringify(data, null, 2), 'utf8');
+  }
 
   function discoverCodexHomes() {
+    const saved = readProfiles();
     const found = [];
-    const addDir = (id, label, codexHome) => {
-      if (!codexHome || found.some((x) => x.codexHome.toLowerCase() === codexHome.toLowerCase())) return;
+    const addDir = (id, label, codexHome, extra = {}) => {
+      if (!codexHome) return;
+      const existing = found.find((x) => x.codexHome.toLowerCase() === codexHome.toLowerCase());
+      if (existing) {
+        Object.assign(existing, extra);
+        return;
+      }
       const auth = path.join(codexHome, 'auth.json');
       let hasAuth = false, size = 0;
       try {
@@ -37,8 +62,27 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
           hasAuth = size > 10;
         }
       } catch {}
-      found.push({ id, label, codexHome, hasAuth, size });
+      found.push({
+        id,
+        label,
+        codexHome,
+        mcpName: extra.mcpName || (id === 'default' ? 'chatgpt-dot' : `dot-${String(id).replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20)}`),
+        defaultDotId: extra.defaultDotId || '',
+        isCustom: !!extra.isCustom,
+        isDefault: saved.defaultProfileId ? saved.defaultProfileId === id : false,
+        hasAuth,
+        size,
+      });
     };
+    for (const p of saved.profiles) {
+      if (p?.id && p?.codexHome) {
+        addDir(p.id, p.label || p.id, p.codexHome, {
+          mcpName: p.mcpName || '',
+          defaultDotId: p.defaultDotId || '',
+          isCustom: true,
+        });
+      }
+    }
     addDir('default', '기본 (.codex)', path.join(home, '.codex'));
     if (process.env.CODEX_HOME) addDir('env', '환경변수 CODEX_HOME', process.env.CODEX_HOME);
     try {
@@ -59,7 +103,71 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
         }
       }
     } catch {}
+    if (!found.some((x) => x.isDefault) && found.length) {
+      const preferred = found.find((x) => x.hasAuth) || found[0];
+      preferred.isDefault = true;
+    }
     return found;
+  }
+
+  function saveProfileAction(body = {}) {
+    const action = String(body.action || 'upsert');
+    const saved = readProfiles();
+    if (action === 'set-default') {
+      const id = String(body.id || '').trim();
+      const defaultDotId = String(body.defaultDotId || '').trim().slice(0, 80);
+      saved.defaultProfileId = id;
+      const existing = saved.profiles.find((p) => p.id === id);
+      if (existing && body.defaultDotId !== undefined) existing.defaultDotId = defaultDotId;
+      else if (!existing && id && body.codexHome) {
+        saved.profiles.push({
+          id,
+          label: String(body.label || id).trim().slice(0, 40),
+          codexHome: String(body.codexHome).trim(),
+          mcpName: String(body.mcpName || 'chatgpt-dot').trim().slice(0, 32),
+          defaultDotId,
+        });
+      }
+      writeProfiles(saved);
+      return { ok: true, defaultProfileId: saved.defaultProfileId };
+    }
+    if (action === 'delete') {
+      const id = String(body.id || '').trim();
+      saved.profiles = saved.profiles.filter((p) => p.id !== id);
+      if (saved.defaultProfileId === id) saved.defaultProfileId = '';
+      writeProfiles(saved);
+      return { ok: true };
+    }
+    // upsert custom profile
+    const label = String(body.label || '').trim().slice(0, 40);
+    if (!label) throw new Error('계정 표시 이름을 입력하세요.');
+    const rawSlug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || `acc-${Date.now().toString(36).slice(-4)}`;
+    const id = String(body.id || rawSlug).trim().replace(/[^a-zA-Z0-9_:-]+/g, '-').slice(0, 32);
+    const codexHome = String(body.codexHome || path.join(home, `.codex-${rawSlug}`)).trim();
+    if (/[\r\n'"]/.test(codexHome)) throw new Error('CODEX_HOME 경로에 허용되지 않는 문자가 포함되어 있습니다.');
+    const mcpName = String(body.mcpName || `dot-${rawSlug}`).trim().replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 32) || 'chatgpt-dot';
+    const defaultDotId = String(body.defaultDotId || '').trim().slice(0, 80);
+    const entry = { id, label, codexHome, mcpName, defaultDotId };
+    const idx = saved.profiles.findIndex((p) => p.id === id);
+    if (idx >= 0) saved.profiles[idx] = entry;
+    else saved.profiles.push(entry);
+    if (body.setDefault) saved.defaultProfileId = id;
+    writeProfiles(saved);
+    return { ok: true, profile: entry };
+  }
+
+  async function queryAllAccounts() {
+    const accounts = discoverCodexHomes();
+    const results = [];
+    for (const acc of accounts) {
+      if (!acc.hasAuth) {
+        results.push({ ...acc, ok: false, output: '로그인 필요 (codex login)' });
+        continue;
+      }
+      const r = await runDotCommand({ action: 'list', codexHome: acc.codexHome });
+      results.push({ ...acc, ok: r.ok, output: r.output || r.error });
+    }
+    return { ok: true, results };
   }
 
   function inspectMcpRegistrations() {
@@ -260,7 +368,7 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     return { ok: res.ok, action, output: res.out || res.err || '(출력 없음)', error: res.ok ? '' : (res.err || res.out || '실행 실패') };
   }
 
-  return { getStatus, installCli, registerMcp, runDotCommand };
+  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts };
 }
 
 module.exports = { createDotsManager };

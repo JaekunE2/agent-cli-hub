@@ -352,6 +352,40 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    if (p === '/api/dots/profiles' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      try {
+        const resSave = hub.dots.saveProfileAction(b || {});
+        const status = await hub.dots.getStatus();
+        send(res, 200, { ...resSave, status });
+      } catch (err) {
+        send(res, 400, { ok: false, error: err.message });
+      }
+      return true;
+    }
+    if (p === '/api/dots/query-all' && req.method === 'POST') {
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      send(res, 200, await hub.dots.queryAllAccounts());
+      return true;
+    }
+    if (p === '/api/dots/login' && req.method === 'POST') {
+      const b = await body(req);
+      const codexHome = String(b.codexHome || path.join(os.homedir(), '.codex')).trim();
+      const label = String(b.label || 'Codex').trim().slice(0, 40);
+      try { fs.mkdirSync(codexHome, { recursive: true }); } catch {}
+      const cmd = process.platform === 'win32' ? 'cmd.exe' : 'codex';
+      const args = process.platform === 'win32' ? ['/c', 'codex', 'login'] : ['login'];
+      const t = hub.createTerm({
+        cwd: baseDir,
+        cmd,
+        args,
+        env: { CODEX_HOME: codexHome },
+        title: `Dot 로그인 · ${label}`,
+      });
+      send(res, 200, { ok: true, term: hub.termInfo(t) });
+      return true;
+    }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }
     if (p === '/api/agy/add' && req.method === 'POST') {

@@ -11,7 +11,7 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
-    .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .wrap { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
     .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
     .hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -19,74 +19,87 @@
     h2 { margin: 0; font-size: 14px; }
     .muted { color: var(--muted); font-size: 12px; }
     button, select, input { font: inherit; color: var(--text); }
-    button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 5px 11px; font-size: 12.5px; }
+    button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 7px; padding: 5px 10px; font-size: 12px; }
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    select, input { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 13px; }
-    .prog-track { width: 100%; height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--line); }
+    button.danger { color: var(--danger); }
+    select, input { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font-size: 12.5px; }
+    .prog-track { width: 100%; height: 9px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--line); }
     .prog-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.3s ease; }
-    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
+    .badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
     .badge.ok { color: var(--ok); border-color: rgba(52,211,153,0.4); }
     .badge.warn { color: var(--warn); border-color: rgba(251,191,36,0.4); }
-    .badge.danger { color: var(--danger); border-color: rgba(248,113,113,0.4); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
-    .step { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+    .badge.accent { color: var(--accent); border-color: rgba(108,140,255,0.45); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; }
+    .step { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
     .step-l { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .step-d { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+    .acc-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+    .acc-card.is-def { border-color: var(--accent); }
+    pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+    details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
+    summary { cursor: pointer; font-weight: 600; font-size: 12px; color: var(--muted); }
   </style>
 </head>
 <body>
   <div class="wrap">
+    <!-- 1. One-click setup & progress -->
     <section class="card">
       <div class="hd">
-        <div>
-          <h1>ChatGPT Dots · 설치 및 MCP 관제</h1>
-          <div class="muted" id="subSummary">상태를 불러오는 중…</div>
+        <div class="row" style="gap:8px">
+          <h1>ChatGPT Dots 관제</h1>
+          <span class="badge" id="progBadge">0%</span>
+          <span class="muted" id="progLabel">확인 중…</span>
         </div>
         <div class="row">
           <button type="button" id="btnRefresh">새로고침</button>
-          <button type="button" id="btnInstall">CLI 설치/업데이트</button>
-          <button type="button" class="primary" id="btnRegAll">MCP 일괄 등록 (3종)</button>
+          <button type="button" class="primary" id="btnAutoSetup">원클릭 자동 설정 (CLI + MCP 3종)</button>
         </div>
-      </div>
-      <div class="row" style="justify-content:space-between">
-        <b id="progLabel">진행률 확인 중…</b>
-        <span class="badge" id="progBadge">0%</span>
       </div>
       <div class="prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progBar">
         <div class="prog-fill" id="progFill" style="width:0%"></div>
       </div>
-      <div class="grid" id="stepsGrid"></div>
+      <details id="detailSteps">
+        <summary>설치 · MCP 상세 현황 보기 (Claude · Codex · Antigravity)</summary>
+        <div class="grid" id="stepsGrid" style="margin-top:8px"></div>
+        <div class="grid" id="mcpGrid" style="margin-top:8px"></div>
+      </details>
     </section>
 
+    <!-- 2. Simple per-account Dot cards -->
     <section class="card">
       <div class="hd">
-        <h2>클라이언트별 MCP 연결 현황</h2>
+        <h2>계정별 Dot · 앱 기본 설정</h2>
         <div class="row">
-          <label class="muted">적용할 계정(CODEX_HOME):</label>
-          <select id="selAccount"></select>
+          <button type="button" id="btnQueryAll">전체 계정 Dot 조회</button>
         </div>
       </div>
-      <div class="grid" id="mcpGrid"></div>
+      <div class="grid" id="accountsGrid"></div>
+      <form id="addAccForm" class="row" style="gap:6px">
+        <input id="accLabel" required placeholder="새 계정 이름만 입력 (예: 회사 계정, 개인 계정)" style="flex:1;min-width:180px" />
+        <button type="submit">+ 계정 추가</button>
+      </form>
     </section>
 
+    <!-- 3. Dot control -->
     <section class="card">
       <div class="hd">
-        <h2>Dot 실시간 조회 · 지시 전송</h2>
         <div class="row">
-          <button type="button" data-dot-act="list">목록 조회 (list)</button>
-          <button type="button" data-dot-act="summary">요약 (summary)</button>
+          <h2>Dot 조회 · 지시 전송</h2>
+          <select id="selAccount" aria-label="대상 계정"></select>
+        </div>
+        <div class="row">
+          <button type="button" data-dot-act="list">목록</button>
+          <button type="button" data-dot-act="summary">요약</button>
           <button type="button" data-dot-act="messages">최근 메시지</button>
         </div>
       </div>
       <div class="row">
-        <input id="dotId" placeholder="dot_id (선택 · 비우면 기본 Dot)" style="width:200px" />
-        <input id="dotMsg" placeholder="선택한 계정의 Dot에 보낼 지시 메시지…" style="flex:1;min-width:200px" />
+        <input id="dotMsg" placeholder="선택한 계정의 Dot에 보낼 메시지 입력…" style="flex:1;min-width:200px" />
         <button type="button" class="primary" id="btnSend">전송</button>
       </div>
-      <pre id="outBox">조회 버튼을 누르면 선택한 계정의 ChatGPT Dot 상태가 여기에 표시됩니다.</pre>
+      <pre id="outBox">계정의 [로그인하기] 후 [목록] 또는 [전체 계정 Dot 조회]를 누르면 바로 확인할 수 있습니다.</pre>
     </section>
   </div>
 
@@ -111,112 +124,208 @@
     }
 
     let lastStatus = null;
+    const perAccountOut = new Map();
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    function selectedAccountObj() {
+      const sel = document.getElementById('selAccount');
+      return (lastStatus?.accounts || []).find((a) => a.id === sel.value) || (lastStatus?.accounts || [])[0] || null;
+    }
 
     function renderStatus(st) {
       lastStatus = st;
       const p = st.progress || { done: 0, total: 7, percent: 0 };
-      document.getElementById('progLabel').textContent = `설치 · 연동 진행률 (${p.done} / ${p.total} 완료)`;
+      document.getElementById('progLabel').textContent = `${p.done} / ${p.total} 완료`;
       const badge = document.getElementById('progBadge');
       badge.textContent = `${p.percent}%`;
       badge.className = `badge ${p.percent === 100 ? 'ok' : p.percent >= 50 ? 'warn' : ''}`;
       document.getElementById('progFill').style.width = `${p.percent}%`;
       document.getElementById('progBar').setAttribute('aria-valuenow', String(p.percent));
-      document.getElementById('subSummary').textContent = p.percent === 100
-        ? '모든 CLI 설치, 로그인, 3종 MCP 연동이 완료되었습니다.'
-        : '아래 체크리스트에서 미완료 항목을 클릭해 바로 완료할 수 있습니다.';
 
       document.getElementById('stepsGrid').innerHTML = (st.steps || []).map((s) => `
         <div class="step">
-          <div class="step-l">
-            <b>${esc(s.label)}</b>
-            <span class="step-d" title="${esc(s.detail)}">${esc(s.detail)}</span>
-          </div>
-          <span class="badge ${s.done ? 'ok' : 'warn'}">${s.done ? '완료 ✓' : '대기'}</span>
+          <div class="step-l"><b>${esc(s.label)}</b><span class="step-d" title="${esc(s.detail)}">${esc(s.detail)}</span></div>
+          <span class="badge ${s.done ? 'ok' : 'warn'}">${s.done ? '✓' : '대기'}</span>
         </div>`).join('');
 
+      const accounts = st.accounts || [];
       const sel = document.getElementById('selAccount');
-      const prev = sel.value;
-      sel.innerHTML = (st.accounts || []).map((a) =>
-        `<option value="${esc(a.codexHome)}">${esc(a.label)} — ${a.hasAuth ? '로그인됨 ✓' : '로그인 필요'}</option>`
+      const prevId = sel.value;
+      const defAcc = accounts.find((a) => a.isDefault) || accounts[0];
+      sel.innerHTML = accounts.map((a) =>
+        `<option value="${esc(a.id)}">${a.isDefault ? '★ ' : ''}${esc(a.label)} (${a.hasAuth ? '로그인됨' : '로그인 필요'})</option>`
       ).join('');
-      if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      sel.value = prevId && accounts.some((a) => a.id === prevId) ? prevId : (defAcc?.id || '');
+
+      document.getElementById('accountsGrid').innerHTML = accounts.map((a) => {
+        const cached = perAccountOut.get(a.id);
+        return `<div class="acc-card${a.isDefault ? ' is-def' : ''}">
+          <div class="hd">
+            <div class="row" style="gap:6px">
+              <b>${esc(a.label)}</b>
+              ${a.isDefault ? '<span class="badge accent">★ 앱 기본</span>' : ''}
+              <span class="badge ${a.hasAuth ? 'ok' : 'warn'}">${a.hasAuth ? '로그인됨' : '로그인 필요'}</span>
+            </div>
+            <span class="badge" title="MCP 이름">${esc(a.mcpName)}</span>
+          </div>
+          <div class="row" style="gap:6px">
+            ${!a.hasAuth ? `<button type="button" class="primary" data-acc-login="${esc(a.id)}">로그인하기</button>` : `<button type="button" data-acc-list="${esc(a.id)}">Dot 조회</button>`}
+            ${a.isDefault ? '' : `<button type="button" data-acc-def="${esc(a.id)}">앱 기본으로</button>`}
+            <button type="button" data-acc-mcp="${esc(a.id)}">MCP 연결</button>
+            ${a.isCustom ? `<button type="button" class="danger" data-acc-del="${esc(a.id)}">삭제</button>` : ''}
+          </div>
+          ${cached ? `<pre style="max-height:110px">${esc(cached)}</pre>` : ''}
+        </div>`;
+      }).join('');
+
+      document.querySelectorAll('[data-acc-login]').forEach((b) => {
+        b.onclick = async () => {
+          const acc = accounts.find((x) => x.id === b.dataset.accLogin);
+          if (!acc) return;
+          b.disabled = true;
+          try {
+            const r = await api('/api/dots/login', { method: 'POST', body: { codexHome: acc.codexHome, label: acc.label } });
+            document.getElementById('outBox').textContent = `로그인 터미널을 열었습니다 (${acc.label}). 브라우저 로그인 완료 후 [새로고침]을 누르세요.`;
+            if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
+          } catch (err) {
+            document.getElementById('outBox').textContent = `로그인 시작 실패: ${err.message}`;
+          } finally { b.disabled = false; }
+        };
+      });
+      document.querySelectorAll('[data-acc-def]').forEach((b) => {
+        b.onclick = async () => {
+          const acc = accounts.find((x) => x.id === b.dataset.accDef);
+          if (!acc) return;
+          const r = await api('/api/dots/profiles', {
+            method: 'POST',
+            body: { action: 'set-default', id: acc.id, label: acc.label, codexHome: acc.codexHome, mcpName: acc.mcpName },
+          });
+          if (r.status) renderStatus(r.status);
+          document.getElementById('outBox').textContent = `'${acc.label}'을(를) 앱 기본 Dot 계정으로 지정했습니다.`;
+        };
+      });
+      document.querySelectorAll('[data-acc-list]').forEach((b) => {
+        b.onclick = async () => {
+          const acc = accounts.find((x) => x.id === b.dataset.accList);
+          if (!acc) return;
+          b.disabled = true;
+          try {
+            const r = await api('/api/dots/run', { method: 'POST', body: { action: 'list', codexHome: acc.codexHome } });
+            perAccountOut.set(acc.id, r.output || '(출력 없음)');
+            document.getElementById('outBox').textContent = `[${acc.label}]\n${r.output || ''}`;
+            renderStatus(lastStatus);
+          } catch (err) {
+            perAccountOut.set(acc.id, `오류: ${err.message}`);
+            renderStatus(lastStatus);
+          } finally { b.disabled = false; }
+        };
+      });
+      document.querySelectorAll('[data-acc-mcp]').forEach((b) => {
+        b.onclick = () => {
+          const acc = accounts.find((x) => x.id === b.dataset.accMcp);
+          if (acc) registerMcp('all', b, acc);
+        };
+      });
+      document.querySelectorAll('[data-acc-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm('이 계정을 목록에서 삭제할까요? (인증 파일은 유지됩니다)')) return;
+          const r = await api('/api/dots/profiles', { method: 'POST', body: { action: 'delete', id: b.dataset.accDel } });
+          if (r.status) renderStatus(r.status);
+        };
+      });
 
       const clients = [
         ['claude', 'Claude Code', st.mcps?.claude],
         ['codex', 'Codex CLI', st.mcps?.codex],
-        ['agy', 'Antigravity (agy)', st.mcps?.agy],
+        ['agy', 'Antigravity', st.mcps?.agy],
       ];
       document.getElementById('mcpGrid').innerHTML = clients.map(([id, title, info]) => `
         <div class="step">
-          <div class="step-l">
-            <b>${esc(title)}</b>
-            <span class="step-d">${info?.registered ? `등록됨: ${esc(info.entries.join(', '))}` : 'chatgpt-dot 미등록'}</span>
-          </div>
-          <div class="row" style="gap:6px">
-            <span class="badge ${info?.registered ? 'ok' : 'warn'}">${info?.registered ? '연결됨' : '미등록'}</span>
-            <button type="button" data-reg="${id}">${info?.registered ? '갱신' : '등록'}</button>
-          </div>
+          <div class="step-l"><b>${esc(title)}</b><span class="step-d">${info?.registered ? esc(info.entries.join(', ')) : '미등록'}</span></div>
+          <button type="button" data-reg="${id}">${info?.registered ? '갱신' : '등록'}</button>
         </div>`).join('');
-
       document.querySelectorAll('[data-reg]').forEach((b) => {
-        b.onclick = () => registerMcp(b.dataset.reg, b);
+        b.onclick = () => registerMcp(b.dataset.reg, b, selectedAccountObj());
       });
     }
 
     async function loadStatus() {
-      try {
-        const st = await api('/api/dots/status');
-        renderStatus(st);
-      } catch (e) {
-        document.getElementById('subSummary').textContent = `상태 조회 실패: ${e.message}`;
-      }
+      try { renderStatus(await api('/api/dots/status')); }
+      catch (e) { document.getElementById('progLabel').textContent = `조회 실패: ${e.message}`; }
     }
 
-    async function registerMcp(client, btn) {
+    async function registerMcp(client, btn, acc) {
       if (btn) btn.disabled = true;
-      const codexHome = document.getElementById('selAccount').value;
+      const target = acc || selectedAccountObj();
       const out = document.getElementById('outBox');
-      out.textContent = `${client} MCP 등록 중…`;
+      out.textContent = `MCP 등록 중 (${target?.mcpName || 'chatgpt-dot'})…`;
       try {
-        const r = await api('/api/dots/mcp-register', { method: 'POST', body: { client, codexHome } });
+        const r = await api('/api/dots/mcp-register', {
+          method: 'POST',
+          body: { client, codexHome: target?.codexHome || '', name: target?.mcpName || 'chatgpt-dot' },
+        });
         if (r.status) renderStatus(r.status);
-        out.textContent = `MCP 등록 완료 (${client}). 클라이언트를 재시작하면 chatgpt-dot 도구가 활성화됩니다.`;
-      } catch (e) {
-        out.textContent = `MCP 등록 실패: ${e.message}`;
-      } finally {
-        if (btn) btn.disabled = false;
-      }
+        out.textContent = `MCP 등록 완료 (${target?.mcpName || 'chatgpt-dot'}). CLI 재시작 후 바로 사용할 수 있습니다.`;
+      } catch (e) { out.textContent = `MCP 등록 실패: ${e.message}`; }
+      finally { if (btn) btn.disabled = false; }
     }
 
     document.getElementById('btnRefresh').onclick = loadStatus;
-    document.getElementById('btnInstall').onclick = async (e) => {
+    document.getElementById('btnAutoSetup').onclick = async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      document.getElementById('outBox').textContent = 'chatgpt-dot-cli[mcp] v0.2.6 설치 중…';
+      const out = document.getElementById('outBox');
       try {
-        const r = await api('/api/dots/install', { method: 'POST', body: {} });
+        if (!lastStatus?.steps?.[1]?.done || !lastStatus?.steps?.[2]?.done) {
+          out.textContent = '1/2. chatgpt-dot-cli[mcp] 설치 중…';
+          const ins = await api('/api/dots/install', { method: 'POST', body: {} });
+          if (ins.status) renderStatus(ins.status);
+        }
+        out.textContent = '2/2. Claude · Codex · Antigravity MCP 일괄 등록 중…';
+        const target = selectedAccountObj();
+        const r = await api('/api/dots/mcp-register', {
+          method: 'POST',
+          body: { client: 'all', codexHome: target?.codexHome || '', name: target?.mcpName || 'chatgpt-dot' },
+        });
         if (r.status) renderStatus(r.status);
-        document.getElementById('outBox').textContent = r.output || '설치 완료';
-      } catch (err) {
-        document.getElementById('outBox').textContent = `설치 실패: ${err.message}`;
-      } finally { btn.disabled = false; }
+        out.textContent = '원클릭 자동 설정 완료! 로그인되지 않은 계정은 [로그인하기] 버튼만 누르면 끝납니다.';
+      } catch (err) { out.textContent = `자동 설정 실패: ${err.message}`; }
+      finally { btn.disabled = false; }
     };
-    document.getElementById('btnRegAll').onclick = (e) => registerMcp('all', e.currentTarget);
+    document.getElementById('btnQueryAll').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const r = await api('/api/dots/query-all', { method: 'POST', body: {} });
+        for (const item of r.results || []) perAccountOut.set(item.id, item.output || '');
+        document.getElementById('outBox').textContent = (r.results || []).map((x) => `[${x.label}] ${x.output}`).join('\n\n') || '조회 결과 없음';
+        if (lastStatus) renderStatus(lastStatus);
+      } catch (err) { document.getElementById('outBox').textContent = `일괄 조회 실패: ${err.message}`; }
+      finally { btn.disabled = false; }
+    };
+    document.getElementById('addAccForm').onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api('/api/dots/profiles', {
+          method: 'POST',
+          body: { action: 'upsert', label: document.getElementById('accLabel').value },
+        });
+        if (r.status) renderStatus(r.status);
+        ev.target.reset();
+        document.getElementById('outBox').textContent = `'${r.profile?.label}' 계정을 추가했습니다. 카드의 [로그인하기] 버튼으로 바로 로그인하세요.`;
+      } catch (err) { document.getElementById('outBox').textContent = `계정 추가 실패: ${err.message}`; }
+    };
 
     async function runDot(action) {
-      const codexHome = document.getElementById('selAccount').value;
-      const dotId = document.getElementById('dotId').value.trim();
+      const acc = selectedAccountObj();
       const message = document.getElementById('dotMsg').value.trim();
       const out = document.getElementById('outBox');
-      out.textContent = `실행 중: chatgpt-dot-cli ${action}…`;
+      out.textContent = `실행 중 (${acc?.label || '기본'}): ${action}…`;
       try {
-        const r = await api('/api/dots/run', { method: 'POST', body: { action, codexHome, dotId, message } });
+        const r = await api('/api/dots/run', { method: 'POST', body: { action, codexHome: acc?.codexHome || '', message } });
         out.textContent = r.output || '(출력 없음)';
         if (action === 'send') document.getElementById('dotMsg').value = '';
-      } catch (err) {
-        out.textContent = `오류: ${err.message}`;
-      }
+      } catch (err) { out.textContent = `오류: ${err.message}`; }
     }
     document.querySelectorAll('[data-dot-act]').forEach((b) => { b.onclick = () => runDot(b.dataset.dotAct); });
     document.getElementById('btnSend').onclick = () => runDot('send');
