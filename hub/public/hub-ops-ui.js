@@ -483,6 +483,7 @@
         + '#dotsFloat .df-fab{width:48px;height:48px;border-radius:50%;border:1px solid var(--line,#444);background:var(--panel,#17181c);color:var(--accent,#6c8cff);box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:grab;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;touch-action:none;user-select:none}'
         + '#dotsFloat .df-fab:hover{border-color:var(--accent,#6c8cff)}'
         + '#dotsFloat .df-panel{position:absolute;right:0;bottom:58px;width:min(440px,calc(100vw - 24px));height:min(600px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.38);overflow:hidden}'
+        + '#dotsFloat.df-left .df-panel{right:auto;left:0}#dotsFloat.df-top .df-panel{bottom:auto;top:58px}'
         + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
         + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';
       document.head.appendChild(css);
@@ -492,20 +493,44 @@
         <div class="df-hd"><b>● ChatGPT Dots</b><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1">전체 화면 ↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
         <iframe data-df-frame="1"></iframe>
       </div>
-      <button type="button" class="df-fab" aria-label="ChatGPT Dots 열기" title="ChatGPT Dots 빠른 대화 · 작업 전달 (드래그 이동)">Dot</button>`;
+      <button type="button" class="df-fab" aria-label="ChatGPT Dots 열기" title="ChatGPT Dots 빠른 대화 · 작업 전달 (드래그로 위치 변경)">Dot</button>`;
       document.body.appendChild(wrap);
       const fab = wrap.querySelector('.df-fab');
       const panel = wrap.querySelector('.df-panel');
       const frame = wrap.querySelector('[data-df-frame]');
+      const syncPanelDir = () => {
+        const r = wrap.getBoundingClientRect();
+        wrap.classList.toggle('df-left', r.left + r.width / 2 < window.innerWidth / 2);
+        wrap.classList.toggle('df-top', r.top + r.height / 2 < window.innerHeight / 2);
+      };
+      const applyPos = (x, y) => {
+        const cx = Math.max(8, Math.min(window.innerWidth - 56, x));
+        const cy = Math.max(8, Math.min(window.innerHeight - 56, y));
+        wrap.style.left = `${cx}px`;
+        wrap.style.top = `${cy}px`;
+        wrap.style.right = 'auto';
+        wrap.style.bottom = 'auto';
+        syncPanelDir();
+      };
+      try {
+        const saved = JSON.parse(localStorage.getItem('dots.float.pos') || 'null');
+        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) applyPos(saved.x, saved.y);
+      } catch {}
+      syncPanelDir();
+      window.addEventListener('resize', () => {
+        if (wrap.style.left && wrap.style.top) applyPos(parseFloat(wrap.style.left), parseFloat(wrap.style.top));
+        else syncPanelDir();
+      });
       let loaded = false;
       const toggle = () => {
+        syncPanelDir();
         panel.hidden = !panel.hidden;
         if (!panel.hidden && !loaded) {
           loaded = true;
           frame.src = `/api/dots/app?float=1&t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
         }
       };
-      // Drag support
+      // Drag support with persistent position
       let sx = 0, sy = 0, moved = false;
       fab.addEventListener('pointerdown', (ev) => {
         sx = ev.clientX; sy = ev.clientY; moved = false;
@@ -514,15 +539,16 @@
         const onMove = (m) => {
           if (Math.hypot(m.clientX - sx, m.clientY - sy) > 5) moved = true;
           if (!moved) return;
-          wrap.style.left = `${Math.max(8, Math.min(window.innerWidth - 56, m.clientX - ox))}px`;
-          wrap.style.top = `${Math.max(8, Math.min(window.innerHeight - 56, m.clientY - oy))}px`;
-          wrap.style.right = 'auto';
-          wrap.style.bottom = 'auto';
+          applyPos(m.clientX - ox, m.clientY - oy);
         };
         const onUp = () => {
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
-          if (!moved) toggle();
+          if (moved) {
+            try { localStorage.setItem('dots.float.pos', JSON.stringify({ x: parseFloat(wrap.style.left), y: parseFloat(wrap.style.top) })); } catch {}
+          } else {
+            toggle();
+          }
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
