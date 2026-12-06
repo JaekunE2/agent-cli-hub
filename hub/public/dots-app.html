@@ -114,11 +114,11 @@
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
-        <button type="button" id="btnToggleInsights" title="Dot 플랜·사용량·연결 PC·자동화·스레드 확인">상태 · 자동화</button>
-        <button type="button" class="float-hide" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
-          <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
+        <button type="button" id="btnToggleInsights" title="남은 사용량 · 연결 PC · 자동화 보기">내 정보</button>
+        <button type="button" class="float-hide" id="btnToggleSettings" title="연결 및 계정 설정">
+          <span class="row" style="gap:5px"><span>연결 설정</span><span class="badge" id="progBadge">0%</span></span>
         </button>
-        <button type="button" id="btnRefresh" title="새로고침">새로고침</button>
+        <button type="button" id="btnRefresh" title="대화 새로고침">새로고침</button>
       </div>
     </header>
 
@@ -141,16 +141,16 @@
 
     <!-- Main body: side-by-side in floating mode, stacked in full page -->
     <div class="float-body" id="floatBody">
-      <!-- Collapsible Dot MCP/Skill Insights side drawer -->
+      <!-- Collapsible Dot Insights side drawer -->
       <section class="settings-panel" id="insightsPanel" hidden>
         <div class="row" style="justify-content:space-between">
-          <b style="font-size:12.5px">상태 · 자동화</b>
+          <b style="font-size:13px">내 Dot 정보</b>
           <div class="row" style="gap:4px">
-            <button type="button" id="btnReloadInsights" title="다시 조회">새로고침</button>
+            <button type="button" id="btnReloadInsights" title="다시 확인">새로고침</button>
             <button type="button" id="btnCloseInsights" aria-label="닫기" title="닫기">✕</button>
           </div>
         </div>
-        <div class="grid" id="insightsGrid"><div class="muted">조회 중…</div></div>
+        <div class="grid" id="insightsGrid"><div class="muted">불러오는 중…</div></div>
       </section>
 
       <!-- Chat workspace -->
@@ -182,8 +182,8 @@
             <span style="font-weight:700;font-size:14px">@</span>
           </button>
           <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
-          <textarea id="msgInput" rows="1" placeholder="메시지 입력… (@ 세션 참조)"></textarea>
-          <button type="button" class="primary" id="btnSend" style="height:34px">전송</button>
+          <textarea id="msgInput" rows="1" placeholder="메시지 입력…"></textarea>
+          <button type="button" class="primary" id="btnSend" style="height:36px">보내기</button>
         </div>
       </div>
       </section>
@@ -472,7 +472,7 @@
         <div class="msg ${m.from}">
           <div class="msg-meta">
             <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
-            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="이 답변을 Hub 세션으로 전달">세션으로 ↗</button>` : ''}
+            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
           <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(m.text) : esc(m.text)}</div>
         </div>`).join('');
@@ -724,7 +724,7 @@
       const key = `${acc.id}:${dot?.id || ''}`;
       if (!force && insightsLoadedFor === key) return;
       const grid = document.getElementById('insightsGrid');
-      grid.innerHTML = '<div class="muted">Dot MCP 정보(사용량 · 연결 PC · 자동화 · 스레드 · 환경) 조회 중…</div>';
+      grid.innerHTML = '<div class="muted">내 Dot 정보를 불러오는 중…</div>';
       try {
         const r = await api('/api/dots/insights', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot?.id || '' } });
         insightsLoadedFor = key;
@@ -765,11 +765,11 @@
           return '정상';
         };
         grid.innerHTML = [
-          summarizeInsight('요금제 · 사용 가능량', r.usage, usageFmt),
-          summarizeInsight('연결된 컴퓨터', r.computers, (d) => listFmt(d, '연결된 PC 없음')),
-          summarizeInsight('자동화 작업', r.automations, (d) => listFmt(d, '등록된 자동화 없음')),
-          summarizeInsight('활성 스레드', r.threads, (d) => listFmt(d, '스레드 없음')),
-          summarizeInsight('클라우드 환경', r.envStatus, envFmt),
+          summarizeInsight('남은 사용량', r.usage, usageFmt),
+          summarizeInsight('연결된 PC', r.computers, (d) => listFmt(d, '연결된 PC 없음')),
+          summarizeInsight('예약된 자동화', r.automations, (d) => listFmt(d, '등록된 자동화 없음')),
+          summarizeInsight('진행 중인 대화', r.threads, (d) => listFmt(d, '대화 없음')),
+          summarizeInsight('클라우드 상태', r.envStatus, envFmt),
         ].join('');
       } catch (err) {
         grid.innerHTML = `<div class="muted">조회 실패: ${esc(err.message)}</div>`;

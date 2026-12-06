@@ -483,7 +483,11 @@ function viewHome() {
       <div class="h-hero-txt">
         <h1>홈</h1>
       </div>
-      <button class="primary" data-hopen-new="1">${ICO.plus} 새 터미널</button>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button type="button" class="ghost" data-open-app="chatgpt-dots" title="ChatGPT Dots 빠른 대화 열기">● Dots</button>
+        <button type="button" class="ghost" data-open-app="gemini-notebook" title="Gemini Notebook 자료 관리 열기">노트북</button>
+        <button type="button" class="primary" data-hopen-new="1">${ICO.plus} 새 AI 대화</button>
+      </div>
     </header>
     <div id="homeAttention">${homeAttentionHTML()}</div>
     <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
