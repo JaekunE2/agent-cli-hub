@@ -456,9 +456,54 @@ function setSessionBar(identity, views, actions, subagents, folders) {
   const switchTerm = subagents?.termId && (state.terms || []).find(t => String(t.id) === String(subagents.termId));
   const canSwitch = subagents?.sessionId || switchTerm?.claude || switchTerm?.codex || switchTerm?.agy;
   const switchMenu = canSwitch ? `<button type="button" class="ghost btn-sm session-account-menu" data-session-accounts aria-haspopup="menu" aria-expanded="false">${ICO.swap} 계정 · CLI</button>` : '';
-  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${switchMenu}${actions}</div></div>
+  const dotBtn = `<button type="button" class="ghost btn-sm" data-session-dot title="ChatGPT Dot에 이 세션 전달 또는 작업 지시"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;margin-right:4px"></span>Dot</button>`;
+  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${dotBtn}${switchMenu}${actions}</div></div>
     <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.more}</button></div>`);
   const bar = $('#bar');
+  const dotActionBtn = $('[data-session-dot]', bar);
+  if (dotActionBtn) {
+    dotActionBtn.onclick = () => {
+      const termId = subagents?.termId || (state.sel?.kind === 'term' ? state.sel.id : '');
+      const d = openDrawer({
+        title: 'ChatGPT Dot에 작업 지시',
+        width: 440,
+        focus: true,
+        bodyHTML: `<form id="sessDotForm" style="display:flex;flex-direction:column;gap:10px">
+          <textarea id="sessDotMsg" rows="4" required placeholder="Dot에게 시킬 작업이나 전달할 내용을 입력하세요…"></textarea>
+          ${termId ? `<label class="row" style="gap:6px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="sessDotHere" checked> 현재 세션(t:${esc(termId)}) 최근 내용 함께 첨부</label>` : ''}
+          <div class="row" style="justify-content:space-between;gap:8px;margin-top:4px">
+            <button type="button" class="ghost btn-sm" id="sessDotOpen">Dot 창 열기 ↗</button>
+            <div class="row" style="gap:6px"><button type="button" data-drw-close>취소</button><button type="submit" class="primary">Dot에 전송</button></div>
+          </div>
+        </form>`,
+      });
+      const form = $('#sessDotForm', d);
+      $('#sessDotOpen', d)?.addEventListener('click', () => { d.close(); select({ kind: 'apps', id: 'chatgpt-dots' }); });
+      if (form) {
+        form.onsubmit = async (ev) => {
+          ev.preventDefault();
+          const msg = $('#sessDotMsg', form).value.trim();
+          const withHere = !!$('#sessDotHere', form)?.checked && !!termId;
+          if (!msg) return;
+          const btn = $('button[type="submit"]', form);
+          btn.disabled = true;
+          btn.textContent = '전송 중…';
+          try {
+            const r = withHere
+              ? await api('/api/dots/handoff-session', { method: 'POST', requireOk: true, body: { termId, note: msg } })
+              : await api('/api/dots/send', { method: 'POST', requireOk: true, body: { message: msg } });
+            if (r.error) throw new Error(r.error);
+            d.close();
+            toast(withHere ? '현재 세션 내용과 지시를 Dot에 전달했습니다' : 'Dot에 작업 지시를 전달했습니다');
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = 'Dot에 전송';
+            toast(err.message, 5000, 'danger');
+          }
+        };
+      }
+    };
+  }
   const viewButton = $('[data-session-views]', bar);
   const accountButton = $('[data-session-accounts]', bar);
   function showAccountMenu(anchor) {

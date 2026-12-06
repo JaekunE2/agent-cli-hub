@@ -506,23 +506,39 @@
       try {
         const r = await api('/api/dots/insights', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot?.id || '' } });
         insightsLoadedFor = key;
-        const listFmt = (d, emptyMsg) => {
-          const arr = Array.isArray(d) ? d : (d?.items || d?.automations || d?.computers || d?.threads || []);
+        const unwrap = (d) => (d && typeof d === 'object' && 'body' in d ? d.body : d);
+        const listFmt = (raw, emptyMsg) => {
+          const d = unwrap(raw);
+          const arr = Array.isArray(d) ? d : (d?.items || d?.automations || d?.computers || d?.threads || d?.data || []);
           if (!Array.isArray(arr) || !arr.length) return emptyMsg;
-          return `${arr.length}개: ` + arr.slice(0, 4).map((x) => x?.name || x?.title || x?.hostname || x?.id || String(x)).join(', ');
+          return `${arr.length}개 · ` + arr.slice(0, 4).map((x) => x?.name || x?.title || x?.hostname || x?.label || x?.id || '').filter(Boolean).join(', ');
         };
-        const usageFmt = (d) => {
-          if (!d) return '정보 없음';
-          if (typeof d === 'string') return d.slice(0, 140);
-          const plan = d.plan_type || d.plan || '';
-          const rem = d.remaining ?? d.rate_limit?.primary_window?.used_percent;
-          const parts = [plan ? `플랜: ${plan}` : '', rem !== undefined ? `사용률/잔여: ${rem}%` : ''].filter(Boolean);
-          return parts.length ? parts.join(' · ') : JSON.stringify(d).slice(0, 140);
+        const usageFmt = (raw) => {
+          const d = unwrap(raw);
+          if (!d || typeof d !== 'object') return typeof d === 'string' ? d.slice(0, 120) : '정보 없음';
+          const plan = d.plan_type ? String(d.plan_type).toUpperCase() : '';
+          const rl = d.rate_limit || {};
+          const okTxt = rl.limit_reached ? '한도 도달' : rl.allowed === false ? '제한됨' : '정상 사용 가능';
+          const p5 = rl.primary_window?.used_percent;
+          const pw = rl.secondary_window?.used_percent;
+          const parts = [
+            plan ? `${plan} 플랜` : '',
+            okTxt,
+            p5 != null ? `5시간 ${p5}%` : '',
+            pw != null ? `주간 ${pw}%` : '',
+          ].filter(Boolean);
+          return parts.join(' · ') || '정상';
         };
-        const envFmt = (d) => {
-          if (!d) return '정보 없음';
-          if (typeof d === 'string') return d.slice(0, 120);
-          return d.status || d.state || JSON.stringify(d).slice(0, 120);
+        const envFmt = (raw) => {
+          const d = unwrap(raw);
+          if (!d) return '대기 중';
+          if (typeof d === 'string') return d.slice(0, 100);
+          if (typeof d === 'object') {
+            const st = d.status || d.state || d.environment_status;
+            if (st) return String(st);
+            return raw?.status === 200 ? '클라우드 환경 정상 (대기)' : '정보 없음';
+          }
+          return '정상';
         };
         grid.innerHTML = [
           summarizeInsight('요금제 · 사용량', r.usage, usageFmt),
