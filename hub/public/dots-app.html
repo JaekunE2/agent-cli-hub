@@ -534,23 +534,25 @@
           const d = unwrap(raw);
           const arr = Array.isArray(d) ? d : (d?.items || d?.automations || d?.computers || d?.threads || d?.data || []);
           if (!Array.isArray(arr) || !arr.length) return emptyMsg;
-          return `${arr.length}개 · ` + arr.slice(0, 4).map((x) => x?.name || x?.title || x?.hostname || x?.label || x?.id || '').filter(Boolean).join(', ');
+          const names = arr.slice(0, 4).map((x) => x?.name || x?.title || x?.hostname || x?.label || x?.device_name || x?.id || '').filter(Boolean).join(', ');
+          return names ? `${arr.length}개 · ${names}` : `${arr.length}개`;
         };
         const usageFmt = (raw) => {
           const d = unwrap(raw);
           if (!d || typeof d !== 'object') return typeof d === 'string' ? d.slice(0, 120) : '정보 없음';
           const plan = d.plan_type ? String(d.plan_type).toUpperCase() : '';
           const rl = d.rate_limit || {};
-          const okTxt = rl.limit_reached ? '한도 도달' : rl.allowed === false ? '제한됨' : '정상 사용 가능';
+          const okTxt = rl.limit_reached ? '한도 도달' : rl.allowed === false ? '제한됨' : '사용 가능';
+          const rem = (u) => Math.max(0, Math.min(100, Math.round(100 - Number(u))));
           const p5 = rl.primary_window?.used_percent;
           const pw = rl.secondary_window?.used_percent;
           const parts = [
             plan ? `${plan} 플랜` : '',
             okTxt,
-            p5 != null ? `5시간 ${p5}%` : '',
-            pw != null ? `주간 ${pw}%` : '',
+            p5 != null ? `5시간 ${rem(p5)}% 남음` : '',
+            pw != null ? `주간 ${rem(pw)}% 남음` : '',
           ].filter(Boolean);
-          return parts.join(' · ') || '정상';
+          return parts.join(' · ') || '사용 가능';
         };
         const envFmt = (raw) => {
           const d = unwrap(raw);
@@ -564,7 +566,7 @@
           return '정상';
         };
         grid.innerHTML = [
-          summarizeInsight('요금제 · 사용량', r.usage, usageFmt),
+          summarizeInsight('요금제 · 사용 가능량', r.usage, usageFmt),
           summarizeInsight('연결된 컴퓨터', r.computers, (d) => listFmt(d, '연결된 PC 없음')),
           summarizeInsight('자동화 작업', r.automations, (d) => listFmt(d, '등록된 자동화 없음')),
           summarizeInsight('활성 스레드', r.threads, (d) => listFmt(d, '스레드 없음')),
