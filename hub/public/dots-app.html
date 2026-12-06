@@ -356,10 +356,7 @@
         const needle = (p.matchText || p.text || '').trim().slice(0, 80);
         const arrived = recentUsers.some((m) => {
           if (p.prevIds && p.prevIds.has(m.id)) return false;
-          const ts = m.createdAt ? new Date(m.createdAt).getTime() : 0;
-          const timeOk = !ts || ts >= p.sentAt - 15000;
-          const textOk = !needle || String(m.text || '').includes(needle);
-          return timeOk && textOk;
+          return !needle || String(m.text || '').includes(needle);
         });
         return !arrived;
       });
