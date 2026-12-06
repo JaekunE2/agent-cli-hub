@@ -1,0 +1,182 @@
+'use strict';
+const { execFile, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { root } = require('./runtime');
+
+const DOWNLOAD_DIR = path.join(root, 'downloads');
+fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+
+function findNotebooklmBin() {
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'notebooklm.exe' : 'notebooklm'),
+    process.platform === 'win32' ? 'notebooklm.exe' : 'notebooklm',
+  ];
+  for (const c of candidates) {
+    if (path.isAbsolute(c) && fs.existsSync(c)) return c;
+  }
+  return candidates[candidates.length - 1];
+}
+
+function runCli(args, { timeoutMs = 45000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const bin = findNotebooklmBin();
+    execFile(bin, args, {
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = (stderr || stdout || err.message || 'notebooklm CLI error').trim();
+        const e = new Error(msg.slice(0, 600));
+        e.code = err.code;
+        return reject(e);
+      }
+      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
+}
+
+function parseJsonLoose(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch {}
+  const idxObj = s.indexOf('{');
+  const idxArr = s.indexOf('[');
+  const start = idxObj === -1 ? idxArr : idxArr === -1 ? idxObj : Math.min(idxObj, idxArr);
+  if (start >= 0) {
+    try { return JSON.parse(s.slice(start)); } catch {}
+  }
+  return { raw: s };
+}
+
+async function getStudioStatus() {
+  const bin = findNotebooklmBin();
+  let installed = false;
+  try {
+    await runCli(['--version'], { timeoutMs: 8000 });
+    installed = true;
+  } catch {
+    return { installed: false, loggedIn: false, bin };
+  }
+  try {
+    const { stdout } = await runCli(['auth', 'check', '--json'], { timeoutMs: 12000 });
+    const data = parseJsonLoose(stdout) || {};
+    const ok = Boolean(data.authenticated || data.valid || data.ok || data.status === 'ok' || data.checks?.storage_exists && data.checks?.cookies_valid);
+    return { installed: true, loggedIn: ok, detail: data };
+  } catch (err) {
+    // Fallback: check if storage_state.json exists
+    const storagePaths = [
+      path.join(os.homedir(), '.notebooklm', 'storage_state.json'),
+      path.join(os.homedir(), '.notebooklm', 'profiles', 'default', 'storage_state.json'),
+    ];
+    const hasFile = storagePaths.some((p) => fs.existsSync(p));
+    return { installed, loggedIn: false, hasStorageFile: hasFile, error: err.message };
+  }
+}
+
+let loginProc = null;
+function launchStudioLogin() {
+  if (loginProc && !loginProc.killed && loginProc.exitCode === null) {
+    return { ok: true, alreadyRunning: true };
+  }
+  const bin = findNotebooklmBin();
+  const child = spawn(bin, ['login'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+  });
+  child.unref();
+  loginProc = child;
+  child.on('exit', () => { if (loginProc === child) loginProc = null; });
+  return { ok: true, started: true };
+}
+
+async function listArtifacts(notebookId) {
+  const { stdout } = await runCli(['artifact', 'list', '-n', notebookId, '--json'], { timeoutMs: 30000 });
+  const data = parseJsonLoose(stdout);
+  if (Array.isArray(data)) return data;
+  return data?.artifacts || data?.items || [];
+}
+
+async function listNotes(notebookId) {
+  const { stdout } = await runCli(['note', 'list', '-n', notebookId, '--json'], { timeoutMs: 30000 });
+  const data = parseJsonLoose(stdout);
+  if (Array.isArray(data)) return data;
+  return data?.notes || data?.items || [];
+}
+
+async function getNote(notebookId, noteId) {
+  const { stdout } = await runCli(['note', 'get', noteId, '-n', notebookId, '--json'], { timeoutMs: 25000 });
+  return parseJsonLoose(stdout);
+}
+
+async function createNote(notebookId, title, content) {
+  const args = ['note', 'create', content, '-n', notebookId, '--json'];
+  if (title) args.splice(3, 0, '-t', title);
+  const { stdout } = await runCli(args, { timeoutMs: 30000 });
+  return parseJsonLoose(stdout);
+}
+
+const ALLOWED_GEN_TYPES = new Set([
+  'audio', 'report', 'quiz', 'flashcards', 'slide-deck', 'mind-map', 'infographic', 'data-table', 'video',
+]);
+
+async function generateArtifact(notebookId, type, instructions = '') {
+  if (!ALLOWED_GEN_TYPES.has(type)) throw new Error(`지원하지 않는 결과물 유형입니다: ${type}`);
+  const args = ['generate', type];
+  if (instructions && instructions.trim()) args.push(instructions.trim());
+  args.push('-n', notebookId, '--json');
+  const { stdout } = await runCli(args, { timeoutMs: 60000 });
+  return parseJsonLoose(stdout);
+}
+
+const TYPE_TO_DOWNLOAD = {
+  audio: { cmd: 'audio', ext: '.m4a', mime: 'audio/mp4' },
+  report: { cmd: 'report', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  quiz: { cmd: 'quiz', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  flashcard: { cmd: 'flashcards', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  flashcards: { cmd: 'flashcards', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  'slide-deck': { cmd: 'slide-deck', ext: '.pdf', mime: 'application/pdf' },
+  'mind-map': { cmd: 'mind-map', ext: '.json', mime: 'application/json; charset=utf-8' },
+  infographic: { cmd: 'infographic', ext: '.png', mime: 'image/png' },
+  'data-table': { cmd: 'data-table', ext: '.csv', mime: 'text/csv; charset=utf-8' },
+  video: { cmd: 'video', ext: '.mp4', mime: 'video/mp4' },
+};
+
+async function downloadArtifact(notebookId, artifactId, rawType) {
+  const norm = String(rawType || '').toLowerCase().replace(/_/g, '-');
+  const spec = TYPE_TO_DOWNLOAD[norm];
+  if (!spec) throw new Error(`다운로드를 지원하지 않는 유형입니다: ${rawType}`);
+  const safeId = String(artifactId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const outPath = path.join(DOWNLOAD_DIR, `${safeId}${spec.ext}`);
+  if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+    const args = ['download', spec.cmd, outPath, '-a', artifactId, '-n', notebookId];
+    if (spec.cmd === 'quiz' || spec.cmd === 'flashcards') args.push('--format', 'markdown');
+    await runCli(args, { timeoutMs: 90000 });
+  }
+  if (!fs.existsSync(outPath)) throw new Error('결과물 파일을 내려받지 못했습니다.');
+  return { filePath: outPath, mime: spec.mime, ext: spec.ext };
+}
+
+async function askNotebook(notebookId, question, { saveAsNote = false } = {}) {
+  const args = ['ask', question, '-n', notebookId, '--json'];
+  if (saveAsNote) args.push('--save-as-note');
+  const { stdout } = await runCli(args, { timeoutMs: 90000 });
+  return parseJsonLoose(stdout);
+}
+
+module.exports = {
+  getStudioStatus,
+  launchStudioLogin,
+  listArtifacts,
+  listNotes,
+  getNote,
+  createNote,
+  generateArtifact,
+  downloadArtifact,
+  askNotebook,
+};

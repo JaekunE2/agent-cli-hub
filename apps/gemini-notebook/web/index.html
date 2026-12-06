@@ -35,31 +35,18 @@ html, body {
   color: var(--text);
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
-body {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
-  overflow: hidden;
-}
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
 button, input, textarea, select { font: inherit; color: inherit; }
 
-/* Clean 1-row header */
 .topbar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 16px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand h1 { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; }
 .conn-pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
   background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
 }
 .conn-pill.ok { color: var(--ok); background: var(--ok-dim); border-color: rgba(56,193,114,.35); }
@@ -68,20 +55,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .btn {
-  min-height: 34px;
-  padding: 6px 13px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  color: var(--text);
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  transition: border-color .15s, background .15s;
+  min-height: 34px; padding: 6px 13px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 500; transition: border-color .15s, background .15s;
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
@@ -91,20 +68,15 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .badge {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
   border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
 }
 .badge.ok { background: var(--ok-dim); color: var(--ok); border-color: rgba(56,193,114,.35); }
 .badge.warn { background: var(--warn-dim); color: var(--warn); border-color: rgba(245,185,66,.35); }
 .badge.err { background: var(--err-dim); color: var(--err); border-color: rgba(240,96,96,.35); }
 
-.layout {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-}
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
 .mob-nb-bar { display: none; }
 @media (max-width: 820px) {
   body { height: auto; min-height: 100dvh; overflow-y: auto; }
@@ -116,27 +88,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
   .layout { display: flex; flex-direction: column; }
   .sidebar { border-right: none !important; border-bottom: 1px solid var(--line); max-height: 50vh; }
   .sidebar.mob-collapsed { display: none; }
-  .main { padding: 14px 12px; overflow: visible; gap: 12px; }
+  .main { padding: 12px; overflow: visible; gap: 12px; }
 }
 
 .sidebar {
-  background: var(--panel);
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
+  background: var(--panel); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
 }
 .sidebar-hd { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; flex: none; }
 .inline-form { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
 .input {
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  font-size: 13.5px;
+  width: 100%; min-height: 36px; padding: 7px 11px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--bg); font-size: 13.5px;
 }
 .input:focus { border-color: var(--accent); outline: none; }
 
@@ -151,23 +114,50 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .nb-title { font-weight: 600; word-break: break-word; font-size: 14px; }
 .nb-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-.main { padding: 18px 22px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; max-width: 960px; width: 100%; margin: 0 auto; }
-.card {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 16px 18px;
-}
+.main { padding: 16px 20px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; max-width: 980px; width: 100%; margin: 0 auto; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
 .hero-hd { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .hero-hd h2 { margin: 0 0 6px 0; font-size: 20px; line-height: 1.3; word-break: break-word; }
 .summary-line { font-size: 13.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .summary-line strong { color: var(--text); font-weight: 600; }
 
-details.more-info { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
-details.more-info > summary {
-  cursor: pointer; font-size: 12.5px; color: var(--muted); list-style: none;
-  display: inline-flex; align-items: center; gap: 5px; user-select: none;
+/* Main section tabs */
+.seg-tabs {
+  display: flex; gap: 6px; padding: 4px; border-radius: 11px;
+  background: var(--panel); border: 1px solid var(--line);
 }
+.seg-tab {
+  flex: 1; min-height: 36px; padding: 6px 10px; border-radius: 8px;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 13.5px; font-weight: 600; transition: background .12s, color .12s;
+}
+.seg-tab:hover { color: var(--text); }
+.seg-tab.active { background: var(--accent); color: #fff; }
+
+.gen-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 10px; }
+.gen-btn {
+  min-height: 40px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  cursor: pointer; font-size: 13px; font-weight: 500; text-align: left;
+  display: flex; align-items: center; gap: 7px; transition: border-color .15s, background .15s;
+}
+.gen-btn:hover { border-color: var(--accent); background: var(--accent-dim); }
+.gen-btn.active { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
+
+.preview-box {
+  margin-top: 12px; padding: 14px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--line);
+  white-space: pre-wrap; word-break: break-word; font-size: 13.5px; line-height: 1.6;
+  max-height: 420px; overflow-y: auto;
+}
+
+.qa-feed { display: flex; flex-direction: column; gap: 10px; max-height: 440px; overflow-y: auto; margin-bottom: 12px; }
+.qa-msg { padding: 11px 14px; border-radius: 11px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.qa-msg.user { align-self: flex-end; max-width: 85%; background: var(--accent); color: #fff; }
+.qa-msg.ai { align-self: flex-start; max-width: 92%; background: var(--panel-2); border: 1px solid var(--line); }
+
+details.more-info { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+details.more-info > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); list-style: none; display: inline-flex; align-items: center; gap: 5px; user-select: none; }
 details.more-info > summary::-webkit-details-marker { display: none; }
 details.more-info > summary:hover { color: var(--text); }
 .more-body { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
@@ -190,7 +180,7 @@ details.more-info > summary:hover { color: var(--text); }
 .src-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
 .src-sub a { color: var(--accent); text-decoration: underline; }
 .form-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-.empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13.5px; }
+.empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13.5px; }
 
 .toast {
   position: fixed; right: 18px; bottom: 18px; z-index: 90;
@@ -235,7 +225,7 @@ details.more-info > summary:hover { color: var(--text); }
   </aside>
 
   <main class="main" id="mainView">
-    <div class="card empty">왼쪽에서 노트북을 선택하면 담긴 자료를 바로 볼 수 있습니다.</div>
+    <div class="card empty">왼쪽에서 노트북을 선택하면 자료 · 결과물 · 질문을 바로 사용할 수 있습니다.</div>
   </main>
 </div>
 
@@ -254,7 +244,7 @@ function showToast(msg, isErr = false) {
   el.classList.toggle('err', isErr);
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, isErr ? 4500 : 2800);
+  toastTimer = setTimeout(() => { el.hidden = true; }, isErr ? 4500 : 3000);
 }
 
 function mimeLabel(mime) {
@@ -268,10 +258,27 @@ function mimeLabel(mime) {
   return '기타';
 }
 
+function artifactTypeLabel(t) {
+  const k = String(t || '').toLowerCase().replace(/_/g, '-');
+  return ({
+    audio: '🎙️ 오디오 요약',
+    report: '📄 요약 보고서',
+    quiz: '❓ 퀴즈',
+    flashcard: '🃏 플래시카드',
+    flashcards: '🃏 플래시카드',
+    'slide-deck': '📊 슬라이드',
+    'mind-map': '🧠 마인드맵',
+    infographic: '🖼️ 인포그래픽',
+    'data-table': '📋 데이터 표',
+    video: '🎬 비디오',
+  })[k] || t || '결과물';
+}
+
 function stateBadge(st) {
-  if (st === 'ACTIVE') return '<span class="badge ok">준비됨</span>';
-  if (st === 'PROCESSING') return '<span class="badge warn">처리 중</span>';
-  if (st === 'FAILED') return '<span class="badge err">오류</span>';
+  const s = String(st || '').toUpperCase();
+  if (s === 'ACTIVE' || s === 'COMPLETED' || s === 'READY') return '<span class="badge ok">준비됨</span>';
+  if (s === 'PROCESSING' || s === 'IN_PROGRESS' || s === 'PENDING') return '<span class="badge warn">만드는 중</span>';
+  if (s === 'FAILED' || s === 'ERROR') return '<span class="badge err">오류</span>';
   return '<span class="badge">확인 중</span>';
 }
 
@@ -279,10 +286,19 @@ let state = {
   notebooks: [],
   selectedId: '',
   sources: [],
+  artifacts: [],
+  notes: [],
+  studioStatus: { installed: false, loggedIn: false },
+  studioLoaded: false,
+  activeTab: 'studio', // 'studio' | 'qa' | 'sources'
   srcFilter: '',
   srcTypeFilter: 'ALL',
   showAddSource: false,
   showRename: false,
+  selectedGenType: '',
+  showNewNote: false,
+  preview: null, // { title, kind: 'text'|'audio'|'image', content, url }
+  qaByNotebook: {}, // { [id]: [{ from, text }] }
   projectId: '',
 };
 
@@ -300,8 +316,12 @@ async function api(url, opts = {}) {
 async function checkStatus() {
   const pill = $('#connPill');
   try {
-    const s = await api('/api/status');
+    const [s, st] = await Promise.all([
+      api('/api/status'),
+      api('/api/studio/status').catch(() => ({ installed: false, loggedIn: false })),
+    ]);
     state.projectId = s.projectId || '';
+    state.studioStatus = st;
     pill.className = 'conn-pill ok';
     pill.innerHTML = '<span class="conn-dot"></span><span>연결됨</span>';
   } catch (err) {
@@ -352,12 +372,31 @@ async function loadNotebooks(keepSelected = true) {
   }
 }
 
+async function loadStudioData(id) {
+  if (!state.studioStatus?.loggedIn) return;
+  try {
+    const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio`);
+    if (state.selectedId !== id) return;
+    state.artifacts = r.artifacts || [];
+    state.notes = r.notes || [];
+    state.studioLoaded = true;
+    const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+    if (nb) renderMain(nb);
+  } catch {}
+}
+
 async function selectNotebook(id) {
   state.selectedId = id;
   state.showAddSource = false;
   state.showRename = false;
+  state.showNewNote = false;
+  state.selectedGenType = '';
+  state.preview = null;
   state.srcFilter = '';
   state.srcTypeFilter = 'ALL';
+  state.artifacts = [];
+  state.notes = [];
+  state.studioLoaded = false;
   renderSidebar();
   const main = $('#mainView');
   const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
@@ -369,11 +408,12 @@ async function selectNotebook(id) {
     sb.classList.add('mob-collapsed');
     $('#btnMobToggleList')?.setAttribute('aria-expanded', 'false');
   }
-  main.innerHTML = `<div class="card empty"><strong>${esc(nb.displayName || '(제목 없음)')}</strong> 자료를 불러오는 중…</div>`;
+  main.innerHTML = `<div class="card empty"><strong>${esc(nb.displayName || '(제목 없음)')}</strong> 불러오는 중…</div>`;
   try {
     const data = await api(`/api/notebooks/${encodeURIComponent(id)}/sources`);
     state.sources = data.sources || [];
     renderMain(nb);
+    void loadStudioData(id);
   } catch (err) {
     main.innerHTML = `<div class="card"><span class="badge err">불러오기 실패</span> ${esc(err.message)}</div>`;
   }
@@ -400,10 +440,24 @@ function renderSourceListOnly() {
     </div>`).join('') : '<div class="empty">표시할 자료가 없습니다.</div>';
 }
 
+function studioConnectCardHTML() {
+  return `
+    <section class="card">
+      <h3 style="margin:0 0 6px;font-size:16px">결과물 보기 · 만들기 · 질문 기능 연결</h3>
+      <p class="summary-line" style="margin:0 0 14px">
+        오디오 요약 · 보고서 · 퀴즈 · 슬라이드 · 노트를 여기서 바로 보고 만들려면 최초 1회 Google 로그인 연결이 필요합니다.
+        (한 번 연결하면 이후 자동으로 유지됩니다)
+      </p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btnStudioLogin">Google 로그인 창 열기 (1회)</button>
+        <button type="button" class="btn" id="btnStudioRecheck">로그인 완료 · 연결 확인</button>
+      </div>
+    </section>`;
+}
+
 function renderMain(nb) {
   const id = nbUuid(nb.name);
   const sources = state.sources;
-  const activeCount = sources.filter((s) => s.state === 'ACTIVE').length;
   const procCount = sources.filter((s) => s.state === 'PROCESSING').length;
   const typeCounts = {};
   for (const s of sources) {
@@ -417,6 +471,143 @@ function renderMain(nb) {
       ? `자료 <strong>${sources.length}개</strong> · ${procCount}개 처리 중`
       : `자료 <strong>${sources.length}개</strong> · 모두 준비됨`;
 
+  const studioCount = state.artifacts.length + state.notes.length;
+  const qaList = state.qaByNotebook[id] || [];
+
+  let tabContent = '';
+  if (state.activeTab === 'studio') {
+    if (!state.studioStatus?.loggedIn) {
+      tabContent = studioConnectCardHTML();
+    } else {
+      const genItems = [
+        ['audio', '🎙️ 오디오 요약'],
+        ['report', '📄 요약 보고서'],
+        ['quiz', '❓ 퀴즈'],
+        ['flashcards', '🃏 플래시카드'],
+        ['slide-deck', '📊 슬라이드'],
+        ['mind-map', '🧠 마인드맵'],
+      ];
+      tabContent = `
+        <section class="card">
+          <div class="hero-hd" style="align-items:center">
+            <strong style="font-size:15px">새로 만들기 요청</strong>
+            <div class="actions">
+              <button type="button" class="btn sm" id="btnToggleNewNote">📝 새 노트 쓰기</button>
+              <button type="button" class="btn sm ghost" id="btnReloadStudio">새로고침</button>
+            </div>
+          </div>
+          <div class="gen-grid">
+            ${genItems.map(([k, lbl]) => `<button type="button" class="gen-btn${state.selectedGenType === k ? ' active' : ''}" data-gen-pick="${k}">${lbl}</button>`).join('')}
+          </div>
+          ${state.selectedGenType ? `
+          <form class="form-panel" id="genForm">
+            <input id="genPrompt" class="input" type="text" placeholder="원하는 방향이나 강조할 주제 (비워두면 자동 생성)">
+            <div class="actions">
+              <button type="submit" class="btn primary">${esc(artifactTypeLabel(state.selectedGenType))} 만들기 요청</button>
+              <button type="button" class="btn" id="btnCancelGen">취소</button>
+            </div>
+          </form>` : ''}
+          ${state.showNewNote ? `
+          <form class="form-panel" id="newNoteForm">
+            <input id="noteTitle" class="input" type="text" placeholder="노트 제목 (선택)">
+            <textarea id="noteContent" class="input" rows="4" placeholder="노트 내용을 입력하세요…" required></textarea>
+            <div class="actions">
+              <button type="submit" class="btn primary">노트 저장</button>
+              <button type="button" class="btn" id="btnCancelNote">취소</button>
+            </div>
+          </form>` : ''}
+        </section>
+
+        ${state.preview ? `
+        <section class="card">
+          <div class="hero-hd" style="align-items:center">
+            <strong style="font-size:15px">${esc(state.preview.title)}</strong>
+            <div class="actions">
+              ${state.preview.url ? `<a class="btn sm" href="${esc(state.preview.url)}&download=1">다운로드</a>` : ''}
+              <button type="button" class="btn sm" id="btnClosePreview">닫기 ✕</button>
+            </div>
+          </div>
+          ${state.preview.kind === 'audio'
+            ? `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(state.preview.url)}"></audio>`
+            : state.preview.kind === 'image'
+              ? `<img src="${esc(state.preview.url)}" alt="${esc(state.preview.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`
+              : `<div class="preview-box">${esc(state.preview.content)}</div>`}
+        </section>` : ''}
+
+        <section class="card">
+          <strong style="font-size:15px">만들어진 결과물 (${state.artifacts.length})</strong>
+          <div class="src-list">
+            ${!state.studioLoaded ? '<div class="empty">결과물을 불러오는 중…</div>' : state.artifacts.length ? state.artifacts.map((a) => {
+              const aid = a.id || a.artifact_id || '';
+              const atype = a.type || a.artifact_type || '';
+              const status = a.status || a.state || 'READY';
+              const ready = ['COMPLETED', 'READY', 'ACTIVE', ''].includes(String(status).toUpperCase());
+              return `<div class="src-row">
+                <div style="min-width:0;flex:1">
+                  <div class="src-name">${esc(a.title || artifactTypeLabel(atype))}</div>
+                  <div class="src-sub">${esc(artifactTypeLabel(atype))}${a.created_at ? ` · ${esc(fmtDate(a.created_at))}` : ''}</div>
+                </div>
+                <div class="actions">
+                  ${stateBadge(status)}
+                  ${ready && aid ? `<button type="button" class="btn sm primary" data-view-art="${esc(aid)}" data-art-type="${esc(atype)}" data-art-title="${esc(a.title || artifactTypeLabel(atype))}">보기</button>` : ''}
+                </div>
+              </div>`;
+            }).join('') : '<div class="empty">아직 만들어진 결과물이 없습니다. 위 버튼으로 오디오 요약이나 보고서를 만들어 보세요.</div>'}
+          </div>
+        </section>
+
+        <section class="card">
+          <strong style="font-size:15px">저장된 노트 (${state.notes.length})</strong>
+          <div class="src-list">
+            ${!state.studioLoaded ? '<div class="empty">노트를 불러오는 중…</div>' : state.notes.length ? state.notes.map((n) => {
+              const nid = n.id || n.note_id || '';
+              return `<div class="src-row">
+                <div style="min-width:0;flex:1">
+                  <div class="src-name">📝 ${esc(n.title || '(제목 없는 노트)')}</div>
+                  ${n.preview || n.content ? `<div class="src-sub">${esc(String(n.preview || n.content).slice(0, 100))}</div>` : ''}
+                </div>
+                ${nid ? `<button type="button" class="btn sm" data-view-note="${esc(nid)}" data-note-title="${esc(n.title || '노트')}">열기</button>` : ''}
+              </div>`;
+            }).join('') : '<div class="empty">저장된 노트가 없습니다.</div>'}
+          </div>
+        </section>`;
+    }
+  } else if (state.activeTab === 'qa') {
+    if (!state.studioStatus?.loggedIn) {
+      tabContent = studioConnectCardHTML();
+    } else {
+      tabContent = `
+        <section class="card">
+          <strong style="font-size:15px">이 노트북에 질문하기</strong>
+          <p class="summary-line" style="margin:4px 0 12px">담긴 자료 ${sources.length}개를 근거로 답변합니다.</p>
+          <div class="qa-feed" id="qaFeed">
+            ${qaList.length ? qaList.map((m) => `<div class="qa-msg ${m.from}">${esc(m.text)}</div>`).join('') : '<div class="empty">궁금한 내용을 입력해 보세요. 예: "핵심 내용 5줄로 요약해 줘"</div>'}
+          </div>
+          <form id="qaForm" style="display:flex;flex-direction:column;gap:8px">
+            <textarea id="qaInput" class="input" rows="2" placeholder="질문을 입력하세요…" required></textarea>
+            <div class="actions" style="justify-content:space-between">
+              <label style="font-size:12.5px;color:var(--muted);display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="qaSaveNote"> 답변을 노트로 저장</label>
+              <button type="submit" class="btn primary" id="btnAsk">질문 보내기</button>
+            </div>
+          </form>
+        </section>`;
+    }
+  } else {
+    tabContent = `
+      <section class="card" aria-label="담긴 자료">
+        <div class="hero-hd" style="align-items:center">
+          <strong id="srcCountTitle" style="font-size:15px">담긴 자료 ${sources.length}개</strong>
+          <input id="srcFilterInput" class="input" style="max-width:240px" type="search" placeholder="자료 찾기…" aria-label="자료 찾기" value="${esc(state.srcFilter)}">
+        </div>
+        ${typeEntries.length > 1 ? `
+        <div class="filter-chips" id="srcTypeChips" role="group" aria-label="자료 종류">
+          <button type="button" class="chip-btn${state.srcTypeFilter === 'ALL' ? ' active' : ''}" data-type="ALL">전체 ${sources.length}</button>
+          ${typeEntries.map(([lbl, cnt]) => `<button type="button" class="chip-btn${state.srcTypeFilter === lbl ? ' active' : ''}" data-type="${esc(lbl)}">${esc(lbl)} ${cnt}</button>`).join('')}
+        </div>` : ''}
+        <div class="src-list" id="srcListHost"></div>
+      </section>`;
+  }
+
   $('#mainView').innerHTML = `
     <section class="card">
       <div class="hero-hd">
@@ -429,19 +620,21 @@ function renderMain(nb) {
         </div>
         <div class="actions">
           <button type="button" class="btn primary" id="btnToggleAddSrc">+ 자료 추가</button>
-          <a class="btn" href="https://notebooklm.google.com/notebook/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer">NotebookLM에서 열기 ↗</a>
+          <a class="btn" href="https://notebooklm.google.com/notebook/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer">NotebookLM 열기 ↗</a>
         </div>
       </div>
 
       ${state.showAddSource ? `
       <form class="form-panel" id="addSourceForm">
         <div class="actions">
-          <label><input type="radio" name="srcKind" value="web" checked> 웹 링크 추가</label>
-          <label><input type="radio" name="srcKind" value="text"> 글 직접 붙여넣기</label>
+          <label><input type="radio" name="srcKind" value="web" checked> 웹 링크</label>
+          <label><input type="radio" name="srcKind" value="text"> 글 붙여넣기</label>
+          <label><input type="radio" name="srcKind" value="file"> 파일 올리기 (PDF·문서·이미지·오디오)</label>
         </div>
         <input id="srcTitle" class="input" type="text" placeholder="자료 이름 (비워두면 자동 설정)">
-        <input id="srcUrl" class="input" type="url" placeholder="https:// 로 시작하는 웹 주소 붙여넣기" required>
+        <input id="srcUrl" class="input" type="url" placeholder="https:// 로 시작하는 웹 주소" required>
         <textarea id="srcText" class="input" rows="4" placeholder="노트북에 넣을 글이나 메모를 붙여넣으세요" hidden></textarea>
+        <input id="srcFile" class="input" type="file" hidden accept=".pdf,.txt,.md,.docx,.pptx,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav">
         <div class="actions">
           <button type="submit" class="btn primary">추가하기</button>
           <button type="button" class="btn" id="btnCancelSrc">취소</button>
@@ -464,39 +657,193 @@ function renderMain(nb) {
           <button type="button" class="btn sm" id="btnRenameNb">이름 바꾸기</button>
           <button type="button" class="btn sm" id="btnCopyNbId">노트북 ID 복사</button>
           ${procCount ? '<button type="button" class="btn sm" id="btnReloadSources">처리 상태 다시 확인</button>' : ''}
-          ${state.projectId ? `<span>프로젝트: ${esc(state.projectId)}</span>` : ''}
+          ${state.studioStatus?.loggedIn ? '<button type="button" class="btn sm" id="btnStudioLoginMore">결과물 계정 다시 연결</button>' : ''}
         </div>
       </details>
     </section>
 
-    <section class="card" aria-label="담긴 자료">
-      <div class="hero-hd" style="align-items:center">
-        <strong id="srcCountTitle" style="font-size:15px">담긴 자료 ${sources.length}개</strong>
-        <input id="srcFilterInput" class="input" style="max-width:240px" type="search" placeholder="자료 찾기…" aria-label="자료 찾기" value="${esc(state.srcFilter)}">
-      </div>
-      ${typeEntries.length > 1 ? `
-      <div class="filter-chips" id="srcTypeChips" role="group" aria-label="자료 종류">
-        <button type="button" class="chip-btn${state.srcTypeFilter === 'ALL' ? ' active' : ''}" data-type="ALL">전체 ${sources.length}</button>
-        ${typeEntries.map(([lbl, cnt]) => `<button type="button" class="chip-btn${state.srcTypeFilter === lbl ? ' active' : ''}" data-type="${esc(lbl)}">${esc(lbl)} ${cnt}</button>`).join('')}
-      </div>` : ''}
-      <div class="src-list" id="srcListHost"></div>
-    </section>
+    <div class="seg-tabs" role="tablist">
+      <button type="button" class="seg-tab${state.activeTab === 'studio' ? ' active' : ''}" data-tab="studio" role="tab">결과물 · 노트${studioCount ? ` (${studioCount})` : ''}</button>
+      <button type="button" class="seg-tab${state.activeTab === 'qa' ? ' active' : ''}" data-tab="qa" role="tab">질문하기 (Q&A)</button>
+      <button type="button" class="seg-tab${state.activeTab === 'sources' ? ' active' : ''}" data-tab="sources" role="tab">자료 (${sources.length})</button>
+    </div>
+
+    ${tabContent}
   `;
 
-  renderSourceListOnly();
+  if (state.activeTab === 'sources') renderSourceListOnly();
 
+  // Tab switching
+  $('#mainView').querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeTab = btn.dataset.tab;
+      renderMain(nb);
+      if ((state.activeTab === 'studio' || state.activeTab === 'qa') && !state.studioLoaded && state.studioStatus?.loggedIn) {
+        void loadStudioData(id);
+      }
+    };
+  });
+
+  // Studio login / recheck
+  const doLogin = async () => {
+    try {
+      await api('/api/studio/login', { method: 'POST', body: {} });
+      showToast('브라우저 로그인 창을 열었습니다. 로그인 후 [연결 확인]을 눌러주세요.');
+    } catch (err) { showToast(`로그인 창 열기 실패: ${err.message}`, true); }
+  };
+  $('#btnStudioLogin')?.addEventListener('click', doLogin);
+  $('#btnStudioLoginMore')?.addEventListener('click', doLogin);
+  $('#btnStudioRecheck')?.addEventListener('click', async () => {
+    await checkStatus();
+    if (state.studioStatus?.loggedIn) {
+      showToast('결과물 · 질문 기능이 연결되었습니다!');
+      renderMain(nb);
+      await loadStudioData(id);
+    } else {
+      showToast('아직 로그인이 완료되지 않았습니다. 열린 창에서 Google 로그인을 마쳐주세요.', true);
+    }
+  });
+
+  // Generate artifact
+  $('#mainView').querySelectorAll('[data-gen-pick]').forEach((btn) => {
+    btn.onclick = () => {
+      state.selectedGenType = state.selectedGenType === btn.dataset.genPick ? '' : btn.dataset.genPick;
+      state.showNewNote = false;
+      renderMain(nb);
+      if (state.selectedGenType) $('#genPrompt')?.focus();
+    };
+  });
+  $('#btnCancelGen')?.addEventListener('click', () => { state.selectedGenType = ''; renderMain(nb); });
+  $('#genForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const t = state.selectedGenType;
+    const instructions = $('#genPrompt')?.value.trim() || '';
+    const subBtn = $('#genForm button[type="submit"]');
+    if (subBtn) subBtn.disabled = true;
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}/generate`, { method: 'POST', body: { type: t, instructions } });
+      state.selectedGenType = '';
+      showToast(`${artifactTypeLabel(t)} 만들기를 요청했습니다! 잠시 후 새로고침해 확인하세요.`);
+      await loadStudioData(id);
+    } catch (err) {
+      showToast(`생성 요청 실패: ${err.message}`, true);
+      if (subBtn) subBtn.disabled = false;
+    }
+  });
+
+  // New note
+  $('#btnToggleNewNote')?.addEventListener('click', () => {
+    state.showNewNote = !state.showNewNote;
+    state.selectedGenType = '';
+    renderMain(nb);
+    if (state.showNewNote) $('#noteContent')?.focus();
+  });
+  $('#btnCancelNote')?.addEventListener('click', () => { state.showNewNote = false; renderMain(nb); });
+  $('#newNoteForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}/notes`, {
+        method: 'POST',
+        body: { title: $('#noteTitle').value.trim(), content: $('#noteContent').value.trim() },
+      });
+      state.showNewNote = false;
+      showToast('노트를 저장했습니다.');
+      await loadStudioData(id);
+    } catch (err) { showToast(`노트 저장 실패: ${err.message}`, true); }
+  });
+
+  $('#btnReloadStudio')?.addEventListener('click', () => loadStudioData(id));
+  $('#btnClosePreview')?.addEventListener('click', () => { state.preview = null; renderMain(nb); });
+
+  // View artifact
+  $('#mainView').querySelectorAll('[data-view-art]').forEach((btn) => {
+    btn.onclick = async () => {
+      const aid = btn.dataset.viewArt;
+      const atype = String(btn.dataset.artType || '').toLowerCase().replace(/_/g, '-');
+      const title = btn.dataset.artTitle || '결과물';
+      const url = `/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`;
+      if (atype === 'slide-deck' || atype === 'video') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      if (atype === 'audio') {
+        state.preview = { title, kind: 'audio', url };
+        renderMain(nb);
+        return;
+      }
+      if (atype === 'infographic') {
+        state.preview = { title, kind: 'image', url };
+        renderMain(nb);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        state.preview = { title, kind: 'text', content: text, url };
+        renderMain(nb);
+      } catch (err) {
+        showToast(`결과물 불러오기 실패: ${err.message}`, true);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  // View note
+  $('#mainView').querySelectorAll('[data-view-note]').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/notebooks/${encodeURIComponent(id)}/notes/${encodeURIComponent(btn.dataset.viewNote)}`);
+        const n = r.note || {};
+        state.preview = { title: n.title || btn.dataset.noteTitle || '노트', kind: 'text', content: n.content || n.raw || JSON.stringify(n, null, 2) };
+        renderMain(nb);
+      } catch (err) {
+        showToast(`노트 열기 실패: ${err.message}`, true);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  // Q&A form
+  $('#qaForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const inp = $('#qaInput');
+    const q = inp.value.trim();
+    if (!q) return;
+    const saveAsNote = !!$('#qaSaveNote')?.checked;
+    const list = state.qaByNotebook[id] || (state.qaByNotebook[id] = []);
+    list.push({ from: 'user', text: q });
+    inp.value = '';
+    renderMain(nb);
+    const askBtn = $('#btnAsk');
+    if (askBtn) { askBtn.disabled = true; askBtn.textContent = '답변 생성 중…'; }
+    try {
+      const r = await api(`/api/notebooks/${encodeURIComponent(id)}/ask`, { method: 'POST', body: { question: q, saveAsNote } });
+      const ans = r.answer?.answer || r.answer?.text || r.answer?.response || r.answer?.raw || JSON.stringify(r.answer || {});
+      list.push({ from: 'ai', text: String(ans) });
+      if (saveAsNote) void loadStudioData(id);
+      renderMain(nb);
+      const feed = $('#qaFeed');
+      if (feed) feed.scrollTop = feed.scrollHeight;
+    } catch (err) {
+      list.push({ from: 'ai', text: `오류: ${err.message}` });
+      renderMain(nb);
+    }
+  });
+
+  // Standard notebook actions
   $('#btnCopyNbId').onclick = async () => {
     try { await navigator.clipboard.writeText(id); showToast('노트북 ID를 복사했습니다.'); }
     catch { showToast('복사에 실패했습니다.', true); }
   };
-
   $('#btnRenameNb').onclick = () => {
     state.showRename = !state.showRename;
     state.showAddSource = false;
     renderMain(nb);
     if (state.showRename) $('#renameNbInput')?.focus();
   };
-
   const renameForm = $('#renameNbForm');
   if (renameForm) {
     $('#btnCancelRename', renameForm).onclick = () => { state.showRename = false; renderMain(nb); };
@@ -512,21 +859,17 @@ function renderMain(nb) {
       } catch (err) { showToast(`변경 실패: ${err.message}`, true); }
     };
   }
-
   $('#btnToggleAddSrc').onclick = () => {
     state.showAddSource = !state.showAddSource;
     state.showRename = false;
     renderMain(nb);
     if (state.showAddSource) $('#srcUrl')?.focus();
   };
-
   $('#btnReloadSources')?.addEventListener('click', () => selectNotebook(id));
-
-  $('#srcFilterInput').oninput = (e) => {
+  $('#srcFilterInput')?.addEventListener('input', (e) => {
     state.srcFilter = e.target.value;
     renderSourceListOnly();
-  };
-
+  });
   $('#srcTypeChips')?.querySelectorAll('[data-type]').forEach((btn) => {
     btn.onclick = () => {
       state.srcTypeFilter = btn.dataset.type;
@@ -539,13 +882,13 @@ function renderMain(nb) {
   if (form) {
     const urlIn = $('#srcUrl', form);
     const txtIn = $('#srcText', form);
+    const fileIn = $('#srcFile', form);
     form.querySelectorAll('input[name="srcKind"]').forEach((r) => {
       r.onchange = () => {
-        const isWeb = r.value === 'web' && r.checked;
-        urlIn.hidden = !isWeb;
-        urlIn.required = isWeb;
-        txtIn.hidden = isWeb;
-        txtIn.required = !isWeb;
+        const k = form.querySelector('input[name="srcKind"]:checked')?.value || 'web';
+        urlIn.hidden = k !== 'web'; urlIn.required = k === 'web';
+        txtIn.hidden = k !== 'text'; txtIn.required = k === 'text';
+        fileIn.hidden = k !== 'file'; fileIn.required = k === 'file';
       };
     });
     $('#btnCancelSrc', form).onclick = () => { state.showAddSource = false; renderMain(nb); };
@@ -553,17 +896,34 @@ function renderMain(nb) {
       ev.preventDefault();
       const kind = form.querySelector('input[name="srcKind"]:checked')?.value || 'web';
       const msgEl = $('#srcFormMsg', form);
-      msgEl.textContent = '추가하는 중…';
+      msgEl.textContent = '올리는 중…';
       try {
-        await api(`/api/notebooks/${encodeURIComponent(id)}/sources`, {
-          method: 'POST',
-          body: {
-            kind,
-            displayName: $('#srcTitle', form).value.trim(),
-            url: urlIn.value.trim(),
-            content: txtIn.value.trim(),
-          },
-        });
+        if (kind === 'file') {
+          const f = fileIn.files?.[0];
+          if (!f) throw new Error('파일을 선택하세요.');
+          const buf = await f.arrayBuffer();
+          let bin = '';
+          const bytes = new Uint8Array(buf);
+          for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          await api(`/api/notebooks/${encodeURIComponent(id)}/upload`, {
+            method: 'POST',
+            body: {
+              displayName: $('#srcTitle', form).value.trim() || f.name,
+              mimeType: f.type || 'application/octet-stream',
+              content: btoa(bin),
+            },
+          });
+        } else {
+          await api(`/api/notebooks/${encodeURIComponent(id)}/sources`, {
+            method: 'POST',
+            body: {
+              kind,
+              displayName: $('#srcTitle', form).value.trim(),
+              url: urlIn.value.trim(),
+              content: txtIn.value.trim(),
+            },
+          });
+        }
         state.showAddSource = false;
         showToast('자료를 추가했습니다.');
         await selectNotebook(id);
@@ -613,17 +973,19 @@ newNbForm.onsubmit = async (ev) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!newNbForm.hidden) { newNbForm.hidden = true; return; }
-    if (state.showAddSource || state.showRename) {
+    if (state.showAddSource || state.showRename || state.selectedGenType || state.showNewNote || state.preview) {
       state.showAddSource = false;
       state.showRename = false;
+      state.selectedGenType = '';
+      state.showNewNote = false;
+      state.preview = null;
       const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
       if (nb) renderMain(nb);
     }
   }
 });
 
-checkStatus();
-loadNotebooks(true);
+checkStatus().then(() => loadNotebooks(true));
 </script>
 </body>
 </html>
