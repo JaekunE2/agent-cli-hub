@@ -72,6 +72,7 @@ async function runHubSlash(entry, args, ctx, isCurrent) {
     case 'skills': return select({ kind: 'vault', tab: entry.name });
     case 'model': return ctx.openChatAction('settings', args);
     case 'sidechat': return ctx.openChatAction('sidechat', args);
+    case 'dot': return runSlashDot(args, ctx);
     case 'snippet': return openSlashSnippetsDrawer(args);
   }
 }
@@ -85,6 +86,32 @@ function openSlashChatAction(action, args, barHost, chatHost) {
     return;
   }
   throw new Error('채팅 창을 먼저 열어 주세요.');
+}
+
+async function runSlashDot(rawArgs, ctx = {}) {
+  const txt = String(rawArgs || '').trim();
+  if (!txt) {
+    const fab = document.querySelector('#dotsFloat .df-fab');
+    const panel = document.querySelector('#dotsFloat .df-panel');
+    if (fab && panel) {
+      if (panel.hidden) fab.dispatchEvent(new PointerEvent('pointerdown', { clientX: 0, clientY: 0, bubbles: true })) || fab.click();
+      return;
+    }
+    return select({ kind: 'apps', id: 'chatgpt-dots' });
+  }
+  const withHere = /^--here(\s+|$)/i.test(txt);
+  const message = withHere ? txt.replace(/^--here\s*/i, '').trim() : txt;
+  const termId = ctx.term?.id || (state.sel?.kind === 'term' ? state.sel.id : '');
+  if (withHere && termId) {
+    toast('현재 세션 내용과 함께 Dot에 전달 중…', 2500);
+    const r = await api('/api/dots/handoff-session', { method: 'POST', requireOk: true, body: { termId, note: message } });
+    if (r.error) throw new Error(r.error);
+    return toast('현재 세션과 지시를 Dot에 전달했습니다');
+  }
+  toast('Dot에 지시 전송 중…', 2500);
+  const r = await api('/api/dots/send', { method: 'POST', requireOk: true, body: { message } });
+  if (r.error) throw new Error(r.error);
+  toast('Dot에 지시를 전달했습니다');
 }
 
 function openSlashNotice(text) {

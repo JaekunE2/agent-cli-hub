@@ -407,6 +407,13 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    if (p === '/api/dots/insights' && req.method === 'POST') {
+      const b = await body(req);
+      if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const data = await hub.dots.getInsights(b || {});
+      send(res, data.ok ? 200 : 400, data);
+      return true;
+    }
     if (p === '/api/dots/handoff-session' && req.method === 'POST') {
       const b = await body(req);
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }

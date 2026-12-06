@@ -381,6 +381,32 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     }
     die('usage: ccd codex [ls | add | rm <email|id> | tokens [account] [--week] [--json]]');
   },
+  async dot() {
+    const sub = String(pos[1] || 'status').toLowerCase();
+    if (sub === 'status') {
+      const r = await api('/api/dots/status');
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`ChatGPT Dots: ${r.progress?.done}/${r.progress?.total} (${r.progress?.percent}%)`);
+      for (const a of r.accounts || []) console.log(`  ${a.isDefault ? '*' : ' '} ${a.label} (${a.hasAuth ? 'logged-in' : 'login needed'})`);
+      return;
+    }
+    if (sub === 'list' || sub === 'ls') {
+      const r = await api('/api/dots/list', {});
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      if (!r.ok) die(r.error || 'Dot list failed');
+      for (const d of r.dots || []) console.log(`${d.name} [${d.status}] ${d.preview ? '— ' + d.preview.slice(0, 80) : ''}`);
+      return;
+    }
+    if (sub === 'send') {
+      const message = pos.slice(2).join(' ').trim();
+      if (!message) die('usage: ccd dot send "작업 지시 내용"');
+      const r = await api('/api/dots/send', { message });
+      if (!r.ok) die(r.error || 'Dot send failed');
+      console.log('sent to ChatGPT Dot');
+      return;
+    }
+    die('usage: ccd dot [status | list | send "메시지"]');
+  },
   async notice() {
     const text = pos.slice(1).join(' ').trim();
     if (!text) die('usage: ccd notice "text" [--to all|t:1,t:2] [--board-only]');

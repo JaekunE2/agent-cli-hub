@@ -81,12 +81,22 @@
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
+        <button type="button" class="float-hide" id="btnToggleInsights" title="Dot 플랜·사용량·연결 PC·자동화·스레드 확인">상태 · 자동화</button>
         <button type="button" class="float-hide" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
           <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
         </button>
         <button type="button" id="btnRefresh" title="새로고침">새로고침</button>
       </div>
     </header>
+
+    <!-- Collapsible Dot MCP/Skill Insights panel (full-page only) -->
+    <section class="settings-panel float-hide" id="insightsPanel" hidden>
+      <div class="row" style="justify-content:space-between">
+        <b>Dot 현황 · 자동화 · 연결 PC (MCP 조회)</b>
+        <button type="button" id="btnReloadInsights">다시 조회</button>
+      </div>
+      <div class="grid" id="insightsGrid"><div class="muted">조회 중…</div></div>
+    </section>
 
     <!-- Collapsible Setup & MCP panel (full-page only) -->
     <section class="settings-panel float-hide" id="settingsPanel" hidden>
@@ -474,6 +484,64 @@
       }
       await loadDotsForCurrentAccount();
     };
+    let insightsLoadedFor = '';
+    function summarizeInsight(title, res, formatter) {
+      if (!res || !res.ok) return `<div class="step" style="flex-direction:column;align-items:flex-start"><b style="font-size:12px">${esc(title)}</b><span class="muted">${esc(res?.error || '정보 없음')}</span></div>`;
+      return `<div class="step" style="flex-direction:column;align-items:flex-start;gap:4px"><b style="font-size:12px">${esc(title)}</b><div class="muted" style="white-space:pre-wrap;word-break:break-word;width:100%">${esc(formatter(res.data))}</div></div>`;
+    }
+    async function loadInsights(force = false) {
+      if (!statusData) {
+        try { renderSettings(await api('/api/dots/status')); } catch {}
+      }
+      const acc = currentAccount();
+      const dot = currentDot();
+      if (!acc || !acc.hasAuth) {
+        document.getElementById('insightsGrid').innerHTML = '<div class="muted">로그인된 계정이 필요합니다.</div>';
+        return;
+      }
+      const key = `${acc.id}:${dot?.id || ''}`;
+      if (!force && insightsLoadedFor === key) return;
+      const grid = document.getElementById('insightsGrid');
+      grid.innerHTML = '<div class="muted">Dot MCP 정보(사용량 · 연결 PC · 자동화 · 스레드 · 환경) 조회 중…</div>';
+      try {
+        const r = await api('/api/dots/insights', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot?.id || '' } });
+        insightsLoadedFor = key;
+        const listFmt = (d, emptyMsg) => {
+          const arr = Array.isArray(d) ? d : (d?.items || d?.automations || d?.computers || d?.threads || []);
+          if (!Array.isArray(arr) || !arr.length) return emptyMsg;
+          return `${arr.length}개: ` + arr.slice(0, 4).map((x) => x?.name || x?.title || x?.hostname || x?.id || String(x)).join(', ');
+        };
+        const usageFmt = (d) => {
+          if (!d) return '정보 없음';
+          if (typeof d === 'string') return d.slice(0, 140);
+          const plan = d.plan_type || d.plan || '';
+          const rem = d.remaining ?? d.rate_limit?.primary_window?.used_percent;
+          const parts = [plan ? `플랜: ${plan}` : '', rem !== undefined ? `사용률/잔여: ${rem}%` : ''].filter(Boolean);
+          return parts.length ? parts.join(' · ') : JSON.stringify(d).slice(0, 140);
+        };
+        const envFmt = (d) => {
+          if (!d) return '정보 없음';
+          if (typeof d === 'string') return d.slice(0, 120);
+          return d.status || d.state || JSON.stringify(d).slice(0, 120);
+        };
+        grid.innerHTML = [
+          summarizeInsight('요금제 · 사용량', r.usage, usageFmt),
+          summarizeInsight('연결된 컴퓨터', r.computers, (d) => listFmt(d, '연결된 PC 없음')),
+          summarizeInsight('자동화 작업', r.automations, (d) => listFmt(d, '등록된 자동화 없음')),
+          summarizeInsight('활성 스레드', r.threads, (d) => listFmt(d, '스레드 없음')),
+          summarizeInsight('클라우드 환경', r.envStatus, envFmt),
+        ].join('');
+      } catch (err) {
+        grid.innerHTML = `<div class="muted">조회 실패: ${esc(err.message)}</div>`;
+      }
+    }
+
+    document.getElementById('btnToggleInsights').onclick = () => {
+      const p = document.getElementById('insightsPanel');
+      p.hidden = !p.hidden;
+      if (!p.hidden) loadInsights(false);
+    };
+    document.getElementById('btnReloadInsights').onclick = () => loadInsights(true);
     document.getElementById('btnToggleSettings').onclick = () => {
       const p = document.getElementById('settingsPanel');
       p.hidden = !p.hidden;

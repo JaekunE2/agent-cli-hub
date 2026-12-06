@@ -400,6 +400,11 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.folder, title: '새 Project 만들기', sub: '목표 · 작업 흐름 설계', keys: 'new project 새 프로젝트', run: () => (typeof projectForm === 'function' ? projectForm() : select({ kind: 'projects' })) },
       { icon: ICO.clock || ICO.calendar, title: '스케줄', sub: '정기 자동 실행 관리', keys: 'schedule schedules 스케줄 자동 실행 cron', run: () => select({ kind: 'schedules' }) },
       { icon: ICO.grid, title: 'Apps', sub: '설치된 웹·리포트 앱', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
+      { icon: ICO.sun || ICO.grid, title: 'ChatGPT Dots 열기', sub: 'Dot 대화 · 자동화 · MCP 관제', keys: 'dot dots 닷 chatgpt', run: () => select({ kind: 'apps', id: 'chatgpt-dots' }) },
+      { icon: ICO.send || ICO.grid, title: 'Dot에 빠른 작업 지시', sub: '현재 화면에서 바로 Dot에게 메시지 전송', keys: 'dot send 닷 지시 전달', run: () => {
+        const msg = prompt('ChatGPT Dot에 보낼 작업 지시를 입력하세요:');
+        if (msg && msg.trim()) runSlashDot(msg.trim(), {});
+      } },
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.chart, title: 'AI 사용량', sub: '설정', keys: 'usage ai 사용량 한도 설정 settings', run: () => select({ kind: 'usage' }) },
@@ -1060,6 +1065,7 @@ function viewAppearance({ focusSection = '' } = {}) {
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button type="submit" class="btn-sm primary" id="chbSave">저장</button>
               <button type="button" class="btn-sm" id="chbPing">접속 확인</button>
+              <button type="button" class="btn-sm" id="chbSyncVault" title="Claude · Codex · Antigravity 공통 모듈에 chbook 스킬과 하네스 지침을 적용합니다">에이전트 공통 적용</button>
             </div>
             <a id="chbOpenLink" class="btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;border:1px solid var(--line);padding:4px 10px;border-radius:6px">CHBook 열기 ↗</a>
           </div>
@@ -1086,6 +1092,11 @@ function viewAppearance({ focusSection = '' } = {}) {
     const openLink = $('#chbOpenLink', chbForm);
     const statusEl = $('#chbStatus', chbForm);
     const pingBtn = $('#chbPing', chbForm);
+    const syncVaultBtn = $('#chbSyncVault', chbForm);
+    const syncChbookToAgents = async () => api('/api/vault/sync', {
+      method: 'POST',
+      body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true },
+    });
     const paintChb = (d) => {
       if (!d || !chbForm.isConnected) return;
       if (badge) badge.textContent = d.hubId || '자동 발급';
@@ -1107,7 +1118,13 @@ function viewAppearance({ focusSection = '' } = {}) {
           body: { displayName: nameIn.value },
         });
         paintChb(r);
-        toast('CHBook 접속 명칭을 저장했습니다');
+        let vaultOk = false;
+        try {
+          const vs = await syncChbookToAgents();
+          vaultOk = !!vs?.ok;
+        } catch {}
+        if (vaultOk) statusEl.textContent = `${statusEl.textContent} (에이전트 공통 스킬/하네스 적용 완료)`;
+        toast(vaultOk ? 'CHBook 설정을 저장하고 에이전트 공통 모듈에 적용했습니다' : 'CHBook 접속 명칭을 저장했습니다');
       } catch (err) { statusEl.textContent = err.message; }
     };
     pingBtn.onclick = async () => {
@@ -1125,6 +1142,27 @@ function viewAppearance({ focusSection = '' } = {}) {
       } catch (err) { statusEl.textContent = `접속 불가: ${err.message}`; }
       finally { if (pingBtn.isConnected) pingBtn.disabled = false; }
     };
+    if (syncVaultBtn) {
+      syncVaultBtn.onclick = async () => {
+        syncVaultBtn.disabled = true;
+        statusEl.textContent = 'Claude · Codex · Antigravity 공통 모듈에 CHBook 스킬/하네스 적용 중…';
+        try {
+          const r = await syncChbookToAgents();
+          if (r?.ok) {
+            statusEl.textContent = 'Claude · Codex · Antigravity 공통 모듈에 CHBook 스킬과 하네스 지침을 적용했습니다.';
+            toast('에이전트 공통 모듈에 CHBook을 적용했습니다');
+          } else {
+            statusEl.textContent = `공통 적용 실패: ${r?.error || '알 수 없는 오류'}`;
+            toast('에이전트 공통 모듈 적용에 실패했습니다', 5000, 'danger');
+          }
+        } catch (err) {
+          statusEl.textContent = `공통 적용 실패: ${err.message}`;
+          toast('에이전트 공통 모듈 적용에 실패했습니다', 5000, 'danger');
+        } finally {
+          if (syncVaultBtn.isConnected) syncVaultBtn.disabled = false;
+        }
+      };
+    }
   }
   const font = $('#hubFont', view);
   const shortcutShell = $('#terminalShortcutShell', view);

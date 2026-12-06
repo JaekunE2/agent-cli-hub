@@ -443,13 +443,35 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
     const msg = String(message || '').trim();
     if (!msg) return { ok: false, error: '전송할 메시지를 입력하세요.' };
-    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+    const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
+    const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const args = ['send', ...(dotId ? ['--dot-id', String(dotId)] : []), '--stdin'];
     const res = await runExec(cliBin, args, { env, timeout: 30_000, stdinText: msg });
     return { ok: res.ok, output: res.out || '', error: res.ok ? '' : (res.err || res.out || '전송 실패') };
   }
 
-  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage };
+  async function getInsights({ codexHome = '', dotId = '' } = {}) {
+    if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
+    const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
+    const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
+    const dotArg = dotId ? ['--dot-id', String(dotId)] : [];
+    const runJson = async (subArgs) => {
+      const r = await runExec(cliBin, ['--json', ...subArgs], { env, timeout: 15_000 });
+      if (!r.ok) return { ok: false, error: r.err || r.out || '조회 실패' };
+      try { return { ok: true, data: JSON.parse(r.out || 'null') }; }
+      catch { return { ok: true, data: r.out }; }
+    };
+    const [usage, computers, automations, envStatus, threads] = await Promise.all([
+      runJson(['usage']),
+      runJson(['computers', ...dotArg]),
+      runJson(['automations', ...dotArg]),
+      runJson(['env', ...dotArg]),
+      runJson(['threads', ...dotArg]),
+    ]);
+    return { ok: true, usage, computers, automations, envStatus, threads };
+  }
+
+  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage, getInsights };
 }
 
 module.exports = { createDotsManager };
