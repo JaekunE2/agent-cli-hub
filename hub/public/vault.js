@@ -124,7 +124,7 @@
     return `${['claude', 'codex', 'agy'].map((cli) => {
       const active = sel.has(cli);
       return `<button type="button" class="v-cli-pill${active ? ' on' : ''}${disCls}" data-v-tgt="${esc(kind)}" data-v-id="${esc(id)}" data-cli="${cli}" aria-pressed="${active}" title="이 CLI 적용 켜기/끄기">${CLI_LABELS[cli]}</button>`;
-    }).join('')}<button type="button" class="ghost btn-sm" data-v-tgt-cycle="${esc(kind)}" data-v-id="${esc(id)}" title="클릭하여 전체 CLI 적용 / 단독 전환" style="min-height:24px;height:24px;padding:0 6px;font-size:11px">${esc(scopeTxt)}</button>`;
+    }).join('')}<button type="button" class="ghost btn-sm" data-v-tgt-cycle="${esc(kind)}" data-v-id="${esc(id)}" title="클릭하여 전체 CLI 적용 / 단독 전환" style="min-height:28px;height:28px;padding:0 8px;font-size:11.5px">${esc(scopeTxt)}</button>`;
   }
 
   function renderGroupedBySource(items, renderRowFn) {
@@ -623,7 +623,7 @@
           <div class="v-tgts">${targetPillsHTML('skill', sk.name, sk.targets, sk.enabled)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
-          <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(sk.name)} 삭제" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
       </details>`;
       };

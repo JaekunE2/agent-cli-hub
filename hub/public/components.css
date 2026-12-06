@@ -12,8 +12,8 @@
 .dot.idle { background: var(--ok); }
 .dot.dormant { background: color-mix(in srgb, var(--muted) 58%, transparent); border: 1px solid var(--muted); }
 .dot.dead { background: transparent; border: 1.5px solid var(--muted); }
-.badge { font-size: 11px; font-weight: 550; padding: 2px 8px; border-radius: var(--radius-full); background: var(--panel2); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; line-height: 1.3; }
-.badge.tag { border-radius: var(--radius-xs); padding: 1px 6px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em; }
+.badge { font-size: 11.5px; font-weight: 550; padding: 2px 8px; border-radius: var(--radius-full); background: var(--panel2); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; line-height: 1.3; }
+.badge.tag { border-radius: var(--radius-xs); padding: 1px 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.01em; }
 .badge.c { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
 .badge.cx { color: var(--badge-codex); background: color-mix(in srgb, var(--badge-codex) 11%, transparent); border-color: color-mix(in srgb, var(--badge-codex) 28%, transparent); }
 .badge.agy { background: var(--badge-agy-bg); color: var(--badge-agy-fg); border-color: var(--badge-agy-bd); }
@@ -749,7 +749,7 @@ mark { background: color-mix(in srgb, #f4c542 42%, transparent); color: inherit;
 .v-row-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .v-en { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .v-tgts { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 2px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line); }
-.v-cli-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 550; min-height: 22px; height: 22px; padding: 0 8px; border-radius: var(--radius-xs); border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out), border-color 120ms var(--ease-out); box-shadow: none; }
+.v-cli-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 550; min-height: 28px; height: 28px; padding: 0 9px; border-radius: var(--radius-xs); border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; transition: color 120ms var(--ease-out), background-color 120ms var(--ease-out), border-color 120ms var(--ease-out); box-shadow: none; }
 .v-cli-pill:hover { color: var(--text); background: var(--panel2); border-color: transparent; }
 .v-cli-pill.on { background: var(--panel); color: var(--text); font-weight: 650; border-color: var(--line-strong); box-shadow: var(--shadow-xs); }
 .v-cli-pill.on::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); flex: none; }
@@ -768,11 +768,11 @@ mark { background: color-mix(in srgb, #f4c542 42%, transparent); color: inherit;
 .v-row-right [data-v-del]:hover, .v-row-right [data-v-del]:focus-visible { color: var(--danger); }
 .recent-more { align-self: center; }
 .recent-favorite { color: var(--star); }
-.v-cli-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.v-cli-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .v-cli-card .h-stat-lbl { flex-wrap: wrap; }
 #vaultBody .seg { flex-wrap: wrap; max-width: 100%; }
 .v-cli-card:hover, .v-cli-card:focus-visible { border-color: var(--accent); box-shadow: var(--shadow-low); }
-.v-cli-hint { font-size: 11px; color: var(--accent); font-weight: 600; margin-top: 2px; }
+.v-cli-hint { font-size: 11.5px; color: var(--accent); font-weight: 600; margin-top: 2px; }
 body.remote .desk { display: none; }
 
 @media (max-width: 760px), (pointer: coarse) {
