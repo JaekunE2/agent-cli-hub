@@ -207,6 +207,8 @@
     let dots = [];
     let selectedDotId = '';
     let lastMessages = [];
+    let serverMessages = [];
+    let pendingUserMsgs = [];
     let lastMsgSig = '';
     let attachedSession = null; // { id, title }
     let attachedFile = null;    // { name, size, text }
@@ -345,6 +347,25 @@
       }
     }
 
+    function reconcilePending(incoming, dotId) {
+      const now = Date.now();
+      const recentUsers = incoming.filter((m) => m.from === 'user').slice(-4);
+      pendingUserMsgs = pendingUserMsgs.filter((p) => {
+        if (p.dotId !== dotId) return false;
+        if (now - p.sentAt > 90000) return false;
+        const needle = (p.matchText || p.text || '').trim().slice(0, 80);
+        const arrived = recentUsers.some((m) => {
+          if (p.prevIds && p.prevIds.has(m.id)) return false;
+          const ts = m.createdAt ? new Date(m.createdAt).getTime() : 0;
+          const timeOk = !ts || ts >= p.sentAt - 15000;
+          const textOk = !needle || String(m.text || '').includes(needle);
+          return timeOk && textOk;
+        });
+        return !arrived;
+      });
+      return [...incoming, ...pendingUserMsgs];
+    }
+
     async function loadMessages(silent = false) {
       const acc = currentAccount();
       const dot = currentDot();
@@ -353,13 +374,14 @@
       try {
         const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 12 } });
         const incoming = r.messages || [];
+        serverMessages = incoming;
         const dotCount = incoming.filter((m) => m.from === 'dot').length;
         if (awaitingReplyCount > 0 && dotCount > awaitingReplyCount) {
           awaitingReplyCount = 0;
           fastPollLeft = 0;
           toast('');
         }
-        renderMessages(incoming, !silent);
+        renderMessages(reconcilePending(incoming, dot.id), !silent);
       } catch (err) {
         if (!silent) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
       }
@@ -460,9 +482,20 @@
         rawText,
       ].filter(Boolean).join('\n');
 
-      // Instant optimistic user bubble
-      const optimistic = { id: `tmp-${Date.now()}`, from: 'user', text: previewLabel, createdAt: new Date().toISOString() };
-      renderMessages([...lastMessages, optimistic], true);
+      // Instant optimistic user bubble (kept until server poll includes it)
+      const prevIds = new Set(serverMessages.map((m) => m.id));
+      const optimistic = {
+        id: `tmp-${Date.now()}`,
+        dotId: dot.id,
+        from: 'user',
+        text: previewLabel,
+        matchText: rawText || previewLabel,
+        createdAt: new Date().toISOString(),
+        sentAt: Date.now(),
+        prevIds,
+      };
+      pendingUserMsgs.push(optimistic);
+      renderMessages([...serverMessages, ...pendingUserMsgs], true);
       toast(`${dot.name} 답장 대기 중…`);
 
       const btn = document.getElementById('btnSend');
@@ -483,7 +516,8 @@
         }
         startFastReplyPoll();
       } catch (err) {
-        renderMessages(lastMessages.filter((m) => m.id !== optimistic.id), true);
+        pendingUserMsgs = pendingUserMsgs.filter((m) => m.id !== optimistic.id);
+        renderMessages([...serverMessages, ...pendingUserMsgs], true);
         toast(`전송 실패: ${err.message}`);
       } finally { btn.disabled = false; }
     }
