@@ -482,7 +482,8 @@
       css.textContent = '#dotsFloat{position:fixed;right:18px;bottom:76px;z-index:60;font-family:inherit}'
         + '#dotsFloat .df-fab{width:48px;height:48px;border-radius:50%;border:1px solid var(--line,#444);background:var(--panel,#17181c);color:var(--accent,#6c8cff);box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:grab;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;touch-action:none;user-select:none}'
         + '#dotsFloat .df-fab:hover{border-color:var(--accent,#6c8cff)}'
-        + '#dotsFloat .df-panel{position:absolute;right:0;bottom:58px;width:min(440px,calc(100vw - 24px));height:min(600px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.38);overflow:hidden}'
+        + '#dotsFloat .df-panel{position:absolute;right:0;bottom:58px;width:min(440px,calc(100vw - 24px));height:min(600px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.38);overflow:hidden;transition:width .18s ease}'
+        + '#dotsFloat.df-expanded .df-panel{width:min(760px,calc(100vw - 24px))}'
         + '#dotsFloat.df-left .df-panel{right:auto;left:0}#dotsFloat.df-top .df-panel{bottom:auto;top:58px}'
         + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
         + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';
@@ -498,11 +499,25 @@
       const fab = wrap.querySelector('.df-fab');
       const panel = wrap.querySelector('.df-panel');
       const frame = wrap.querySelector('[data-df-frame]');
+      const postSideToFrame = () => {
+        try {
+          const side = wrap.classList.contains('df-left') ? 'right' : 'left';
+          frame.contentWindow?.postMessage({ type: 'dots:float-side', side }, location.origin);
+        } catch {}
+      };
       const syncPanelDir = () => {
         const r = wrap.getBoundingClientRect();
         wrap.classList.toggle('df-left', r.left + r.width / 2 < window.innerWidth / 2);
         wrap.classList.toggle('df-top', r.top + r.height / 2 < window.innerHeight / 2);
+        postSideToFrame();
       };
+      frame.addEventListener('load', postSideToFrame);
+      window.addEventListener('message', (ev) => {
+        if (ev.origin !== location.origin || ev.source !== frame.contentWindow) return;
+        if (ev.data?.type === 'dots:insights-toggle') {
+          wrap.classList.toggle('df-expanded', !!ev.data.open);
+        }
+      });
       const applyPos = (x, y) => {
         const cx = Math.max(8, Math.min(window.innerWidth - 56, x));
         const cy = Math.max(8, Math.min(window.innerHeight - 56, y));

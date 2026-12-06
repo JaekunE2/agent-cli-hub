@@ -19,12 +19,22 @@
     .app.is-float .chat-hd { padding: 7px 10px; }
     .app.is-float .chat-feed { padding: 10px; }
     .app.is-float .composer { padding: 8px 10px; }
+    .float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+    .app.is-float .float-body { flex-direction: row; gap: 8px; }
+    .app.is-float.side-right .float-body { flex-direction: row-reverse; }
+    .app.is-float #insightsPanel { width: 280px; flex: 0 0 280px; overflow-y: auto; max-height: 100%; padding: 10px; }
+    .app.is-float #insightsPanel .grid { grid-template-columns: 1fr; }
+    @media (max-width: 560px) {
+      .app.is-float .float-body { flex-direction: column; }
+      .app.is-float #insightsPanel { width: 100%; flex: 0 0 auto; max-height: 45%; }
+    }
 
     .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
     .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     button, select, input, textarea { font: inherit; color: var(--text); }
     button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; transition: border-color .15s, background .15s; }
     button:hover:not(:disabled) { border-color: var(--accent); }
+    button.active { border-color: var(--accent); background: rgba(108,140,255,.16); color: var(--text); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
     button.icon-btn { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
@@ -89,15 +99,6 @@
       </div>
     </header>
 
-    <!-- Collapsible Dot MCP/Skill Insights panel -->
-    <section class="settings-panel" id="insightsPanel" hidden>
-      <div class="row" style="justify-content:space-between">
-        <b>Dot 현황 · 자동화 · 연결 PC (MCP 조회)</b>
-        <button type="button" id="btnReloadInsights">다시 조회</button>
-      </div>
-      <div class="grid" id="insightsGrid"><div class="muted">조회 중…</div></div>
-    </section>
-
     <!-- Collapsible Setup & MCP panel (full-page only) -->
     <section class="settings-panel float-hide" id="settingsPanel" hidden>
       <div class="row" style="justify-content:space-between">
@@ -115,8 +116,22 @@
     <!-- Auto-hidden when account has 1 Dot -->
     <div class="dot-strip" id="dotStrip" hidden></div>
 
-    <!-- Chat workspace -->
-    <section class="chat-box">
+    <!-- Main body: side-by-side in floating mode, stacked in full page -->
+    <div class="float-body" id="floatBody">
+      <!-- Collapsible Dot MCP/Skill Insights side drawer -->
+      <section class="settings-panel" id="insightsPanel" hidden>
+        <div class="row" style="justify-content:space-between">
+          <b style="font-size:12.5px">상태 · 자동화</b>
+          <div class="row" style="gap:4px">
+            <button type="button" id="btnReloadInsights" title="다시 조회">새로고침</button>
+            <button type="button" id="btnCloseInsights" aria-label="닫기" title="닫기">✕</button>
+          </div>
+        </div>
+        <div class="grid" id="insightsGrid"><div class="muted">조회 중…</div></div>
+      </section>
+
+      <!-- Chat workspace -->
+      <section class="chat-box">
       <div class="chat-hd">
         <div class="row" style="gap:8px">
           <span id="curDotAvSlot"></span>
@@ -148,13 +163,21 @@
           <button type="button" class="primary" id="btnSend" style="height:34px">전송</button>
         </div>
       </div>
-    </section>
+      </section>
+    </div>
   </div>
 
   <script>
     const qs = new URLSearchParams(location.search);
     const qsToken = qs.get('t') || qs.get('token') || '';
-    if (qs.get('float') === '1') document.getElementById('appRoot')?.classList.add('is-float');
+    const isFloatMode = qs.get('float') === '1';
+    if (isFloatMode) document.getElementById('appRoot')?.classList.add('is-float');
+    window.addEventListener('message', (ev) => {
+      if (ev.origin !== location.origin) return;
+      if (ev.data?.type === 'dots:float-side') {
+        document.getElementById('appRoot')?.classList.toggle('side-right', ev.data.side === 'right');
+      }
+    });
 
     function getToken() {
       if (qsToken) return qsToken;
@@ -552,11 +575,21 @@
       }
     }
 
+    function setInsightsOpen(open) {
+      const p = document.getElementById('insightsPanel');
+      const btn = document.getElementById('btnToggleInsights');
+      p.hidden = !open;
+      btn?.classList.toggle('active', open);
+      if (open) loadInsights(false);
+      if (isFloatMode) {
+        try { window.parent?.postMessage({ type: 'dots:insights-toggle', open }, location.origin); } catch {}
+      }
+    }
     document.getElementById('btnToggleInsights').onclick = () => {
       const p = document.getElementById('insightsPanel');
-      p.hidden = !p.hidden;
-      if (!p.hidden) loadInsights(false);
+      setInsightsOpen(p.hidden);
     };
+    document.getElementById('btnCloseInsights').onclick = () => setInsightsOpen(false);
     document.getElementById('btnReloadInsights').onclick = () => loadInsights(true);
     document.getElementById('btnToggleSettings').onclick = () => {
       const p = document.getElementById('settingsPanel');
