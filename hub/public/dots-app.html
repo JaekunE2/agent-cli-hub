@@ -110,6 +110,7 @@
     <section class="chat-box">
       <div class="chat-hd">
         <div class="row" style="gap:8px">
+          <span id="curDotAvSlot"></span>
           <b id="curDotTitle">Dot을 선택하세요</b>
           <span class="badge ok" id="curDotStatus" hidden>활성</span>
         </div>
@@ -223,10 +224,12 @@
 
     function renderDotStrip() {
       const strip = document.getElementById('dotStrip');
-      if (!dots.length) {
-        strip.innerHTML = '<div class="muted" style="padding:8px 4px">이 계정에 생성된 Dot이 없습니다.</div>';
+      if (dots.length <= 1) {
+        strip.hidden = true;
+        strip.innerHTML = '';
         return;
       }
+      strip.hidden = false;
       strip.innerHTML = dots.map((d) => {
         const active = d.id === selectedDotId;
         const av = d.avatarUrl
@@ -252,6 +255,12 @@
     function renderMessages(msgs) {
       lastMessages = msgs || [];
       const dot = currentDot();
+      const avSlot = document.getElementById('curDotAvSlot');
+      if (avSlot) {
+        avSlot.innerHTML = dot
+          ? (dot.avatarUrl ? `<img class="dot-av" style="width:24px;height:24px" src="${esc(dot.avatarUrl)}" alt="" />` : `<span class="dot-av" style="width:24px;height:24px;font-size:11px">${esc(dot.name.slice(0, 1).toUpperCase())}</span>`)
+          : '';
+      }
       document.getElementById('curDotTitle').textContent = dot ? dot.name : 'Dot을 선택하세요';
       const stBadge = document.getElementById('curDotStatus');
       if (dot) {
@@ -298,17 +307,17 @@
       }
     }
 
-    async function loadMessages() {
+    async function loadMessages(silent = false) {
       const acc = currentAccount();
       const dot = currentDot();
       if (!acc || !dot) return;
       document.getElementById('curDotTitle').textContent = dot.name;
-      document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
+      if (!silent) document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
       try {
         const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 20 } });
         renderMessages(r.messages || []);
       } catch (err) {
-        document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
+        if (!silent) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
       }
     }
 
@@ -380,20 +389,32 @@
       } catch (err) { toast(`추가 실패: ${err.message}`); }
     };
 
-    // Send text message
+    // Send text message with instant optimistic UI + follow-up reply polling
+    let replyPollTimers = [];
+    function scheduleReplyPolls() {
+      for (const t of replyPollTimers) clearTimeout(t);
+      replyPollTimers = [3500, 8000, 15000].map((ms) => setTimeout(() => loadMessages(true), ms));
+    }
+
     async function sendText(text) {
       const acc = currentAccount();
       const dot = currentDot();
       if (!acc || !dot || !text.trim()) return;
       const btn = document.getElementById('btnSend');
       btn.disabled = true;
+      // Show user message immediately
+      const optimistic = { id: `tmp-${Date.now()}`, from: 'user', text: text.trim(), createdAt: new Date().toISOString() };
+      renderMessages([...lastMessages, optimistic]);
       toast(`${dot.name}에게 전송 중…`);
       try {
         await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: text } });
-        toast('전송 완료');
-        await loadMessages();
-      } catch (err) { toast(`전송 실패: ${err.message}`); }
-      finally { btn.disabled = false; }
+        toast('전송 완료 · 답장 대기 중');
+        await loadMessages(true);
+        scheduleReplyPolls();
+      } catch (err) {
+        renderMessages(lastMessages.filter((m) => m.id !== optimistic.id));
+        toast(`전송 실패: ${err.message}`);
+      } finally { btn.disabled = false; }
     }
 
     const msgInput = document.getElementById('msgInput');
