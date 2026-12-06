@@ -56,7 +56,24 @@
     .msg { max-width: 84%; display: flex; flex-direction: column; gap: 3px; }
     .msg.dot { align-self: flex-start; }
     .msg.user { align-self: flex-end; align-items: flex-end; }
-    .bubble { padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; }
+    .bubble { padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; tab-size: 4; }
+    .bubble.md { white-space: normal; }
+    .bubble.md p { margin: 0 0 6px; white-space: pre-wrap; tab-size: 4; }
+    .bubble.md p:last-child, .bubble.md ul:last-child, .bubble.md ol:last-child, .bubble.md pre:last-child, .bubble.md blockquote:last-child, .bubble.md table:last-child { margin-bottom: 0; }
+    .bubble.md ul, .bubble.md ol { margin: 4px 0 6px; padding-left: 18px; }
+    .bubble.md li { margin: 2px 0; }
+    .bubble.md li > ul, .bubble.md li > ol { margin: 2px 0; }
+    .bubble.md h3, .bubble.md h4, .bubble.md h5, .bubble.md h6 { margin: 8px 0 4px; font-size: 13.5px; font-weight: 700; line-height: 1.35; }
+    .bubble.md h3:first-child, .bubble.md h4:first-child, .bubble.md h5:first-child, .bubble.md h6:first-child { margin-top: 0; }
+    .bubble.md pre { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.45; white-space: pre; tab-size: 4; }
+    .bubble.md code { padding: 1px 5px; border-radius: 4px; background: rgba(108,140,255,.15); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    .bubble.md pre code { padding: 0; background: transparent; }
+    .bubble.md blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--accent); color: var(--muted); background: rgba(255,255,255,.03); border-radius: 0 6px 6px 0; }
+    .bubble.md table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 12px; }
+    .bubble.md th, .bubble.md td { border: 1px solid var(--line); padding: 4px 7px; text-align: left; }
+    .bubble.md th { background: rgba(255,255,255,.04); font-weight: 600; }
+    .bubble.md hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+    .bubble.md a { color: var(--accent); text-decoration: underline; }
     .msg.dot .bubble { background: var(--surface-2); border: 1px solid var(--line); border-top-left-radius: 4px; }
     .msg.user .bubble { background: var(--accent); color: #fff; border-top-right-radius: 4px; }
     .msg-meta { font-size: 11px; color: var(--muted); padding: 0 4px; display: flex; align-items: center; gap: 6px; }
@@ -198,6 +215,111 @@
     }
 
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    function renderMarkdown(raw) {
+      const src = String(raw ?? '').replace(/\r\n?/g, '\n');
+      const codeBlocks = [];
+      const text = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\n\x00CB_${idx}\x00\n`;
+      });
+      const fmtInline = (line) => {
+        const inlineCodes = [];
+        let s = line.replace(/`([^`\n]+)`/g, (_, c) => {
+          const i = inlineCodes.length;
+          inlineCodes.push(`<code>${esc(c)}</code>`);
+          return `\x00IC_${i}\x00`;
+        });
+        s = esc(s);
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+        s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+        s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+        return s.replace(/\x00IC_(\d+)\x00/g, (_, i) => inlineCodes[Number(i)] || '');
+      };
+      const lines = text.split('\n');
+      const out = [];
+      let i = 0;
+      const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(l);
+      const parseCells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => fmtInline(c.trim()));
+      while (i < lines.length) {
+        const line = lines[i];
+        if (!line.trim()) { i++; continue; }
+        const cbMatch = line.trim().match(/^\x00CB_(\d+)\x00$/);
+        if (cbMatch) { out.push(codeBlocks[Number(cbMatch[1])] || ''); i++; continue; }
+        if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+        const hMatch = line.match(/^\s*(#{1,4})\s+(.+)$/);
+        if (hMatch) {
+          const lvl = Math.min(6, hMatch[1].length + 2);
+          out.push(`<h${lvl}>${fmtInline(hMatch[2])}</h${lvl}>`);
+          i++; continue;
+        }
+        if (/^\s*>\s?/.test(line)) {
+          const qLines = [];
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+            qLines.push(fmtInline(lines[i].replace(/^\s*>\s?/, '')));
+            i++;
+          }
+          out.push(`<blockquote>${qLines.join('<br>')}</blockquote>`);
+          continue;
+        }
+        if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+          const headers = parseCells(line);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+            rows.push(parseCells(lines[i]));
+            i++;
+          }
+          out.push(`<table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+          continue;
+        }
+        const listRe = /^([ \t]*)(?:([-*+])|(\d+)\.)\s+(.+)$/;
+        if (listRe.test(line)) {
+          const stack = [];
+          let html = '';
+          while (i < lines.length) {
+            const m = lines[i].match(listRe);
+            if (!m) break;
+            const indent = Math.floor(m[1].replace(/\t/g, '  ').length / 2);
+            const tag = m[3] ? 'ol' : 'ul';
+            while (stack.length > 0 && indent < stack[stack.length - 1].indent) {
+              html += `</li></${stack.pop().tag}>`;
+            }
+            if (stack.length === 0 || indent > stack[stack.length - 1].indent) {
+              html += `<${tag}><li>${fmtInline(m[4])}`;
+              stack.push({ indent, tag });
+            } else if (stack[stack.length - 1].tag !== tag) {
+              html += `</li></${stack.pop().tag}><${tag}><li>${fmtInline(m[4])}`;
+              stack.push({ indent, tag });
+            } else {
+              html += `</li><li>${fmtInline(m[4])}`;
+            }
+            i++;
+          }
+          while (stack.length > 0) html += `</li></${stack.pop().tag}>`;
+          out.push(html);
+          continue;
+        }
+        const pLines = [];
+        while (
+          i < lines.length
+          && lines[i].trim()
+          && !/^\x00CB_\d+\x00$/.test(lines[i].trim())
+          && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i])
+          && !/^\s*#{1,4}\s+/.test(lines[i])
+          && !/^\s*>\s?/.test(lines[i])
+          && !listRe.test(lines[i])
+          && !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
+        ) {
+          pLines.push(fmtInline(lines[i]));
+          i++;
+        }
+        out.push(`<p>${pLines.join('<br>')}</p>`);
+      }
+      return out.join('');
+    }
     const fmtTime = (iso) => {
       if (!iso) return '';
       try { return new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
@@ -318,7 +440,7 @@
             <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' ? `<button type="button" class="msg-act" data-push-hub="${idx}" title="이 답변을 Hub 세션으로 전달">세션으로 ↗</button>` : ''}
           </div>
-          <div class="bubble">${esc(m.text)}</div>
+          <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(m.text) : esc(m.text)}</div>
         </div>`).join('');
       feed.scrollTop = feed.scrollHeight;
 

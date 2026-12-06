@@ -511,8 +511,9 @@ function setSessionBar(identity, views, actions, subagents, folders) {
             const compArr = Array.isArray(comps) ? comps : (comps?.items || comps?.computers || comps?.data || []);
             const autos = unwrap(ins.automations?.data);
             const autoArr = Array.isArray(autos) ? autos : (autos?.items || autos?.automations || autos?.data || []);
+            const rem5 = p5 != null ? Math.max(0, Math.min(100, Math.round(100 - Number(p5)))) : null;
             insBox.innerHTML = `
-              <div><div class="ums" style="margin:0;font-size:11px">플랜 · 한도</div><b>${esc(plan)}${p5 != null ? ` · 5h ${p5}%` : ''}</b></div>
+              <div><div class="ums" style="margin:0;font-size:11px">플랜 · 사용 가능량</div><b>${esc(plan)}${rem5 != null ? ` · 5h ${rem5}% 남음` : ''}</b></div>
               <div><div class="ums" style="margin:0;font-size:11px">연결 PC</div><b>${Array.isArray(compArr) ? compArr.length : 0}대</b></div>
               <div><div class="ums" style="margin:0;font-size:11px">자동화</div><b>${Array.isArray(autoArr) ? autoArr.length : 0}개</b></div>`;
           } else {
@@ -520,9 +521,31 @@ function setSessionBar(identity, views, actions, subagents, folders) {
           }
           if (msgs?.ok) {
             if (nameEl && msgs.name) nameEl.textContent = `${msgs.name} · 최근 대화`;
+            const fmtDotMiniMd = (raw) => {
+              const clipped = String(raw || '').slice(0, 320) + (String(raw || '').length > 320 ? '…' : '');
+              const lines = clipped.replace(/\r\n?/g, '\n').split('\n');
+              const fmtIn = (s) => esc(s)
+                .replace(/`([^`\n]+)`/g, '<code style="padding:1px 4px;border-radius:4px;background:rgba(108,140,255,.15);font-size:11.5px">$1</code>')
+                .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+              let out = '', inUl = false;
+              for (const l of lines) {
+                const lm = l.match(/^([ \t]*)[-*+]\s+(.+)$/);
+                if (lm) {
+                  if (!inUl) { out += '<ul style="margin:3px 0;padding-left:16px">'; inUl = true; }
+                  const pad = Math.min(24, Math.floor(lm[1].replace(/\t/g, '  ').length / 2) * 10);
+                  out += `<li style="margin:1px 0${pad ? `;margin-left:${pad}px` : ''}">${fmtIn(lm[2])}</li>`;
+                } else {
+                  if (inUl) { out += '</ul>'; inUl = false; }
+                  out += l.trim() ? `<div style="white-space:pre-wrap;tab-size:4">${fmtIn(l)}</div>` : '<div style="height:4px"></div>';
+                }
+              }
+              if (inUl) out += '</ul>';
+              return out;
+            };
             const list = (msgs.messages || []).slice(-6);
             feedBox.innerHTML = list.length
-              ? list.map((m) => `<div style="padding:6px 8px;border-radius:7px;background:${m.from === 'user' ? 'color-mix(in srgb, var(--accent) 16%, transparent)' : 'var(--surface-2, transparent)'};border:1px solid var(--line);white-space:pre-wrap;word-break:break-word"><div class="ums" style="margin:0 0 2px;font-size:10.5px">${m.from === 'dot' ? esc(msgs.name || 'Dot') : '나'}</div>${esc(m.text.slice(0, 260))}${m.text.length > 260 ? '…' : ''}</div>`).join('')
+              ? list.map((m) => `<div style="padding:6px 8px;border-radius:7px;background:${m.from === 'user' ? 'color-mix(in srgb, var(--accent) 16%, transparent)' : 'var(--surface-2, transparent)'};border:1px solid var(--line);word-break:break-word;line-height:1.45"><div class="ums" style="margin:0 0 2px;font-size:10.5px">${m.from === 'dot' ? esc(msgs.name || 'Dot') : '나'}</div>${m.from === 'dot' ? fmtDotMiniMd(m.text) : `<div style="white-space:pre-wrap;tab-size:4">${esc(m.text.slice(0, 260))}${m.text.length > 260 ? '…' : ''}</div>`}</div>`).join('')
               : '<div class="ums" style="margin:0">최근 대화가 없습니다.</div>';
             feedBox.scrollTop = feedBox.scrollHeight;
           } else {
