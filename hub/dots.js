@@ -18,8 +18,8 @@ function runExec(cmd, args, { env = process.env, timeout = 15000 } = {}) {
   });
 }
 
-function createDotsManager({ dir }) {
-  const home = os.homedir();
+function createDotsManager({ dir, homeDir = os.homedir() }) {
+  const home = homeDir;
   const localBin = path.join(home, '.local', 'bin');
   const isWin = process.platform === 'win32';
   const cliBin = path.join(localBin, isWin ? 'chatgpt-dot-cli.exe' : 'chatgpt-dot-cli');
@@ -138,44 +138,90 @@ function createDotsManager({ dir }) {
     return { ok: res.ok && status.steps[1].done && status.steps[2].done, output: (res.out || res.err).slice(-600), status };
   }
 
+  function backupAndWriteAtomic(filePath, content) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (fs.existsSync(filePath)) {
+      try { fs.copyFileSync(filePath, `${filePath}.hub-bak`); } catch {}
+    }
+    const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, filePath);
+  }
+
+  function upsertTomlSection(txt, header, block) {
+    const lines = txt ? txt.split(/\r?\n/) : [];
+    const out = [];
+    let skipping = false;
+    let replaced = false;
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed === header) {
+        if (!replaced) {
+          out.push(block);
+          replaced = true;
+        }
+        skipping = true;
+        continue;
+      }
+      if (skipping && /^\[/.test(trimmed)) {
+        skipping = false;
+      }
+      if (!skipping) out.push(lines[i]);
+    }
+    if (!replaced) {
+      while (out.length && out[out.length - 1].trim() === '') out.pop();
+      if (out.length) out.push('');
+      out.push(block);
+    }
+    return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+  }
+
   function registerOneClient(client, { codexHome, name = 'chatgpt-dot' }) {
     const safeName = String(name || 'chatgpt-dot').trim().replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 32) || 'chatgpt-dot';
-    const envObj = codexHome ? { CODEX_HOME: codexHome } : undefined;
+    const cleanHome = String(codexHome || '').trim();
+    if (/[\r\n'"]/.test(cleanHome)) throw new Error('CODEX_HOME 경로에 허용되지 않는 문자가 포함되어 있습니다.');
+    const envObj = cleanHome ? { CODEX_HOME: cleanHome } : undefined;
 
     if (client === 'claude') {
       const p = path.join(home, '.claude.json');
-      const data = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {};
-      data.mcpServers = data.mcpServers || {};
+      let data = {};
+      if (fs.existsSync(p)) {
+        try { data = JSON.parse(fs.readFileSync(p, 'utf8')); }
+        catch (e) { throw new Error(`기존 ~/.claude.json 파싱 실패(안전상 덮어쓰지 않음): ${e.message}`); }
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('~/.claude.json 형식이 올바르지 않습니다.');
+      data.mcpServers = (data.mcpServers && typeof data.mcpServers === 'object') ? data.mcpServers : {};
       data.mcpServers[safeName] = { command: mcpBin, args: [], ...(envObj ? { env: envObj } : {}) };
-      fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf8');
+      backupAndWriteAtomic(p, JSON.stringify(data, null, 2));
       return { ok: true, client, name: safeName };
     }
     if (client === 'agy') {
       const p = path.join(home, '.gemini', 'config', 'mcp_config.json');
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      const data = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {};
-      data.mcpServers = data.mcpServers || {};
+      let data = {};
+      if (fs.existsSync(p)) {
+        try { data = JSON.parse(fs.readFileSync(p, 'utf8')); }
+        catch (e) { throw new Error(`기존 mcp_config.json 파싱 실패(안전상 덮어쓰지 않음): ${e.message}`); }
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('mcp_config.json 형식이 올바르지 않습니다.');
+      data.mcpServers = (data.mcpServers && typeof data.mcpServers === 'object') ? data.mcpServers : {};
       data.mcpServers[safeName] = { command: mcpBin, ...(envObj ? { env: envObj } : {}) };
-      fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf8');
+      backupAndWriteAtomic(p, JSON.stringify(data, null, 2));
       return { ok: true, client, name: safeName };
     }
     if (client === 'codex') {
       const p = path.join(home, '.codex', 'config.toml');
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      let txt = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+      const txt = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
       const header = `[mcp_servers.${safeName}]`;
       const block = [
         header,
         `command = '${mcpBin}'`,
         'args = []',
-        ...(codexHome ? [`env = { CODEX_HOME = '${codexHome}' }`] : []),
+        ...(cleanHome ? [`env = { CODEX_HOME = '${cleanHome}' }`] : []),
         'startup_timeout_sec = 20',
         'tool_timeout_sec = 60',
       ].join('\n');
-      const secRe = new RegExp(`^\\[mcp_servers\\.${safeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\][\\s\\S]*?(?=^\\[|\\Z)`, 'm');
-      if (secRe.test(txt)) txt = txt.replace(secRe, `${block}\n\n`);
-      else txt = `${txt.trimEnd()}\n\n${block}\n`;
-      fs.writeFileSync(p, txt, 'utf8');
+      const next = upsertTomlSection(txt, header, block);
+      backupAndWriteAtomic(p, next);
       return { ok: true, client, name: safeName };
     }
     throw new Error(`지원하지 않는 클라이언트: ${client}`);
