@@ -167,7 +167,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height:
   white-space: normal; overflow-wrap: anywhere; cursor: pointer;
 }
 .app-tile-main strong { font-size: 15px; }
-.app-tile-description { color: var(--muted); }
+.app-tile-description { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
 .app-tile-session { display: flex; align-items: center; gap: 5px; color: var(--accent); }
 .app-tile-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); }
 .app-guide { display: grid; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }

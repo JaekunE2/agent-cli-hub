@@ -458,6 +458,7 @@
           const displayName = form.querySelector('#chbQuickName')?.value.trim() || '';
           if (!displayName) return;
           const saved = await api('/api/chbook/config', { method: 'POST', requireOk: true, body: { displayName } });
+          api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true } }).catch(() => {});
           d.close();
           if (saved?.launchUrl) window.open(saved.launchUrl, '_blank', 'noopener,noreferrer');
           else toast('접속 명칭을 저장했습니다');
@@ -468,6 +469,69 @@
     }
   }
 
+  function mountDotsFloat() {
+    if (window.__dotsFloatMounted || document.getElementById('dotsFloat')) return;
+    window.__dotsFloatMounted = true;
+    api('/api/dots/status').then((st) => {
+      const cliReady = !!st?.steps?.[1]?.done;
+      const hasAuth = Array.isArray(st?.accounts) && st.accounts.some((a) => a.hasAuth);
+      if (!cliReady || !hasAuth) return;
+      if (localStorage.getItem('dots.float') === 'off') return;
+      if (document.getElementById('dotsFloat')) return;
+      const css = document.createElement('style');
+      css.textContent = '#dotsFloat{position:fixed;right:18px;bottom:76px;z-index:60;font-family:inherit}'
+        + '#dotsFloat .df-fab{width:48px;height:48px;border-radius:50%;border:1px solid var(--line,#444);background:var(--panel,#17181c);color:var(--accent,#6c8cff);box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:grab;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;touch-action:none;user-select:none}'
+        + '#dotsFloat .df-fab:hover{border-color:var(--accent,#6c8cff)}'
+        + '#dotsFloat .df-panel{position:absolute;right:0;bottom:58px;width:min(440px,calc(100vw - 24px));height:min(600px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.38);overflow:hidden}'
+        + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
+        + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';
+      document.head.appendChild(css);
+      const wrap = document.createElement('div');
+      wrap.id = 'dotsFloat';
+      wrap.innerHTML = `<div class="df-panel" hidden>
+        <div class="df-hd"><b>● ChatGPT Dots</b><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1">전체 화면 ↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
+        <iframe data-df-frame="1"></iframe>
+      </div>
+      <button type="button" class="df-fab" aria-label="ChatGPT Dots 열기" title="ChatGPT Dots 빠른 대화 · 작업 전달 (드래그 이동)">Dot</button>`;
+      document.body.appendChild(wrap);
+      const fab = wrap.querySelector('.df-fab');
+      const panel = wrap.querySelector('.df-panel');
+      const frame = wrap.querySelector('[data-df-frame]');
+      let loaded = false;
+      const toggle = () => {
+        panel.hidden = !panel.hidden;
+        if (!panel.hidden && !loaded) {
+          loaded = true;
+          frame.src = `/api/dots/app?t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
+        }
+      };
+      // Drag support
+      let sx = 0, sy = 0, moved = false;
+      fab.addEventListener('pointerdown', (ev) => {
+        sx = ev.clientX; sy = ev.clientY; moved = false;
+        const rect = wrap.getBoundingClientRect();
+        const ox = ev.clientX - rect.left, oy = ev.clientY - rect.top;
+        const onMove = (m) => {
+          if (Math.hypot(m.clientX - sx, m.clientY - sy) > 5) moved = true;
+          if (!moved) return;
+          wrap.style.left = `${Math.max(8, Math.min(window.innerWidth - 56, m.clientX - ox))}px`;
+          wrap.style.top = `${Math.max(8, Math.min(window.innerHeight - 56, m.clientY - oy))}px`;
+          wrap.style.right = 'auto';
+          wrap.style.bottom = 'auto';
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          if (!moved) toggle();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+      wrap.querySelector('[data-df-close]')?.addEventListener('click', () => { panel.hidden = true; });
+      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; select({ kind: 'apps', id: 'chatgpt-dots' }); });
+    }).catch(() => {});
+  }
+
   // Wire sidebar footer buttons once DOM is ready
   function wireOpsButtons() {
     document.getElementById('btnEventInbox')?.addEventListener('click', openEventInbox);
@@ -476,6 +540,7 @@
     document.getElementById('btnShortcuts')?.addEventListener('click', openShortcutsModal);
     syncInboxBadge();
     setInterval(syncInboxBadge, 3000);
+    setTimeout(mountDotsFloat, 1000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireOpsButtons);
   else wireOpsButtons();

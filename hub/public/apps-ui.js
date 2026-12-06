@@ -793,7 +793,7 @@
       <article class="card app-tile">
         <button type="button" class="ghost app-tile-main" data-app-open="${index}">
           <strong>${esc(app.name)}</strong>
-          ${app.description ? `<span class="app-tile-description">${esc(app.description)}</span>` : ''}
+          ${app.description ? `<span class="app-tile-description" title="${esc(app.description)}">${esc(app.description)}</span>` : ''}
           <span class="app-tile-session">앱 열기</span>
         </button>
         <div class="app-tile-footer">
