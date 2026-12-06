@@ -78,6 +78,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--panel-2);
+  color: var(--text);
   cursor: pointer;
   text-decoration: none;
   display: inline-flex;
@@ -96,10 +97,23 @@ button, input, textarea, select { font: inherit; color: inherit; }
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
 }
+.mob-nb-bar { display: none; }
 @media (max-width: 820px) {
-  body { height: auto; overflow: auto; }
-  .layout { grid-template-columns: 1fr; }
-  .sidebar { border-right: none !important; border-bottom: 1px solid var(--line); max-height: 42vh; }
+  body { height: auto; min-height: 100dvh; overflow-y: auto; }
+  .topbar { padding: 8px 12px; gap: 6px; }
+  .brand h1 { font-size: 14.5px; }
+  #projBadge { display: none; }
+  .mob-nb-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .layout { display: flex; flex-direction: column; }
+  .sidebar { border-right: none !important; border-bottom: 1px solid var(--line); max-height: 52vh; }
+  .sidebar.mob-collapsed { display: none; }
+  .main { padding: 12px; overflow: visible; gap: 12px; }
+  .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .stat-box { padding: 8px 10px; }
+  .stat-val { font-size: 17px; }
 }
 .sidebar {
   background: var(--panel);
@@ -166,6 +180,11 @@ button, input, textarea, select { font: inherit; color: inherit; }
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
+}
+@media (max-width: 820px) {
+  .stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .stat-box { padding: 8px 10px; }
+  .stat-val { font-size: 17px; }
 }
 .stat-box {
   background: var(--panel-2);
@@ -248,8 +267,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
   </div>
 </header>
 
+<div class="mob-nb-bar">
+  <button type="button" class="btn sm" id="btnMobToggleList" aria-expanded="false">☰ 노트북 목록 (<span id="mobNbCnt">0</span>)</button>
+  <span id="mobCurNb" class="nb-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;justify-content:flex-end"></span>
+</div>
+
 <div class="layout">
-  <aside class="sidebar" aria-label="노트북 목록">
+  <aside class="sidebar mob-collapsed" id="nbSidebar" aria-label="노트북 목록">
     <div class="sidebar-hd">
       <form id="newNbForm" class="inline-form" hidden>
         <input id="newNbName" class="input" type="text" placeholder="새 노트북 이름 입력…" required>
@@ -353,6 +377,8 @@ function renderSidebar() {
   const q = ($('#nbSearch').value || '').trim().toLowerCase();
   const filtered = state.notebooks.filter((n) => (n.displayName || '').toLowerCase().includes(q) || (n.name || '').toLowerCase().includes(q));
   $('#nbCount').textContent = `전체 ${state.notebooks.length}개${q ? ` (검색 ${filtered.length}개)` : ''}`;
+  const mobCnt = $('#mobNbCnt');
+  if (mobCnt) mobCnt.textContent = String(state.notebooks.length);
   const list = $('#nbList');
   if (!filtered.length) {
     list.innerHTML = '<div class="empty">표시할 노트북이 없습니다.</div>';
@@ -398,6 +424,13 @@ async function selectNotebook(id) {
   const main = $('#mainView');
   const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
   if (!nb) return;
+  const mobCur = $('#mobCurNb');
+  if (mobCur) mobCur.textContent = nb.displayName || '(제목 없음)';
+  const sb = $('#nbSidebar');
+  if (sb && window.innerWidth <= 820) {
+    sb.classList.add('mob-collapsed');
+    $('#btnMobToggleList')?.setAttribute('aria-expanded', 'false');
+  }
   main.innerHTML = `<div class="card"><strong>${esc(nb.displayName || '(제목 없음)')}</strong> 소스를 불러오는 중…</div>`;
   try {
     const data = await api(`/api/notebooks/${encodeURIComponent(id)}/sources`);
@@ -617,10 +650,21 @@ function renderMain(nb) {
 }
 
 $('#nbSearch').oninput = renderSidebar;
+$('#btnMobToggleList')?.addEventListener('click', () => {
+  const sb = $('#nbSidebar');
+  if (!sb) return;
+  const open = sb.classList.toggle('mob-collapsed') === false;
+  $('#btnMobToggleList')?.setAttribute('aria-expanded', String(open));
+});
 $('#btnRefresh').onclick = () => { checkStatus(); loadNotebooks(true); };
 
 const newNbForm = $('#newNbForm');
 $('#btnNewNb').onclick = () => {
+  const sb = $('#nbSidebar');
+  if (sb && window.innerWidth <= 820) {
+    sb.classList.remove('mob-collapsed');
+    $('#btnMobToggleList')?.setAttribute('aria-expanded', 'true');
+  }
   newNbForm.hidden = !newNbForm.hidden;
   if (!newNbForm.hidden) $('#newNbName').focus();
 };

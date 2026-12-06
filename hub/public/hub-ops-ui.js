@@ -485,6 +485,7 @@
         + '#dotsFloat .df-panel{position:absolute;right:0;bottom:58px;width:min(440px,calc(100vw - 24px));height:min(600px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.38);overflow:hidden;transition:width .18s ease}'
         + '#dotsFloat.df-expanded .df-panel{width:min(740px,calc(100vw - 260px))}'
         + '@media (max-width:960px){#dotsFloat.df-expanded .df-panel{width:calc(100vw - 24px)}}'
+        + '@media (max-width:640px){#dotsFloat{right:12px;bottom:78px}#dotsFloat .df-fab{width:44px;height:44px;font-size:12px}#dotsFloat .df-panel,#dotsFloat.df-expanded .df-panel{position:fixed;left:8px!important;right:8px!important;top:56px!important;bottom:72px!important;width:auto!important;height:auto!important}}'
         + '#dotsFloat.df-left .df-panel{right:auto;left:0}#dotsFloat.df-top .df-panel{bottom:auto;top:58px}'
         + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
         + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';

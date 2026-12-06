@@ -23,14 +23,16 @@
     .app.is-float .chat-hd { padding: 7px 10px; }
     .app.is-float .chat-feed { padding: 10px; }
     .app.is-float .composer { padding: 8px 10px; }
-    .float-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+    .float-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
     .app.is-float .float-body { flex-direction: row; gap: 8px; }
     .app.is-float.side-right .float-body { flex-direction: row-reverse; }
     .app.is-float #insightsPanel { width: 280px; flex: 0 0 280px; overflow-y: auto; max-height: 100%; padding: 10px; }
     .app.is-float #insightsPanel .grid { grid-template-columns: 1fr; }
     @media (max-width: 560px) {
+      .topbar { padding: 6px 8px; gap: 6px; }
+      #selAccount { min-width: 0 !important; flex: 1 1 120px !important; max-width: none !important; }
       .app.is-float .float-body { flex-direction: column; }
-      .app.is-float #insightsPanel { width: 100%; flex: 0 0 auto; max-height: 45%; }
+      .app.is-float #insightsPanel { position: absolute; inset: 0; z-index: 15; width: auto; flex: none; max-height: 100%; box-shadow: 0 12px 32px rgba(0,0,0,.55); }
     }
 
     .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
@@ -92,7 +94,7 @@
     .mention-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 0; background: transparent; border-radius: 7px; text-align: left; font-size: 12.5px; }
     .mention-item:hover { background: var(--surface-2); }
     .compose-row { display: flex; gap: 6px; align-items: flex-end; }
-    .compose-row textarea { flex: 1; resize: none; min-height: 34px; max-height: 110px; padding: 7px 10px; }
+    .compose-row textarea { flex: 1; min-width: 0; resize: none; min-height: 36px; max-height: 110px; padding: 7px 10px; line-height: 1.4; overflow-y: auto; }
 
     .settings-panel { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 10px; }
     .prog-track { width: 100%; height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
@@ -180,7 +182,7 @@
             <span style="font-weight:700;font-size:14px">@</span>
           </button>
           <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
-          <textarea id="msgInput" rows="1" placeholder="메시지 입력… (@로 Hub 세션 참조 · Enter 전송)"></textarea>
+          <textarea id="msgInput" rows="1" placeholder="메시지 입력… (@ 세션 참조)"></textarea>
           <button type="button" class="primary" id="btnSend" style="height:34px">전송</button>
         </div>
       </div>
