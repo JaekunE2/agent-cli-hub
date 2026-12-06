@@ -7,10 +7,14 @@
   <style>
     :root {
       --bg: #0f1115; --surface: #171a21; --surface-2: #1f242e; --line: #2a303d;
-      --text: #eef1f7; --muted: #98a2b3; --accent: #6c8cff; --ok: #34d399; --warn: #fbbf24;
+      --text: #eef1f7; --muted: #b2bccd; --accent: #6c8cff; --ok: #34d399; --warn: #fbbf24;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+    }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
     .app { display: flex; flex-direction: column; height: 100vh; max-width: 1040px; margin: 0 auto; padding: 12px; gap: 10px; }
     .app.is-float { padding: 8px; gap: 8px; }
@@ -41,7 +45,7 @@
     button.icon-btn:hover { color: var(--text); }
     select, input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; }
     .muted { color: var(--muted); font-size: 12px; }
-    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
     .badge.ok { color: var(--ok); border-color: rgba(52,211,153,.4); }
     .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.4); }
 
@@ -76,8 +80,8 @@
     .bubble.md a { color: var(--accent); text-decoration: underline; }
     .msg.dot .bubble { background: var(--surface-2); border: 1px solid var(--line); border-top-left-radius: 4px; }
     .msg.user .bubble { background: var(--accent); color: #fff; border-top-right-radius: 4px; }
-    .msg-meta { font-size: 11px; color: var(--muted); padding: 0 4px; display: flex; align-items: center; gap: 6px; }
-    .msg-act { background: transparent; border: 0; padding: 1px 5px; font-size: 11px; color: var(--muted); border-radius: 4px; }
+    .msg-meta { font-size: 11.5px; color: var(--muted); padding: 0 4px; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+    .msg-act { background: transparent; border: 0; padding: 2px 6px; font-size: 11.5px; color: var(--muted); border-radius: 5px; min-height: 24px; }
     .msg-act:hover { color: var(--accent); background: var(--surface-2); }
 
     .composer { position: relative; border-top: 1px solid var(--line); padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--surface); }
@@ -466,12 +470,18 @@
         <div class="msg ${m.from}">
           <div class="msg-meta">
             <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
-            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-push-hub="${idx}" title="이 답변을 Hub 세션으로 전달">세션으로 ↗</button>` : ''}
+            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="이 답변을 Hub 세션으로 전달">세션으로 ↗</button>` : ''}
           </div>
           <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(m.text) : esc(m.text)}</div>
         </div>`).join('');
       feed.scrollTop = feed.scrollHeight;
 
+      feed.querySelectorAll('[data-copy-msg]').forEach((btn) => {
+        btn.onclick = async () => {
+          const txt = list[Number(btn.dataset.copyMsg)]?.text || '';
+          try { await navigator.clipboard.writeText(txt); toast('답변을 복사했습니다.'); } catch { toast('복사 실패'); }
+        };
+      });
       feed.querySelectorAll('[data-push-hub]').forEach((btn) => {
         btn.onclick = () => openSessionPickerForPush(list[Number(btn.dataset.pushHub)]);
       });
@@ -832,14 +842,26 @@
       else openMentionPopup('attach');
     };
     const msgInput = document.getElementById('msgInput');
+    const autoResizeInput = () => {
+      msgInput.style.height = 'auto';
+      msgInput.style.height = `${Math.min(110, Math.max(34, msgInput.scrollHeight))}px`;
+    };
     msgInput.addEventListener('input', () => {
+      autoResizeInput();
       if (msgInput.value.endsWith('@')) openMentionPopup('attach');
     });
     msgInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { document.getElementById('mentionPop').hidden = true; return; }
+      if (e.key === 'Escape') {
+        const pop = document.getElementById('mentionPop');
+        if (!pop.hidden) { pop.hidden = true; return; }
+        const ins = document.getElementById('insightsPanel');
+        if (!ins.hidden) { setInsightsOpen(false); return; }
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         sendCurrent();
+        autoResizeInput();
       }
     });
     document.getElementById('btnSend').onclick = sendCurrent;
