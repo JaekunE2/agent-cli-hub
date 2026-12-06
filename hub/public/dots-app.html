@@ -13,47 +13,55 @@
     [hidden] { display: none !important; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13.5px; line-height: 1.5; }
     .app { display: flex; flex-direction: column; height: 100vh; max-width: 1040px; margin: 0 auto; padding: 12px; gap: 10px; }
+    .app.is-float { padding: 8px; gap: 8px; }
+    .app.is-float .topbar { padding: 6px 10px; }
+    .app.is-float .float-hide { display: none !important; }
+    .app.is-float .chat-hd { padding: 7px 10px; }
+    .app.is-float .chat-feed { padding: 10px; }
+    .app.is-float .composer { padding: 8px 10px; }
+
     .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     button, select, input, textarea { font: inherit; color: var(--text); }
     button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 5px 10px; font-size: 12px; transition: border-color .15s, background .15s; }
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    button.ghost { background: transparent; border-color: transparent; }
-    button.ghost:hover { background: var(--surface-2); }
+    button.icon-btn { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
+    button.icon-btn:hover { color: var(--text); }
     select, input, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; }
     .muted { color: var(--muted); font-size: 12px; }
     .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); }
     .badge.ok { color: var(--ok); border-color: rgba(52,211,153,.4); }
     .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.4); }
+
     .dot-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
-    .dot-card { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; min-width: 170px; max-width: 260px; flex: none; text-align: left; }
-    .dot-card:hover { border-color: var(--accent); }
+    .dot-card { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; min-width: 150px; flex: none; text-align: left; }
     .dot-card.active { border-color: var(--accent); background: rgba(108,140,255,.12); }
-    .dot-av { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--surface-2); flex: none; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: var(--accent); border: 1px solid var(--line); }
-    .dot-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .dot-name { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .dot-prev { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; flex: none; }
-    .status-dot.paused { background: var(--warn); }
+    .dot-av { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; background: var(--surface-2); flex: none; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; color: var(--accent); border: 1px solid var(--line); }
 
     .chat-box { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-    .chat-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-    .chat-feed { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .msg { max-width: 82%; display: flex; flex-direction: column; gap: 3px; }
+    .chat-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+    .chat-feed { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 84%; display: flex; flex-direction: column; gap: 3px; }
     .msg.dot { align-self: flex-start; }
     .msg.user { align-self: flex-end; align-items: flex-end; }
     .bubble { padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; }
     .msg.dot .bubble { background: var(--surface-2); border: 1px solid var(--line); border-top-left-radius: 4px; }
     .msg.user .bubble { background: var(--accent); color: #fff; border-top-right-radius: 4px; }
-    .msg-meta { font-size: 11px; color: var(--muted); padding: 0 4px; }
+    .msg-meta { font-size: 11px; color: var(--muted); padding: 0 4px; display: flex; align-items: center; gap: 6px; }
+    .msg-act { background: transparent; border: 0; padding: 1px 5px; font-size: 11px; color: var(--muted); border-radius: 4px; }
+    .msg-act:hover { color: var(--accent); background: var(--surface-2); }
 
-    .composer { border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
-    .tools-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .handoff-drawer { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
-    .compose-row { display: flex; gap: 8px; align-items: flex-end; }
-    .compose-row textarea { flex: 1; resize: none; min-height: 38px; max-height: 120px; }
+    .composer { position: relative; border-top: 1px solid var(--line); padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--surface); }
+    .ref-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .ref-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; background: rgba(108,140,255,.15); border: 1px solid rgba(108,140,255,.4); color: var(--text); }
+    .ref-chip button { border: 0; background: transparent; padding: 0 2px; font-size: 11px; color: var(--muted); }
+    .mention-pop { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 28px rgba(0,0,0,.45); max-height: 200px; overflow-y: auto; padding: 4px; z-index: 20; }
+    .mention-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 0; background: transparent; border-radius: 7px; text-align: left; font-size: 12.5px; }
+    .mention-item:hover { background: var(--surface-2); }
+    .compose-row { display: flex; gap: 6px; align-items: flex-end; }
+    .compose-row textarea { flex: 1; resize: none; min-height: 34px; max-height: 110px; padding: 7px 10px; }
 
     .settings-panel { padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 10px; }
     .prog-track { width: 100%; height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
@@ -61,13 +69,6 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px; }
     .step { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); font-size: 12px; }
     .empty { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
-    .app.is-float { padding: 8px; gap: 8px; }
-    .app.is-float .topbar { padding: 6px 10px; }
-    .app.is-float .float-hide { display: none !important; }
-    .app.is-float .dot-card { padding: 6px 10px; min-width: 140px; }
-    .app.is-float .chat-hd { padding: 7px 10px; }
-    .app.is-float .chat-feed { padding: 10px; }
-    .app.is-float .composer { padding: 8px 10px; }
   </style>
 </head>
 <body>
@@ -83,11 +84,11 @@
         <button type="button" class="float-hide" id="btnToggleSettings" title="설치 및 MCP 연동 상태">
           <span class="row" style="gap:5px"><span>설치 · MCP</span><span class="badge" id="progBadge">0%</span></span>
         </button>
-        <button type="button" id="btnRefresh" title="Dot 목록 및 대화 새로고침">새로고침</button>
+        <button type="button" id="btnRefresh" title="새로고침">새로고침</button>
       </div>
     </header>
 
-    <!-- Collapsible Setup & MCP panel -->
+    <!-- Collapsible Setup & MCP panel (full-page only) -->
     <section class="settings-panel float-hide" id="settingsPanel" hidden>
       <div class="row" style="justify-content:space-between">
         <b id="progLabel">설치 · MCP 진행률</b>
@@ -101,50 +102,40 @@
       </form>
     </section>
 
-    <!-- Auto-generated Dot cards strip -->
-    <div class="dot-strip" id="dotStrip">
-      <div class="muted" style="padding:8px 4px">계정의 Dot 목록을 불러오는 중…</div>
-    </div>
+    <!-- Auto-hidden when account has 1 Dot -->
+    <div class="dot-strip" id="dotStrip" hidden></div>
 
-    <!-- Pickle-style Dot workspace -->
+    <!-- Chat workspace -->
     <section class="chat-box">
       <div class="chat-hd">
         <div class="row" style="gap:8px">
           <span id="curDotAvSlot"></span>
-          <b id="curDotTitle">Dot을 선택하세요</b>
+          <b id="curDotTitle">Dot 불러오는 중…</b>
           <span class="badge ok" id="curDotStatus" hidden>활성</span>
         </div>
-        <div class="row" style="gap:6px">
-          <button type="button" id="btnToggleSessionHandoff" title="Hub 세션 내용을 Dot에 전달하거나 Dot 내용을 Hub 세션으로 보냅니다">Hub 세션 연동</button>
-        </div>
+        <span class="muted" id="toastMsg"></span>
       </div>
 
       <div class="chat-feed" id="chatFeed">
-        <div class="empty">계정을 선택하면 Dot 카드와 대화가 자동으로 표시됩니다.</div>
+        <div class="empty">대화를 불러오는 중…</div>
       </div>
 
       <div class="composer">
-        <div class="tools-bar">
-          <button type="button" id="btnPickFile">파일 · 산출물 전달</button>
-          <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
-          <span class="muted" id="toastMsg"></span>
-        </div>
-
-        <div class="handoff-drawer" id="sessionHandoffBox" hidden>
-          <div class="row">
-            <select id="selHubSession" style="flex:1;min-width:180px"></select>
-            <input id="handoffNote" placeholder="함께 전할 메모 (선택)" style="flex:1;min-width:140px" />
-          </div>
-          <div class="row" style="justify-content:flex-end;gap:6px">
-            <button type="button" class="primary" id="btnSendSession">세션 → Dot 전달</button>
-            <button type="button" id="btnDotToSession">Dot → 세션으로 보내기</button>
-            <button type="button" class="ghost" id="btnCloseHandoff">닫기</button>
-          </div>
-        </div>
+        <!-- Session @mention popup -->
+        <div class="mention-pop" id="mentionPop" hidden></div>
+        <!-- Attached session / file chips -->
+        <div class="ref-chips" id="refChips" hidden></div>
 
         <div class="compose-row">
-          <textarea id="msgInput" rows="1" placeholder="선택한 Dot에게 작업 지시 또는 메시지 입력… (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
-          <button type="button" class="primary" id="btnSend">전송</button>
+          <button type="button" class="icon-btn" id="btnPickFile" title="파일 · 산출물 첨부" aria-label="파일 첨부">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btnMentionSession" title="Hub 세션 참조 (@)" aria-label="Hub 세션 참조">
+            <span style="font-weight:700;font-size:14px">@</span>
+          </button>
+          <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
+          <textarea id="msgInput" rows="1" placeholder="메시지 입력… (@로 Hub 세션 참조 · Enter 전송)"></textarea>
+          <button type="button" class="primary" id="btnSend" style="height:34px">전송</button>
         </div>
       </div>
     </section>
@@ -154,6 +145,7 @@
     const qs = new URLSearchParams(location.search);
     const qsToken = qs.get('t') || qs.get('token') || '';
     if (qs.get('float') === '1') document.getElementById('appRoot')?.classList.add('is-float');
+
     function getToken() {
       if (qsToken) return qsToken;
       try {
@@ -182,20 +174,45 @@
     let dots = [];
     let selectedDotId = '';
     let lastMessages = [];
+    let lastMsgSig = '';
+    let attachedSession = null; // { id, title }
+    let attachedFile = null;    // { name, size, text }
+    let fastPollTimer = null;
+    let fastPollLeft = 0;
+    let awaitingReplyCount = 0;
 
     function toast(msg) {
       const el = document.getElementById('toastMsg');
       el.textContent = msg;
-      setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 4000);
+      if (msg) setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 3500);
     }
 
     function currentAccount() {
       const sel = document.getElementById('selAccount');
       return (statusData?.accounts || []).find((a) => a.id === sel.value) || (statusData?.accounts || [])[0] || null;
     }
-
     function currentDot() {
       return dots.find((d) => d.id === selectedDotId) || dots[0] || null;
+    }
+
+    function renderRefChips() {
+      const box = document.getElementById('refChips');
+      const parts = [];
+      if (attachedSession) {
+        parts.push(`<span class="ref-chip">@t:${esc(attachedSession.id)} · ${esc(attachedSession.title)}<button type="button" data-clear="session">✕</button></span>`);
+      }
+      if (attachedFile) {
+        parts.push(`<span class="ref-chip">📎 ${esc(attachedFile.name)}<button type="button" data-clear="file">✕</button></span>`);
+      }
+      box.hidden = parts.length === 0;
+      box.innerHTML = parts.join('');
+      box.querySelectorAll('[data-clear]').forEach((b) => {
+        b.onclick = () => {
+          if (b.dataset.clear === 'session') attachedSession = null;
+          if (b.dataset.clear === 'file') attachedFile = null;
+          renderRefChips();
+        };
+      });
     }
 
     function renderSettings(st) {
@@ -224,86 +241,74 @@
 
     function renderDotStrip() {
       const strip = document.getElementById('dotStrip');
-      if (dots.length <= 1) {
-        strip.hidden = true;
-        strip.innerHTML = '';
-        return;
-      }
+      if (dots.length <= 1) { strip.hidden = true; strip.innerHTML = ''; return; }
       strip.hidden = false;
       strip.innerHTML = dots.map((d) => {
-        const active = d.id === selectedDotId;
         const av = d.avatarUrl
           ? `<img class="dot-av" src="${esc(d.avatarUrl)}" alt="" />`
           : `<span class="dot-av">${esc(d.name.slice(0, 1).toUpperCase())}</span>`;
-        return `<button type="button" class="dot-card${active ? ' active' : ''}" data-dot-id="${esc(d.id)}">
-          ${av}
-          <span class="dot-info">
-            <span class="dot-name"><span class="status-dot${d.status === 'paused' ? ' paused' : ''}"></span>${esc(d.name)}</span>
-            <span class="dot-prev">${esc(d.preview || '대화 없음')}</span>
-          </span>
-        </button>`;
+        return `<button type="button" class="dot-card${d.id === selectedDotId ? ' active' : ''}" data-dot-id="${esc(d.id)}">${av}<b>${esc(d.name)}</b></button>`;
       }).join('');
       strip.querySelectorAll('[data-dot-id]').forEach((btn) => {
-        btn.onclick = () => {
-          selectedDotId = btn.dataset.dotId;
-          renderDotStrip();
-          loadMessages();
-        };
+        btn.onclick = () => { selectedDotId = btn.dataset.dotId; renderDotStrip(); loadMessages(false); };
       });
     }
 
-    function renderMessages(msgs) {
-      lastMessages = msgs || [];
+    function renderMessages(msgs, force = false) {
+      const list = msgs || [];
+      const sig = list.map((m) => `${m.id}:${m.text.length}`).join('|');
+      if (!force && sig === lastMsgSig) return;
+      lastMsgSig = sig;
+      lastMessages = list;
       const dot = currentDot();
       const avSlot = document.getElementById('curDotAvSlot');
       if (avSlot) {
         avSlot.innerHTML = dot
-          ? (dot.avatarUrl ? `<img class="dot-av" style="width:24px;height:24px" src="${esc(dot.avatarUrl)}" alt="" />` : `<span class="dot-av" style="width:24px;height:24px;font-size:11px">${esc(dot.name.slice(0, 1).toUpperCase())}</span>`)
+          ? (dot.avatarUrl ? `<img class="dot-av" src="${esc(dot.avatarUrl)}" alt="" />` : `<span class="dot-av">${esc(dot.name.slice(0, 1).toUpperCase())}</span>`)
           : '';
       }
-      document.getElementById('curDotTitle').textContent = dot ? dot.name : 'Dot을 선택하세요';
+      document.getElementById('curDotTitle').textContent = dot ? dot.name : 'Dot 없음';
       const stBadge = document.getElementById('curDotStatus');
-      if (dot) {
-        stBadge.hidden = false;
-        stBadge.textContent = dot.status === 'paused' ? '일시정지' : '활성';
-        stBadge.className = `badge ${dot.status === 'paused' ? 'warn' : 'ok'}`;
-      } else stBadge.hidden = true;
+      if (dot) { stBadge.hidden = false; stBadge.textContent = dot.status === 'paused' ? '일시정지' : '활성'; }
+      else stBadge.hidden = true;
 
       const feed = document.getElementById('chatFeed');
-      if (!lastMessages.length) {
-        feed.innerHTML = '<div class="empty">아직 메시지가 없습니다. 아래 입력창에서 작업을 지시해 보세요.</div>';
+      if (!list.length) {
+        feed.innerHTML = '<div class="empty">메시지가 없습니다. 아래에서 바로 대화를 시작해 보세요.</div>';
         return;
       }
-      feed.innerHTML = lastMessages.map((m) => `
+      feed.innerHTML = list.map((m, idx) => `
         <div class="msg ${m.from}">
-          <div class="msg-meta">${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</div>
+          <div class="msg-meta">
+            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
+            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-push-hub="${idx}" title="이 답변을 Hub 세션으로 전달">세션으로 ↗</button>` : ''}
+          </div>
           <div class="bubble">${esc(m.text)}</div>
         </div>`).join('');
       feed.scrollTop = feed.scrollHeight;
+
+      feed.querySelectorAll('[data-push-hub]').forEach((btn) => {
+        btn.onclick = () => openSessionPickerForPush(list[Number(btn.dataset.pushHub)]);
+      });
     }
 
     async function loadDotsForCurrentAccount() {
       const acc = currentAccount();
-      const strip = document.getElementById('dotStrip');
-      const feed = document.getElementById('chatFeed');
       if (!acc || !acc.hasAuth) {
-        dots = [];
-        selectedDotId = '';
-        strip.innerHTML = '<div class="muted" style="padding:8px 4px">로그인이 필요한 계정입니다. 상단 [로그인하기]를 눌러주세요.</div>';
-        feed.innerHTML = '<div class="empty">로그인 후 Dot 목록과 대화가 자동으로 열립니다.</div>';
+        dots = []; selectedDotId = ''; lastMsgSig = '';
+        renderDotStrip();
+        document.getElementById('chatFeed').innerHTML = '<div class="empty">로그인이 필요합니다. 상단 [로그인하기]를 눌러주세요.</div>';
         return;
       }
-      strip.innerHTML = '<div class="muted" style="padding:8px 4px">Dot 불러오는 중…</div>';
       try {
         const r = await api('/api/dots/list', { method: 'POST', body: { codexHome: acc.codexHome } });
         dots = r.dots || [];
         selectedDotId = dots.find((d) => d.id === selectedDotId)?.id || dots.find((d) => d.isPrimary)?.id || dots[0]?.id || '';
         renderDotStrip();
-        if (selectedDotId) await loadMessages();
-        else renderMessages([]);
+        if (selectedDotId) await loadMessages(false);
+        else renderMessages([], true);
       } catch (err) {
-        dots = [];
-        strip.innerHTML = `<div class="muted" style="padding:8px 4px">Dot 조회 실패: ${esc(err.message)}</div>`;
+        document.getElementById('chatFeed').innerHTML = `<div class="empty">Dot 조회 실패: ${esc(err.message)}</div>`;
       }
     }
 
@@ -311,14 +316,143 @@
       const acc = currentAccount();
       const dot = currentDot();
       if (!acc || !dot) return;
-      document.getElementById('curDotTitle').textContent = dot.name;
       if (!silent) document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
       try {
-        const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 20 } });
-        renderMessages(r.messages || []);
+        const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 12 } });
+        const incoming = r.messages || [];
+        const dotCount = incoming.filter((m) => m.from === 'dot').length;
+        if (awaitingReplyCount > 0 && dotCount > awaitingReplyCount) {
+          awaitingReplyCount = 0;
+          fastPollLeft = 0;
+          toast('');
+        }
+        renderMessages(incoming, !silent);
       } catch (err) {
         if (!silent) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
       }
+    }
+
+    function startFastReplyPoll() {
+      if (fastPollTimer) clearTimeout(fastPollTimer);
+      awaitingReplyCount = lastMessages.filter((m) => m.from === 'dot').length;
+      fastPollLeft = 18; // ~1.2s * 18 = ~22s fast check
+      const tick = async () => {
+        if (fastPollLeft <= 0) return;
+        fastPollLeft--;
+        await loadMessages(true);
+        if (fastPollLeft > 0) fastPollTimer = setTimeout(tick, 1200);
+      };
+      fastPollTimer = setTimeout(tick, 1200);
+    }
+
+    // Background 5s live sync while visible
+    setInterval(() => {
+      if (!document.hidden && selectedDotId && fastPollLeft <= 0) loadMessages(true);
+    }, 5000);
+
+    // @ Session Mention Picker (attach to message OR push Dot reply to session)
+    let mentionMode = 'attach'; // 'attach' | 'push'
+    let pushReplyText = '';
+    async function openMentionPopup(mode = 'attach') {
+      mentionMode = mode;
+      const pop = document.getElementById('mentionPop');
+      pop.hidden = false;
+      pop.innerHTML = '<div class="muted" style="padding:8px 10px">Hub 세션 불러오는 중…</div>';
+      try {
+        const ov = await api('/api/overview');
+        const terms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
+        if (!terms.length) {
+          pop.innerHTML = '<div class="muted" style="padding:8px 10px">열려 있는 Hub 세션이 없습니다.</div>';
+          return;
+        }
+        const header = mode === 'push'
+          ? '<div class="muted" style="padding:4px 10px;font-weight:600">이 Dot 답변을 보낼 Hub 세션 선택:</div>'
+          : '<div class="muted" style="padding:4px 10px;font-weight:600">참조할 Hub 세션 선택 (@):</div>';
+        pop.innerHTML = header + terms.map((t) =>
+          `<button type="button" class="mention-item" data-tid="${esc(t.id)}" data-title="${esc(t.title || t.cwd || `t:${t.id}`)}">
+            <span><b>@t:${esc(t.id)}</b> · ${esc(t.title || t.cwd || '세션')}</span>
+            <span class="badge">${esc(t.agent || 'term')}</span>
+          </button>`
+        ).join('');
+        pop.querySelectorAll('[data-tid]').forEach((b) => {
+          b.onclick = async () => {
+            pop.hidden = true;
+            if (mentionMode === 'push') {
+              const dot = currentDot();
+              try {
+                const r = await api('/api/dots/open-hub-session', {
+                  method: 'POST',
+                  body: { termId: b.dataset.tid, dotName: dot?.name || 'Dot', context: `[ChatGPT Dot(${dot?.name || 'Dot'}) 전달]\n${pushReplyText}` },
+                });
+                toast(`t:${b.dataset.tid} 세션으로 전달했습니다.`);
+                if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
+              } catch (err) { toast(`전달 실패: ${err.message}`); }
+            } else {
+              attachedSession = { id: b.dataset.tid, title: b.dataset.title };
+              const inp = document.getElementById('msgInput');
+              if (inp.value.endsWith('@')) inp.value = inp.value.slice(0, -1);
+              renderRefChips();
+              inp.focus();
+            }
+          };
+        });
+      } catch (err) {
+        pop.innerHTML = `<div class="muted" style="padding:8px 10px">세션 조회 실패: ${esc(err.message)}</div>`;
+      }
+    }
+
+    function openSessionPickerForPush(msg) {
+      if (!msg?.text) return;
+      pushReplyText = msg.text;
+      openMentionPopup('push');
+    }
+
+    async function sendCurrent() {
+      const acc = currentAccount();
+      const dot = currentDot();
+      const inp = document.getElementById('msgInput');
+      const rawText = inp.value.trim();
+      if (!acc || !dot || (!rawText && !attachedSession && !attachedFile)) return;
+
+      const curSession = attachedSession;
+      const curFile = attachedFile;
+      inp.value = '';
+      attachedSession = null;
+      attachedFile = null;
+      renderRefChips();
+
+      const previewLabel = [
+        curSession ? `@t:${curSession.id} (${curSession.title})` : '',
+        curFile ? `📎 ${curFile.name}` : '',
+        rawText,
+      ].filter(Boolean).join('\n');
+
+      // Instant optimistic user bubble
+      const optimistic = { id: `tmp-${Date.now()}`, from: 'user', text: previewLabel, createdAt: new Date().toISOString() };
+      renderMessages([...lastMessages, optimistic], true);
+      toast(`${dot.name} 답장 대기 중…`);
+
+      const btn = document.getElementById('btnSend');
+      btn.disabled = true;
+      try {
+        if (curSession) {
+          const note = [rawText, curFile ? `[첨부파일: ${curFile.name}]\n${curFile.text}` : ''].filter(Boolean).join('\n\n');
+          await api('/api/dots/handoff-session', {
+            method: 'POST',
+            body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note },
+          });
+        } else {
+          const payload = [
+            curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
+            rawText,
+          ].filter(Boolean).join('\n\n');
+          await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload } });
+        }
+        startFastReplyPoll();
+      } catch (err) {
+        renderMessages(lastMessages.filter((m) => m.id !== optimistic.id), true);
+        toast(`전송 실패: ${err.message}`);
+      } finally { btn.disabled = false; }
     }
 
     async function boot() {
@@ -326,9 +460,7 @@
         const st = await api('/api/dots/status');
         renderSettings(st);
         await loadDotsForCurrentAccount();
-      } catch (err) {
-        toast(`초기화 실패: ${err.message}`);
-      }
+      } catch (err) { toast(`초기화 실패: ${err.message}`); }
     }
 
     document.getElementById('selAccount').onchange = async () => {
@@ -342,21 +474,17 @@
       }
       await loadDotsForCurrentAccount();
     };
-
     document.getElementById('btnToggleSettings').onclick = () => {
       const p = document.getElementById('settingsPanel');
       p.hidden = !p.hidden;
     };
     document.getElementById('btnRefresh').onclick = boot;
-
     document.getElementById('btnLogin').onclick = async () => {
       const acc = currentAccount();
       if (!acc) return;
       const r = await api('/api/dots/login', { method: 'POST', body: { codexHome: acc.codexHome, label: acc.label } });
-      toast('로그인 터미널을 열었습니다.');
       if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
     };
-
     document.getElementById('btnAutoSetup').onclick = async (e) => {
       const btn = e.currentTarget;
       const acc = currentAccount();
@@ -365,133 +493,56 @@
         if (!statusData?.steps?.[1]?.done || !statusData?.steps?.[2]?.done) {
           await api('/api/dots/install', { method: 'POST', body: {} });
         }
-        const r = await api('/api/dots/mcp-register', {
-          method: 'POST',
-          body: { client: 'all', codexHome: acc?.codexHome || '', name: 'chatgpt-dot' },
-        });
+        const r = await api('/api/dots/mcp-register', { method: 'POST', body: { client: 'all', codexHome: acc?.codexHome || '', name: 'chatgpt-dot' } });
         if (r.status) renderSettings(r.status);
-        toast('Claude · Codex · Antigravity MCP 연결 완료');
+        toast('MCP 자동 연결 완료');
       } catch (err) { toast(`연결 실패: ${err.message}`); }
       finally { btn.disabled = false; }
     };
-
     document.getElementById('addAccForm').onsubmit = async (ev) => {
       ev.preventDefault();
       try {
-        const r = await api('/api/dots/profiles', {
-          method: 'POST',
-          body: { action: 'upsert', label: document.getElementById('accLabel').value, setDefault: true },
-        });
+        const r = await api('/api/dots/profiles', { method: 'POST', body: { action: 'upsert', label: document.getElementById('accLabel').value, setDefault: true } });
         if (r.status) renderSettings(r.status);
         ev.target.reset();
         await loadDotsForCurrentAccount();
-        toast('계정을 추가했습니다. [로그인하기]를 눌러주세요.');
       } catch (err) { toast(`추가 실패: ${err.message}`); }
     };
 
-    // Send text message with instant optimistic UI + follow-up reply polling
-    let replyPollTimers = [];
-    function scheduleReplyPolls() {
-      for (const t of replyPollTimers) clearTimeout(t);
-      replyPollTimers = [3500, 8000, 15000].map((ms) => setTimeout(() => loadMessages(true), ms));
-    }
-
-    async function sendText(text) {
-      const acc = currentAccount();
-      const dot = currentDot();
-      if (!acc || !dot || !text.trim()) return;
-      const btn = document.getElementById('btnSend');
-      btn.disabled = true;
-      // Show user message immediately
-      const optimistic = { id: `tmp-${Date.now()}`, from: 'user', text: text.trim(), createdAt: new Date().toISOString() };
-      renderMessages([...lastMessages, optimistic]);
-      toast(`${dot.name}에게 전송 중…`);
-      try {
-        await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: text } });
-        toast('전송 완료 · 답장 대기 중');
-        await loadMessages(true);
-        scheduleReplyPolls();
-      } catch (err) {
-        renderMessages(lastMessages.filter((m) => m.id !== optimistic.id));
-        toast(`전송 실패: ${err.message}`);
-      } finally { btn.disabled = false; }
-    }
-
-    const msgInput = document.getElementById('msgInput');
-    document.getElementById('btnSend').onclick = () => {
-      const txt = msgInput.value.trim();
-      if (!txt) return;
-      msgInput.value = '';
-      sendText(txt);
-    };
-    msgInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        document.getElementById('btnSend').click();
-      }
-    });
-
-    // Handoff 1: Hub session -> Dot
-    document.getElementById('btnToggleSessionHandoff').onclick = async () => {
-      const box = document.getElementById('sessionHandoffBox');
-      box.hidden = !box.hidden;
-      if (!box.hidden) {
-        try {
-          const ov = await api('/api/overview');
-          const terms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
-          const sel = document.getElementById('selHubSession');
-          sel.innerHTML = terms.length
-            ? terms.map((t) => `<option value="${esc(t.id)}">t:${esc(t.id)} · ${esc(t.title || t.cwd || '세션')}</option>`).join('')
-            : '<option value="">열려 있는 Hub 세션 없음</option>';
-        } catch (err) { toast(`세션 목록 조회 실패: ${err.message}`); }
-      }
-    };
-    document.getElementById('btnCloseHandoff').onclick = () => { document.getElementById('sessionHandoffBox').hidden = true; };
-    document.getElementById('btnSendSession').onclick = async () => {
-      const acc = currentAccount();
-      const dot = currentDot();
-      const termId = document.getElementById('selHubSession').value;
-      if (!acc || !dot || !termId) return toast('전달할 Hub 세션을 선택하세요.');
-      const note = document.getElementById('handoffNote').value.trim();
-      toast('세션 내용을 Dot에 전달 중…');
-      try {
-        await api('/api/dots/handoff-session', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, termId, note } });
-        document.getElementById('sessionHandoffBox').hidden = true;
-        document.getElementById('handoffNote').value = '';
-        toast('세션 내용을 Dot에 전달했습니다.');
-        await loadMessages();
-      } catch (err) { toast(`세션 전달 실패: ${err.message}`); }
-    };
-
-    // Handoff 2: Local file / artifact -> Dot
+    // Clip icon & @ session mention triggers
     const fileIn = document.getElementById('fileInput');
     document.getElementById('btnPickFile').onclick = () => fileIn.click();
     fileIn.onchange = async () => {
       const f = fileIn.files?.[0];
       fileIn.value = '';
       if (!f) return;
-      const text = (await f.text()).slice(0, 6000);
-      const payload = `[산출물 · 파일 전달] ${f.name} (${f.size} bytes)\n\n${text}`;
-      await sendText(payload);
+      attachedFile = { name: f.name, size: f.size, text: (await f.text()).slice(0, 6000) };
+      renderRefChips();
+      document.getElementById('msgInput').focus();
     };
-
-    // Handoff 3: Dot -> selected Hub session
-    document.getElementById('btnDotToSession').onclick = async () => {
-      const dot = currentDot();
-      const termId = document.getElementById('selHubSession').value;
-      if (!dot) return toast('먼저 Dot을 선택하세요.');
-      if (!termId) return toast('대상 Hub 세션을 선택하세요.');
-      const note = document.getElementById('handoffNote').value.trim();
-      const recent = lastMessages.slice(-4).map((m) => `${m.from === 'dot' ? dot.name : '사용자'}: ${m.text}`).join('\n');
-      const context = `[ChatGPT Dot(${dot.name}) 전달]${note ? ` ${note}` : ''}\n${recent}`;
-      try {
-        const r = await api('/api/dots/open-hub-session', { method: 'POST', body: { termId, dotName: dot.name, context } });
-        document.getElementById('sessionHandoffBox').hidden = true;
-        document.getElementById('handoffNote').value = '';
-        toast('선택한 Hub 세션으로 전달했습니다.');
-        if (r?.term?.id && window.parent?.select) window.parent.select({ kind: 'term', id: r.term.id });
-      } catch (err) { toast(`세션 전달 실패: ${err.message}`); }
+    document.getElementById('btnMentionSession').onclick = () => {
+      const pop = document.getElementById('mentionPop');
+      if (!pop.hidden && mentionMode === 'attach') pop.hidden = true;
+      else openMentionPopup('attach');
     };
+    const msgInput = document.getElementById('msgInput');
+    msgInput.addEventListener('input', () => {
+      if (msgInput.value.endsWith('@')) openMentionPopup('attach');
+    });
+    msgInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { document.getElementById('mentionPop').hidden = true; return; }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendCurrent();
+      }
+    });
+    document.getElementById('btnSend').onclick = sendCurrent;
+    document.addEventListener('click', (e) => {
+      const pop = document.getElementById('mentionPop');
+      if (!pop.hidden && !pop.contains(e.target) && !e.target.closest('#btnMentionSession') && !e.target.closest('[data-push-hub]')) {
+        pop.hidden = true;
+      }
+    });
 
     boot();
   </script>
