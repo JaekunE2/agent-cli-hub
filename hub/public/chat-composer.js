@@ -456,8 +456,7 @@ function setSessionBar(identity, views, actions, subagents, folders) {
   const switchTerm = subagents?.termId && (state.terms || []).find(t => String(t.id) === String(subagents.termId));
   const canSwitch = subagents?.sessionId || switchTerm?.claude || switchTerm?.codex || switchTerm?.agy;
   const switchMenu = canSwitch ? `<button type="button" class="ghost btn-sm session-account-menu" data-session-accounts aria-haspopup="menu" aria-expanded="false">${ICO.swap} 계정 · CLI</button>` : '';
-  const dotBtn = `<button type="button" class="ghost btn-sm" data-session-dot title="ChatGPT Dot에 이 세션 전달 또는 작업 지시"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;margin-right:4px"></span>Dot</button>`;
-  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${dotBtn}${switchMenu}${actions}</div></div>
+  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${switchMenu}${actions}</div></div>
     <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.more}</button></div>`);
   const bar = $('#bar');
   const dotActionBtn = $('[data-session-dot]', bar);
