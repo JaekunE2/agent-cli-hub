@@ -252,7 +252,7 @@ test('AGY, Claude, and Codex terminal model changes sync to meta without false c
   }
 });
 
-test('cross-platform switchAlways writes handoff.md and records branch lineage even when cont is false', async () => {
+test('cross-platform switch preserves the session title and group in a file-based handoff', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ach-handoff-'));
   try {
     const branchStore = createBranchStore(path.join(dir, '.branches.json'));
@@ -268,6 +268,8 @@ test('cross-platform switchAlways writes handoff.md and records branch lineage e
         { role: 'assistant', text: '네, 진행했습니다.', ts: '2026-11-23T01:00:05Z' },
       ],
     };
+    branchStore.setTitle(mockDoc.id, '내부공유영상');
+    let groups = { assignments: { [`sid:${mockDoc.id}`]: 'm2n' } };
     const fakeHub = {
       baseDir: dir,
       config: {},
@@ -278,6 +280,8 @@ test('cross-platform switchAlways writes handoff.md and records branch lineage e
       index: { get: (id) => (id === mockDoc.id ? mockDoc : null), updateFile: async () => {} },
       accountPrefs: { getForAccount: () => ({ model: '', effort: '' }), save: () => {} },
       conversationBranches: branchStore,
+      loadSessionGroups: () => structuredClone(groups),
+      saveSessionGroups: (data) => { groups = data; },
       helperCall: async () => ({ consoles: [] }),
       liveSessions: () => [],
       codexAccounts: { accounts: () => [], envFor: () => ({}) },
@@ -336,6 +340,11 @@ test('cross-platform switchAlways writes handoff.md and records branch lineage e
     assert.ok(meta?.isBranch);
     assert.equal(meta.parentSessionId, mockDoc.id);
     assert.equal(meta.mode, 'handoff');
+    assert.equal(createdTerms[0].meta.customTitle, '내부공유영상');
+    assert.equal(groups.assignments['term:99'], 'm2n');
+    const childId = '22222222-2222-2222-2222-222222222222';
+    branchStore.resolveLinks(new Map([['99', createdTerms[0]]]), () => childId);
+    assert.equal(branchStore.getTitle(childId), '내부공유영상');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -412,6 +421,10 @@ test('cross-platform switchAlways converts Claude <-> Codex natively and keeps A
       overviewStale: () => {},
     };
 
+    branchStore.setTitle(claudeDoc.id, '내부공유영상');
+    let groups = { assignments: { [`sid:${claudeDoc.id}`]: 'm2n' } };
+    fakeHub.loadSessionGroups = () => structuredClone(groups);
+    fakeHub.saveSessionGroups = (data) => { groups = data; };
     const svc = createAccountSwitchService(fakeHub);
 
     // 1) Claude -> Codex uses native rollout JSONL + `codex resume <id>`
@@ -419,6 +432,9 @@ test('cross-platform switchAlways converts Claude <-> Codex natively and keeps A
     assert.equal(toCodex.ok, true);
     assert.equal(toCodex.nativeConverted, true);
     assert.ok(toCodex.convertedSessionId);
+    assert.equal(branchStore.getTitle(toCodex.convertedSessionId), '내부공유영상');
+    assert.equal(groups.assignments[`sid:${toCodex.convertedSessionId}`], 'm2n');
+    assert.equal(groups.assignments[`term:${toCodex.term.id}`], 'm2n');
     assert.deepEqual(createdTerms[0].meta.args.slice(-3), ['resume', toCodex.convertedSessionId, '계속 진행해']);
     const codexSessDir = path.join(dir, 'codex', 'sessions');
     assert.ok(fs.existsSync(codexSessDir));
@@ -457,12 +473,15 @@ test('cross-platform switchAlways converts Claude <-> Codex natively and keeps A
 
     // 3) Claude -> AGY stays on markdown handoff (`handoff-*.md` + `--prompt-interactive`) and keeps existing term alive
     let forgot = false;
+    delete groups.assignments[`sid:${claudeDoc.id}`];
+    groups.assignments['term:88'] = 'm2n';
     fakeHub.terms.set('88', { id: '88', exited: null, cwd: dir, proc: { write: async () => ({ ok: true }), kill: () => { throw new Error('must not kill'); } } });
     fakeHub.termSessionId = (t) => (t.id === '88' ? claudeDoc.id : null);
     fakeHub.forgetTerm = () => { forgot = true; };
     const toAgy = await svc.switchAccount({ termId: '88', sessionId: claudeDoc.id, account: '__cli__:agy', cont: false, openMode: 'dashboard' });
     assert.equal(toAgy.ok, true);
     assert.equal(toAgy.nativeConverted, false);
+    assert.equal(groups.assignments[`term:${toAgy.term.id}`], 'm2n');
     assert.equal(forgot, false);
     assert.ok(toAgy.handoffFile && fs.existsSync(toAgy.handoffFile));
     assert.ok(createdTerms[2].meta.args.includes('--prompt-interactive'));

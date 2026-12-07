@@ -445,6 +445,11 @@ function createAccountSwitchService(hub) {
     const { hasAgyCliConversation } = require('./agy-session');
     const canNativeAgy = !(targetAgent === 'agy' && sid && !hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
+    const branches = hub.conversationBranches;
+    const customTitle = !samePlatform && !geminiSource
+      ? (sid && branches?.hasTitleSetting(sid) ? branches.getTitle(sid) : t0?.meta?.customTitle)
+      : undefined;
+    const originTitle = (customTitle || d?.title || d?.firstPrompt?.split('\n')[0] || '').trim();
     const execution = hub.workspaceExecution;
     const workspaceSource = geminiSource ? undefined : t0 ? execution?.forTerm(t0) : execution?.native(nativeFolderKey(sourceAgent, sid));
     const workspacePlan = () => execution?.plan({ source: workspaceSource,
@@ -485,7 +490,6 @@ function createAccountSwitchService(hub) {
     if (!samePlatform && targetAgent !== 'agy' && hub.nativeCrossHandoff !== false) {
       const sourceMsgs = d?.msgs?.length ? d.msgs : (sourceAgent === 'agy' && sid ? readAgyConversationTurns(sid) : []);
       if (sourceMsgs.length) {
-        const originTitle = (d?.title || d?.firstPrompt?.split('\n')[0] || '').trim();
         if (targetAgent === 'codex') {
           const acc = CA.accounts(USAGE_DIR).find((a) => a.id === pick.id);
           const codexEnv = CA.envFor(acc);
@@ -614,7 +618,7 @@ function createAccountSwitchService(hub) {
     }
     workspaceLaunch = await workspacePlan();
     const t = hub.createTerm({
-      cwd, cmd, args, env, title,
+      cwd, cmd, args, env, title, customTitle,
       account: { id: pick.id, label: pick.label, kind: targetAgent, ...(pick.email ? { email: pick.email } : {}) },
       model: useME.model, effort: useME.effort, research: project ? project.dir : null,
       projectTask: inheritedProjectTask || undefined,
@@ -624,6 +628,17 @@ function createAccountSwitchService(hub) {
     if (geminiSource) {
       const spawned = await t.spawnResult;
       if (!spawned?.ok) return { ok: false, error: spawned?.error || 'CLI 터미널을 열 수 없습니다.' };
+    }
+    if (!samePlatform && !geminiSource) {
+      const groups = hub.loadSessionGroups?.();
+      const assignments = groups?.assignments;
+      const sourceTerm = t0 || matchingTerms[0];
+      const groupId = (sid && assignments?.[`sid:${sid}`]) || (sourceTerm && assignments?.[`term:${sourceTerm.id}`]);
+      if (groupId) {
+        assignments[`term:${t.id}`] = groupId;
+        if (nativeConverted) assignments[`sid:${nativeConverted.sessionId}`] = groupId;
+        hub.saveSessionGroups(groups);
+      }
     }
     hub.overviewStale?.();
     if (samePlatform && t0) {
@@ -638,9 +653,9 @@ function createAccountSwitchService(hub) {
       });
     }
 
-    if (!samePlatform && sid && hub.conversationBranches?.addBranch) {
-      const originTitle = (d?.title || d?.firstPrompt?.split('\n')[0] || '').trim();
-      hub.conversationBranches.addBranch({
+    if (!samePlatform && sid && branches?.addBranch) {
+      if (customTitle && nativeConverted) branches.setTitle(nativeConverted.sessionId, customTitle);
+      branches.addBranch({
         parentSessionId: sid,
         childSessionId: nativeConverted?.sessionId || null,
         termId: t.id,
@@ -648,7 +663,7 @@ function createAccountSwitchService(hub) {
         targetAgent,
         mode: nativeConverted ? 'native-handoff' : 'handoff',
         atIndex: Math.max(0, (d?.msgs?.length || 1) - 1),
-        branchTitle: originTitle ? `(이관) ${originTitle.slice(0, 40)}` : `${sourceAgent} → ${targetAgent}`,
+        branchTitle: customTitle || (originTitle ? `(이관) ${originTitle.slice(0, 40)}` : `${sourceAgent} → ${targetAgent}`),
         anchorText: handoffFile ? path.basename(handoffFile) : '',
         editedText: followUp ? String(followUp).slice(0, 500) : '',
         native: !!nativeConverted,
