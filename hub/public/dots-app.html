@@ -535,9 +535,10 @@
       }
       feed.innerHTML = list.map((m, idx) => {
         const autoRefs = dispatchResults[m.id] || [];
+        const hasBlocks = m.from === 'dot' && parseHubDispatchBlocks(m.text).length > 0;
         const autoBadges = autoRefs.map((ref) =>
           `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ 자동 지시됨 → t:${esc(ref.termId)} (${esc(ref.title)}) ↗</button>`
-        ).join('');
+        ).join('') + (hasBlocks && !autoRefs.length ? `<button type="button" class="msg-act" data-run-dispatch="${idx}" style="border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);margin-top:4px">▶ 세션에 바로 전송</button>` : '');
         const displayTxt = m.from === 'user'
           ? String(m.text || '').replace(/\n*\[Hub 세션 자동 연동 안내\][\s\S]*$/m, '').trim()
           : m.text;
@@ -557,6 +558,20 @@
         btn.onclick = () => {
           const tid = Number(btn.dataset.openTerm);
           if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+        };
+      });
+
+      feed.querySelectorAll('[data-run-dispatch]').forEach((btn) => {
+        btn.onclick = async () => {
+          const m = list[Number(btn.dataset.runDispatch)];
+          if (!m) return;
+          btn.disabled = true;
+          const curDot = currentDot();
+          const blocks = parseHubDispatchBlocks(m.text);
+          for (const blk of blocks) {
+            await sendDispatchBlock(blk, curDot?.name || 'Dot', m.id, { forceUser: true });
+          }
+          btn.disabled = false;
         };
       });
 
@@ -648,6 +663,43 @@
       return blocks;
     }
 
+    async function sendDispatchBlock(blk, dotName, msgId, { forceUser = false } = {}) {
+      try {
+        const isNew = /^(new|새\s*세션)$/i.test(blk.target);
+        const tidMatch = /^t:(\d+)$/i.exec(blk.target);
+        const r = await api('/api/dots/dispatch', {
+          method: 'POST',
+          body: {
+            dotName: dotName || 'Dot',
+            ...(forceUser ? { forceUser: true } : {}),
+            ...(isNew ? { forceNew: true } : {}),
+            ...(tidMatch ? { termId: tidMatch[1] } : {}),
+            ...(!isNew && !tidMatch && blk.target ? { query: blk.target } : {}),
+            ...(blk.cwd ? { cwd: blk.cwd } : {}),
+            ...(blk.kind ? { kind: blk.kind } : {}),
+            context: `[ChatGPT Dot(${dotName || 'Dot'}) 자동 지시]\n${blk.prompt}`,
+          },
+        });
+        if (r?.pending && r?.request) {
+          toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
+          void loadDotSessions();
+          return;
+        }
+        const tid = r?.term?.id;
+        const title = r?.term?.title || (tid ? `t:${tid}` : '세션');
+        if (tid && msgId) {
+          dispatchResults[msgId] = [...(dispatchResults[msgId] || []), { termId: String(tid), title }];
+          try { localStorage.setItem(DISPATCH_RESULTS_KEY, JSON.stringify(dispatchResults)); } catch {}
+          renderMessages(lastMessages, true);
+        }
+        toast(`Dot 자동 지시 → ${tid ? `t:${tid} (${title})` : title}`);
+        if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+      } catch (err) {
+        toast(`Dot 자동 지시 실패: ${err.message}`);
+        void loadDotSessions();
+      }
+    }
+
     async function processAutoDispatches(incoming, dotId, dotName) {
       if (!initializedDotMsgs.has(dotId)) {
         initializedDotMsgs.add(dotId);
@@ -663,38 +715,7 @@
         dispatchedIds.add(m.id);
         try { localStorage.setItem(DISPATCH_STORE_KEY, JSON.stringify([...dispatchedIds].slice(-100))); } catch {}
         for (const blk of blocks) {
-          try {
-            const isNew = /^(new|새\s*세션)$/i.test(blk.target);
-            const tidMatch = /^t:(\d+)$/i.exec(blk.target);
-            const r = await api('/api/dots/dispatch', {
-              method: 'POST',
-              body: {
-                dotName: dotName || 'Dot',
-                ...(isNew ? { forceNew: true } : {}),
-                ...(tidMatch ? { termId: tidMatch[1] } : {}),
-                ...(!isNew && !tidMatch && blk.target ? { query: blk.target } : {}),
-                ...(blk.cwd ? { cwd: blk.cwd } : {}),
-                ...(blk.kind ? { kind: blk.kind } : {}),
-                context: `[ChatGPT Dot(${dotName || 'Dot'}) 자동 지시]\n${blk.prompt}`,
-              },
-            });
-            if (r?.pending && r?.request) {
-              toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
-              void loadDotSessions();
-              continue;
-            }
-            const tid = r?.term?.id;
-            const title = r?.term?.title || (tid ? `t:${tid}` : '세션');
-            if (tid) {
-              dispatchResults[m.id] = [...(dispatchResults[m.id] || []), { termId: String(tid), title }];
-              try { localStorage.setItem(DISPATCH_RESULTS_KEY, JSON.stringify(dispatchResults)); } catch {}
-              renderMessages(lastMessages, true);
-            }
-            toast(`Dot 자동 지시 → ${tid ? `t:${tid} (${title})` : title}`);
-            if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
-          } catch (err) {
-            toast(`Dot 자동 지시 실패: ${err.message}`);
-          }
+          await sendDispatchBlock(blk, dotName, m.id);
         }
       }
     }

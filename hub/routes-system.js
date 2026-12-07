@@ -728,9 +728,19 @@ function createSystemRoutes(hub) {
         if (resDisp.code === 200 && resDisp.body?.term?.id && !isShared) {
           try { dotsSessions.share(String(resDisp.body.term.id), true, { by: forceUser ? 'user' : 'dot', title: resDisp.body.term.title || '' }); } catch {}
         }
+        if (resDisp.code !== 200) {
+          try {
+            const failReq = dotsSessions.createRequest({ ...(b || {}), ...(probeTid && !b?.termId ? { termId: probeTid } : {}) });
+            dotsSessions.updateRequest(failReq.id, { status: 'failed', error: resDisp.body?.error || `HTTP ${resDisp.code}` });
+          } catch {}
+        }
         send(res, resDisp.code, resDisp.body);
         return true;
       } catch (err) {
+        try {
+          const failReq = dotsSessions.createRequest({ ...(b || {}), ...(probeTid && !b?.termId ? { termId: probeTid } : {}) });
+          dotsSessions.updateRequest(failReq.id, { status: 'failed', error: err?.message || '세션 전달에 실패했습니다.' });
+        } catch {}
         send(res, 500, { ok: false, error: err?.message || '세션 전달에 실패했습니다.' });
         return true;
       }
