@@ -277,16 +277,25 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     }
 
     let matchedGid = '';
+    let bestScore = 0;
+    const epTokens = new Set(
+      `${epLow} ${baseName}`.split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !['program', 'files', 'users', 'appdata', 'local', 'roaming', 'windows', 'system32', 'console', 'agent', 'service', 'servicehost', 'server', 'client', 'common'].includes(w))
+    );
     for (const g of groups) {
+      let score = 0;
       const txt = groupText.get(g.id) || '';
-      if (!txt) continue;
-      if (baseName.length >= 7 && txt.includes(baseName)) {
+      const gCwds = [...(groupCwds.get(g.id) || [])];
+      const cwdMatch = gCwds.some((c) => {
+        const lastParts = c.split('/').slice(-2).join(' ');
+        return [...epTokens].some((tk) => lastParts.includes(tk));
+      });
+      if (cwdMatch) score += 100;
+      if (txt && baseName.length >= 7 && txt.includes(baseName)) score += 10;
+      if (txt && pListenPorts.some((port) => new RegExp(`(?:[:/\\s]|\\b)${port}\\b`).test(txt))) score += 20;
+      // Only attribute if the process was actually invoked/referenced in terminal OR directly matches a unique project token (and not a generic OS proc)
+      if (score >= 10 && score > bestScore) {
+        bestScore = score;
         matchedGid = g.id;
-        break;
-      }
-      if (pListenPorts.some((port) => new RegExp(`(?:[:/\\s]|\\b)${port}\\b`).test(txt))) {
-        matchedGid = g.id;
-        break;
       }
     }
     if (matchedGid) {
@@ -356,9 +365,12 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
           const dIo = curIo - _prevIoByPid.get(pid);
           if (dIo > 0) diskDeltaBytes += dIo;
         }
-        const cmdLow = String(pr.cmd || '').toLowerCase();
-        for (const [ip, sid] of ipToServerId) {
-          if (cmdLow.includes(ip)) remoteHosts.add(sid);
+        const pname = String(pr.n || '').toLowerCase();
+        if (pname === 'ssh.exe' || pname === 'scp.exe' || pname === 'sftp.exe') {
+          const cmdLow = String(pr.cmd || '').toLowerCase();
+          for (const [ip, sid] of ipToServerId) {
+            if (cmdLow.includes(ip)) remoteHosts.add(sid);
+          }
         }
       }
       const gpu = gpuByPid.get(pid);
