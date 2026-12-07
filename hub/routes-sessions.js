@@ -1620,9 +1620,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           }
           return info;
         });
+        const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
+        const gpuServers = mergeGpuServers(config || {}, readGpuServerStore(path.join(hub.baseDir || __dirname, 'data')));
         const data = await getSessionGroupMetrics({
           terms,
           sessionGroups: hub.loadSessionGroups(),
+          gpuServers,
         }, { force });
         send(res, 200, { ok: true, ...data });
       } catch (e) {

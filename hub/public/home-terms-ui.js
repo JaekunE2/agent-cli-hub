@@ -433,8 +433,11 @@ function homeGroupResourcesHTML() {
     const subParts = [statusTxt, cliTxt, procTxt].filter(Boolean).join(' · ');
 
     const extraParts = [];
-    // Show remote server(s) actually used by or linked to this session group
+    // Show remote server(s) actually used by or linked to this session group (auto-detected via SSH/TCP + manual links + GPU jobs)
     const usedRemoteIds = new Set(hostIds);
+    for (const rid of (m?.remoteHosts || [])) {
+      if (rid && rid !== 'local') usedRemoteIds.add(rid);
+    }
     for (const j of jobs) {
       const gh = String(j.gpu || j.asked || '').split(':')[0];
       if (gh && gh !== 'local') usedRemoteIds.add(gh);

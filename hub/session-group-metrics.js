@@ -29,10 +29,10 @@ async function sampleWindowsSystem() {
     '$ErrorActionPreference="SilentlyContinue"',
     '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
     '$procs = @(Get-CimInstance Win32_Process | ForEach-Object {',
-    '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(260,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
+    '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; ep=$_.ExecutablePath; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(260,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
     '})',
     '$conns = @(Get-NetTCPConnection | Where-Object { $_.State -eq 2 -or $_.State -eq 5 } | ForEach-Object {',
-    '  [pscustomobject]@{ p=[int]$_.OwningProcess; lp=[int]$_.LocalPort; st=[int]$_.State }',
+    '  [pscustomobject]@{ p=[int]$_.OwningProcess; lp=[int]$_.LocalPort; ra=$_.RemoteAddress; st=[int]$_.State }',
     '})',
     '[pscustomobject]@{ procs=$procs; conns=$conns } | ConvertTo-Json -Compress -Depth 3',
   ].join('; ');
@@ -89,10 +89,21 @@ function collectDescendantPids(rootPids, childrenByParent) {
   return visited;
 }
 
-async function computeMetrics({ terms = [], sessionGroups = { groups: [], assignments: {} } }) {
+async function computeMetrics({ terms = [], sessionGroups = { groups: [], assignments: {} }, gpuServers = [] }) {
   const now = Date.now();
   const groups = Array.isArray(sessionGroups?.groups) ? sessionGroups.groups.filter((g) => !g.hidden) : [];
   const assignments = sessionGroups?.assignments || {};
+
+  // Build remote GPU server IP -> serverId map for automatic remote usage detection
+  const ipToServerId = new Map();
+  for (const s of (Array.isArray(gpuServers) ? gpuServers : [])) {
+    if (!s?.id) continue;
+    const ssh = String(s.ssh || '');
+    const host = ssh.includes('@') ? ssh.split('@').pop().trim() : ssh.trim();
+    if (host && host !== '127.0.0.1' && host !== 'localhost') {
+      ipToServerId.set(host.toLowerCase(), s.id);
+    }
+  }
 
   // Map active non-operator terminal PIDs and unique project folders per group (+ __other__ for unassigned normal terminals)
   const OTHER_ID = '__other__';
@@ -100,26 +111,48 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const operatorPids = [...terms].filter((t) => t && t.exited === null && t.operator).map((t) => Number(t.pid || 0)).filter((p) => p > 0);
   const groupRootPids = new Map();
   const groupCwds = new Map();
+  const groupResPatterns = new Map(); // local linked resource path/program keywords per group
   const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
   for (const g of groups) {
     groupRootPids.set(g.id, []);
     groupCwds.set(g.id, new Set());
+    const pats = new Set();
+    for (const r of (Array.isArray(g.resources) ? g.resources : [])) {
+      if (r.hostId && r.hostId !== 'local') continue;
+      const p = String(r.path || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (p.length >= 3) pats.add(p);
+    }
+    groupResPatterns.set(g.id, pats);
   }
   groupRootPids.set(OTHER_ID, []);
   groupCwds.set(OTHER_ID, new Set());
+  groupResPatterns.set(OTHER_ID, new Set());
+
+  // Collect explicit group cwds first so unassigned shells opened inside a group's unique project folder can also be recognized if needed
+  for (const t of activeTerms) {
+    const rawGid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
+    if (rawGid && groupRootPids.has(rawGid)) {
+      const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
+        groupCwds.get(rawGid).add(cwdNorm);
+      }
+    }
+  }
 
   for (const t of activeTerms) {
     const rawGid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
-    const gid = (rawGid && groupRootPids.has(rawGid)) ? rawGid : OTHER_ID;
-    const pid = Number(t.pid || 0);
-    if (pid > 0) groupRootPids.get(gid).push(pid);
-    if (gid !== OTHER_ID) {
+    let gid = (rawGid && groupRootPids.has(rawGid)) ? rawGid : OTHER_ID;
+    // If an unassigned plain shell (no agent) runs inside a group's unique project folder, attribute its child work (e.g. ssh to remote server) to that group
+    if (gid === OTHER_ID && !t.agent) {
       const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-      // Only track specific project folders (skip user home root or shared operator folder)
-      if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
-        groupCwds.get(gid).add(cwdNorm);
+      if (cwdNorm) {
+        for (const g of groups) {
+          if (groupCwds.get(g.id)?.has(cwdNorm)) { gid = g.id; break; }
+        }
       }
     }
+    const pid = Number(t.pid || 0);
+    if (pid > 0) groupRootPids.get(gid).push(pid);
   }
 
   if (process.platform !== 'win32') {
@@ -172,20 +205,29 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     for (const p of pids) claimedPids.add(p);
   }
 
-  // Second pass: attach detached background dev processes whose CommandLine clearly runs inside a group's unique project folder
-  // (excludes Hub core server.js / ptyhost.js and already-claimed PIDs)
+  // Second pass: attach detached background dev processes & explicitly linked local resources (e.g. Windows services / installed apps)
   for (const pr of procs) {
     const pid = Number(pr.p || 0);
     if (pid <= 0 || claimedPids.has(pid)) continue;
     const cmdLow = String(pr.cmd || '').replace(/\\/g, '/').toLowerCase();
-    if (!cmdLow || /hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) continue;
+    const epLow = String(pr.ep || '').replace(/\\/g, '/').toLowerCase();
+    const nameLow = String(pr.n || '').toLowerCase();
+    if (/hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) continue;
     let bestGid = '';
     let bestLen = 0;
     for (const g of groups) {
-      for (const cwd of groupCwds.get(g.id) || []) {
-        if (cwd.length > bestLen && cmdLow.includes(cwd)) {
-          bestLen = cwd.length;
+      for (const pat of groupResPatterns.get(g.id) || []) {
+        if (pat.length > bestLen && (epLow.includes(pat) || cmdLow.includes(pat) || nameLow.includes(pat))) {
+          bestLen = pat.length;
           bestGid = g.id;
+        }
+      }
+      if (!bestGid) {
+        for (const cwd of groupCwds.get(g.id) || []) {
+          if (cwd.length > bestLen && cmdLow.includes(cwd)) {
+            bestLen = cwd.length;
+            bestGid = g.id;
+          }
         }
       }
     }
@@ -213,6 +255,7 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     let gpuProcs = 0;
     let netEstablished = 0;
     const listenPorts = new Set();
+    const remoteHosts = new Set();
 
     for (const pid of pids) {
       const pr = procByPid.get(pid);
@@ -230,6 +273,10 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
           const dIo = curIo - _prevIoByPid.get(pid);
           if (dIo > 0) diskDeltaBytes += dIo;
         }
+        const cmdLow = String(pr.cmd || '').toLowerCase();
+        for (const [ip, sid] of ipToServerId) {
+          if (cmdLow.includes(ip)) remoteHosts.add(sid);
+        }
       }
       const gpu = gpuByPid.get(pid);
       if (gpu) {
@@ -239,8 +286,11 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
       const pConns = connsByPid.get(pid);
       if (pConns) {
         for (const c of pConns) {
-          if (c.st === 5) netEstablished++;
-          else if (c.st === 2 && c.lp > 0 && c.lp < 49152) listenPorts.add(c.lp);
+          if (c.st === 5) {
+            netEstablished++;
+            const ra = String(c.ra || '').trim().toLowerCase();
+            if (ra && ipToServerId.has(ra)) remoteHosts.add(ipToServerId.get(ra));
+          } else if (c.st === 2 && c.lp > 0 && c.lp < 49152) listenPorts.add(c.lp);
         }
       }
     }
@@ -261,6 +311,7 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
       diskBps,
       netEstablished,
       netListenPorts: [...listenPorts].sort((a, b) => a - b).slice(0, 6),
+      remoteHosts: [...remoteHosts],
     };
   }
 
