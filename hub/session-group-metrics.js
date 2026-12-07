@@ -94,8 +94,10 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const groups = Array.isArray(sessionGroups?.groups) ? sessionGroups.groups.filter((g) => !g.hidden) : [];
   const assignments = sessionGroups?.assignments || {};
 
-  // Map active non-operator terminal PIDs and unique project folders per group
+  // Map active non-operator terminal PIDs and unique project folders per group (+ __other__ for unassigned normal terminals)
+  const OTHER_ID = '__other__';
   const activeTerms = [...terms].filter((t) => t && t.exited === null && !t.operator);
+  const operatorPids = [...terms].filter((t) => t && t.exited === null && t.operator).map((t) => Number(t.pid || 0)).filter((p) => p > 0);
   const groupRootPids = new Map();
   const groupCwds = new Map();
   const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
@@ -103,15 +105,20 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     groupRootPids.set(g.id, []);
     groupCwds.set(g.id, new Set());
   }
+  groupRootPids.set(OTHER_ID, []);
+  groupCwds.set(OTHER_ID, new Set());
+
   for (const t of activeTerms) {
-    const gid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
-    if (!gid || !groupRootPids.has(gid)) continue;
+    const rawGid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
+    const gid = (rawGid && groupRootPids.has(rawGid)) ? rawGid : OTHER_ID;
     const pid = Number(t.pid || 0);
     if (pid > 0) groupRootPids.get(gid).push(pid);
-    const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    // Only track specific project folders (skip user home root or shared operator folder)
-    if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
-      groupCwds.get(gid).add(cwdNorm);
+    if (gid !== OTHER_ID) {
+      const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      // Only track specific project folders (skip user home root or shared operator folder)
+      if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
+        groupCwds.get(gid).add(cwdNorm);
+      }
     }
   }
 
@@ -155,12 +162,13 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const dtSec = _prevSampleAt > 0 ? Math.max(0.5, (now - _prevSampleAt) / 1000) : 0;
   const byGroup = {};
 
-  // First pass: collect strict descendant process trees per group
+  // First pass: collect strict descendant process trees per group (+ __other__)
+  const allBucketIds = [...groups.map((g) => g.id), OTHER_ID];
   const pidsByGroup = new Map();
   const claimedPids = new Set();
-  for (const g of groups) {
-    const pids = collectDescendantPids(groupRootPids.get(g.id) || [], childrenByParent);
-    pidsByGroup.set(g.id, pids);
+  for (const gid of allBucketIds) {
+    const pids = collectDescendantPids(groupRootPids.get(gid) || [], childrenByParent);
+    pidsByGroup.set(gid, pids);
     for (const p of pids) claimedPids.add(p);
   }
 
@@ -193,8 +201,9 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     }
   }
 
-  for (const g of groups) {
-    const pids = pidsByGroup.get(g.id) || new Set();
+  let groupsRamBytes = 0;
+  for (const gid of allBucketIds) {
+    const pids = pidsByGroup.get(gid) || new Set();
     let procCount = 0;
     let ramBytes = 0;
     let cpuDelta100ns = 0;
@@ -240,8 +249,9 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
       ? Math.min(100, Math.round(((cpuDelta100ns / 1e7) / (dtSec * CPU_CORES)) * 1000) / 10)
       : 0;
     const diskBps = dtSec > 0 ? Math.round(diskDeltaBytes / dtSec) : 0;
+    groupsRamBytes += ramBytes;
 
-    byGroup[g.id] = {
+    byGroup[gid] = {
       procCount,
       cpuPct,
       ramBytes,
@@ -254,11 +264,32 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     };
   }
 
+  // Also compute Hub core (server.js + ptyhost.js + operator) vs total PC memory for transparent overview
+  const hubCorePids = collectDescendantPids([process.pid, ...operatorPids], childrenByParent);
+  let hubCoreRamBytes = 0;
+  for (const pr of procs) {
+    const pid = Number(pr.p || 0);
+    if (claimedPids.has(pid)) continue;
+    const cmdLow = String(pr.cmd || '').replace(/\\/g, '/').toLowerCase();
+    if (hubCorePids.has(pid) || /hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) {
+      hubCoreRamBytes += Math.max(0, Number(pr.ws || 0));
+    }
+  }
+  const totalRamBytes = os.totalmem();
+  const usedRamBytes = Math.max(0, totalRamBytes - os.freemem());
+  const externalRamBytes = Math.max(0, usedRamBytes - groupsRamBytes - hubCoreRamBytes);
+
   _prevSampleAt = now;
   _prevCpuByPid = nextCpuByPid;
   _prevIoByPid = nextIoByPid;
 
-  return { at: now, cores: CPU_CORES, totalRamBytes: os.totalmem(), byGroup };
+  return {
+    at: now,
+    cores: CPU_CORES,
+    totalRamBytes,
+    summary: { totalRamBytes, usedRamBytes, groupsRamBytes, hubCoreRamBytes, externalRamBytes },
+    byGroup,
+  };
 }
 
 async function getSessionGroupMetrics(ctx, { force = false } = {}) {

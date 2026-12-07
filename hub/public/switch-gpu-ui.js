@@ -432,7 +432,7 @@ function viewGpu() {
         state.remoteCliProbes = state.remoteCliProbes || {};
         state.remoteCliProbes[id] = r;
         toast(r?.ok ? `${id} 원격 CLI 상태 확인 완료` : `${id}: ${r?.error || '연결 실패'}`, 4000, r?.ok ? 'default' : 'danger');
-        renderGpu();
+        if (typeof viewGpu === 'function') viewGpu();
       } finally {
         if (rcliProbe.isConnected) rcliProbe.disabled = false;
       }
@@ -451,7 +451,7 @@ function viewGpu() {
         state.remoteCliProbes = state.remoteCliProbes || {};
         if (r?.probe) state.remoteCliProbes[id] = r.probe;
         toast(r?.ok ? `${id}에 ${cli} 설치 완료` : `${cli} 설치 실패: ${r?.error || '알 수 없는 오류'}`, 5000, r?.ok ? 'default' : 'danger');
-        renderGpu();
+        if (typeof viewGpu === 'function') viewGpu();
       } finally {
         if (rcliInstall.isConnected) { rcliInstall.disabled = false; rcliInstall.textContent = origTxt; }
       }

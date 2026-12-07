@@ -255,6 +255,7 @@ function loadHomeGroupMetrics(force = false) {
     if (r?.byGroup) {
       state.groupMetrics = r.byGroup;
       state.groupMetricsTotalRam = Number(r.totalRamBytes || 0);
+      state.groupMetricsSummary = r.summary || null;
       state.groupMetricsAt = r.at || Date.now();
       if (state.sel.kind === 'home') updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
     }
@@ -346,8 +347,15 @@ function homeGroupResourcesHTML() {
     return `<div class="grp-bar"><i class="${tone}" style="width:${w}%"></i></div>`;
   };
 
-  const cards = groups.map((g) => {
-    const terms = groupTerms(g.id);
+  const groupIdSet = new Set(groups.map((g) => g.id));
+  const unassignedTerms = runTerms.filter((t) => {
+    const k1 = `term:${t.id}`;
+    const k2 = t.sessionId ? `sid:${t.sessionId}` : '';
+    const gid = assignments[k1] || (k2 ? assignments[k2] : '');
+    return !gid || !groupIdSet.has(gid);
+  });
+
+  const renderLocalRow = (g, terms, { isOther = false } = {}) => {
     const resList = Array.isArray(g.resources) ? g.resources : [];
     const hostIds = new Set(resList.map((r) => r.hostId).filter((x) => x && x !== 'local'));
     const m = metricsMap ? metricsMap[g.id] : null;
@@ -444,7 +452,7 @@ function homeGroupResourcesHTML() {
       <div class="grp-res-row">
         <div class="grp-res-name">
           <div class="grp-res-title">
-            <span class="grp-res-dot" style="background:${esc(g.color || 'var(--accent)')}"></span>
+            <span class="grp-res-dot" style="background:${esc(g.color || 'var(--muted)')}"></span>
             <b>${esc(g.name)}</b>
             ${busyN ? '<span class="badge ok" style="font-size:10.5px;padding:1px 6px">실행 중</span>' : ''}
           </div>
@@ -456,25 +464,95 @@ function homeGroupResourcesHTML() {
         <div class="grp-res-cell">${diskCell}</div>
         <div class="grp-res-cell">${netCell}</div>
         <div style="text-align:right">
-          <button type="button" class="ghost btn-sm" data-hgrp-add-res="${esc(g.id)}" title="서버 · 데이터 · 프로그램 리소스 수동 연결">+ 연결</button>
+          ${isOther ? '<span class="grp-res-val is-dim" style="font-size:11.5px">미배정</span>' : `<button type="button" class="ghost btn-sm" data-hgrp-add-res="${esc(g.id)}" title="서버 · 데이터 · 프로그램 리소스 수동 연결">+ 연결</button>`}
         </div>
       </div>
       ${extraParts.length ? `<div class="grp-res-extra">${extraParts.join('')}</div>` : ''}
     </div>`;
+  };
+
+  const cards = [
+    ...groups.map((g) => renderLocalRow(g, groupTerms(g.id))),
+    ...(unassignedTerms.length ? [renderLocalRow({ id: '__other__', name: '기타 (미배정 터미널)', color: 'var(--muted)', resources: [] }, unassignedTerms, { isOther: true })] : []),
+  ].join('');
+
+  // Remote GPU servers breakdown (separated clearly from Local PC)
+  const allGpus = Array.isArray(state.gpu?.gpus) ? state.gpu.gpus : [];
+  const remoteRows = servers.map((s) => {
+    const hs = s.hostStats || {};
+    const sgpus = allGpus.filter((g) => g.host === s.id);
+    const gpuUsed = sgpus.reduce((a, g) => a + Number(g.usedMB || 0), 0);
+    const gpuTot = sgpus.reduce((a, g) => a + Number(g.totalMB || 0), 0);
+    const gpuPct = gpuTot > 0 ? Math.min(100, (gpuUsed / gpuTot) * 100) : 0;
+    const cpuPct = Number(hs.cpuPct || 0);
+    const ramUsedMb = Number(hs.ramUsedMB || 0);
+    const ramTotMb = Number(hs.ramTotalMB || 0);
+    const ramPct = ramTotMb > 0 ? Math.min(100, (ramUsedMb / ramTotMb) * 100) : 0;
+    const disks = Array.isArray(hs.disks) ? hs.disks : [];
+    const maxDisk = disks.reduce((mx, d) => (Number(d.pct || 0) > Number(mx?.pct || 0) ? d : mx), null);
+    const online = s.reachable === true;
+    const subTxt = `${online ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'}${sgpus.length ? ` · GPU ${sgpus.length}장` : ''}${hs.cpuCores ? ` · ${hs.cpuCores}코어` : ''}`;
+    const ramCell = online && ramTotMb > 0
+      ? `<span class="grp-res-val">${(ramUsedMb / 1024).toFixed(0)} / ${(ramTotMb / 1024).toFixed(0)} GB</span>${barHtml(ramPct, ramPct >= 80 ? 'hot' : ramPct >= 50 ? 'warn' : '')}`
+      : '<span class="grp-res-val is-dim">—</span>';
+    const gpuCell = online && gpuTot > 0
+      ? `<span class="grp-res-val${gpuUsed > 100 ? ' is-act' : ' is-dim'}">${fmtGpuMb(gpuUsed)} / ${fmtGpuMb(gpuTot)}</span>${barHtml(gpuPct, gpuPct >= 80 ? 'hot' : 'ok')}`
+      : '<span class="grp-res-val is-dim">—</span>';
+    const diskCell = online && maxDisk
+      ? `<span class="grp-res-val${maxDisk.pct >= 90 ? ' is-hot' : ''}" title="${esc(maxDisk.mount || '/')} (${maxDisk.usedGB}/${maxDisk.totalGB} GB)">${esc(maxDisk.mount || '/')} ${maxDisk.pct}%</span>${barHtml(maxDisk.pct, maxDisk.pct >= 90 ? 'hot' : maxDisk.pct >= 75 ? 'warn' : '')}`
+      : '<span class="grp-res-val is-dim">—</span>';
+    const cpuCell = online
+      ? `<span class="grp-res-val${cpuPct >= 70 ? ' is-hot' : cpuPct >= 20 ? ' is-act' : ''}">${cpuPct}%</span>${barHtml(cpuPct, cpuPct >= 70 ? 'hot' : cpuPct >= 30 ? 'warn' : 'ok')}`
+      : '<span class="grp-res-val is-dim">—</span>';
+    return `<div class="grp-res-item">
+      <div class="grp-res-row">
+        <div class="grp-res-name">
+          <div class="grp-res-title">
+            <span class="grp-res-dot" style="background:${online ? 'var(--ok)' : 'var(--muted)'}"></span>
+            <b>원격 · ${esc(s.name || s.id)}</b>
+          </div>
+          <div class="grp-res-sub">${esc(subTxt)}</div>
+        </div>
+        <div class="grp-res-cell">${cpuCell}</div>
+        <div class="grp-res-cell">${ramCell}</div>
+        <div class="grp-res-cell">${gpuCell}</div>
+        <div class="grp-res-cell">${diskCell}</div>
+        <div class="grp-res-cell"><span class="grp-res-val is-dim">${esc(String(s.ssh || '').split('@')[1] || 'SSH')}</span></div>
+        <div style="text-align:right">
+          <button type="button" class="ghost btn-sm" data-hgrp-go-srv="${esc(s.id)}">상세 ↗</button>
+        </div>
+      </div>
+    </div>`;
   }).join('');
 
-  const bodyHtml = cards
+  const sum = state.groupMetricsSummary;
+  const summaryBar = sum
+    ? `<div class="ums" style="padding:7px 14px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums">
+        이 PC 전체 메모리 <b>${fmtMemBytes(sum.usedRamBytes)}</b> / ${fmtMemBytes(sum.totalRamBytes)}
+        · 세션 그룹 <b>${fmtMemBytes(sum.groupsRamBytes)}</b>
+        · 허브 코어 ${fmtMemBytes(sum.hubCoreRamBytes)}
+        · 기타 앱(DFC·브라우저·OS 등) ${fmtMemBytes(sum.externalRamBytes)}
+      </div>`
+    : '';
+
+  const bodyHtml = (cards || remoteRows)
     ? `<div class="grp-res-list">
+        ${summaryBar}
         <div class="grp-res-hd">
-          <span>세션 그룹</span><span>CPU</span><span>메모리</span><span>GPU</span><span>디스크 I/O</span><span>네트워크</span><span style="text-align:right">리소스</span>
+          <span>로컬 PC · 세션 그룹</span><span>CPU</span><span>메모리</span><span>GPU</span><span>디스크 I/O</span><span>네트워크</span><span style="text-align:right">리소스</span>
         </div>
-        ${cards}
+        ${cards || '<div class="empty" style="padding:12px">로컬 세션 그룹이 없습니다.</div>'}
+        ${remoteRows ? `
+        <div class="grp-res-hd" style="border-top:1px solid var(--line)">
+          <span>원격 서버 (${servers.length})</span><span>CPU</span><span>메모리</span><span>GPU VRAM</span><span>디스크</span><span>호스트</span><span style="text-align:right">이동</span>
+        </div>
+        ${remoteRows}` : ''}
       </div>`
     : '<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 리소스를 한눈에 볼 수 있습니다.</div>';
 
   return `<section class="sheet" style="margin-top:14px">
     <div class="sheet-hd">
-      <h2>세션 그룹별 사용 리소스 <span class="badge">${groups.length}</span></h2>
+      <h2>세션 그룹 · 서버별 사용 리소스 <span class="badge">${groups.length}${servers.length ? ` + 원격 ${servers.length}` : ''}</span></h2>
       <button type="button" class="ghost btn-sm" data-hgrp-manage="1">그룹 관리</button>
     </div>
     ${bodyHtml}
