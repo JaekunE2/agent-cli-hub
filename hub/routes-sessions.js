@@ -1621,7 +1621,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           return info;
         });
         const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
-        const gpuServers = mergeGpuServers(config || {}, readGpuServerStore(path.join(hub.baseDir || __dirname, 'data')));
+        const gpuServers = mergeGpuServers(config || {}, readGpuServerStore(hub.baseDir || __dirname));
         const data = await getSessionGroupMetrics({
           terms,
           sessionGroups: hub.loadSessionGroups(),
