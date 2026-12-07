@@ -400,6 +400,7 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    const handedOffDotSessions = (hub._handedOffDotSessions ||= new Set());
     const startDotReplyRelay = async ({ replyTermId, codexHome = '', dotId = '' }) => {
       const tid = String(replyTermId || '').replace(/^t:/i, '').trim();
       if (!tid || !hub.dots) return false;
@@ -461,21 +462,34 @@ function createSystemRoutes(hub) {
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
       const t = hub.terms.get(String(b.termId || '')) || [...hub.terms.values()].find((x) => String(x.id) === String(b.termId || ''));
       if (!t) { send(res, 404, { ok: false, error: '세션을 찾을 수 없습니다.' }); return true; }
-      const rawLog = typeof t.recentText === 'function' ? t.recentText(4000) : String(t.buf || '').slice(-4000);
-      const cleanLog = typeof hub.stripAnsi === 'function' ? hub.stripAnsi(rawLog) : rawLog;
       const note = String(b.note || '').trim();
-      const msg = [
-        `[Agent CLI Hub 세션 전달] ${t.title || `t:${t.id}`}`,
-        `작업 경로: ${t.cwd || '-'}`,
-        ...(note ? [`요청 사항: ${note}`] : []),
-        '',
-        '--- 최근 세션 내용 (발췌) ---',
-        cleanLog.trim().slice(-2800) || '(출력 없음)',
-      ].join('\n');
-      const armRelay = b.replyBack !== false ? await startDotReplyRelay({ replyTermId: t.id, codexHome: b.codexHome || '', dotId: b.dotId || '' }) : null;
-      const data = await hub.dots.sendMessage({ codexHome: b.codexHome || '', dotId: b.dotId || '', message: msg });
-      if (data.ok && typeof armRelay === 'function') armRelay();
-      send(res, data.ok ? 200 : 400, { ...data, relayingTo: data.ok && b.replyBack !== false ? String(t.id) : '' });
+      const targetDotId = String(b.dotId || '').trim();
+      const handoffKey = `${String(b.codexHome || '').trim()}|${targetDotId}|${t.id}`;
+      const isFirst = b.includeLog === true || !handedOffDotSessions.has(handoffKey);
+
+      let msg = '';
+      if (isFirst) {
+        const rawLog = typeof t.recentText === 'function' ? t.recentText(4000) : String(t.buf || '').slice(-4000);
+        const cleanLog = typeof hub.stripAnsi === 'function' ? hub.stripAnsi(rawLog) : rawLog;
+        msg = [
+          `[Agent CLI Hub 세션 연동] ${t.title || `t:${t.id}`} (t:${t.id})`,
+          `작업 경로: ${t.cwd || '-'}`,
+          ...(note ? [`요청 사항: ${note}`] : []),
+          '',
+          '--- 최근 세션 내용 (발췌) ---',
+          cleanLog.trim().slice(-2800) || '(출력 없음)',
+        ].join('\n');
+      } else {
+        msg = note ? `[t:${t.id}] ${note}` : `[t:${t.id}] 후속 확인 요청`;
+      }
+
+      const armRelay = b.replyBack !== false ? await startDotReplyRelay({ replyTermId: t.id, codexHome: b.codexHome || '', dotId: targetDotId }) : null;
+      const data = await hub.dots.sendMessage({ codexHome: b.codexHome || '', dotId: targetDotId, message: msg });
+      if (data.ok) {
+        handedOffDotSessions.add(handoffKey);
+        if (typeof armRelay === 'function') armRelay();
+      }
+      send(res, data.ok ? 200 : 400, { ...data, contextMode: isFirst ? 'initial' : 'followup', relayingTo: data.ok && b.replyBack !== false ? String(t.id) : '' });
       return true;
     }
     if ((p === '/api/dots/open-hub-session' || p === '/api/dots/dispatch') && req.method === 'POST') {
