@@ -1,7 +1,7 @@
 use std::{io::ErrorKind, path::Path, time::Duration};
 
 #[cfg(windows)]
-pub fn process(script: &Path, port: u16, expected: Option<u32>) -> Result<u32, String> {
+pub fn process(script: &Path, port: u16, expected: u32, allow_relative: bool) -> Result<(), String> {
     use std::{os::windows::process::CommandExt, process::Command};
     let system = std::env::var_os("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
     let output =
@@ -14,7 +14,8 @@ pub fn process(script: &Path, port: u16, expected: Option<u32>) -> Result<u32, S
             ])
             .env("CCD_VERIFY_SCRIPT", script)
             .env("CCD_VERIFY_PORT", port.to_string())
-            .env("CCD_VERIFY_PID", expected.unwrap_or_default().to_string())
+            .env("CCD_VERIFY_PID", expected.to_string())
+            .env("CCD_VERIFY_ALLOW_RELATIVE", if allow_relative { "1" } else { "0" })
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .output()
             .map_err(|e| format!("Could not inspect port {port} ({e})."))?;
@@ -23,8 +24,8 @@ pub fn process(script: &Path, port: u16, expected: Option<u32>) -> Result<u32, S
             .trim()
             .parse::<u32>()
         {
-            if pid > 0 && expected.is_none_or(|expected| expected == pid) {
-                return Ok(pid);
+            if pid > 0 && expected == pid {
+                return Ok(());
             }
         }
     }
@@ -39,8 +40,17 @@ pub fn process(script: &Path, port: u16, expected: Option<u32>) -> Result<u32, S
 }
 
 #[cfg(not(windows))]
-pub fn process(_: &Path, _: u16, _: Option<u32>) -> Result<u32, String> {
+pub fn process(_: &Path, _: u16, _: u32, _: bool) -> Result<(), String> {
     Err("Hub process inspection requires Windows.".into())
+}
+
+pub async fn is_closed(port: u16) -> Result<bool, String> {
+    match tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect(("127.0.0.1", port))).await {
+        Ok(Err(error)) if error.kind() == ErrorKind::ConnectionRefused => Ok(true),
+        Ok(Ok(_)) => Ok(false),
+        Ok(Err(error)) => Err(format!("Could not check port {port} ({error}).")),
+        Err(_) => Err(format!("Could not check port {port} before the connection timed out.")),
+    }
 }
 
 pub async fn wait_closed(port: u16) -> Result<(), String> {

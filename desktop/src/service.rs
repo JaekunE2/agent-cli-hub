@@ -33,27 +33,22 @@ pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<
     let dir = backend::directory()?;
     let base = hub::base_url()?;
     let port = base.port_or_known_default().unwrap();
-    let server_pid = match check(&dir.join("server.js"), port, None).await {
-        Ok(pid) => pid,
-        Err(_) if restart => {
-            *server = None;
-            return hub::connect(server, None).await.map(Some);
-        }
-        Err(e) => return Err(e),
-    };
+    if restart && verify::is_closed(port).await? {
+        *server = None;
+        return hub::connect(server, None).await.map(Some);
+    }
     let token = backend::token(&dir, &base).ok_or("Could not read the local Hub token.")?;
     let client = hub::client()?;
     let info = identity(&client, &base, &token).await?;
-    if pid(&info["pid"])? != server_pid {
-        return Err("The verified Hub process changed.".into());
-    }
+    let server_pid = pid(&info["pid"])?;
     let pty_pid = pid(&info["ptyPid"])?;
     let pty_port = info["ptyPort"]
         .as_u64()
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p > 0)
         .ok_or("Invalid PTY port.")?;
-    check(&dir.join("ptyhost.js"), pty_port, Some(pty_pid)).await?;
+    check(&dir.join("ptyhost.js"), pty_port, pty_pid, false).await?;
+    check(&dir.join("server.js"), port, server_pid, restart).await?;
     let result = request(
         client
             .post(base.join("api/desktop/shutdown").unwrap())
@@ -95,9 +90,9 @@ fn pid(value: &Value) -> Result<u32, String> {
         .ok_or_else(|| "The Hub process or PTY host is unavailable.".into())
 }
 
-async fn check(script: &Path, port: u16, expected: Option<u32>) -> Result<u32, String> {
+async fn check(script: &Path, port: u16, expected: u32, allow_relative: bool) -> Result<(), String> {
     let script = script.to_owned();
-    tauri::async_runtime::spawn_blocking(move || verify::process(&script, port, expected))
+    tauri::async_runtime::spawn_blocking(move || verify::process(&script, port, expected, allow_relative))
         .await
         .map_err(|e| format!("Could not run Windows process inspection ({e})."))?
 }

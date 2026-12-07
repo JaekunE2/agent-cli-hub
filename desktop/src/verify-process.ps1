@@ -11,9 +11,15 @@ $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $processId"
 if (!$proc -or $proc.Name -inotmatch '^node(?:\.exe)?$' -or !$proc.ParentProcessId) {
     throw 'The listener executable or parent could not be verified.'
 }
-if ($proc.ExecutablePath -and $proc.CommandLine) {
+if (!$proc.ExecutablePath -or !$proc.CommandLine) {
+    throw 'The listener executable path or command line is unavailable.'
+} else {
     $node = [regex]::Escape($proc.ExecutablePath)
     $script = [regex]::Escape($scriptPath)
+    # Server-only restart can verify a legacy relative launch after the token, server PID, and absolute PTY script are verified.
+    if ($env:CCD_VERIFY_ALLOW_RELATIVE -eq '1' -and $expectedId -eq $processId -and [IO.Path]::GetFileName($scriptPath) -eq 'server.js') {
+        $script = '(?:' + $script + '|server\.js)'
+    }
     if ($proc.CommandLine -notmatch ('^\s*(?:"' + $node + '"|' + $node + '|node(?:\.exe)?)(?: --use-system-ca)? (?:"' + $script + '"|' + $script + ')\s*$')) {
         throw 'The listener command line does not match the selected Hub script.'
     }

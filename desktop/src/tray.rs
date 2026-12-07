@@ -129,8 +129,13 @@ fn change(app: &AppHandle, restart: bool) {
         if let Err(error) = app.run_on_main_thread(move || {
             if let Some(window) = ui.get_webview_window("main") {
                 match result {
-                    Ok(Some(page)) if !is_dashboard(&window) => {
-                        if let Err(error) = window.navigate(page) {
+                    Ok(Some(page)) => {
+                        let result = if is_dashboard(&window) {
+                            window.reload()
+                        } else {
+                            window.navigate(page)
+                        };
+                        if let Err(error) = result {
                             dialog::error(&window, &format!("허브 화면을 열 수 없습니다. {error}"));
                         }
                     }
