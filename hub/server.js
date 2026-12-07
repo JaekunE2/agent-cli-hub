@@ -65,6 +65,8 @@ const { createWorkspaceExecution } = require('./workspace-execution');
 const { WorkspaceError } = require('./workspace-paths');
 const { createWorkspaceFolderRoutes, workspaceFailure } = require('./routes-workspace-folders');
 const { createScheduleEngine } = require('./schedules');
+const { createWorkerRunner } = require('./schedule-worker');
+const { createScheduleTermRunner } = require('./schedule-term-runner');
 const { createScheduleRoutes } = require('./routes-schedules');
 const { createScheduleTransport } = require('./schedule-transport');
 const { error: scheduleError } = require('./schedule-fields');
@@ -171,13 +173,16 @@ const { createCHBookManager } = require('./chbook');
 const chbookManager = createCHBookManager({ dir: __dirname });
 chbookManager.ensureIssued().catch(() => {});
 const { createDotsManager } = require('./dots');
+const { createDotsBridge } = require('./dots-bridge');
 const dotsManager = createDotsManager({ dir: __dirname });
+const dotsBridge = createDotsBridge({ hubDir: __dirname, hubPort: PORT, getToken: () => TOKEN, port: CONFIG.dotsPort });
 let consoleTitleCache = new Map();
 const hub = {
   getVaultDir: () => unifiedVault.getVaultDir(),
   remoteCli: createRemoteCliManager({ dir: __dirname, config: CONFIG, getVaultDir: () => unifiedVault.getVaultDir() }),
   chbook: chbookManager,
   dots: dotsManager,
+  dotsBridge,
   baseDir: __dirname, port: PORT, token: TOKEN, hookToken: HOOK_TOKEN, config: CONFIG, instance: INSTANCE, agyEnabled: AGY_ON, buildId: SERVER_BUILD_ID, claudeDir: CLAUDE_DIR, I18N,
   index, projects, accountPrefs, projectHarness, projectRefs, unifiedVault, conversationBranches, termEvents, sessionDisplayTitle, branchBackupDir: BRANCH_BACKUP_DIR,
   CA, codexRecoveryArgs, cliModelEffortArgs, buildRecoveryLaunchArgs, cleanModelEffort,
@@ -427,11 +432,17 @@ function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cw
       : ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-'];
     if (validRefs.length) taskText = [taskText, `[참고 폴더]\n${validRefs.join('\n')}`].filter(Boolean).join('\n\n');
   }
-  return { cli, cwd: workCwd, cmd, args, env, taskText, referenceDirs: validRefs };
+  return {
+    cli, cwd: workCwd, cmd, args, env, taskText, referenceDirs: validRefs,
+    sessionId: effectiveSessionId, termId: liveTerm ? String(liveTerm.id) : '', accountId,
+  };
 }
 Object.assign(hub, {
   ...projectRoutes,
   ...sessionRoutes,
+  searchIndex: index,
+  localBaseUrl: () => `http://${HOST}:${PORT}`,
+  localToken: () => TOKEN,
   readCodexTokens: codexTokenLedger.readTokens,
   procTable, artifactsMod, gpuQ: () => gpuQ, research: () => research, calendarMod: () => calendarMod, driveMod: () => driveMod, appsMod: () => appsMod,
 });
@@ -448,6 +459,28 @@ if (watchdogOn) {
   }).catch(tokenLedgerError);
   if (AGY_ON) setTimeout(() => { if (hub.agyQuota.ageMs() >= 180_000) hub.agyQuota.refresh({ force: true }).catch(() => {}); }, 3000).unref();
   if (AGY_ON) setInterval(() => { if (hub.agyQuota.ageMs() >= 4 * 60_000) hub.agyQuota.refresh({ force: true }).catch(() => {}); }, 5 * 60_000).unref();
+  const sweepOrphanMcps = () => {
+    for (const t of hub.terms.values()) {
+      if (t.exited !== null && typeof t.buf === 'string' && t.buf.length > 16384) t.buf = t.buf.slice(-16384);
+    }
+    if (process.platform !== 'win32') return;
+    const ps = [
+      '$all = [System.Collections.Generic.HashSet[int]]::new([int[]](Get-Process).Id);',
+      '$procs = Get-CimInstance Win32_Process -Filter "Name=\'node.exe\' OR Name=\'cmd.exe\'";',
+      '$byId = @{}; foreach ($p in $procs) { $byId[[int]$p.ProcessId] = $p };',
+      'foreach ($p in $procs) {',
+      '  if ($p.Name -ne \'node.exe\') { continue }',
+      '  if ($p.CommandLine -notmatch \'chrome-devtools-mcp|server-sequential-thinking|gemini-notebook\\\\mcp-server\\.js\') { continue }',
+      '  $ppid = [int]$p.ParentProcessId;',
+      '  $parent = $byId[$ppid];',
+      '  $rootDead = (-not $all.Contains($ppid)) -or ($parent -and $parent.Name -eq \'cmd.exe\' -and (-not $all.Contains([int]$parent.ParentProcessId)));',
+      '  if ($rootDead) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}; if ($parent -and $parent.Name -eq \'cmd.exe\') { try { Stop-Process -Id $parent.ProcessId -Force -ErrorAction SilentlyContinue } catch {} } }',
+      '}',
+    ].join(' ');
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000 }, () => {});
+  };
+  setTimeout(sweepOrphanMcps, 20_000).unref?.();
+  setInterval(sweepOrphanMcps, 10 * 60_000).unref?.();
 }
 
 function reloadModules(which) {
@@ -710,6 +743,14 @@ const server = http.createServer(async (req, res) => {
 
 const wss = new WebSocketServer({ noServer: true });
 wss.on('error', (err) => logServerError('wss', err));
+const wssHeartbeat = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) { try { client.terminate(); } catch {} continue; }
+    client.isAlive = false;
+    try { client.ping(); } catch {}
+  }
+}, 25_000);
+wssHeartbeat.unref?.();
 server.on('upgrade', (req, sock, head) => {
   sock.on('error', () => {});
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -718,13 +759,15 @@ server.on('upgrade', (req, sock, head) => {
   const t = hub.terms.get(url.searchParams.get('id') || '');
   if (url.pathname !== '/ws/term' || !authed(req, url) || !t) return sock.destroy();
   wss.handleUpgrade(req, sock, head, (ws) => {
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
     ws.readOnlyTermViewer = url.searchParams.get('preview') === '1';
     ws.hiddenTermViewer = url.searchParams.get('hidden') === '1';
     ws.on('error', () => t.clients.delete(ws));
     ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
     ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
-    const initLimit = ws.readOnlyTermViewer ? 32768 : 131072;
+    const initLimit = ws.readOnlyTermViewer ? 24576 : 65536;
     let initBuf = t.buf || '';
     if (initBuf.length > initLimit) {
       initBuf = initBuf.slice(-initLimit);
@@ -825,9 +868,17 @@ server.on('clientError', (err, socket) => {
 server.listen(PORT, HOST, () => {
   logServerLifecycle('startup', `port=${PORT} host=${HOST} build=${SERVER_BUILD_ID}`);
   if (PORT === DEFAULT_PORT) {
+    try { dotsBridge.start(); } catch {}
     try {
+      const fallbackRunner = createWorkerRunner(path.join(__dirname, 'data', 'schedule-workers'));
       scheduleEngine = createScheduleEngine({
         resolveTarget: resolveScheduleTarget, onChange: scheduleTransport.broadcast,
+        runner: createScheduleTermRunner({
+          getBaseUrl: () => `http://${HOST}:${PORT}`,
+          getToken: () => TOKEN,
+          hub,
+          fallback: fallbackRunner,
+        }),
         appRunner: {
           start: spec => appsMod.appScheduleRunner.start(spec),
           recover: (id, target) => appsMod.appScheduleRunner.recover(id, target),

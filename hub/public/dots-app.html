@@ -184,6 +184,10 @@
         </div>
       </div>
       <div class="grid" id="dotSessGrantsHost"></div>
+      <div class="row" style="justify-content:space-between;gap:6px;padding-top:4px;border-top:1px dashed var(--line)" id="dotBridgeRow">
+        <span class="muted" id="dotBridgeInfo" style="font-size:11.5px">스크립트 브릿지: 확인 중…</span>
+        <button type="button" id="btnCopyDotBridge" title="로컬 스크립트 호출 예제 복사">스크립트 복사</button>
+      </div>
     </section>
 
     <!-- Collapsible Setup & MCP panel (full-page only) -->
@@ -434,7 +438,7 @@
     let attachedFile = null;    // { name, size, text }
     let fastPollTimer = null;
     let fastPollLeft = 0;
-    let awaitingReplyCount = 0;
+    let awaitingReplyIds = null;
 
     function toast(msg) {
       const el = document.getElementById('toastMsg');
@@ -510,8 +514,24 @@
       });
     }
 
+    const isHubMessage = (m) => m.from !== 'dot' &&
+      /^\[(?:Hub 자동 작업 결과|Hub 세션 t:\d+ [^\n]+ 화면|Agent CLI Hub 연동 기본 지침 \(1회 설정\))\]/.test(m.text);
+    const cleanDotText = (text) => String(text || '')
+      .replace(/^ {0,3}```hub-(?:dispatch|read|artifact)[ \t]*\r?\n[\s\S]*?^ {0,3}```[ \t]*\r?$/gim, '').trim();
+    const hubResultPrefix = '[Hub 자동 작업 결과]';
+    const guideKey = (acc, dot) => `hub.dots.guide.v2:${acc.id}:${dot.id}`;
+    const guidedDots = new Set();
+    function hasGuide(key) {
+      try { return guidedDots.has(key) || localStorage.getItem(key) === '1'; }
+      catch { return guidedDots.has(key); }
+    }
+    function rememberGuide(key) {
+      guidedDots.add(key);
+      try { localStorage.setItem(key, '1'); } catch {}
+    }
+
     function renderMessages(msgs, force = false) {
-      const list = msgs || [];
+      const list = (msgs || []).filter(m => !isHubMessage(m));
       const sig = list.map((m) => `${m.id}:${m.text.length}`).join('|');
       if (!force && sig === lastMsgSig) return;
       lastMsgSig = sig;
@@ -536,19 +556,25 @@
       feed.innerHTML = list.map((m, idx) => {
         const autoRefs = dispatchResults[m.id] || [];
         const hasBlocks = m.from === 'dot' && parseHubDispatchBlocks(m.text).length > 0;
-        const autoBadges = autoRefs.map((ref) =>
-          `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ 자동 지시됨 → t:${esc(ref.termId)} (${esc(ref.title)}) ↗</button>`
+        const autoBadges = autoRefs.map((ref) => ref.error
+          ? `<span class="badge warn" style="margin-top:4px;border-color:rgba(239,68,68,.5);color:#f87171">⚠️ 전달 실패${ref.target ? ` (${esc(ref.target)})` : ''}: ${esc(ref.error)}</span>`
+          : ref.artifact
+            ? `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" data-term-tab="files">${esc(ref.title)} ↗</button>`
+          : ref.read
+            ? `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(96,165,250,.4);color:var(--accent);margin-top:4px">👁️ '${esc(ref.title)}' 세션 확인함 (t:${esc(ref.termId)}) ↗</button>`
+            : `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ '${esc(ref.title)}' 세션에 지시함 (t:${esc(ref.termId)}) ↗</button>`
         ).join('') + (hasBlocks && !autoRefs.length ? `<button type="button" class="msg-act" data-run-dispatch="${idx}" style="border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);margin-top:4px">▶ 세션에 바로 전송</button>` : '');
         const displayTxt = m.from === 'user'
-          ? String(m.text || '').replace(/\n*\[Hub 세션 자동 연동 안내\][\s\S]*$/m, '').trim()
-          : m.text;
+          ? String(m.text || '').split(/\n(?:\[Hub (?:세션 자동 연동 안내|현재 열린 세션 목록)\]|\[Agent CLI Hub 연동 기본 지침 \(1회 설정\)\]|--- 최근 세션 내용 \(발췌\) ---)/)[0].trim()
+          : cleanDotText(m.text);
+        if (!displayTxt && !autoBadges) return '';
         return `
         <div class="msg ${m.from}">
           <div class="msg-meta">
-            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
-            ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
+            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
+            ${m.from === 'dot' && displayTxt ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
-          <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(displayTxt) : esc(displayTxt)}</div>
+          ${displayTxt ? `<div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(displayTxt) : esc(displayTxt)}</div>` : ''}
           ${autoBadges ? `<div class="row" style="gap:6px">${autoBadges}</div>` : ''}
         </div>`;
       }).join('');
@@ -557,7 +583,7 @@
       feed.querySelectorAll('[data-open-term]').forEach((btn) => {
         btn.onclick = () => {
           const tid = Number(btn.dataset.openTerm);
-          if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+          if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid }, btn.dataset.termTab);
         };
       });
 
@@ -577,12 +603,12 @@
 
       feed.querySelectorAll('[data-copy-msg]').forEach((btn) => {
         btn.onclick = async () => {
-          const txt = list[Number(btn.dataset.copyMsg)]?.text || '';
+          const txt = cleanDotText(list[Number(btn.dataset.copyMsg)]?.text);
           try { await navigator.clipboard.writeText(txt); toast('답변을 복사했습니다.'); } catch { toast('복사 실패'); }
         };
       });
       feed.querySelectorAll('[data-push-hub]').forEach((btn) => {
-        btn.onclick = () => openSessionPickerForPush(list[Number(btn.dataset.pushHub)]);
+        btn.onclick = () => openSessionPickerForPush({ text: cleanDotText(list[Number(btn.dataset.pushHub)]?.text) });
       });
       feed.querySelectorAll('[data-open-file]').forEach((a) => {
         a.onclick = (ev) => {
@@ -614,7 +640,7 @@
 
     function reconcilePending(incoming, dotId) {
       const now = Date.now();
-      const recentUsers = incoming.filter((m) => m.from === 'user').slice(-4);
+      const recentUsers = incoming.filter((m) => m.from === 'user' && !isHubMessage(m)).slice(-4);
       pendingUserMsgs = pendingUserMsgs.filter((p) => {
         if (p.dotId !== dotId) return false;
         if (now - p.sentAt > 90000) return false;
@@ -673,6 +699,7 @@
             dotName: dotName || 'Dot',
             ...(forceUser ? { forceUser: true } : {}),
             ...(isNew ? { forceNew: true } : {}),
+            ...(!isNew && blk.target ? { requireExisting: true } : {}),
             ...(tidMatch ? { termId: tidMatch[1] } : {}),
             ...(!isNew && !tidMatch && blk.target ? { query: blk.target } : {}),
             ...(blk.cwd ? { cwd: blk.cwd } : {}),
@@ -683,7 +710,7 @@
         if (r?.pending && r?.request) {
           toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
           void loadDotSessions();
-          return;
+          return { status: 'approval-pending', requestId: r.request.id };
         }
         const tid = r?.term?.id;
         const title = r?.term?.title || (tid ? `t:${tid}` : '세션');
@@ -693,16 +720,68 @@
           renderMessages(lastMessages, true);
         }
         toast(`Dot 자동 지시 → ${tid ? `t:${tid} (${title})` : title}`);
-        if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+        if (forceUser && tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+        return { status: 'dispatched', termId: tid, title };
       } catch (err) {
+        if (msgId) {
+          dispatchResults[msgId] = [...(dispatchResults[msgId] || []), { target: blk.target || '', error: err.message }];
+          try { localStorage.setItem(DISPATCH_RESULTS_KEY, JSON.stringify(dispatchResults)); } catch {}
+          renderMessages(lastMessages, true);
+        }
         toast(`Dot 자동 지시 실패: ${err.message}`);
         void loadDotSessions();
+        return { error: err.message };
       }
     }
 
-    async function processAutoDispatches(incoming, dotId, dotName) {
-      if (!initializedDotMsgs.has(dotId)) {
-        initializedDotMsgs.add(dotId);
+    function parseHubReadBlocks(text) {
+      const blocks = [];
+      const re = /```hub-read\s*\r?\n([\s\S]*?)```/gi;
+      let m;
+      while ((m = re.exec(String(text || ''))) !== null) {
+        const raw = m[1].trim();
+        let target = '', lines = 40;
+        for (const line of raw.split(/\r?\n/)) {
+          if (/^target\s*:/i.test(line)) { target = line.replace(/^target\s*:/i, '').trim(); continue; }
+          if (/^lines\s*:/i.test(line)) { lines = Number(line.replace(/^lines\s*:/i, '').trim()) || 40; continue; }
+        }
+        if (target) blocks.push({ target, lines });
+      }
+      return blocks;
+    }
+
+    async function runDataBlock(blk, msgId, artifact = false) {
+      const refs = (dispatchResults[msgId] ||= []);
+      try {
+        const tidMatch = /^t:(\d+)$/i.exec(blk.target);
+        const r = await api(artifact ? '/api/dots/artifact' : '/api/dots/read-session', {
+          method: 'POST',
+          body: {
+            ...(tidMatch ? { termId: tidMatch[1] } : { query: blk.target }),
+            ...(artifact ? { action: blk.action, id: blk.id, filename: blk.filename, content: blk.content } : { lines: blk.lines }),
+          },
+        });
+        if (artifact) {
+          const title = blk.action === 'create' ? `산출물 등록 · ${r.filename}` : blk.action === 'read' ? `산출물 읽음 · ${r.filename}` : '산출물 목록 확인';
+          refs.push({ artifact: true, termId: r.termId, title });
+          return r;
+        }
+        const { id, customTitle, title } = r.term;
+        refs.push({ read: true, termId: String(id), title: customTitle || title || `t:${id}` });
+        return { termId: id, screen: r.screen };
+      } catch (err) {
+        refs.push({ target: blk.target || '', error: err.message });
+        return { error: err.message };
+      } finally {
+        try { localStorage.setItem(DISPATCH_RESULTS_KEY, JSON.stringify(dispatchResults)); } catch {}
+        renderMessages(lastMessages, true);
+      }
+    }
+
+    async function processAutoDispatches(incoming, acc, dot) {
+      const key = `${acc.id}:${dot.id}`;
+      if (!initializedDotMsgs.has(key)) {
+        initializedDotMsgs.add(key);
         for (const m of incoming) {
           if (m.from === 'dot' && m.id) dispatchedIds.add(m.id);
         }
@@ -712,10 +791,35 @@
       for (const m of incoming) {
         if (m.from !== 'dot' || !m.id || dispatchedIds.has(m.id)) continue;
         const blocks = parseHubDispatchBlocks(m.text);
+        const readBlocks = parseHubReadBlocks(m.text);
+        const artifactBlocks = [...m.text.matchAll(/^ {0,3}```hub-artifact[ \t]*\r?\n([\s\S]*?)^ {0,3}```[ \t]*\r?$/gim)];
         dispatchedIds.add(m.id);
         try { localStorage.setItem(DISPATCH_STORE_KEY, JSON.stringify([...dispatchedIds].slice(-100))); } catch {}
+        const results = [];
+        for (const blk of readBlocks) {
+          results.push({ action: 'screen', target: blk.target, ...await runDataBlock(blk, m.id) });
+        }
+        for (const [, raw] of artifactBlocks) {
+          try {
+            const blk = JSON.parse(raw);
+            if (!blk || typeof blk.target !== 'string' || !blk.target.trim()) throw new Error('산출물에 대상 세션이 필요합니다.');
+            results.push({ action: blk.action, ...await runDataBlock(blk, m.id, true) });
+          } catch (error) {
+            results.push({ action: 'artifact', error: error.message });
+          }
+        }
         for (const blk of blocks) {
-          await sendDispatchBlock(blk, dotName, m.id);
+          results.push({ action: 'dispatch', target: blk.target, ...await sendDispatchBlock(blk, dot.name, m.id) });
+        }
+        if (results.length) {
+          try {
+            await api('/api/dots/send', {
+              method: 'POST',
+              body: { codexHome: acc.codexHome, dotId: dot.id, internal: true, includeHubSessions: false,
+                message: `${hubResultPrefix}\n${JSON.stringify(results)}` },
+            });
+            if (currentDot()?.id === dot.id && currentAccount()?.id === acc.id) startFastReplyPoll();
+          } catch (error) { toast(`Hub 작업 결과 전달 실패 · ${error.message}`); }
         }
       }
     }
@@ -727,17 +831,20 @@
       if (!silent && !lastMessages.length) document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
       try {
         const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 12, fresh } });
+        if (currentDot()?.id !== dot.id || currentAccount()?.id !== acc.id) return;
         const incoming = r.messages || [];
         serverMessages = incoming;
-        const dotCount = incoming.filter((m) => m.from === 'dot').length;
-        if (awaitingReplyCount > 0 && dotCount > awaitingReplyCount) {
-          awaitingReplyCount = 0;
+        const dotMsgs = incoming.filter((m) => m.from === 'dot');
+        const latestDotText = dotMsgs.at(-1)?.text || '';
+        const hasActionBlock = /```hub-(?:dispatch|read|artifact)\b/i.test(latestDotText);
+        if (awaitingReplyIds && dotMsgs.some(m => !awaitingReplyIds.has(m.id)) && (hasActionBlock || fastPollLeft <= 6)) {
+          awaitingReplyIds = null;
           fastPollLeft = 0;
           toast('');
         }
         renderMessages(reconcilePending(incoming, dot.id), !silent);
-        try { localStorage.setItem('dots.cache.v1', JSON.stringify({ accId: acc.id, dot, messages: incoming.slice(-12) })); } catch {}
-        void processAutoDispatches(incoming, dot.id, dot.name);
+        try { localStorage.setItem('dots.cache.v1', JSON.stringify({ accId: acc.id, dot, messages: incoming.filter(m => !isHubMessage(m)).slice(-12) })); } catch {}
+        void processAutoDispatches(incoming, acc, dot);
       } catch (err) {
         if (!silent && !lastMessages.length) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
       }
@@ -745,7 +852,7 @@
 
     function startFastReplyPoll() {
       if (fastPollTimer) clearTimeout(fastPollTimer);
-      awaitingReplyCount = lastMessages.filter((m) => m.from === 'dot').length;
+      awaitingReplyIds = new Set(serverMessages.filter(m => m.from === 'dot').map(m => m.id));
       fastPollLeft = 18; // ~1.2s * 18 = ~22s fast check
       const tick = async () => {
         if (fastPollLeft <= 0) return;
@@ -785,7 +892,7 @@
         } else {
           const header = mode === 'push'
             ? '<div class="muted" style="padding:4px 10px;font-weight:600">이 Dot 답변을 보낼 Hub 세션 선택:</div>'
-            : '<div class="muted" style="padding:4px 10px;font-weight:600">참조할 Hub 세션 선택 (@):</div>';
+            : '<div class="muted" style="padding:4px 10px;font-weight:600">Dots에 공유할 참조 세션 (@)</div>';
           pop.innerHTML = autoRow + header + terms.map((t) =>
             `<button type="button" class="mention-item" data-tid="${esc(t.id)}" data-title="${esc(t.title || t.cwd || `t:${t.id}`)}">
               <span><b>@t:${esc(t.id)}</b> · ${esc(t.title || t.cwd || '세션')}</span>
@@ -857,6 +964,8 @@
 
       const curSession = attachedSession;
       const curFile = attachedFile;
+      const key = guideKey(acc, dot);
+      const includeGuide = !hasGuide(key);
       inp.value = '';
       attachedSession = null;
       attachedFile = null;
@@ -887,19 +996,21 @@
       const btn = document.getElementById('btnSend');
       btn.disabled = true;
       try {
+        let result;
         if (curSession) {
           const note = [rawText, curFile ? `[첨부파일: ${curFile.name}]\n${curFile.text}` : ''].filter(Boolean).join('\n\n');
-          await api('/api/dots/handoff-session', {
+          result = await api('/api/dots/handoff-session', {
             method: 'POST',
-            body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note },
+            body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note, includeGuide, referenceOnly: true, replyBack: false },
           });
         } else {
           const payload = [
             curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
             rawText,
           ].filter(Boolean).join('\n\n');
-          await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload } });
+          result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload, includeGuide } });
         }
+        if (includeGuide && result.guideVersion === 2) rememberGuide(key);
         startFastReplyPoll();
       } catch (err) {
         pendingUserMsgs = pendingUserMsgs.filter((m) => m.id !== optimistic.id);
@@ -914,6 +1025,21 @@
           api('/api/dots/sessions'),
           api('/api/overview').catch(() => ({ terms: [] })),
         ]);
+        const brEl = document.getElementById('dotBridgeInfo');
+        const brBtn = document.getElementById('btnCopyDotBridge');
+        const brUrl = s.bridge?.url || 'http://127.0.0.1:7794';
+        if (brEl) {
+          brEl.textContent = s.bridge?.listening
+            ? `스크립트 포트: ${brUrl} (실행 중 · /guide.txt)`
+            : `스크립트 포트: ${brUrl} (대기)`;
+        }
+        if (brBtn) {
+          brBtn.onclick = async () => {
+            const snippet = `curl -s ${brUrl}/guide.txt\ncurl -s -X POST ${brUrl}/dispatch -H "Content-Type: application/json" -d '{"target":"t:179","prompt":"상태 확인"}'`;
+            try { await navigator.clipboard.writeText(snippet); toast('스크립트 예제 복사됨'); }
+            catch { toast(brUrl); }
+          };
+        }
         const modeSel = document.getElementById('selDotSessMode');
         if (modeSel) modeSel.value = s.mode || 'ask';
         const pend = (s.reqs || []).filter((q) => q.status === 'pending');
@@ -1028,7 +1154,8 @@
       const dot = currentDot();
       if (!acc || !dot) return toast('계정과 Dot을 먼저 선택하세요.');
       const r = await api('/api/dots/guide');
-      await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: r.guide } });
+      const result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: r.guide, internal: true, includeHubSessions: false } });
+      if (result.guideVersion === 2) rememberGuide(guideKey(acc, dot));
       toast(`${dot.name}에 Hub 연동 기본 지침을 1회 전송했습니다.`);
       startFastReplyPoll();
     };
