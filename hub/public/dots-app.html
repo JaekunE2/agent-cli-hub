@@ -896,10 +896,11 @@
         const modeSel = document.getElementById('selDotSessMode');
         if (modeSel) modeSel.value = s.mode || 'ask';
         const pend = (s.reqs || []).filter((q) => q.status === 'pending');
+        const failed = (s.reqs || []).filter((q) => q.status === 'failed').slice(-5);
         const badge = document.getElementById('dotSessBadge');
         if (badge) {
-          badge.textContent = pend.length ? `대기 ${pend.length}` : (s.mode || 'ask');
-          badge.className = `badge ${pend.length ? 'warn' : (s.mode === 'on' ? 'ok' : '')}`;
+          badge.textContent = pend.length ? `대기 ${pend.length}` : failed.length ? `실패 ${failed.length}` : (s.mode || 'ask');
+          badge.className = `badge ${pend.length ? 'warn' : failed.length ? 'err' : (s.mode === 'on' ? 'ok' : '')}`;
         }
         const liveTerms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
         const shareSel = document.getElementById('selDotShareTerm');
@@ -911,18 +912,22 @@
         }
         const pendHost = document.getElementById('dotSessPendingHost');
         if (pendHost) {
-          pendHost.innerHTML = pend.length
-            ? `<div style="display:flex;flex-direction:column;gap:6px">${pend.map((q) => `
-              <div class="step" style="border-color:color-mix(in srgb,var(--warn) 45%,var(--line))">
+          const actionable = [...pend, ...failed];
+          pendHost.innerHTML = actionable.length
+            ? `<div style="display:flex;flex-direction:column;gap:6px">${actionable.map((q) => {
+              const isFail = q.status === 'failed';
+              return `
+              <div class="step" style="border-color:color-mix(in srgb,var(${isFail ? '--danger' : '--warn'}) 45%,var(--line))">
                 <div style="min-width:0;flex:1">
                   <b>${esc(q.id)}</b> · ${esc(q.title)}
-                  <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(q.cwd || q.kind || '')}</div>
+                  <div class="muted" style="font-size:11px;${isFail ? 'color:var(--danger,#ef4444);white-space:normal;' : 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis'}">${isFail ? `실패: ${esc(q.error || '실행 실패')}` : esc(q.cwd || q.kind || '')}</div>
                 </div>
                 <div class="row" style="gap:4px;flex:none">
-                  <button type="button" class="primary" data-dot-decide="${esc(q.id)}" data-ok="1">허용</button>
-                  <button type="button" data-dot-decide="${esc(q.id)}" data-ok="0">거절</button>
+                  <button type="button" class="primary" data-dot-decide="${esc(q.id)}" data-ok="1">${isFail ? '다시 시도' : '허용'}</button>
+                  <button type="button" data-dot-decide="${esc(q.id)}" data-ok="0">${isFail ? '닫기' : '거절'}</button>
                 </div>
-              </div>`).join('')}</div>`
+              </div>`;
+            }).join('')}</div>`
             : '';
           pendHost.querySelectorAll('[data-dot-decide]').forEach((b) => {
             b.onclick = async () => {
@@ -932,12 +937,15 @@
                   method: 'POST',
                   body: { id: b.dataset.dotDecide, ok: b.dataset.ok === '1' },
                 });
-                toast(b.dataset.ok === '1' ? `${b.dataset.dotDecide} 허용됨` : `${b.dataset.dotDecide} 거절됨`);
+                toast(b.dataset.ok === '1' ? `${b.dataset.dotDecide} 실행됨` : `${b.dataset.dotDecide} 처리됨`);
                 if (res?.request?.term && window.parent?.select) {
                   window.parent.select({ kind: 'term', id: res.request.term.replace(/^t:/, '') });
                 }
                 await loadDotSessions();
-              } catch (err) { toast(`처리 실패: ${err.message}`); b.disabled = false; }
+              } catch (err) {
+                toast(`처리 실패: ${err.message}`);
+                await loadDotSessions();
+              }
             };
           });
         }

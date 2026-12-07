@@ -631,7 +631,7 @@ function createSystemRoutes(hub) {
         }
         if (context) {
           if (localToken) {
-            await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true });
+            await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true, queueIfBusy: true });
           } else {
             existing.write?.(`${context}\r`);
           }
