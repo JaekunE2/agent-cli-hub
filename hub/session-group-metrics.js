@@ -27,6 +27,7 @@ function runExec(file, args, timeoutMs = 6000) {
 async function sampleWindowsSystem() {
   const psScript = [
     '$ErrorActionPreference="SilentlyContinue"',
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
     '$procs = @(Get-CimInstance Win32_Process | ForEach-Object {',
     '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(260,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
     '})',
