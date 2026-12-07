@@ -54,9 +54,25 @@ function isFolderTrustPrompt(lines) {
   return header.test(active.at(-1) || '') && /[?？]$/.test(active.at(-1));
 }
 
+function codexHookStartupInput(screen) {
+  const lines = screen.trimEnd().split('\n');
+  const footer = lines.at(-1);
+  if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(footer)) return '\x1b';
+  if (/^\s*Hooks\s*$/im.test(screen) && /Lifecycle hooks from config and enabled plugins/i.test(screen)
+      && /trust all.*enter\s+review.*esc\s+close/i.test(footer)) return '\x1b';
+  const bottom = lines.slice(-14);
+  if (!bottom.some(line => /^\s*Hooks need review\s*$/i.test(line))) return '';
+  const selected = bottom.findIndex(line => /^\s*[›❯>]\s+\S/.test(line));
+  const skip = line => /^\s*(?:[›❯>]\s+)?(?:\d+[.)]\s+)?Continue without trusting\s*$/i.test(line || '');
+  if (selected < 0) return '';
+  if (skip(bottom[selected])) return '\r';
+  if (/^\s*[›❯>]\s+(?:\d+[.)]\s+)?Review hooks\s*$/i.test(bottom[selected]) && skip(bottom[selected + 1])) return '\x1b[B\r';
+  return '';
+}
+
 function sessionStartupBlock(screen) {
   const lines = screen.trimEnd().split('\n');
-  if (/^\s*SessionStart hooks\s*$/im.test(screen) && /space\s*\/\s*enter\s+toggle[^\n]*esc\s+back/i.test(lines.at(-1))) return 'hooks-menu';
+  if (codexHookStartupInput(screen) === '\x1b') return 'hooks-menu';
   const bottom = lines.slice(-14).join('\n');
   if (/^\s*Hooks need review\s*$/im.test(bottom) && /Continue without trusting/i.test(bottom)) return 'confirmation';
   if (/Run without daemon this time/i.test(bottom) && /Restart with these settings/i.test(bottom)) return 'confirmation';
@@ -89,6 +105,14 @@ async function dismissProjectHookMenu(hub, term, screen) {
   if (term.exited !== null || term._projectHookEscapeSent || !hub.ptyPost || sessionStartupBlock(screen) !== 'hooks-menu') return false;
   term._projectHookEscapeSent = true;
   await writeProjectTerm(hub, term, '\x1b');
+  return true;
+}
+
+async function resumeCodexHookStartup(hub, term, screen) {
+  const input = codexHookStartupInput(screen);
+  if (!input || !hub.ptyPost || term._codexHookStartupInput === input) return false;
+  await writeProjectTerm(hub, term, input);
+  term._codexHookStartupInput = input;
   return true;
 }
 
@@ -162,6 +186,8 @@ async function waitForTerminalInput(hub, term, timeout = 45000) {
     if (term.restoring) return false;
     const current = screen();
     const block = sessionStartupBlock(current);
+    if (agent === 'codex' && (term.restoredAt || term.meta?.projectTask) &&
+        await resumeCodexHookStartup(hub, term, current)) return false;
     if (block === 'hooks-menu' && term.meta?.projectTask) {
       await dismissProjectHookMenu(hub, term, current);
       return false;
@@ -230,6 +256,9 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     if (nativeSlash && initial.busy) throw new Error('CLI가 대기 상태일 때 명령어를 실행하세요.');
     const initialBlock = sessionStartupBlock(initial.screen);
     if (initialBlock === 'conversation-lock') throw new Error(terminalConfirmationMessage(initialBlock));
+    if (cli === 'codex' && term.restoredAt && await resumeCodexHookStartup(hub, term, initial.screen)) {
+      await waitForTerminalInput(hub, term, 5000);
+    }
     if (term.meta?.projectTask && initialBlock === 'hooks-menu') {
       await dismissProjectHookMenu(hub, term, initial.screen);
       if (!await (hub.waitFor || waitFor)(() => sessionStartupBlock(read().screen) !== 'hooks-menu', 5000, 150)) {
@@ -1602,4 +1631,4 @@ function createTermManager(hub) {
   };
 }
 
-module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };
+module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, codexHookStartupInput, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };

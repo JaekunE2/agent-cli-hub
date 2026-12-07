@@ -17,7 +17,7 @@ const { spawnCli } = require('./project-plan');
 const { listSubagents, readSubagentDetail } = require('./subagent-monitor');
 const { parentSession, transcriptFile } = require('./subagent-files');
 const { isGitWorkspace } = require('./non-git-turn-snapshot');
-const { sessionStartupBlock, waitForTerminalInput, repairRestoredTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
+const { sessionStartupBlock, codexHookStartupInput, waitForTerminalInput, repairRestoredTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
 const { hasAgyCliConversation } = require('./agy-session');
 const { collectSessionTraces } = require('./session-traces');
 const { readTurnTokens } = require('./codex-token-ledger');
@@ -73,7 +73,12 @@ async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
       confirmSent += 1;
       await hub.sleep(600);
       continue;
-    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Continue without trusting/i.test(scr) || /Update available/i.test(scr) || (/Bypass Permissions/i.test(scr) && /Yes,\s*I accept/i.test(scr)))) {
+    } else if (block === 'confirmation' && confirmSent < 2 && codexHookStartupInput(scr)) {
+      await term.proc.write(codexHookStartupInput(scr)).catch(() => {});
+      confirmSent += 1;
+      await hub.sleep(550);
+      continue;
+    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Update available/i.test(scr) || (/Bypass Permissions/i.test(scr) && /Yes,\s*I accept/i.test(scr)))) {
       const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
       await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
       confirmSent += 1;
@@ -2628,7 +2633,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const offset = Number(savedOffset);
       const reset = generation !== buildId || !Number.isSafeInteger(offset) || offset < start || offset > end;
       send(res, 200, { ok: true, data: t.buf.slice(reset ? 0 : offset - start),
-        cursor: `${buildId}:${end}`, reset, exited: t.exited });
+        cursor: `${buildId}:${end}`, reset, exited: t.exited, cols: t.cols, rows: t.rows });
       return true;
     }
     if (p === '/api/term/stream' && req.method === 'POST') {

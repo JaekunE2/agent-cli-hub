@@ -767,7 +767,7 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
     ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
-    const initLimit = ws.readOnlyTermViewer ? 24576 : 65536;
+    const initLimit = ws.readOnlyTermViewer ? 24576 : 400000;
     let initBuf = t.buf || '';
     if (initBuf.length > initLimit) {
       initBuf = initBuf.slice(-initLimit);

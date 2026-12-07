@@ -67,6 +67,17 @@ test('Codex hook settings are not mistaken for a ready prompt', () => {
   assert.equal(manager.inputReady(term), true);
 });
 
+test('Codex startup closes the new hooks menu and chooses only the explicit skip option', () => {
+  const { codexHookStartupInput } = require('../term-manager');
+  const menu = 'Hooks\nLifecycle hooks from config and enabled plugins.\n3 hooks need review before they can run.\n> PostToolUse\n t trust all · enter review · esc close';
+  assert.equal(sessionStartupBlock(menu), 'hooks-menu');
+  assert.equal(codexHookStartupInput(menu), '\x1b');
+  assert.equal(codexHookStartupInput(menu + '\n› Ask anything'), '');
+  assert.equal(codexHookStartupInput('Hooks need review\n› Review hooks\n  Continue without trusting'), '\x1b[B\r');
+  assert.equal(codexHookStartupInput('Hooks need review\n  Review hooks\n› Continue without trusting'), '\r');
+  assert.equal(codexHookStartupInput('Hooks need review\n› Trust all\n  Continue without trusting'), '');
+});
+
 test('chat-only send recovers the composer omitted by a Hub restart snapshot', async (t) => {
   const partial = ('\x1b[1;1H'.repeat(70_000) + '\x1b[30;3H').slice(-400_000);
   const full = '\x1b[30;3H› Ask Codex to do anything' + partial;

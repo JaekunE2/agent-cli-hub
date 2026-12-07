@@ -1,4 +1,7 @@
 {
+  "산출물 패널 열기/닫기 (Alt+O)": "Toggle outputs panel (Alt+O)",
+  "오른쪽 산출물 패널 열기 / 닫기": "Toggle the outputs panel on the right",
+  "사이드바의 이전 / 다음 세션으로 이동": "Go to the previous or next sidebar session",
   "터미널 창을 열 세션을 먼저 선택하세요.": "Select a session before opening a terminal window.",
   "세션의 창에 터미널을 연결하지 못했습니다.": "Could not attach the terminal to the session's Windows pane.",
   "터미널 단축키 기본 셸": "Default shell for terminal shortcut",

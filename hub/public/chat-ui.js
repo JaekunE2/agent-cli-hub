@@ -586,7 +586,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const { lt, liveProc, conPid } = resolveLiveTarget();
     let termRead = null;
     if (lt) {
-      termRead = await api(`/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30`).catch(() => null);
+      termRead = await api(`/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30`, { signal: AbortSignal.timeout(5000) }).catch(() => null);
       if (gen !== viewGen || !container.isConnected) return false;
     }
     const procBusy = liveProc?.status === 'busy';
@@ -1483,7 +1483,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
     if (directRev) qs.set('directRev', directRev);
     if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
-    const d = await api(`/api/transcript?${qs}`).catch((e) => ({ error: e.message }));
+    const initialLive = !jump && !box.dataset.painted ? updateLiveBubble(lastMessages) : null;
+    const d = await api(`/api/transcript?${qs}`, { signal: AbortSignal.timeout(8000) }).catch((e) => ({ error: e.message }));
+    await initialLive;
     if (gen !== viewGen) return;
     if (cacheKey && d && !d.error && Array.isArray(d.messages)) cacheTranscript(cacheKey, d);
     const applied = await applyTranscript(d);

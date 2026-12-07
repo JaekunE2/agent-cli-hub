@@ -534,6 +534,32 @@ document.addEventListener('keydown', e => {
   if (toggleTuiGuiFace()) e.preventDefault();
 });
 
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.isComposing || e.repeat || !e.altKey || e.ctrlKey || e.metaKey ||
+      $('dialog[open], .drw-backdrop, .dlg, .modal-bg')) return;
+  if (!e.shiftKey && e.code === 'KeyO') {
+    if (!['term', 'recent', 'console'].includes(state.sel.kind)) return;
+    if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
+    if (!window.ACH_PREVIEW?.hasActive()) return;
+    window.ACH_PREVIEW.togglePanel('refs');
+  } else if (e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row =>
+      /^(term|recent|console):/.test(row.dataset.key) && !row.closest('[hidden]'));
+    const keys = [...new Set(rows.map(row => row.dataset.key))];
+    if (!keys.length) return;
+    const current = keys.indexOf(`${state.sel.kind}:${state.sel.id}`);
+    const next = e.key === 'ArrowDown' ? current + 1 : (current < 0 ? keys.length : current) - 1;
+    if (next < 0 || next >= keys.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    rows.find(row => row.dataset.key === keys[next]).click();
+  } else return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
 const terminalShellChoices = [
   ['powershell', 'PowerShell'], ['pwsh', 'PowerShell 7'], ['cmd', 'CMD'],
   ['ubuntu', 'Ubuntu (WSL)'], ['gitbash', 'Git Bash'],

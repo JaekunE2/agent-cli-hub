@@ -685,6 +685,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 .chat-reply-in [data-chat-app-pick]:hover { background: var(--panel2); border-color: var(--line); color: var(--text); }
 .chat-reply-in textarea { flex: 1; min-width: 0; min-height: 32px; max-height: 140px; padding: 6px 4px; font-size: 13.5px; line-height: 1.45; border-radius: 0; background: transparent; border: 0; resize: none; overflow-y: auto; box-shadow: none !important; }
 .chat-reply-in textarea:focus { outline: none; border: 0; box-shadow: none !important; }
+.chat-reply-in textarea { scrollbar-gutter: stable; }
 .chat-reply-in button.primary { min-height: 32px; height: 32px; padding: 0 13px; border-radius: var(--radius-md); font-weight: 600; flex: none; }
 .chat-reply-in button.primary.chat-send-btn { width: 34px; min-width: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-lg); }
 .chat-reply-in button.primary.chat-send-btn .ico svg { display: block; transform: translate(-0.5px, 0.5px); transition: transform .14s ease; }

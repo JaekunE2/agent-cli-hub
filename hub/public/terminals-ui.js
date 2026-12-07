@@ -401,7 +401,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  const screen = new Terminal({ fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 3000, theme: { background: '#0e0e11' } });
+  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 3000, theme: { background: '#0e0e11' } });
   if (!embedded) xterm = screen;
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
@@ -593,7 +593,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     ws.send(JSON.stringify({ type: 'input', data }));
     return true;
   };
-  let lastCols = 0, lastRows = 0, resizeTimer = 0;
+  let lastCols = 0, lastRows = 0, resizeTimer = 0, awaitingSnapshot = false;
   const resize = () => {
     if (!current()) return;
     const show = visible();
@@ -602,9 +602,10 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       if (show) screen.scrollToBottom();
       wasVisible = show;
     }
-    if (!show) return;
+    if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
     try { fit.fit(); } catch {}
-    if (!screen || (screen.cols === lastCols && screen.rows === lastRows)) return;
+    if (!screen || (screen.cols === lastCols && screen.rows === lastRows) ||
+        (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
     lastCols = screen.cols;
     lastRows = screen.rows;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
@@ -640,12 +641,21 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       cursor = reply.cursor;
       if (reply.reset && connected) screen?.write('\x1bc');
       connected = true;
-      if (reply.data) screen?.write(reply.data);
+      if (needsResize || reply.reset) {
+        awaitingSnapshot = true;
+        if (reply.cols > 0 && reply.rows > 0) screen.resize(reply.cols, reply.rows);
+        lastCols = 0; lastRows = 0;
+        screen.write(reply.data || '', () => {
+          if (!current() || !polling) return;
+          awaitingSnapshot = false;
+          resize();
+        });
+      } else if (reply.data) screen?.write(reply.data);
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
-      if (needsResize) resize();
     } catch (error) {
       httpReady = false;
+      awaitingSnapshot = false;
       if (current() && polling) showConnection(error.message);
     } finally {
       pollInFlight = false;
@@ -681,7 +691,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!upgradeFromPoll) ws = socket;
     if (!embedded && !upgradeFromPoll) xws = socket;
     const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
-    let opened = false;
+    let opened = false, receivedSnapshot = false;
     socket.onopen = () => {
       clearTimeout(timeout);
       if (!current()) { try { socket.close(); } catch {} return; }
@@ -691,18 +701,28 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       opened = true;
       polling = false;
       httpReady = false;
+      awaitingSnapshot = true;
       clearTimeout(pollTimer);
       if (connected) screen?.write('\x1bc');
       connected = true;
       wasVisible = undefined;
       lastCols = 0; lastRows = 0;
       showConnection('');
-      resize();
     };
     socket.onmessage = (m) => {
       if (!current() || socket !== ws) return;
       const msg = JSON.parse(m.data);
-      if (msg.type === 'data') queueScreenWrite(msg.data);
+      if (!receivedSnapshot && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
+      if (msg.type === 'data' && !receivedSnapshot) {
+        receivedSnapshot = true;
+        detectedResume ||= detectResumeFromText(msg.data);
+        screen.write(msg.data || '', () => {
+          if (!current() || socket !== ws) return;
+          awaitingSnapshot = false;
+          resize();
+          chatHost?._notifyOutput?.();
+        });
+      } else if (msg.type === 'data') queueScreenWrite(msg.data);
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
       if (msg.type === 'exit') {
         flushScreenWrite();
@@ -718,6 +738,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         if (httpReady) retryWsTimer = setTimeout(() => connect(true), 10_000);
         return;
       }
+      awaitingSnapshot = false;
       showConnection('터미널 연결이 끊겼습니다. 재연결 중…');
       setTimeout(() => connect(false), opened ? 500 : 1500);
       if (!opened && !polling) {

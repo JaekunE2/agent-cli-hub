@@ -672,7 +672,7 @@ function mountChatWorkspace(body, { sid, gen, at = -1, terms = [], composerOpts 
     <aside class="chat-pv-pane" hidden aria-label="미리보기"></aside>
     <nav class="pv-rail" aria-label="우측 툴박스">
       <button type="button" class="pv-rail-btn" data-pv-side="preview" aria-pressed="false" title="미리보기 패널 열기/닫기">${ICO.eye}</button>
-      <button type="button" class="pv-rail-btn" data-pv-side="refs" aria-pressed="false" title="산출물 패널 열기/닫기">${ICO.clip}</button>
+      <button type="button" class="pv-rail-btn" data-pv-side="refs" aria-pressed="false" aria-keyshortcuts="Alt+O" title="산출물 패널 열기/닫기 (Alt+O)">${ICO.clip}</button>
       <button type="button" class="pv-rail-btn" data-pv-side="floorplan" aria-pressed="false" title="코드 구조 패널 열기/닫기">${ICO.layers}</button>
     </nav>
   </div>`;
@@ -1510,9 +1510,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (pasteHintEl && !repIn.value.trim()) pasteHintEl.hidden = true;
   };
   let fitRaf = 0;
+  let fittedValue, fittedWidth;
   const fitRep = () => {
-    repIn.style.height = 'auto';
-    repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
+    const width = repIn.clientWidth;
+    if (repIn.value !== fittedValue || width !== fittedWidth) {
+      fittedValue = repIn.value;
+      fittedWidth = width;
+      const scroll = repIn.scrollTop;
+      repIn.style.height = 'auto';
+      repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
+      repIn.scrollTop = scroll;
+    }
     updateSendAvailability();
     syncDirectCliBar();
     syncMentionPicker();
@@ -1534,7 +1542,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (repIn.isConnected) fitRep();
     });
   };
-  repIn.addEventListener('input', scheduleFitRep);
+  repIn.addEventListener('input', event => { if (!event.isComposing) scheduleFitRep(); });
+  repIn.addEventListener('compositionend', scheduleFitRep);
   repIn.addEventListener('paste', (ev) => {
     const pasted = ev.clipboardData?.getData?.('text/plain') || '';
     const hint = window.HUB_UX?.detectPasteIntent?.(pasted);
