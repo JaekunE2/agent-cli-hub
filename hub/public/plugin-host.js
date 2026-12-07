@@ -164,6 +164,7 @@ HubPlugins.register({
 });
 
 const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
+const SIDEBAR_APPS_ORDER_KEY = 'hub.side.appsOrder.v1';
 let _sidebarInstalledApps = [];
 let _sidebarAppsFetched = false;
 
@@ -176,33 +177,68 @@ function readSidebarAppPins() {
 function writeSidebarAppPins(map) {
   try { localStorage.setItem(SIDEBAR_APPS_PREF_KEY, JSON.stringify(map)); } catch {}
 }
+function readSidebarAppOrder() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_APPS_ORDER_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch { return []; }
+}
+function writeSidebarAppOrder(arr) {
+  try { localStorage.setItem(SIDEBAR_APPS_ORDER_KEY, JSON.stringify(arr)); } catch {}
+}
+function isBottomFixedNav(it) {
+  return /요청함/.test(String(it?.label || '')) || /^(requests?|inbox)$/i.test(String(it?.key || ''));
+}
 
 window.HubSidebarApps = {
+  keyForApp(app) {
+    if (!app) return '';
+    if (app.id === 'chatgpt-dots') return 'dots';
+    if (app.id === 'gemini-notebook') return 'notebook';
+    if (/pickle\s*link/i.test(app.name || '')) {
+      const pk = HubPlugins.nav().find((n) => /피클|pickle/i.test(`${n.key} ${n.label}`));
+      if (pk) return String(pk.key);
+    }
+    return `apps:${app.id}`;
+  },
+  defaultPinnedForApp(app) {
+    const key = this.keyForApp(app);
+    if (key === 'dots' || key === 'notebook' || !key.startsWith('apps:')) return true;
+    return !!app?.sidebar;
+  },
   listAllItems(installedApps = _sidebarInstalledApps) {
     const pins = readSidebarAppPins();
+    const order = readSidebarAppOrder();
     const items = [];
     const seen = new Set();
     for (const n of HubPlugins.nav()) {
       const key = String(n.key);
       if (seen.has(key)) continue;
       seen.add(key);
-      const pinned = key in pins ? !!pins[key] : true;
-      items.push({ key, label: n.label, icon: n.icon || '🧩', kind: 'plugin', pinned });
+      const fixedBottom = isBottomFixedNav(n);
+      const pinned = fixedBottom ? true : (key in pins ? !!pins[key] : true);
+      items.push({ key, label: n.label, icon: n.icon || '🧩', kind: 'plugin', pinned, fixedBottom });
     }
     if (!seen.has('chbook')) {
       seen.add('chbook');
       const key = 'chbook';
-      items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true });
+      items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true, fixedBottom: false });
     }
     for (const app of installedApps || []) {
-      if (!app?.id || app.id === 'chatgpt-dots' || app.id === 'gemini-notebook') continue;
-      const key = `apps:${app.id}`;
+      if (!app?.id) continue;
+      const key = this.keyForApp(app);
       if (seen.has(key)) continue;
       seen.add(key);
-      const defPin = !!app.sidebar;
-      items.push({ key, label: app.name || app.id, icon: '▦', kind: 'app', appId: app.id, pinned: key in pins ? !!pins[key] : defPin });
+      const defPin = this.defaultPinnedForApp(app);
+      items.push({ key, label: app.name || app.id, icon: '▦', kind: 'app', appId: app.id, pinned: key in pins ? !!pins[key] : defPin, fixedBottom: false });
     }
-    return items;
+    const orderIdx = (k) => {
+      const idx = order.indexOf(k);
+      return idx === -1 ? 9999 : idx;
+    };
+    const normal = items.filter((it) => !it.fixedBottom).sort((a, b) => orderIdx(a.key) - orderIdx(b.key));
+    const bottom = items.filter((it) => it.fixedBottom);
+    return [...normal, ...bottom];
   },
   isPinned(key, defaultVal = false) {
     const pins = readSidebarAppPins();
@@ -212,6 +248,18 @@ window.HubSidebarApps = {
     const pins = readSidebarAppPins();
     pins[key] = !!on;
     writeSidebarAppPins(pins);
+    addPluginNav(true);
+  },
+  reorder(fromKey, beforeKey) {
+    if (!fromKey || !beforeKey || fromKey === beforeKey) return;
+    const keys = this.listAllItems().filter((it) => !it.fixedBottom).map((it) => it.key);
+    const fi = keys.indexOf(fromKey);
+    const bi = keys.indexOf(beforeKey);
+    if (fi < 0 || bi < 0) return;
+    keys.splice(fi, 1);
+    const targetIdx = keys.indexOf(beforeKey);
+    keys.splice(targetIdx, 0, fromKey);
+    writeSidebarAppOrder(keys);
     addPluginNav(true);
   },
   setInstalledApps(apps) {
@@ -233,6 +281,7 @@ function ensureSidebarAppsLoaded() {
   }).catch(() => {});
 }
 
+let _dragAppKey = '';
 function addPluginNav(force = false) {
   ensureSidebarAppsLoaded();
   const host = $('#side [data-snav-chips]') || $('#side .snav');
@@ -252,8 +301,38 @@ function addPluginNav(force = false) {
     const icoHtml = it.key === 'dots'
       ? '<span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
       : `<span class="snav-ico" aria-hidden="true">${esc(it.icon)}</span>`;
-    return `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="${esc(it.key)}" data-side-app-chip="1" title="${esc(it.label)}">${icoHtml}<span>${esc(it.label)}</span></button>`;
+    const dragAttr = it.fixedBottom ? '' : ' draggable="true"';
+    const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
+    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${dragAttr} title="${esc(it.label)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(it.label)}</span></button>`;
   }).join('');
+
+  host.querySelectorAll('[data-side-app-chip][draggable="true"]').forEach((btn) => {
+    btn.addEventListener('dragstart', (ev) => {
+      _dragAppKey = btn.dataset.key || '';
+      btn.classList.add('is-dragging');
+      try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', _dragAppKey); } catch {}
+    });
+    btn.addEventListener('dragend', () => {
+      _dragAppKey = '';
+      btn.classList.remove('is-dragging');
+      host.querySelectorAll('.drop-before').forEach((el) => el.classList.remove('drop-before'));
+    });
+    btn.addEventListener('dragover', (ev) => {
+      if (!_dragAppKey || _dragAppKey === btn.dataset.key) return;
+      ev.preventDefault();
+      host.querySelectorAll('.drop-before').forEach((el) => el.classList.remove('drop-before'));
+      btn.classList.add('drop-before');
+    });
+    btn.addEventListener('dragleave', () => btn.classList.remove('drop-before'));
+    btn.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      btn.classList.remove('drop-before');
+      const from = _dragAppKey || ev.dataTransfer?.getData('text/plain') || '';
+      if (from && btn.dataset.key && from !== btn.dataset.key) {
+        window.HubSidebarApps.reorder(from, btn.dataset.key);
+      }
+    });
+  });
 }
 
 $('#side')?.addEventListener('click', (e) => {

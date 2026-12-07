@@ -791,23 +791,33 @@
     window.HubSidebarApps?.setInstalledApps?.(apps);
     if (!apps.length) return renderAppBody(null);
     body.innerHTML = `<div class="apps-grid">${apps.map((app, index) => {
-      const pinKey = `apps:${app.id}`;
-      const pinned = window.HubSidebarApps ? window.HubSidebarApps.isPinned(pinKey, !!app.sidebar) : !!app.sidebar;
+      const pinKey = window.HubSidebarApps ? window.HubSidebarApps.keyForApp(app) : `apps:${app.id}`;
+      const defPin = window.HubSidebarApps ? window.HubSidebarApps.defaultPinnedForApp(app) : !!app.sidebar;
+      const pinned = window.HubSidebarApps ? window.HubSidebarApps.isPinned(pinKey, defPin) : defPin;
+      const hasDedicated = !pinKey.startsWith('apps:');
       return `
       <article class="card app-tile">
         <button type="button" class="ghost app-tile-main" data-app-open="${index}">
           <strong>${esc(app.name)}</strong>
           ${app.description ? `<span class="app-tile-description" title="${esc(app.description)}">${esc(app.description)}</span>` : ''}
-          <span class="app-tile-session">앱 열기</span>
+          <span class="app-tile-session">${hasDedicated ? '전용 화면 열기' : '앱 열기'}</span>
         </button>
         <div class="app-tile-footer" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           ${statusBadge(app.status)}
-          <button type="button" class="ghost icon-btn btn-sm" data-app-pin="${esc(pinKey)}" data-app-pin-def="${app.sidebar ? '1' : '0'}" aria-pressed="${pinned}" aria-label="${pinned ? '좌측 Apps 목록에서 해제' : '좌측 Apps 목록에 고정'}" title="${pinned ? '좌측 Apps 목록에 표시 중 (클릭하여 해제)' : '좌측 Apps 목록에 추가'}" style="width:28px;height:28px;font-size:15px;${pinned ? 'color:var(--star, #f5b942)' : 'color:var(--muted)'}">${pinned ? '★' : '☆'}</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-app-pin="${esc(pinKey)}" data-app-pin-def="${defPin ? '1' : '0'}" aria-pressed="${pinned}" aria-label="${pinned ? '좌측 Apps 목록에서 해제' : '좌측 Apps 목록에 고정'}" title="${pinned ? '좌측 Apps 목록에 표시 중 (클릭하여 해제)' : '좌측 Apps 목록에 추가'}" style="width:28px;height:28px;font-size:15px;${pinned ? 'color:var(--star, #f5b942)' : 'color:var(--muted)'}">${pinned ? '★' : '☆'}</button>
         </div>
       </article>`;
     }).join('')}</div>`;
     body.querySelectorAll('[data-app-open]').forEach((button) => {
-      button.onclick = () => viewApps(apps[Number(button.dataset.appOpen)].id);
+      button.onclick = () => {
+        const app = apps[Number(button.dataset.appOpen)];
+        const pinKey = window.HubSidebarApps?.keyForApp?.(app) || '';
+        if (pinKey && !pinKey.startsWith('apps:') && window.HubPlugins?.views?.[pinKey]) {
+          select({ kind: pinKey });
+        } else {
+          viewApps(app.id);
+        }
+      };
     });
     body.querySelectorAll('[data-app-pin]').forEach((button) => {
       button.onclick = (ev) => {
