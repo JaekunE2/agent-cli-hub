@@ -238,8 +238,14 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
 .snav-search-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--text); }
 .snav-search-file { width: 30px; height: 30px; min-height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: var(--radius-md); background: transparent; color: var(--muted); cursor: pointer; flex: none; }
 .snav-search-file:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--text); }
-.snav-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 4px; margin-top: 3px; }
-.snav-chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: transparent; color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.snav-apps-group { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-md); background: color-mix(in srgb, var(--text) 2%, transparent); }
+.snav-apps-hd { display: flex; align-items: center; gap: 2px; }
+.snav-apps-hd .snav-item { height: 30px; min-height: 30px; padding: 0 8px; }
+.snav-apps-fold { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; flex: none; color: var(--muted); font-size: 12px; }
+.snav-apps-fold:hover { color: var(--text); }
+.snav-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 4px; padding-top: 2px; }
+.snav-chips[hidden] { display: none !important; }
+.snav-chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; min-height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 .snav-chip:hover { background: color-mix(in srgb, var(--text) 6%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 .snav-chip.sel { background: var(--sel); color: var(--accent); font-weight: 700; border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .snav-item { display: flex; width: 100%; align-items: center; gap: 9px; height: 34px; min-height: 34px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text); transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); user-select: none; }

@@ -105,46 +105,126 @@ window.HubPlugins = HubPlugins;
   };
 })();
 
-function addPluginNav() {
+const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
+let _sidebarInstalledApps = [];
+let _sidebarAppsFetched = false;
+
+function readSidebarAppPins() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_APPS_PREF_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function writeSidebarAppPins(map) {
+  try { localStorage.setItem(SIDEBAR_APPS_PREF_KEY, JSON.stringify(map)); } catch {}
+}
+
+window.HubSidebarApps = {
+  listAllItems(installedApps = _sidebarInstalledApps) {
+    const pins = readSidebarAppPins();
+    const items = [];
+    const seen = new Set();
+    for (const n of HubPlugins.nav()) {
+      const key = String(n.key);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pinned = key in pins ? !!pins[key] : true;
+      items.push({ key, label: n.label, icon: n.icon || '🧩', kind: 'plugin', pinned });
+    }
+    if (!seen.has('apps:chatgpt-dots')) {
+      seen.add('apps:chatgpt-dots');
+      const key = 'apps:chatgpt-dots';
+      items.push({ key, label: 'Dots', icon: '●', kind: 'builtin', pinned: key in pins ? !!pins[key] : true });
+    }
+    if (!seen.has('chbook')) {
+      seen.add('chbook');
+      const key = 'chbook';
+      items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true });
+    }
+    for (const app of installedApps || []) {
+      if (!app?.id || app.id === 'chatgpt-dots') continue;
+      const key = `apps:${app.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const defPin = !!app.sidebar;
+      items.push({ key, label: app.name || app.id, icon: '▦', kind: 'app', appId: app.id, pinned: key in pins ? !!pins[key] : defPin });
+    }
+    return items;
+  },
+  isPinned(key, defaultVal = false) {
+    const pins = readSidebarAppPins();
+    return key in pins ? !!pins[key] : defaultVal;
+  },
+  setPinned(key, on) {
+    const pins = readSidebarAppPins();
+    pins[key] = !!on;
+    writeSidebarAppPins(pins);
+    addPluginNav(true);
+  },
+  setInstalledApps(apps) {
+    _sidebarInstalledApps = Array.isArray(apps) ? apps : [];
+    _sidebarAppsFetched = true;
+    addPluginNav(true);
+  },
+  refresh() { addPluginNav(true); },
+};
+
+function ensureSidebarAppsLoaded() {
+  if (_sidebarAppsFetched || typeof api !== 'function') return;
+  _sidebarAppsFetched = true;
+  api('/api/apps').then((r) => {
+    if (Array.isArray(r?.apps)) {
+      _sidebarInstalledApps = r.apps;
+      addPluginNav(true);
+    }
+  }).catch(() => {});
+}
+
+function addPluginNav(force = false) {
+  ensureSidebarAppsLoaded();
   const host = $('#side [data-snav-chips]') || $('#side .snav');
   if (!host) return;
+  if (!force && host.dataset.renderedChips === '1') return;
+  host.dataset.renderedChips = '1';
   const isChip = host.hasAttribute('data-snav-chips');
   const cls = isChip ? 'snav-chip' : 'snav-item';
-  if (!host.querySelector('[data-plugin-nav]')) {
-    const cur = state.sel || {};
-    const h = HubPlugins.nav().map((n) => {
-      const [kind, id] = String(n.key).split(':');
-      const sel = cur.kind === kind && (!id || String(cur.id) === id);
-      return `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="${esc(n.key)}" data-plugin-nav="1" title="${esc(n.label)}"><span class="snav-ico" aria-hidden="true">${n.icon || '🧩'}</span><span>${esc(n.label)}</span></button>`;
-    }).join('');
-    if (h) host.insertAdjacentHTML('beforeend', h);
-  }
-  if (!host.querySelector('[data-dots-nav]')) {
-    const cur = state.sel || {};
-    const sel = cur.kind === 'apps' && String(cur.id || '') === 'chatgpt-dots';
-    host.insertAdjacentHTML('beforeend', `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="apps:chatgpt-dots" data-dots-nav="1" title="ChatGPT Dots 관제"><span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span><span>Dots</span></button>`);
-  }
-  if (!host.querySelector('[data-chbook-nav]')) {
-    host.insertAdjacentHTML('beforeend', `<button type="button" class="${cls}" data-key="chbook" data-chbook-nav="1" title="CHBook (환경 이슈 · 에이전트 소통 웹)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg><span>CHBook</span></button>`);
-  }
-}
-$('#side')?.addEventListener('click', (e) => {
-  const dotsBtn = e.target.closest('[data-dots-nav]');
-  if (dotsBtn) {
-    e.stopImmediatePropagation();
-    select({ kind: 'apps', id: 'chatgpt-dots' });
+  const cur = state.sel || {};
+  const visible = window.HubSidebarApps.listAllItems().filter((it) => it.pinned);
+  if (!visible.length) {
+    host.innerHTML = '<div class="srow-empty" style="grid-column:1/-1;padding:3px 6px;font-size:11.5px">Apps에서 사이드바에 고정할 앱을 선택하세요.</div>';
     return;
   }
-  const chb = e.target.closest('[data-chbook-nav]');
-  if (chb) {
+  host.innerHTML = visible.map((it) => {
+    const [kind, id] = it.key.split(':');
+    const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
+    const icoHtml = it.key === 'apps:chatgpt-dots'
+      ? '<span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
+      : `<span class="snav-ico" aria-hidden="true">${esc(it.icon)}</span>`;
+    return `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="${esc(it.key)}" data-side-app-chip="1" title="${esc(it.label)}">${icoHtml}<span>${esc(it.label)}</span></button>`;
+  }).join('');
+}
+
+$('#side')?.addEventListener('click', (e) => {
+  const foldBtn = e.target.closest('[data-apps-fold]');
+  if (foldBtn) {
     e.stopImmediatePropagation();
+    const chips = $('#side [data-snav-chips]');
+    const nextFolded = !(localStorage.getItem('hub.side.appsFolded') === '1');
+    try { localStorage.setItem('hub.side.appsFolded', nextFolded ? '1' : '0'); } catch {}
+    foldBtn.textContent = nextFolded ? '▸' : '▾';
+    foldBtn.setAttribute('aria-expanded', String(!nextFolded));
+    if (chips) chips.hidden = nextFolded;
+    return;
+  }
+  const chip = e.target.closest('[data-side-app-chip]');
+  if (!chip) return;
+  e.stopImmediatePropagation();
+  const key = chip.dataset.key || '';
+  if (key === 'chbook') {
     window.HUB_OPS?.openCHBookWeb?.();
     return;
   }
-  const it = e.target.closest('[data-plugin-nav]');
-  if (!it) return;
-  e.stopImmediatePropagation();
-  const [kind, id] = String(it.dataset.key).split(':');
+  const [kind, id] = key.split(':');
   select(id ? { kind, id } : { kind });
 }, true);
 

@@ -787,21 +787,63 @@
     }
   }
 
+  function openSidebarAppsModal() {
+    const items = window.HubSidebarApps?.listAllItems?.(appsCache) || [];
+    const d = openDrawer({
+      title: '좌측 사이드바 Apps 표시 설정',
+      width: 420,
+      focus: true,
+      bodyHTML: `<div style="display:flex;flex-direction:column;gap:10px">
+        <p class="ums" style="margin:0">좌측 사이드바의 <b>Apps</b> 접이식 그룹에 표시할 앱을 켜거나 끌 수 있습니다.</p>
+        <div id="sideAppsPinList" style="display:flex;flex-direction:column;gap:6px">
+          ${items.map((it) => `
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;cursor:pointer">
+              <span style="display:inline-flex;align-items:center;gap:8px;font-weight:500"><span>${esc(it.icon)}</span><span>${esc(it.label)}</span></span>
+              <input type="checkbox" data-pin-key="${esc(it.key)}" ${it.pinned ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer">
+            </label>`).join('')}
+        </div>
+      </div>`,
+    });
+    const host = $('#sideAppsPinList', d);
+    host?.querySelectorAll('[data-pin-key]').forEach((chk) => {
+      chk.onchange = () => {
+        window.HubSidebarApps?.setPinned?.(chk.dataset.pinKey, chk.checked);
+        if (!selectedAppId && $('#appsBody')) renderAppCards(appsCache, $('#appsBody'));
+      };
+    });
+  }
+
   function renderAppCards(apps, body) {
+    window.HubSidebarApps?.setInstalledApps?.(apps);
     if (!apps.length) return renderAppBody(null);
-    body.innerHTML = `<div class="apps-grid">${apps.map((app, index) => `
+    body.innerHTML = `<div class="apps-grid">${apps.map((app, index) => {
+      const pinKey = `apps:${app.id}`;
+      const pinned = window.HubSidebarApps ? window.HubSidebarApps.isPinned(pinKey, !!app.sidebar) : !!app.sidebar;
+      return `
       <article class="card app-tile">
         <button type="button" class="ghost app-tile-main" data-app-open="${index}">
           <strong>${esc(app.name)}</strong>
           ${app.description ? `<span class="app-tile-description" title="${esc(app.description)}">${esc(app.description)}</span>` : ''}
           <span class="app-tile-session">앱 열기</span>
         </button>
-        <div class="app-tile-footer">
+        <div class="app-tile-footer" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           ${statusBadge(app.status)}
+          <button type="button" class="ghost btn-sm${pinned ? ' on' : ''}" data-app-pin="${esc(pinKey)}" data-app-pin-def="${app.sidebar ? '1' : '0'}" title="좌측 사이드바 Apps 그룹에 표시/숨김" style="min-height:26px;padding:2px 8px;font-size:11.5px;${pinned ? 'color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))' : ''}">${pinned ? '사이드바 표시 중' : '+ 사이드바'}</button>
         </div>
-      </article>`).join('')}</div>`;
+      </article>`;
+    }).join('')}</div>`;
     body.querySelectorAll('[data-app-open]').forEach((button) => {
       button.onclick = () => viewApps(apps[Number(button.dataset.appOpen)].id);
+    });
+    body.querySelectorAll('[data-app-pin]').forEach((button) => {
+      button.onclick = (ev) => {
+        ev.stopPropagation();
+        const key = button.dataset.appPin;
+        const cur = window.HubSidebarApps?.isPinned?.(key, button.dataset.appPinDef === '1');
+        window.HubSidebarApps?.setPinned?.(key, !cur);
+        renderAppCards(apps, body);
+        toast(!cur ? '좌측 사이드바 Apps 그룹에 추가했습니다.' : '좌측 사이드바에서 숨겼습니다.');
+      };
     });
   }
 
@@ -1047,11 +1089,13 @@
     selectedAppId = appId;
     setBar(`<h2 style="flex:none">${ICO.grid} Apps</h2>
       ${appId ? '<button type="button" class="btn-sm" id="btnAppList">앱 목록</button>' : ''}
+      <button type="button" class="btn-sm" id="btnSideAppsCfg" title="좌측 사이드바 Apps 그룹에 표시할 앱 설정">사이드바 표시 설정</button>
       <button type="button" class="btn-sm" id="btnAppStore">앱 스토어</button>
       <button type="button" class="primary btn-sm" id="btnNewApp">${ICO.plus} 앱 추가</button>`);
     $('#view').innerHTML = '<div id="appsBody" style="padding:12px 16px 40px;">불러오는 중…</div>';
     const body = $('#appsBody');
     $('#btnNewApp').onclick = () => showAppFormModal();
+    $('#btnSideAppsCfg').onclick = () => openSidebarAppsModal();
     $('#btnAppStore').onclick = () => (window.viewAppStore ? window.viewAppStore() : showAppStore());
     $('#btnAppList')?.addEventListener('click', () => viewApps());
 

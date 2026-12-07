@@ -505,6 +505,7 @@ function renderSide() {
   const matchSide = (...parts) => !fTerms.length || fTerms.every((q) => parts.join(' ').toLowerCase().includes(q));
 
   const isPlan = curKind === 'calendar' || curKind === 'schedules';
+  const appsFolded = localStorage.getItem('hub.side.appsFolded') === '1';
   const navigation = `<nav class="snav" aria-label="주요 메뉴">
     <div class="snav-search-row">
       <button type="button" class="snav-search-btn" data-key="cmdk" aria-haspopup="dialog" title="빠른 이동 · 검색 (Ctrl+K)">${ICO.search}<span class="snav-lbl">검색…</span><span class="snav-kbd">Ctrl K</span></button>
@@ -513,8 +514,12 @@ function renderSide() {
     <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home">${ICO.home}<span class="snav-lbl">홈</span></button>
     <button type="button" class="snav-item${isPlan ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">일정</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
     <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
-    <div class="snav-chips" data-snav-chips="1" aria-label="연동 도구">
-      <button type="button" class="snav-chip${curKind === 'apps' ? ' sel' : ''}" data-key="apps" title="Apps">${ICO.grid}<span>Apps</span></button>
+    <div class="snav-apps-group">
+      <div class="snav-apps-hd">
+        <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
+        <button type="button" class="ghost icon-btn snav-apps-fold" data-apps-fold="1" aria-label="Apps 그룹 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 목록 접기/펼치기">${appsFolded ? '▸' : '▾'}</button>
+      </div>
+      <div class="snav-chips" data-snav-chips="1" aria-label="사이드바 고정 앱"${appsFolded ? ' hidden' : ''}></div>
     </div>
   </nav>`;
 
