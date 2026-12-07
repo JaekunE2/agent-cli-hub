@@ -400,11 +400,53 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    const startDotReplyRelay = async ({ replyTermId, codexHome = '', dotId = '' }) => {
+      const tid = String(replyTermId || '').replace(/^t:/i, '').trim();
+      if (!tid || !hub.dots) return false;
+      const before = await hub.dots.getMessages({ codexHome, dotId, limit: 8, fresh: true }).catch(() => null);
+      const prevIds = new Set((before?.messages || []).filter((m) => m.from === 'dot').map((m) => m.id));
+      const localBase = hub.localBaseUrl?.() || `http://127.0.0.1:${req.socket?.localPort || 7777}`;
+      const localToken = hub.localToken?.() || req.headers['x-token'] || '';
+      return () => {
+        let tries = 0;
+        const maxTries = 30; // ~90s
+        const timer = setInterval(async () => {
+          tries++;
+          try {
+            const targetTerm = hub.terms.get(tid) || [...hub.terms.values()].find((x) => String(x.id) === tid);
+            if (!targetTerm || targetTerm.exited !== null) { clearInterval(timer); return; }
+            const cur = await hub.dots.getMessages({ codexHome, dotId, limit: 8, fresh: true });
+            const newDotMsgs = (cur?.messages || []).filter((m) => m.from === 'dot' && !prevIds.has(m.id));
+            if (newDotMsgs.length) {
+              clearInterval(timer);
+              const latest = newDotMsgs[newDotMsgs.length - 1];
+              const relayText = `[ChatGPT Dot(${cur.name || 'Dot'}) 답장]\n${latest.text}`;
+              if (localToken) {
+                await fetch(`${localBase}/api/term/send`, {
+                  method: 'POST',
+                  headers: { 'x-token': localToken, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id: Number(targetTerm.id), text: relayText, submit: true, resendIfMissing: true }),
+                  signal: AbortSignal.timeout(15000),
+                }).catch(() => {});
+              } else {
+                targetTerm.write?.(`${relayText}\r`);
+              }
+              return;
+            }
+          } catch {}
+          if (tries >= maxTries) clearInterval(timer);
+        }, 3000);
+        timer.unref?.();
+      };
+    };
+
     if (p === '/api/dots/send' && req.method === 'POST') {
       const b = await body(req);
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
+      const armRelay = b?.replyTermId ? await startDotReplyRelay({ replyTermId: b.replyTermId, codexHome: b.codexHome || '', dotId: b.dotId || '' }) : null;
       const data = await hub.dots.sendMessage(b || {});
-      send(res, data.ok ? 200 : 400, data);
+      if (data.ok && typeof armRelay === 'function') armRelay();
+      send(res, data.ok ? 200 : 400, { ...data, relayingTo: data.ok && b?.replyTermId ? String(b.replyTermId) : '' });
       return true;
     }
     if (p === '/api/dots/insights' && req.method === 'POST') {
@@ -430,38 +472,147 @@ function createSystemRoutes(hub) {
         '--- 최근 세션 내용 (발췌) ---',
         cleanLog.trim().slice(-2800) || '(출력 없음)',
       ].join('\n');
+      const armRelay = b.replyBack !== false ? await startDotReplyRelay({ replyTermId: t.id, codexHome: b.codexHome || '', dotId: b.dotId || '' }) : null;
       const data = await hub.dots.sendMessage({ codexHome: b.codexHome || '', dotId: b.dotId || '', message: msg });
-      send(res, data.ok ? 200 : 400, data);
+      if (data.ok && typeof armRelay === 'function') armRelay();
+      send(res, data.ok ? 200 : 400, { ...data, relayingTo: data.ok && b.replyBack !== false ? String(t.id) : '' });
       return true;
     }
-    if (p === '/api/dots/open-hub-session' && req.method === 'POST') {
+    if ((p === '/api/dots/open-hub-session' || p === '/api/dots/dispatch') && req.method === 'POST') {
       const b = await body(req);
-      const termId = String(b.termId || '').trim();
       const dotName = String(b.dotName || 'Dot').trim().slice(0, 40);
-      const context = String(b.context || '').trim().slice(0, 4000);
-      if (termId) {
-        const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
-        if (!existing) { send(res, 404, { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' }); return true; }
-        if (context) { try { existing.write?.(`${context}\r`); } catch {} }
-        send(res, 200, { ok: true, term: hub.termInfo(existing) });
+      const context = String(b.context || '').trim().slice(0, 6000);
+      const query = String(b.query || '').trim();
+      const requestedCwd = String(b.cwd || '').trim();
+      const requestedKind = b.kind === 'claude' ? 'claude' : (b.kind === 'agy' ? 'agy' : 'codex');
+      const forceNew = b.forceNew === true;
+      let termId = String(b.termId || '').trim();
+      let sessionId = String(b.sessionId || '').trim();
+      let matchedBy = termId ? 'termId' : (sessionId ? 'sessionId' : '');
+
+      const liveTerms = [...(hub.terms?.values?.() || [])].filter((x) => x.exited === null && x.agent && x.agent !== 'shell');
+
+      // 1. Auto-discover matching open terminal or recent session from query / context
+      if (!forceNew && !termId && !sessionId) {
+        const probeText = `${query}\n${context}`.trim();
+        const tidHit = /\bt:(\d+)\b/i.exec(probeText);
+        if (tidHit) {
+          const hit = liveTerms.find((x) => String(x.id) === tidHit[1]);
+          if (hit) { termId = String(hit.id); matchedBy = 'mention-t-id'; }
+        }
+        if (!termId && probeText) {
+          const tokens = probeText.toLowerCase().split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 24);
+          let bestTerm = null, bestScore = 0;
+          for (const t of liveTerms) {
+            const hay = `${t.title || ''} ${t.cwd || ''} ${t.agent || ''}`.toLowerCase();
+            let score = 0;
+            if (requestedCwd && t.cwd && t.cwd.toLowerCase() === requestedCwd.toLowerCase()) score += 5;
+            for (const tok of tokens) if (hay.includes(tok)) score += 1;
+            if (score > bestScore) { bestScore = score; bestTerm = t; }
+          }
+          if (bestTerm && bestScore > 0) {
+            termId = String(bestTerm.id);
+            matchedBy = 'auto-term-match';
+          }
+        }
+        if (!termId && requestedCwd) {
+          const byCwd = liveTerms.find((t) => t.cwd && t.cwd.toLowerCase() === requestedCwd.toLowerCase());
+          if (byCwd) { termId = String(byCwd.id); matchedBy = 'cwd'; }
+        }
+        if (!termId && liveTerms.length === 1) {
+          termId = String(liveTerms[0].id);
+          matchedBy = 'single-live-term';
+        }
+        // Fallback to recent closed sessions in SearchIndex
+        if (!termId && hub.searchIndex?.recent) {
+          const recents = hub.searchIndex.recent(40) || [];
+          const tokens = `${query}\n${context}`.toLowerCase().split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 24);
+          let bestRec = null, bestRecScore = 0;
+          for (const r of recents) {
+            if (!r?.sessionId) continue;
+            const hay = `${r.title || ''} ${r.cwd || ''} ${r.agent || ''}`.toLowerCase();
+            let score = 0;
+            if (requestedCwd && r.cwd && r.cwd.toLowerCase() === requestedCwd.toLowerCase()) score += 5;
+            for (const tok of tokens) if (hay.includes(tok)) score += 1;
+            if (score > bestRecScore) { bestRecScore = score; bestRec = r; }
+          }
+          if (bestRec && bestRecScore > 0) {
+            sessionId = bestRec.sessionId;
+            matchedBy = 'auto-recent-session';
+          }
+        }
+      }
+
+      // If sessionId is already open in a live terminal, reuse that terminal
+      if (!termId && sessionId && hub.termSessionId) {
+        const openBySid = liveTerms.find((x) => hub.termSessionId(x) === sessionId);
+        if (openBySid) { termId = String(openBySid.id); matchedBy = matchedBy || 'sessionId-live'; }
+      }
+
+      const localBase = hub.localBaseUrl?.() || `http://127.0.0.1:${req.socket?.localPort || 7777}`;
+      const localToken = hub.localToken?.() || req.headers['x-token'] || '';
+      const callLocal = async (apiPath, payload) => {
+        const r = await fetch(`${localBase}${apiPath}`, {
+          method: 'POST',
+          headers: { 'x-token': localToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30000),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j?.ok === false) throw new Error(j?.error || `HTTP ${r.status}`);
+        return j;
+      };
+
+      try {
+        if (termId) {
+          const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
+          if (!existing || existing.exited !== null) {
+            send(res, 404, { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' });
+            return true;
+          }
+          if (context) {
+            if (localToken) {
+              await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true });
+            } else {
+              existing.write?.(`${context}\r`);
+            }
+          }
+          send(res, 200, { ok: true, mode: 'existing-term', matchedBy: matchedBy || 'termId', term: hub.termInfo(existing) });
+          return true;
+        }
+
+        // Resume matched closed session or open a new working session
+        const recDoc = sessionId && hub.searchIndex?.get ? hub.searchIndex.get(sessionId) : null;
+        const kind = recDoc?.agent || requestedKind;
+        const cwd = requestedCwd || recDoc?.cwd || process.cwd();
+        const safeCwd = fs.existsSync(cwd) ? cwd : os.homedir();
+        if (localToken) {
+          const created = await callLocal('/api/term/new', {
+            kind,
+            cwd: safeCwd,
+            ...(sessionId ? { resume: sessionId } : {}),
+            ...(context ? { _rawPrompt: context } : {}),
+            skipPermissions: true,
+          });
+          send(res, 200, {
+            ok: true,
+            mode: sessionId ? 'resumed-session' : 'new-session',
+            matchedBy: matchedBy || (sessionId ? 'sessionId' : 'new'),
+            term: created,
+          });
+          return true;
+        }
+
+        const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
+        const args = process.platform === 'win32' ? ['/c', kind] : [];
+        const t = hub.createTerm({ cwd: safeCwd, cmd, args, title: `${dotName} → ${kind}`, agent: kind });
+        if (context) setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
+        send(res, 200, { ok: true, mode: 'new-session', matchedBy: matchedBy || 'new', term: hub.termInfo(t) });
+        return true;
+      } catch (err) {
+        send(res, 500, { ok: false, error: err?.message || '세션 전달에 실패했습니다.' });
         return true;
       }
-      const kind = b.kind === 'claude' ? 'claude' : 'codex';
-      const cwd = String(b.cwd || os.homedir()).trim();
-      const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
-      const args = process.platform === 'win32' ? ['/c', kind] : [];
-      const t = hub.createTerm({
-        cwd: fs.existsSync(cwd) ? cwd : os.homedir(),
-        cmd,
-        args,
-        title: `${dotName} → ${kind}`,
-        agent: kind,
-      });
-      if (context) {
-        setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
-      }
-      send(res, 200, { ok: true, term: hub.termInfo(t) });
-      return true;
     }
     if (p === '/api/agy/quota' && req.method === 'GET' && hub.agyEnabled === false) { send(res, 200, { ok: true, disabled: true }); return true; }
     if (p.startsWith('/api/agy/') && hub.agyEnabled === false) { send(res, 404, { error: 'Antigravity 지원이 꺼져 있습니다 (config.json "antigravity": true)' }); return true; }

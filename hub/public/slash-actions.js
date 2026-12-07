@@ -73,6 +73,7 @@ async function runHubSlash(entry, args, ctx, isCurrent) {
     case 'model': return ctx.openChatAction('settings', args);
     case 'sidechat': return ctx.openChatAction('sidechat', args);
     case 'dot': return runSlashDot(args, ctx);
+    case 'nb': return runSlashNotebook(args, ctx);
     case 'snippet': return openSlashSnippetsDrawer(args);
   }
 }
@@ -104,14 +105,69 @@ async function runSlashDot(rawArgs, ctx = {}) {
   const termId = ctx.term?.id || (state.sel?.kind === 'term' ? state.sel.id : '');
   if (withHere && termId) {
     toast('현재 세션 내용과 함께 Dot에 전달 중…', 2500);
-    const r = await api('/api/dots/handoff-session', { method: 'POST', requireOk: true, body: { termId, note: message } });
+    const r = await api('/api/dots/handoff-session', { method: 'POST', requireOk: true, body: { termId, note: message, replyBack: true } });
     if (r.error) throw new Error(r.error);
-    return toast('현재 세션과 지시를 Dot에 전달했습니다');
+    return toast('Dot에 전달했습니다 (답장이 오면 이 세션에도 자동 반환됩니다)');
   }
   toast('Dot에 지시 전송 중…', 2500);
-  const r = await api('/api/dots/send', { method: 'POST', requireOk: true, body: { message } });
+  const r = await api('/api/dots/send', { method: 'POST', requireOk: true, body: { message, ...(termId ? { replyTermId: termId } : {}) } });
   if (r.error) throw new Error(r.error);
-  toast('Dot에 지시를 전달했습니다');
+  toast(termId ? 'Dot에 전달했습니다 (답장이 오면 이 세션에도 자동 반환됩니다)' : 'Dot에 지시를 전달했습니다');
+}
+
+async function runSlashNotebook(rawArgs) {
+  const txt = String(rawArgs || '').trim();
+  if (!txt) return select(window.HubPlugins?.views?.notebook ? { kind: 'notebook' } : { kind: 'apps', id: 'gemini-notebook' });
+  const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
+  const nbBase = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}` : 'http://127.0.0.1:4788';
+  const nbFetch = async (p, body = null) => {
+    const res = await fetch(`${nbBase}${p}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || j.ok === false) throw new Error(j.error || `HTTP ${res.status}`);
+    return j;
+  };
+  const parts = txt.split(/\s+/);
+  const sub = parts[0].toLowerCase();
+  if (sub === 'create' || sub === '생성') {
+    const name = txt.slice(parts[0].length).trim();
+    if (!name) throw new Error('사용법: /nb create <노트북 이름>');
+    const r = await nbFetch('/api/notebooks', { displayName: name });
+    toast(`새 노트북을 만들었습니다: ${r.notebook?.displayName || name}`);
+    return select(window.HubPlugins?.views?.notebook ? { kind: 'notebook' } : { kind: 'apps', id: 'gemini-notebook' });
+  }
+  if (sub === 'add' || sub === '추가') {
+    const id = parts[1], rest = txt.split(/\s+/).slice(2).join(' ').trim();
+    if (!id || !rest) throw new Error('사용법: /nb add <노트북ID> <URL 또는 텍스트>');
+    const isUrl = /^https?:\/\//i.test(rest);
+    await nbFetch(`/api/notebooks/${encodeURIComponent(id)}/sources`, isUrl ? { kind: 'web', url: rest } : { kind: 'text', content: rest });
+    return toast('노트북에 자료를 추가했습니다');
+  }
+  if (sub === 'gen' || sub === 'generate' || sub === '생성요청') {
+    const id = parts[1], type = (parts[2] || '').toLowerCase(), inst = parts.slice(3).join(' ').trim();
+    if (!id || !type) throw new Error('사용법: /nb gen <노트북ID> <audio|report|quiz|flashcards|slide-deck|mind-map|infographic|data-table|video> [지시]');
+    await nbFetch(`/api/notebooks/${encodeURIComponent(id)}/generate`, { type, instructions: inst, options: { language: 'ko' } });
+    return toast(`노트북에 ${type} 생성을 요청했습니다`);
+  }
+  if (sub === 'note' || sub === '노트') {
+    const id = parts[1], content = parts.slice(2).join(' ').trim();
+    if (!id || !content) throw new Error('사용법: /nb note <노트북ID> <노트 내용>');
+    await nbFetch(`/api/notebooks/${encodeURIComponent(id)}/notes`, { content });
+    return toast('노트북에 새 노트를 저장했습니다');
+  }
+  if (sub === 'ask' || sub === '질문') {
+    const id = parts[1], q = parts.slice(2).join(' ').trim();
+    if (!id || !q) throw new Error('사용법: /nb ask <노트북ID> <질문>');
+    toast('노트북에 질문 중…', 3000);
+    const r = await nbFetch(`/api/notebooks/${encodeURIComponent(id)}/ask`, { question: q });
+    const ans = r.answer?.answer || r.answer?.text || r.answer?.raw || '응답 없음';
+    openDrawer({ title: `노트북 답변 · ${q.slice(0, 30)}`, width: 520, bodyHTML: `<div style="white-space:pre-wrap;line-height:1.6;font-size:13.5px">${esc(ans)}</div>` });
+    return;
+  }
+  throw new Error('사용법: /nb [create|add|gen|note|ask] ... (인자 없이 /nb 입력 시 노트북 열기)');
 }
 
 function openSlashNotice(text) {

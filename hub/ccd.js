@@ -397,16 +397,134 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       for (const d of r.dots || []) console.log(`${d.name} [${d.status}] ${d.preview ? '— ' + d.preview.slice(0, 80) : ''}`);
       return;
     }
-    if (sub === 'send') {
+    if (sub === 'send' || sub === 'ask') {
       const message = pos.slice(2).join(' ').trim();
-      if (!message) die('usage: ccd dot send "작업 지시 내용"');
-      const r = await api('/api/dots/send', { message });
+      if (!message) die(`usage: ccd dot ${sub} "작업 지시 내용" [--session t:<id>] [--reply-back]`);
+      const termRaw = String(flags.session || flags.term || '').replace(/^t:/i, '');
+      const replyBack = sub === 'ask' || !!flags['reply-back'];
+      if (termRaw && flags.handoff) {
+        const r = await api('/api/dots/handoff-session', { termId: termRaw, note: message, replyBack: true });
+        if (!r.ok) die(r.error || 'Dot handoff failed');
+        console.log(`sent to ChatGPT Dot (reply will relay back to t:${termRaw})`);
+        return;
+      }
+      const r = await api('/api/dots/send', { message, ...(termRaw && replyBack ? { replyTermId: termRaw } : {}) });
       if (!r.ok) die(r.error || 'Dot send failed');
-      console.log('sent to ChatGPT Dot');
+      console.log(termRaw && replyBack ? `sent to ChatGPT Dot (reply will relay back to t:${termRaw})` : 'sent to ChatGPT Dot');
       return;
     }
-    die('usage: ccd dot [status | list | send "메시지"]');
+    die('usage: ccd dot [status | list | send "메시지" | ask "메시지" --session t:<id>]');
   },
+  async notebook() {
+    const nbBase = process.env.GEMINI_NOTEBOOK_URL || `http://127.0.0.1:${process.env.GEMINI_NOTEBOOK_PORT || 4788}`;
+    const nbApi = async (p, body = null, method = null) => {
+      const m = method || (body !== null ? 'POST' : 'GET');
+      let res;
+      try {
+        res = await fetch(`${nbBase}${p}`, {
+          method: m,
+          headers: { 'Content-Type': 'application/json' },
+          ...(body !== null ? { body: JSON.stringify(body) } : {}),
+        });
+      } catch (e) {
+        die(`Gemini Notebook 앱(${nbBase})에 연결할 수 없습니다. Hub Apps에서 Gemini Notebook을 먼저 시작하세요.`);
+      }
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || j.ok === false) die(j.error || `HTTP ${res.status}`);
+      return j;
+    };
+    const sub = String(pos[1] || 'ls').toLowerCase();
+    if (sub === 'ls' || sub === 'list') {
+      const r = await nbApi('/api/notebooks');
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      for (const n of r.notebooks || []) {
+        const id = String(n.name || '').replace(/^notebooks\//, '');
+        console.log(`${id}  ${n.displayName || '(제목 없음)'}`);
+      }
+      return;
+    }
+    if (sub === 'create' || sub === 'new') {
+      const displayName = pos.slice(2).join(' ').trim();
+      if (!displayName) die('usage: ccd notebook create "<노트북 이름>"');
+      const r = await nbApi('/api/notebooks', { displayName });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      const id = String(r.notebook?.name || '').replace(/^notebooks\//, '');
+      console.log(`created notebook: ${id} (${r.notebook?.displayName || displayName})`);
+      return;
+    }
+    if (sub === 'add' || sub === 'upload') {
+      const nbId = pos[2];
+      if (!nbId) die('usage: ccd notebook add <노트북ID> --url <URL> | --text "<내용>" | --file <파일경로> [--title "<제목>"]');
+      const title = String(flags.title || '').trim();
+      if (flags.file) {
+        const fp = path.resolve(String(flags.file));
+        if (!fs.existsSync(fp)) die(`파일을 찾을 수 없습니다: ${fp}`);
+        const ext = path.extname(fp).toLowerCase();
+        const mimeMap = { '.pdf': 'application/pdf', '.md': 'text/markdown', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+        const content = fs.readFileSync(fp).toString('base64');
+        const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/upload`, {
+          displayName: title || path.basename(fp),
+          mimeType: mimeMap[ext] || 'application/octet-stream',
+          content,
+        });
+        if (flags.json) return console.log(JSON.stringify(r, null, 2));
+        console.log(`uploaded file to ${nbId}: ${title || path.basename(fp)}`);
+        return;
+      }
+      const urlVal = String(flags.url || (pos[3] && /^https?:\/\//i.test(pos[3]) ? pos[3] : '')).trim();
+      const textVal = String(flags.text || (!urlVal ? pos.slice(3).join(' ') : '')).trim();
+      if (!urlVal && !textVal) die('usage: ccd notebook add <노트북ID> --url <URL> | --text "<내용>" | --file <파일>');
+      const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/sources`, urlVal
+        ? { kind: 'web', url: urlVal, displayName: title }
+        : { kind: 'text', content: textVal, displayName: title });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`added source to ${nbId}`);
+      return;
+    }
+    if (sub === 'generate' || sub === 'gen') {
+      const nbId = pos[2], type = String(pos[3] || '').toLowerCase();
+      if (!nbId || !type) die('usage: ccd notebook gen <노트북ID> <audio|report|quiz|flashcards|slide-deck|mind-map|infographic|data-table|video> ["지시"] [--format ...] [--length ...] [--difficulty ...] [--language ko]');
+      const instructions = pos.slice(4).join(' ').trim();
+      const options = {};
+      for (const k of ['format', 'length', 'difficulty', 'quantity', 'orientation', 'detail', 'style', 'language']) {
+        if (flags[k]) options[k] = String(flags[k]);
+      }
+      if (!options.language) options.language = 'ko';
+      const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/generate`, { type, instructions, options });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`requested ${type} generation for notebook ${nbId}`);
+      return;
+    }
+    if (sub === 'note') {
+      const nbId = pos[2], content = pos.slice(3).join(' ').trim();
+      if (!nbId || !content) die('usage: ccd notebook note <노트북ID> "<노트 내용>" [--title "<제목>"]');
+      const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/notes`, { title: String(flags.title || ''), content });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`saved note to notebook ${nbId}`);
+      return;
+    }
+    if (sub === 'ask') {
+      const nbId = pos[2], question = pos.slice(3).join(' ').trim();
+      if (!nbId || !question) die('usage: ccd notebook ask <노트북ID> "<질문>" [--save-note]');
+      const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/ask`, { question, saveAsNote: !!flags['save-note'] });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(r.answer?.answer || r.answer?.text || r.answer?.raw || JSON.stringify(r.answer || {}));
+      return;
+    }
+    if (sub === 'artifacts' || sub === 'studio') {
+      const nbId = pos[2];
+      if (!nbId) die('usage: ccd notebook artifacts <노트북ID>');
+      const r = await nbApi(`/api/notebooks/${encodeURIComponent(nbId)}/studio`);
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`Artifacts (${(r.artifacts || []).length}):`);
+      for (const a of r.artifacts || []) console.log(`  - [${a.type || a.artifact_type}] ${a.title || a.id} (${a.status || a.state || 'READY'})`);
+      console.log(`Notes (${(r.notes || []).length}):`);
+      for (const n of r.notes || []) console.log(`  - ${n.title || '(제목 없음)'}`);
+      return;
+    }
+    die('usage: ccd notebook [ls | create "<이름>" | add <ID> --url|--text|--file | gen <ID> <type> | note <ID> "<내용>" | ask <ID> "<질문>" | artifacts <ID>]');
+  },
+  async nb() { return commands.notebook(); },
   async notice() {
     const text = pos.slice(1).join(' ').trim();
     if (!text) die('usage: ccd notice "text" [--to all|t:1,t:2] [--board-only]');
