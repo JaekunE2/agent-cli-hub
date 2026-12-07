@@ -1449,9 +1449,9 @@ function createTermManager(hub) {
       path.join(home, 'Pictures'),
       home,
       ...(config.locateRoots || []),
-    ]) pushRoot(r, 3);
+    ]) pushRoot(r, 4);
     if (isWin) {
-      pushRoot('D:\\Gitsource', 4);
+      pushRoot('D:\\Gitsource', 5);
       for (const drv of ['C:\\', 'D:\\', 'E:\\', 'F:\\']) pushRoot(drv, drv === 'C:\\' ? 2 : 3);
     }
 
@@ -1490,7 +1490,7 @@ function createTermManager(hub) {
       return true;
     };
 
-    const deadline = Date.now() + 2200;
+    const deadline = Date.now() + 3500;
     const visited = new Set();
     const matches = [];
     const matchedKeys = new Set();

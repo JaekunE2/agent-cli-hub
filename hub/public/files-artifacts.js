@@ -287,18 +287,30 @@ async function dirToPath(dirEntry, cwd) {
 
 // clipboard images sometimes come only as items (kind "file"), with dt.files empty
 const clipFiles = (dt) => { const f = [...(dt?.files || [])]; return f.length ? f : [...(dt?.items || [])].filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean); };
+const hasDragType = (dt, t) => {
+  const types = dt?.types;
+  if (!types) return false;
+  if (typeof types.includes === 'function') return types.includes(t);
+  if (typeof types.contains === 'function') return types.contains(t);
+  return [...types].includes(t);
+};
 if (!window.__achDropGuard) {
   window.__achDropGuard = true;
-  document.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
-  });
+  const allowFileDrag = (e) => {
+    if (!hasDragType(e.dataTransfer, 'Files') && !hasDragType(e.dataTransfer, 'application/x-hub-path')) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'copy'; } catch {}
+  };
+  document.addEventListener('dragenter', allowFileDrag);
+  document.addEventListener('dragover', allowFileDrag);
   document.addEventListener('drop', (e) => {
-    if (e.dataTransfer?.types?.includes('Files') || e.dataTransfer?.files?.length) {
+    if (hasDragType(e.dataTransfer, 'Files') || e.dataTransfer?.files?.length) {
       e.preventDefault();
     }
   });
 }
 function attachFileInput(el, insert, cwd, opts = {}) {
+  if (!el || el.dataset.fileInput === '1') return;
   el.dataset.fileInput = '1';
   el.addEventListener('hub-file-paths', ({ detail }) => {
     const paths = Array.isArray(detail) ? detail : (detail?.paths || []);
@@ -329,13 +341,16 @@ function attachFileInput(el, insert, cwd, opts = {}) {
     }
     if (paths.length && insert) insert(paths.join(' ') + ' ');
   };
-  el.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files') || e.dataTransfer?.types?.includes('application/x-hub-path')) {
+  const onDragHighlight = (e) => {
+    if (hasDragType(e.dataTransfer, 'Files') || hasDragType(e.dataTransfer, 'application/x-hub-path')) {
       e.preventDefault();
+      e.stopPropagation();
       try { e.dataTransfer.dropEffect = 'copy'; } catch {}
       el.classList.add('dropping');
     }
-  });
+  };
+  el.addEventListener('dragenter', onDragHighlight);
+  el.addEventListener('dragover', onDragHighlight);
   el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('dropping'); });
   el.addEventListener('drop', (e) => {
     el.classList.remove('dropping');
@@ -348,6 +363,7 @@ function attachFileInput(el, insert, cwd, opts = {}) {
     }
     if (!e.dataTransfer?.files?.length && !e.dataTransfer?.items?.length) return;
     e.preventDefault();
+    e.stopPropagation();
     handle(e.dataTransfer);
   });
   // capture phase: runs before xterm's own paste handler on its textarea
