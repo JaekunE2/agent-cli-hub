@@ -1900,7 +1900,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
         return false;
       };
-      const rawLimit = includeInternal ? n : Math.min(400, Math.max(n * 4, 160));
+      const sgData = hub.loadSessionGroups?.() || { assignments: {} };
+      const groupedSids = new Set(
+        Object.keys(sgData.assignments || {})
+          .filter((k) => k.startsWith('sid:'))
+          .map((k) => k.slice(4)),
+      );
+      const rawLimit = includeInternal ? n : Math.min(800, Math.max(n * 4, groupedSids.size ? 500 : 160));
       const raw = index.ready ? index.recent(rawLimit, auto, agent, hidden, owners) : recentSessions(rawLimit).filter((s) => !hidden.has(s.sessionId) && (!agent || (s.agent || 'claude') === agent));
       const mapped = raw.map((s) => {
         const branch = conversationBranches.branchMetaFor({ sessionId: s.sessionId, lookupTitleFn: (id) => sessionDisplayTitle(id, index.get(id)) });
@@ -1910,9 +1916,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const ideOnly = (s.agent || 'claude') === 'agy' && !hasAgyCliConversation(s.sessionId);
         return { ...s, _hasCustomTitle: Boolean(customTitle), title: customTitle || fallbackBranchTitle || conversationBranches.baseTitle(s.sessionId, s.title), projectId: owner?.projectId, ...(branch ? { branch } : {}), ...(ideOnly ? { ideOnly: true } : {}) };
       });
-      const sessions = (includeInternal ? mapped : mapped.filter((s) => !isInternalEphemeral(s, s.firstPrompt || s.title, s._hasCustomTitle)))
-        .slice(0, n)
-        .map(({ _hasCustomTitle, ...rest }) => rest);
+      const filtered = includeInternal ? mapped : mapped.filter((s) => !isInternalEphemeral(s, s.firstPrompt || s.title, s._hasCustomTitle));
+      const top = filtered.slice(0, n);
+      const topIds = new Set(top.map((s) => s.sessionId));
+      const extraGrouped = groupedSids.size
+        ? filtered.filter((s) => groupedSids.has(s.sessionId) && !topIds.has(s.sessionId))
+        : [];
+      const sessions = [...top, ...extraGrouped].map(({ _hasCustomTitle, ...rest }) => rest);
       const listed = await folderList(sessions, req, listedFolderKey);
       recentCache.set(cacheKey, { at: Date.now(), sessions: listed });
       send(res, 200, { sessions: listed });

@@ -697,8 +697,14 @@ function renderSide() {
     });
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter((r) => isProjectSubRecent(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
+  let ungroupedRecentCount = 0;
   const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter((r) => !isProjectSubRecent(r)))
-    .slice(0, 40)
+    .filter((r) => {
+      if (sgData.assignments?.[`sid:${r.sessionId}`]) return true;
+      if (ungroupedRecentCount >= 40) return false;
+      ungroupedRecentCount++;
+      return true;
+    })
     .map((r) => {
       const lp = liveBySid.get(r.sessionId);
       const rank = lp ? 0 : 9;
