@@ -13,6 +13,12 @@ const CONTROL_TOKEN = crypto.randomBytes(18).toString('hex');
 fs.writeFileSync(controlFile, CONTROL_TOKEN, 'utf8');
 
 const WEB_INDEX = path.join(__dirname, 'web', 'index.html');
+const _cache = {
+  status: { at: 0, data: null },
+  notebooks: { at: 0, data: null },
+  sources: new Map(), // id -> { at, data }
+  studio: new Map(),  // id -> { at, data }
+};
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -71,6 +77,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/status' && req.method === 'GET') {
+      const force = url.searchParams.get('force') === '1';
+      if (!force && _cache.status.data && (Date.now() - _cache.status.at < 300_000)) {
+        return sendJson(res, 200, _cache.status.data);
+      }
       const info = await callMcp('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
@@ -78,18 +88,20 @@ const server = http.createServer(async (req, res) => {
       }, 1);
       const toolsRes = await callMcp('tools/list', {}, 2);
       const tools = (toolsRes?.tools || []).map((t) => t.name);
-      return sendJson(res, 200, {
-        ok: true,
-        mcpUrl: MCP_URL,
-        projectId: getProjectId(),
-        serverInfo: info?.serverInfo || null,
-        tools,
-      });
+      const out = { ok: true, mcpUrl: MCP_URL, projectId: getProjectId(), serverInfo: info?.serverInfo || null, tools };
+      _cache.status = { at: Date.now(), data: out };
+      return sendJson(res, 200, out);
     }
 
     if (p === '/api/notebooks' && req.method === 'GET') {
+      const force = url.searchParams.get('force') === '1';
+      if (!force && _cache.notebooks.data && (Date.now() - _cache.notebooks.at < 60_000)) {
+        return sendJson(res, 200, _cache.notebooks.data);
+      }
       const data = await callTool('list_notebooks', {});
-      return sendJson(res, 200, { ok: true, notebooks: data?.notebooks || [] });
+      const out = { ok: true, notebooks: data?.notebooks || [] };
+      _cache.notebooks = { at: Date.now(), data: out };
+      return sendJson(res, 200, out);
     }
 
     if (p === '/api/notebooks' && req.method === 'POST') {
@@ -97,6 +109,7 @@ const server = http.createServer(async (req, res) => {
       const displayName = String(body.displayName || '').trim();
       if (!displayName) return sendJson(res, 400, { ok: false, error: '노트북 이름을 입력하세요.' });
       const notebook = await callTool('create_notebook', { notebook: { displayName } });
+      _cache.notebooks.at = 0;
       return sendJson(res, 201, { ok: true, notebook });
     }
 
@@ -110,14 +123,20 @@ const server = http.createServer(async (req, res) => {
         notebook: { name: `notebooks/${id}`, displayName },
         updateMask: 'displayName',
       });
+      _cache.notebooks.at = 0;
       return sendJson(res, 200, { ok: true, notebook });
     }
 
     const srcMatch = p.match(/^\/api\/notebooks\/([^/]+)\/sources$/);
     if (srcMatch && req.method === 'GET') {
       const id = decodeURIComponent(srcMatch[1]);
+      const force = url.searchParams.get('force') === '1';
+      const c = _cache.sources.get(id);
+      if (!force && c && (Date.now() - c.at < 30_000)) return sendJson(res, 200, c.data);
       const data = await callTool('list_sources', { parent: `notebooks/${id}` });
-      return sendJson(res, 200, { ok: true, sources: data?.sources || [] });
+      const out = { ok: true, sources: data?.sources || [] };
+      _cache.sources.set(id, { at: Date.now(), data: out });
+      return sendJson(res, 200, out);
     }
 
     if (srcMatch && req.method === 'POST') {
@@ -140,6 +159,7 @@ const server = http.createServer(async (req, res) => {
         source.textContent = { content };
       }
       const created = await callTool('create_source', { parent: `notebooks/${id}`, source });
+      _cache.sources.delete(id);
       return sendJson(res, 201, { ok: true, source: created });
     }
 
@@ -158,12 +178,14 @@ const server = http.createServer(async (req, res) => {
         mimeType,
         content,
       });
+      _cache.sources.delete(id);
       return sendJson(res, 201, { ok: true, source: uploaded });
     }
 
     // Studio / Notes / Q&A via notebooklm-py
     if (p === '/api/studio/status' && req.method === 'GET') {
-      const st = await studio.getStudioStatus();
+      const force = url.searchParams.get('force') === '1';
+      const st = await studio.getStudioStatus({ force });
       return sendJson(res, 200, { ok: true, ...st });
     }
     if (p === '/api/studio/login' && req.method === 'POST') {
@@ -174,11 +196,16 @@ const server = http.createServer(async (req, res) => {
     const studioListMatch = p.match(/^\/api\/notebooks\/([^/]+)\/studio$/);
     if (studioListMatch && req.method === 'GET') {
       const id = decodeURIComponent(studioListMatch[1]);
+      const force = url.searchParams.get('force') === '1';
+      const c = _cache.studio.get(id);
+      if (!force && c && (Date.now() - c.at < 30_000)) return sendJson(res, 200, c.data);
       const [artifacts, notes] = await Promise.all([
         studio.listArtifacts(id).catch(() => []),
         studio.listNotes(id).catch(() => []),
       ]);
-      return sendJson(res, 200, { ok: true, artifacts, notes });
+      const out = { ok: true, artifacts, notes };
+      _cache.studio.set(id, { at: Date.now(), data: out });
+      return sendJson(res, 200, out);
     }
 
     const genMatch = p.match(/^\/api\/notebooks\/([^/]+)\/generate$/);
@@ -191,6 +218,7 @@ const server = http.createServer(async (req, res) => {
         String(body.instructions || ''),
         body.options && typeof body.options === 'object' ? body.options : {}
       );
+      _cache.studio.delete(id);
       return sendJson(res, 201, { ok: true, result });
     }
 
@@ -201,6 +229,7 @@ const server = http.createServer(async (req, res) => {
       const content = String(body.content || '').trim();
       if (!content) return sendJson(res, 400, { ok: false, error: '노트 내용을 입력하세요.' });
       const note = await studio.createNote(id, String(body.title || '').trim(), content);
+      _cache.studio.delete(id);
       return sendJson(res, 201, { ok: true, note });
     }
 

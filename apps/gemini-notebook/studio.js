@@ -52,33 +52,43 @@ function parseJsonLoose(text) {
   return { raw: s };
 }
 
-async function getStudioStatus() {
+let _studioStatusCache = { at: 0, data: null };
+async function getStudioStatus({ force = false } = {}) {
+  if (!force && _studioStatusCache.data && (Date.now() - _studioStatusCache.at < 60_000)) {
+    return _studioStatusCache.data;
+  }
   const bin = findNotebooklmBin();
   let installed = false;
   try {
     await runCli(['--version'], { timeoutMs: 8000 });
     installed = true;
   } catch {
-    return { installed: false, loggedIn: false, bin };
+    const out = { installed: false, loggedIn: false, bin };
+    _studioStatusCache = { at: Date.now(), data: out };
+    return out;
   }
   try {
     const { stdout } = await runCli(['auth', 'check', '--json'], { timeoutMs: 12000 });
     const data = parseJsonLoose(stdout) || {};
-    const ok = Boolean(data.authenticated || data.valid || data.ok || data.status === 'ok' || data.checks?.storage_exists && data.checks?.cookies_valid);
-    return { installed: true, loggedIn: ok, detail: data };
+    const ok = Boolean(data.authenticated || data.valid || data.ok || data.status === 'ok' || (data.checks?.storage_exists && data.checks?.cookies_valid));
+    const out = { installed: true, loggedIn: ok, detail: data };
+    _studioStatusCache = { at: Date.now(), data: out };
+    return out;
   } catch (err) {
-    // Fallback: check if storage_state.json exists
     const storagePaths = [
       path.join(os.homedir(), '.notebooklm', 'storage_state.json'),
       path.join(os.homedir(), '.notebooklm', 'profiles', 'default', 'storage_state.json'),
     ];
     const hasFile = storagePaths.some((p) => fs.existsSync(p));
-    return { installed, loggedIn: false, hasStorageFile: hasFile, error: err.message };
+    const out = { installed, loggedIn: false, hasStorageFile: hasFile, error: err.message };
+    _studioStatusCache = { at: Date.now(), data: out };
+    return out;
   }
 }
 
 let loginProc = null;
 function launchStudioLogin() {
+  _studioStatusCache = { at: 0, data: null };
   if (loginProc && !loginProc.killed && loginProc.exitCode === null) {
     return { ok: true, alreadyRunning: true };
   }

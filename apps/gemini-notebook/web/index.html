@@ -390,17 +390,24 @@ async function api(url, opts = {}) {
   return data;
 }
 
-async function checkStatus() {
+async function checkStatus(force = false) {
   const pill = $('#connPill');
+  const q = force ? '?force=1' : '';
   try {
     const [s, st] = await Promise.all([
-      api('/api/status'),
-      api('/api/studio/status').catch(() => ({ installed: false, loggedIn: false })),
+      api(`/api/status${q}`),
+      api(`/api/studio/status${q}`).catch(() => ({ installed: false, loggedIn: false })),
     ]);
     state.projectId = s.projectId || '';
+    const wasLoggedIn = !!state.studioStatus?.loggedIn;
     state.studioStatus = st;
     pill.className = 'conn-pill ok';
     pill.innerHTML = '<span class="conn-dot"></span><span>연결됨</span>';
+    if (!wasLoggedIn && st.loggedIn && state.selectedId) {
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
+      if (nb) renderMain(nb);
+      void loadStudioData(state.selectedId, false);
+    }
   } catch (err) {
     pill.className = 'conn-pill err';
     pill.innerHTML = '<span class="conn-dot"></span><span>연결 확인 필요</span>';
@@ -449,10 +456,10 @@ async function loadNotebooks(keepSelected = true) {
   }
 }
 
-async function loadStudioData(id) {
+async function loadStudioData(id, force = false) {
   if (!state.studioStatus?.loggedIn) return;
   try {
-    const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio`);
+    const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio${force ? '?force=1' : ''}`);
     if (state.selectedId !== id) return;
     state.artifacts = r.artifacts || [];
     state.notes = r.notes || [];
@@ -845,11 +852,11 @@ function renderMain(nb) {
   $('#btnStudioLogin')?.addEventListener('click', doLogin);
   $('#btnStudioLoginMore')?.addEventListener('click', doLogin);
   $('#btnStudioRecheck')?.addEventListener('click', async () => {
-    await checkStatus();
+    await checkStatus(true);
     if (state.studioStatus?.loggedIn) {
       showToast('결과물 · 질문 기능이 연결되었습니다!');
       renderMain(nb);
-      await loadStudioData(id);
+      await loadStudioData(id, true);
     } else {
       showToast('아직 로그인이 완료되지 않았습니다. 열린 창에서 Google 로그인을 마쳐주세요.', true);
     }
@@ -919,7 +926,7 @@ function renderMain(nb) {
     } catch (err) { showToast(`노트 저장 실패: ${err.message}`, true); }
   });
 
-  $('#btnReloadStudio')?.addEventListener('click', () => loadStudioData(id));
+  $('#btnReloadStudio')?.addEventListener('click', () => loadStudioData(id, true));
   $('#btnClosePreview')?.addEventListener('click', () => { state.preview = null; renderMain(nb); });
 
   // View artifact
@@ -1109,7 +1116,7 @@ $('#btnMobToggleList')?.addEventListener('click', () => {
   const open = sb.classList.toggle('mob-collapsed') === false;
   $('#btnMobToggleList')?.setAttribute('aria-expanded', String(open));
 });
-$('#btnRefresh').onclick = () => { checkStatus(); loadNotebooks(true); };
+$('#btnRefresh').onclick = () => { checkStatus(true); loadNotebooks(true); };
 
 const newNbForm = $('#newNbForm');
 $('#btnNewNb').onclick = () => {
@@ -1152,7 +1159,31 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-checkStatus().then(() => loadNotebooks(true));
+// Instant hydration from last cached notebooks + parallel boot (no serial status blocking)
+try {
+  const cached = JSON.parse(localStorage.getItem('nb.cache.v1') || 'null');
+  if (Array.isArray(cached?.notebooks) && cached.notebooks.length) {
+    state.notebooks = cached.notebooks;
+    state.selectedId = cached.selectedId || nbUuid(cached.notebooks[0].name);
+    state.sources = Array.isArray(cached.sources) ? cached.sources : [];
+    renderSidebar();
+    const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
+    if (nb) renderMain(nb);
+  }
+} catch {}
+const _origRenderMain = renderMain;
+renderMain = function(nb) {
+  _origRenderMain(nb);
+  try {
+    localStorage.setItem('nb.cache.v1', JSON.stringify({
+      notebooks: state.notebooks.slice(0, 30),
+      selectedId: state.selectedId,
+      sources: state.sources.slice(0, 60),
+    }));
+  } catch {}
+};
+void checkStatus(false);
+void loadNotebooks(true);
 </script>
 </body>
 </html>
