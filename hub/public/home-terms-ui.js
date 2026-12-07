@@ -256,6 +256,7 @@ function loadHomeExtras() {
   ]).then(() => {
     if (state.sel.kind === 'home') {
       updateHomeWidget('homeLists', homeListsHTML());
+      updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
     }
   });
 }
@@ -291,48 +292,140 @@ function homeGroupResourcesHTML() {
     return `<button type="button" class="badge ${cls}" data-hgrp-go-srv="${esc(s.id)}" style="cursor:pointer" title="서버 상세 보기">${esc(s.name || s.id)} · ${s.reachable ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'} ↗</button>`;
   };
 
+  const normPath = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const pathMatches = (a, b) => a && b && (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`));
+  const agentLabel = (t) => {
+    const a = String(t.agent || '').toLowerCase();
+    if (a === 'claude' || t.claude) return 'Claude';
+    if (a === 'codex' || t.codex) return 'Codex';
+    if (a === 'agy' || t.agy) return 'AGY';
+    return '셸';
+  };
+
   const gpuAll = [...(state.gpu?.active || []), ...(state.gpu?.waiting || [])];
+  const allApps = Array.isArray(state.homeApps) ? state.homeApps : [];
+  const allScheds = Array.isArray(state.homeSchedules) ? state.homeSchedules : [];
+
   const cards = groups.map((g) => {
     const terms = groupTerms(g.id);
     const resList = Array.isArray(g.resources) ? g.resources : [];
     const hostIds = new Set(resList.map((r) => r.hostId).filter((x) => x && x !== 'local'));
-    const cwds = new Set(terms.map((t) => String(t.cwd || '').replace(/\\/g, '/').toLowerCase()).filter(Boolean));
+
+    // Group active status & runtime breakdown (without showing individual session titles)
+    let busyN = 0, inputN = 0;
+    const cliCounts = new Map();
+    const cwdMap = new Map(); // norm -> { raw, branches: Set, busy: number, total: number }
+    for (const t of terms) {
+      const st = typeof termStateOf === 'function' ? termStateOf(t) : t.status;
+      const isBusy = st === 'busy' || t.status === 'busy';
+      if (isBusy) busyN++;
+      if (t.needsInput) inputN++;
+      const al = agentLabel(t);
+      cliCounts.set(al, (cliCounts.get(al) || 0) + 1);
+      const rawCwd = String(t.cwd || '').trim();
+      const nc = normPath(rawCwd);
+      if (nc) {
+        const cur = cwdMap.get(nc) || { raw: rawCwd, branches: new Set(), busy: 0, total: 0 };
+        cur.total++;
+        if (isBusy) cur.busy++;
+        const brName = typeof t.branch === 'string' ? t.branch : (t.branch?.name || t.branch?.current || t.branch?.branch || '');
+        if (brName) cur.branches.add(String(brName));
+        cwdMap.set(nc, cur);
+      }
+    }
+    const cwds = [...cwdMap.keys()];
+    const resPaths = resList.map((r) => normPath(r.path)).filter(Boolean);
+    const allGroupPaths = [...new Set([...cwds, ...resPaths])];
+
     const jobs = gpuAll.filter((j) => {
-      const jc = String(j.cwd || '').replace(/\\/g, '/').toLowerCase();
-      if (jc && [...cwds].some((c) => jc === c || jc.startsWith(`${c}/`))) return true;
+      const jc = normPath(j.cwd);
+      if (jc && allGroupPaths.some((c) => pathMatches(jc, c))) return true;
       const gh = String(j.gpu || j.asked || '').split(':')[0];
       return gh && hostIds.has(gh);
     });
-    const resRows = resList.length
-      ? resList.map((r) => `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-top:1px solid var(--line)">
-          <div class="row" style="gap:6px;flex-wrap:wrap;min-width:0;align-items:center">
-            <span class="badge">${esc(GROUP_RES_ROLES[r.role] || r.role)}</span>
-            ${srvBadge(r.hostId)}
-            ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
-            ${r.note ? `<span class="ums" style="margin:0">${esc(r.note)}</span>` : ''}
-          </div>
-          <button type="button" class="danger ghost btn-sm" data-hgrp-del-res="${esc(r.id)}" data-hgrp-id="${esc(g.id)}" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">삭제</button>
-        </div>`).join('')
-      : '<div class="ums" style="margin:2px 0 0">연결된 서버·데이터·프로그램 없음</div>';
-    const termChips = terms.length
-      ? `<div class="row" style="gap:5px;flex-wrap:wrap;margin-top:4px">${terms.map((t) => `<button type="button" class="badge" data-open-term="${esc(t.id)}" style="cursor:pointer"><span class="dot ${termStateOf(t) === 'busy' ? 'busy' : 'idle'}" style="margin-right:4px"></span>${esc(termLabel(t))}</button>`).join('')}</div>`
+    const matchedApps = allApps.filter((a) => {
+      const running = a.status === 'running' || a.running;
+      if (!running) return false;
+      const ac = normPath(a.cwd);
+      return ac && allGroupPaths.some((c) => pathMatches(ac, c));
+    });
+    const matchedScheds = allScheds.filter((s) => {
+      if (s.enabled === false) return false;
+      const sc = normPath(s.cwd || s.projectCwd);
+      return sc && allGroupPaths.some((c) => pathMatches(sc, c));
+    });
+
+    // Live runtime rows (what is actually running / active inside this group)
+    const liveRows = [];
+    for (const j of jobs) {
+      const active = j.status === 'active' || j.status === 'running';
+      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
+        <span class="badge ${active ? 'ok' : 'c'}">GPU ${active ? '실행 중' : '대기'}</span>
+        <b style="font-size:12.5px">${esc(j.label || j.id)}</b>
+        ${j.gpu ? `<span class="badge">${esc(j.gpu)}</span>` : ''}
+        ${j.mem ? `<span class="ums" style="margin:0">${esc(j.mem)}</span>` : ''}
+      </div>`);
+    }
+    for (const a of matchedApps) {
+      const urlClean = a.entryUrl && !String(a.entryUrl).includes('{{') ? a.entryUrl : '';
+      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
+        <span class="badge ok">앱 · 실행 중</span>
+        <span style="font-size:12.5px;font-weight:500">${esc(a.name || a.id)}</span>
+        ${urlClean ? `<code style="font-size:11.5px;color:var(--muted)">${esc(urlClean)}</code>` : ''}
+      </div>`);
+    }
+    for (const s of matchedScheds) {
+      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
+        <span class="badge">스케줄</span>
+        <span style="font-size:12.5px">${esc(s.name || s.title || s.id)}</span>
+        ${s.cron || s.every ? `<span class="ums" style="margin:0">${esc(s.cron || s.every)}</span>` : ''}
+      </div>`);
+    }
+    for (const cw of cwdMap.values()) {
+      const br = [...cw.branches].join(', ');
+      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
+        <span class="badge ${cw.busy ? 'ok' : 'c'}">작업 폴더${cw.busy ? ` · 실행 ${cw.busy}` : ''}</span>
+        <code style="font-size:12px;word-break:break-all">${esc(cw.raw)}</code>
+        ${br ? `<span class="badge">${esc(br)}</span>` : ''}
+      </div>`);
+    }
+
+    const resRows = resList.map((r) => `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-top:1px solid var(--line)">
+        <div class="row" style="gap:6px;flex-wrap:wrap;min-width:0;align-items:center">
+          <span class="badge">${esc(GROUP_RES_ROLES[r.role] || r.role)}</span>
+          ${srvBadge(r.hostId)}
+          ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
+          ${r.note ? `<span class="ums" style="margin:0">${esc(r.note)}</span>` : ''}
+        </div>
+        <button type="button" class="danger ghost btn-sm" data-hgrp-del-res="${esc(r.id)}" data-hgrp-id="${esc(g.id)}" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">삭제</button>
+      </div>`);
+
+    const allDetailRows = [...liveRows, ...resRows].join('')
+      || '<div class="ums" style="margin:2px 0 0">현재 실행 중인 작업 · 연결된 리소스 없음</div>';
+
+    const statusBadge = busyN
+      ? `<span class="badge ok">작업 중 ${busyN}</span>`
+      : inputN
+        ? `<span class="badge lim">입력 대기 ${inputN}</span>`
+        : terms.length
+          ? `<span class="badge">대기 중 ${terms.length}</span>`
+          : '<span class="badge">세션 없음</span>';
+    const cliSummary = cliCounts.size
+      ? `<span class="ums" style="margin:0">${[...cliCounts.entries()].map(([k, n]) => `${k} ${n}`).join(' · ')}</span>`
       : '';
-    const gpuLine = jobs.length
-      ? `<div class="ums" style="margin:4px 0 0">GPU 작업 ${jobs.length}건: ${jobs.map((j) => `${esc(j.label || j.id)} (${j.status === 'active' ? '실행' : '대기'})`).join(', ')}</div>`
-      : '';
+
     return `<div class="m-row" data-home-grp-card="${esc(g.id)}" style="cursor:default;flex-direction:column;align-items:stretch;gap:6px;padding:12px 14px">
       <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <div class="row" style="gap:7px;align-items:center">
+        <div class="row" style="gap:7px;align-items:center;flex-wrap:wrap">
           <span style="width:9px;height:9px;border-radius:50%;background:${esc(g.color || 'var(--accent)')};display:inline-block"></span>
           <b>${esc(g.name)}</b>
-          <span class="badge">${terms.length ? `활성 세션 ${terms.length}` : '세션 대기'}</span>
-          <span class="badge c">리소스 ${resList.length}</span>
+          ${statusBadge}
+          ${cliSummary}
+          ${resList.length ? `<span class="badge c">연결 리소스 ${resList.length}</span>` : ''}
         </div>
         <button type="button" class="btn-sm" data-hgrp-add-res="${esc(g.id)}">+ 리소스 연결</button>
       </div>
-      ${termChips}
-      ${gpuLine}
-      <div style="margin-top:2px">${resRows}</div>
+      <div style="margin-top:2px">${allDetailRows}</div>
     </div>`;
   }).join('');
 
