@@ -105,7 +105,33 @@ window.HubPlugins = HubPlugins;
   };
 })();
 
-// Built-in dedicated full-height plugin views for ChatGPT Dots & Gemini Notebook
+// Built-in dedicated full-height plugin views for ChatGPT Dots, Gemini Notebook & CHBook
+function currentHubTheme() {
+  const explicit = document.documentElement.getAttribute('data-theme');
+  if (explicit === 'dark' || explicit === 'light') return explicit;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function withHubThemeParam(rawUrl) {
+  try {
+    const u = new URL(rawUrl, location.origin);
+    u.searchParams.set('theme', currentHubTheme());
+    return u.origin === location.origin ? `${u.pathname}${u.search}${u.hash}` : u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+function broadcastThemeToDedicatedFrames() {
+  const theme = currentHubTheme();
+  document.querySelectorAll('iframe[data-hub-frame]').forEach((f) => {
+    try { f.contentWindow?.postMessage({ type: 'hub-theme', theme }, '*'); } catch {}
+  });
+}
+if (!window.__hubFrameThemeObs) {
+  window.__hubFrameThemeObs = new MutationObserver(() => broadcastThemeToDedicatedFrames());
+  window.__hubFrameThemeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', broadcastThemeToDedicatedFrames);
+}
+
 function mountDedicatedFrame(titleHtml, iframeSrc, appId, extraBarHtml = '') {
   setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
     <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">${titleHtml}</h2>
@@ -118,87 +144,15 @@ function mountDedicatedFrame(titleHtml, iframeSrc, appId, extraBarHtml = '') {
   });
   const v = $('#view');
   if (!v) return;
-  v.innerHTML = `<div style="height:100%;width:100%;display:flex;flex-direction:column;min-height:0">
-    <iframe src="${esc(iframeSrc)}" style="flex:1;width:100%;height:100%;min-height:calc(100vh - 52px);border:0;background:var(--bg)"></iframe>
+  const framedSrc = withHubThemeParam(iframeSrc);
+  v.innerHTML = `<div class="hub-ded-wrap">
+    <iframe data-hub-frame="1" src="${esc(framedSrc)}" class="hub-ded-frame"></iframe>
   </div>`;
+  const fr = v.querySelector('iframe[data-hub-frame]');
+  fr?.addEventListener('load', () => {
+    try { fr.contentWindow?.postMessage({ type: 'hub-theme', theme: currentHubTheme() }, '*'); } catch {}
+  });
 }
-
-HubPlugins.register({
-  id: 'chatgpt-dots',
-  nav: [{ key: 'dots', icon: '●', label: 'Dots' }],
-  views: {
-    dots() {
-      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
-      mountDedicatedFrame(
-        '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',
-        `/api/dots/app?t=${encodeURIComponent(tok)}`,
-        'chatgpt-dots'
-      );
-    },
-  },
-  open(param) {
-    if (param === 'dots' || param === 'chatgpt-dots') { select({ kind: 'dots' }); return true; }
-    return false;
-  },
-});
-
-HubPlugins.register({
-  id: 'gemini-notebook',
-  nav: [{ key: 'notebook', icon: '📒', label: '노트북' }],
-  views: {
-    notebook() {
-      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
-      const src = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}/` : 'http://127.0.0.1:4788/';
-      mountDedicatedFrame(
-        '📒 Gemini Notebook',
-        src,
-        'gemini-notebook',
-        `<a class="btnlike btn-sm" href="${esc(src)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`
-      );
-    },
-  },
-  open(param) {
-    if (param === 'notebook' || param === 'gemini-notebook') { select({ kind: 'notebook' }); return true; }
-    return false;
-  },
-});
-
-HubPlugins.register({
-  id: 'chbook',
-  nav: [{ key: 'chbook', icon: '📘', label: 'CHBook' }],
-  views: {
-    async chbook() {
-      setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
-        <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">📘 CHBook</h2>
-        <span style="flex:1"></span>
-        <span id="chbExtSlot"></span>
-      </div>`);
-      const v = $('#view');
-      if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
-      try {
-        const cfg = await api('/api/chbook/config');
-        const hasName = !!String(cfg?.displayName || '').trim();
-        if (cfg?.launchUrl && hasName) {
-          const ext = $('#chbExtSlot');
-          if (ext) ext.innerHTML = `<a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;
-          if (v) {
-            v.innerHTML = `<div style="height:100%;width:100%;display:flex;flex-direction:column;min-height:0">
-              <iframe src="${esc(cfg.launchUrl)}" style="flex:1;width:100%;height:100%;min-height:calc(100vh - 52px);border:0;background:var(--bg)"></iframe>
-            </div>`;
-          }
-          return;
-        }
-        window.HUB_OPS?.openCHBookWeb?.();
-      } catch (err) {
-        if (v) v.innerHTML = `<div class="err" style="padding:16px">CHBook 연결 실패: ${esc(err.message)}</div>`;
-      }
-    },
-  },
-  open(param) {
-    if (param === 'chbook') { select({ kind: 'chbook' }); return true; }
-    return false;
-  },
-});
 
 const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
 const SIDEBAR_APPS_ORDER_KEY = 'hub.side.appsOrder.v1';
@@ -274,6 +228,7 @@ window.HubSidebarApps = {
     if (!app) return '';
     if (app.id === 'chatgpt-dots') return 'dots';
     if (app.id === 'gemini-notebook') return 'notebook';
+    if (app.id === 'chbook' || app.storeSource?.manifestId === 'chbook' || /^chbook$/i.test(app.name || '')) return 'chbook';
     if (/pickle\s*link/i.test(app.name || '')) {
       const pk = HubPlugins.nav().find((n) => /피클|pickle/i.test(`${n.key} ${n.label}`));
       if (pk) return String(pk.key);
@@ -456,7 +411,15 @@ function addPluginNav(force = false) {
   ensureSidebarAppsLoaded();
   const host = $('#side [data-snav-chips]') || $('#side .snav');
   if (!host) return;
-  if (!force && host.dataset.renderedChips === '1') return;
+  if (!force && host.dataset.renderedChips === '1') {
+    const cur = state.sel || {};
+    host.querySelectorAll('[data-side-app-chip]').forEach((btn) => {
+      const [kind, id] = String(btn.dataset.key || '').split(':');
+      const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
+      btn.classList.toggle('sel', sel);
+    });
+    return;
+  }
   host.dataset.renderedChips = '1';
   const cls = host.classList.contains('snav-sublist') ? 'snav-subitem' : 'snav-item';
   const cur = state.sel || {};
@@ -562,6 +525,87 @@ $('#side')?.addEventListener('click', (e) => {
   const [kind, id] = key.split(':');
   select(id ? { kind, id } : { kind });
 }, true);
+
+// Register built-in dedicated plugin views AFTER sidebar state is initialized (prevents TDZ)
+HubPlugins.register({
+  id: 'chatgpt-dots',
+  nav: [{ key: 'dots', icon: '●', label: 'Dots' }],
+  views: {
+    dots() {
+      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
+      mountDedicatedFrame(
+        '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',
+        `/api/dots/app?t=${encodeURIComponent(tok)}`,
+        'chatgpt-dots'
+      );
+    },
+  },
+  open(param) {
+    if (param === 'dots' || param === 'chatgpt-dots') { select({ kind: 'dots' }); return true; }
+    return false;
+  },
+});
+
+HubPlugins.register({
+  id: 'gemini-notebook',
+  nav: [{ key: 'notebook', icon: '📒', label: '노트북' }],
+  views: {
+    notebook() {
+      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
+      const src = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}/` : 'http://127.0.0.1:4788/';
+      mountDedicatedFrame(
+        '📒 Gemini Notebook',
+        src,
+        'gemini-notebook',
+        `<a class="btnlike btn-sm" href="${esc(src)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`
+      );
+    },
+  },
+  open(param) {
+    if (param === 'notebook' || param === 'gemini-notebook') { select({ kind: 'notebook' }); return true; }
+    return false;
+  },
+});
+
+HubPlugins.register({
+  id: 'chbook',
+  nav: [{ key: 'chbook', icon: '📘', label: 'CHBook' }],
+  views: {
+    async chbook() {
+      setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
+        <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">📘 CHBook</h2>
+        <span style="flex:1"></span>
+        <span id="chbExtSlot"></span>
+      </div>`);
+      const v = $('#view');
+      if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
+      try {
+        const cfg = await api('/api/chbook/config');
+        const hasName = !!String(cfg?.displayName || '').trim();
+        if (cfg?.launchUrl && hasName) {
+          const ext = $('#chbExtSlot');
+          if (ext) ext.innerHTML = `<a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;
+          if (v) {
+            const framed = withHubThemeParam(cfg.launchUrl);
+            v.innerHTML = `<div class="hub-ded-wrap"><iframe data-hub-frame="1" src="${esc(framed)}" class="hub-ded-frame"></iframe></div>`;
+            const fr = v.querySelector('iframe[data-hub-frame]');
+            fr?.addEventListener('load', () => {
+              try { fr.contentWindow?.postMessage({ type: 'hub-theme', theme: currentHubTheme() }, '*'); } catch {}
+            });
+          }
+          return;
+        }
+        window.HUB_OPS?.openCHBookWeb?.();
+      } catch (err) {
+        if (v) v.innerHTML = `<div class="err" style="padding:16px">CHBook 연결 실패: ${esc(err.message)}</div>`;
+      }
+    },
+  },
+  open(param) {
+    if (param === 'chbook') { select({ kind: 'chbook' }); return true; }
+    return false;
+  },
+});
 
 // ?open=<param> links (phone app, notifications) that the core does not know
 (function openFromQuery() {

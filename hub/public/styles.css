@@ -870,3 +870,8 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
   .h-stats { gap: 10px; }
   .h-stat { padding: 14px; }
 }
+
+/* Dedicated embedded app frames (Dots, Gemini Notebook, CHBook): prevent outer double scrollbars */
+#view:has(> .hub-ded-wrap) { overflow: hidden; display: flex; flex-direction: column; padding: 0; }
+.hub-ded-wrap { flex: 1; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.hub-ded-frame { flex: 1; min-height: 0; width: 100%; height: 100%; display: block; border: 0; background: var(--bg); }
