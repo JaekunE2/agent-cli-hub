@@ -203,6 +203,7 @@ HubPlugins.register({
 const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
 const SIDEBAR_APPS_ORDER_KEY = 'hub.side.appsOrder.v1';
 const SIDEBAR_APPS_ICONS_KEY = 'hub.side.appsIcons.v1';
+const SIDEBAR_APPS_LABELS_KEY = 'hub.side.appsLabels.v1';
 let _sidebarInstalledApps = [];
 let _sidebarAppsFetched = false;
 
@@ -214,6 +215,36 @@ function readSidebarAppIcons() {
 }
 function writeSidebarAppIcons(map) {
   try { localStorage.setItem(SIDEBAR_APPS_ICONS_KEY, JSON.stringify(map)); } catch {}
+}
+function readSidebarAppLabels() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_APPS_LABELS_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function writeSidebarAppLabels(map) {
+  try { localStorage.setItem(SIDEBAR_APPS_LABELS_KEY, JSON.stringify(map)); } catch {}
+}
+function resizeSidebarIconFile(file, size = 64) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('이미지를 읽지 못했습니다.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('유효한 이미지 파일이 아닙니다.'));
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = size; c.height = size;
+        const ctx = c.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2, sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(c.toDataURL('image/webp', 0.86));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function readSidebarAppPins() {
@@ -326,6 +357,75 @@ window.HubSidebarApps = {
     writeSidebarAppIcons(map);
     addPluginNav(true);
   },
+  getCustomLabel(key) {
+    return readSidebarAppLabels()[key] || '';
+  },
+  setCustomLabel(key, labelVal) {
+    const map = readSidebarAppLabels();
+    const v = String(labelVal || '').trim().slice(0, 32);
+    if (v) map[key] = v;
+    else delete map[key];
+    writeSidebarAppLabels(map);
+    addPluginNav(true);
+  },
+  displayLabel(key, defaultLabel) {
+    return this.getCustomLabel(key) || defaultLabel;
+  },
+  openCustomize(key, defaultLabel, onDone) {
+    const curIcon = this.getCustomIcon(key);
+    const curLabel = this.getCustomLabel(key);
+    const presets = ['🚀', '🤖', '📒', '📊', '🎨', '🧠', '💬', '⚡', '🔧', '📁', '🌐', '🔬'];
+    let pendingIcon = curIcon;
+    const d = openDrawer({
+      title: `명칭 · 아이콘 설정 (${defaultLabel})`,
+      width: 390,
+      focus: true,
+      bodyHTML: `<form id="sideAppCustomForm" style="display:flex;flex-direction:column;gap:12px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">표시 명칭 (비우면 기본 이름 사용)
+          <input id="sideAppNameIn" type="text" maxlength="32" placeholder="${esc(defaultLabel)}" value="${esc(curLabel)}">
+        </label>
+        <div style="display:flex;align-items:center;gap:10px">
+          <div id="sideAppIcoPrev" style="width:40px;height:40px;border-radius:10px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:20px;overflow:hidden;background:var(--panel2)">
+            ${/^data:image\//i.test(curIcon) ? `<img src="${esc(curIcon)}" style="width:100%;height:100%;object-fit:cover">` : esc(curIcon || '▦')}
+          </div>
+          <label class="btnlike btn-sm" style="cursor:pointer">사진 파일 선택<input type="file" id="sideAppIcoFile" accept="image/*" hidden></label>
+          <button type="button" class="ghost btn-sm" id="sideAppIcoReset">아이콘 초기화</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          ${presets.map((em) => `<button type="button" class="ghost btn-sm" data-sico-preset="${em}" style="width:34px;height:34px;font-size:16px;padding:0">${em}</button>`).join('')}
+        </div>
+        <input id="sideAppIcoText" type="text" maxlength="4" placeholder="이모지 또는 글자 직접 입력" value="${/^data:image\//i.test(curIcon) ? '' : esc(curIcon)}">
+        <div class="row" style="justify-content:flex-end;gap:6px;margin-top:4px">
+          <button type="button" class="ghost btn-sm" data-drw-close>취소</button>
+          <button type="submit" class="primary btn-sm">저장</button>
+        </div>
+      </form>`,
+    });
+    const setPreview = (v) => {
+      pendingIcon = v;
+      const pv = $('#sideAppIcoPrev', d);
+      if (pv) pv.innerHTML = /^data:image\//i.test(v) ? `<img src="${esc(v)}" style="width:100%;height:100%;object-fit:cover">` : esc(v || '▦');
+      const txt = $('#sideAppIcoText', d);
+      if (txt && !/^data:image\//i.test(v)) txt.value = v;
+    };
+    d.querySelectorAll('[data-sico-preset]').forEach((b) => { b.onclick = () => setPreview(b.dataset.sicoPreset); });
+    $('#sideAppIcoReset', d).onclick = () => setPreview('');
+    $('#sideAppIcoText', d).oninput = (ev) => { pendingIcon = ev.target.value.trim(); setPreview(pendingIcon); };
+    $('#sideAppIcoFile', d).onchange = async (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      try { setPreview(await resizeSidebarIconFile(f, 64)); }
+      catch (err) { toast(err.message, 4000, 'danger'); }
+    };
+    $('#sideAppCustomForm', d).onsubmit = (ev) => {
+      ev.preventDefault();
+      this.setCustomLabel(key, $('#sideAppNameIn', d).value);
+      this.setCustomIcon(key, pendingIcon);
+      d.close();
+      onDone?.();
+      toast('앱 명칭과 아이콘을 저장했습니다.');
+    };
+  },
   renderIconHTML(key, fallbackIcon = '▦', imgCls = 'snav-app-img') {
     const custom = this.getCustomIcon(key);
     const val = custom || fallbackIcon;
@@ -369,15 +469,17 @@ function addPluginNav(force = false) {
     const [kind, id] = it.key.split(':');
     const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
     const icoHtml = window.HubSidebarApps.renderIconHTML(it.key, it.icon, 'snav-app-img');
+    const shownLabel = window.HubSidebarApps.displayLabel(it.key, it.label);
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
     const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
-    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(it.label)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(it.label)}</span>${grip}</button>`;
+    const editBtn = `<span class="snav-sub-edit" role="button" tabindex="0" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="명칭 · 아이콘 변경" aria-label="${esc(shownLabel)} 명칭·아이콘 변경">✎</span>`;
+    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(shownLabel)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(shownLabel)}</span>${editBtn}${grip}</button>`;
   }).join('');
 
   // Reliable pointer-based drag-and-drop reordering (works smoothly for top & bottom slots)
   host.querySelectorAll('[data-app-drag="1"]').forEach((btn) => {
     btn.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || ev.target.closest('[data-side-app-edit]')) return;
       const fromKey = btn.dataset.key || '';
       const sx = ev.clientX, sy = ev.clientY;
       let started = false;
@@ -443,6 +545,13 @@ $('#side')?.addEventListener('click', (e) => {
     foldBtn.textContent = nextFolded ? '▸' : '▾';
     foldBtn.setAttribute('aria-expanded', String(!nextFolded));
     if (chips) chips.hidden = nextFolded;
+    return;
+  }
+  const editEl = e.target.closest('[data-side-app-edit]');
+  if (editEl) {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    window.HubSidebarApps.openCustomize(editEl.dataset.sideAppEdit, editEl.dataset.sideAppDef || '');
     return;
   }
   const chip = e.target.closest('[data-side-app-chip]');

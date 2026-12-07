@@ -787,75 +787,6 @@
     }
   }
 
-  function resizeImageToDataUrl(file, size = 64) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('이미지를 읽지 못했습니다.'));
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => reject(new Error('유효한 이미지 파일이 아닙니다.'));
-        img.onload = () => {
-          const c = document.createElement('canvas');
-          c.width = size; c.height = size;
-          const ctx = c.getContext('2d');
-          const minSide = Math.min(img.width, img.height);
-          const sx = (img.width - minSide) / 2, sy = (img.height - minSide) / 2;
-          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-          resolve(c.toDataURL('image/webp', 0.86));
-        };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
-    });
-  }
-
-  function openAppIconPicker(pinKey, appName, onDone) {
-    const cur = window.HubSidebarApps?.getCustomIcon?.(pinKey) || '';
-    const presets = ['🚀', '🤖', '📒', '📊', '🎨', '🧠', '💬', '⚡', '🔧', '📁', '🌐', '🔬'];
-    const d = openDrawer({
-      title: `아이콘 · 사진 설정 · ${appName}`,
-      width: 380,
-      focus: true,
-      bodyHTML: `<div style="display:flex;flex-direction:column;gap:12px">
-        <div style="display:flex;align-items:center;gap:10px">
-          <div id="appIcoPrev" style="width:40px;height:40px;border-radius:10px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:20px;overflow:hidden;background:var(--panel2)">
-            ${/^data:image\//i.test(cur) ? `<img src="${esc(cur)}" style="width:100%;height:100%;object-fit:cover">` : esc(cur || '▦')}
-          </div>
-          <label class="btnlike btn-sm" style="cursor:pointer">
-            사진 파일 선택
-            <input type="file" id="appIcoFile" accept="image/*" hidden>
-          </label>
-          <button type="button" class="ghost btn-sm" id="appIcoReset">기본값 복원</button>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px">
-          ${presets.map((em) => `<button type="button" class="ghost btn-sm" data-ico-preset="${em}" style="width:34px;height:34px;font-size:16px;padding:0">${em}</button>`).join('')}
-        </div>
-        <form id="appIcoForm" class="row" style="gap:6px">
-          <input id="appIcoText" type="text" maxlength="4" placeholder="이모지 또는 글자 직접 입력" value="${/^data:image\//i.test(cur) ? '' : esc(cur)}" style="flex:1">
-          <button type="submit" class="primary btn-sm">적용</button>
-        </form>
-      </div>`,
-    });
-    const applyVal = (v) => {
-      window.HubSidebarApps?.setCustomIcon?.(pinKey, v);
-      d.close();
-      onDone?.();
-      toast(v ? '앱 아이콘을 변경했습니다.' : '기본 아이콘으로 복원했습니다.');
-    };
-    d.querySelectorAll('[data-ico-preset]').forEach((b) => { b.onclick = () => applyVal(b.dataset.icoPreset); });
-    $('#appIcoReset', d).onclick = () => applyVal('');
-    $('#appIcoForm', d).onsubmit = (ev) => {
-      ev.preventDefault();
-      applyVal($('#appIcoText', d).value.trim());
-    };
-    $('#appIcoFile', d).onchange = async (ev) => {
-      const f = ev.target.files?.[0];
-      if (!f) return;
-      try { applyVal(await resizeImageToDataUrl(f, 64)); }
-      catch (err) { toast(err.message, 4000, 'danger'); }
-    };
-  }
-
   function renderAppCards(apps, body) {
     window.HubSidebarApps?.setInstalledApps?.(apps);
     if (!apps.length) return renderAppBody(null);
@@ -865,17 +796,18 @@
       const pinned = window.HubSidebarApps ? window.HubSidebarApps.isPinned(pinKey, defPin) : defPin;
       const hasDedicated = !pinKey.startsWith('apps:');
       const icoHtml = window.HubSidebarApps ? window.HubSidebarApps.renderIconHTML(pinKey, '▦', 'app-tile-ico') : '';
+      const displayName = window.HubSidebarApps ? window.HubSidebarApps.displayLabel(pinKey, app.name) : app.name;
       return `
       <article class="card app-tile">
         <button type="button" class="ghost app-tile-main" data-app-open="${index}">
-          <strong style="display:inline-flex;align-items:center;gap:7px">${icoHtml}<span>${esc(app.name)}</span></strong>
+          <strong style="display:inline-flex;align-items:center;gap:7px">${icoHtml}<span>${esc(displayName)}</span></strong>
           ${app.description ? `<span class="app-tile-description" title="${esc(app.description)}">${esc(app.description)}</span>` : ''}
           <span class="app-tile-session">${hasDedicated ? '전용 화면 열기' : '앱 열기'}</span>
         </button>
         <div class="app-tile-footer" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           ${statusBadge(app.status)}
           <div class="row" style="gap:2px">
-            <button type="button" class="ghost icon-btn btn-sm" data-app-icon-edit="${esc(pinKey)}" data-app-name="${esc(app.name)}" aria-label="${esc(app.name)} 아이콘·사진 설정" title="아이콘 · 사진 변경" style="width:28px;height:28px;font-size:13px">🎨</button>
+            <button type="button" class="ghost icon-btn btn-sm" data-app-icon-edit="${esc(pinKey)}" data-app-name="${esc(app.name)}" aria-label="${esc(displayName)} 명칭·아이콘 설정" title="명칭 · 아이콘 · 사진 변경" style="width:28px;height:28px;font-size:13px">🎨</button>
             <button type="button" class="ghost icon-btn btn-sm" data-app-pin="${esc(pinKey)}" data-app-pin-def="${defPin ? '1' : '0'}" aria-pressed="${pinned}" aria-label="${pinned ? '좌측 Apps 목록에서 해제' : '좌측 Apps 목록에 고정'}" title="${pinned ? '좌측 Apps 목록에 표시 중 (클릭하여 해제)' : '좌측 Apps 목록에 추가'}" style="width:28px;height:28px;font-size:15px;${pinned ? 'color:var(--star, #f5b942)' : 'color:var(--muted)'}">${pinned ? '★' : '☆'}</button>
           </div>
         </div>
@@ -895,7 +827,7 @@
     body.querySelectorAll('[data-app-icon-edit]').forEach((button) => {
       button.onclick = (ev) => {
         ev.stopPropagation();
-        openAppIconPicker(button.dataset.appIconEdit, button.dataset.appName, () => renderAppCards(apps, body));
+        window.HubSidebarApps?.openCustomize?.(button.dataset.appIconEdit, button.dataset.appName, () => renderAppCards(apps, body));
       };
     });
     body.querySelectorAll('[data-app-pin]').forEach((button) => {
