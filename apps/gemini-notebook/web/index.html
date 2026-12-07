@@ -85,7 +85,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 .topbar {
   flex: none; display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  flex-wrap: wrap; max-width: 100%;
 }
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand h1 { margin: 0; font-size: 15.5px; font-weight: 700; white-space: nowrap; }
@@ -244,6 +245,17 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .mm-leaf { padding: 4px 9px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); margin: 3px 0; font-size: 13px; }
 .mm-children { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .pdf-frame { width: 100%; height: 68vh; min-height: 420px; border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; background: var(--panel); }
+.quiz-wrap { display: flex; flex-direction: column; gap: 14px; }
+.quiz-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.quiz-card { padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.quiz-q { font-weight: 600; font-size: 13.5px; line-height: 1.5; }
+.quiz-q-num { color: var(--accent); margin-right: 6px; }
+.quiz-opts { display: flex; flex-direction: column; gap: 6px; }
+.quiz-opt { text-align: left; width: 100%; padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); cursor: pointer; font-size: 13px; line-height: 1.45; display: flex; align-items: flex-start; gap: 8px; transition: border-color .14s, background .14s; }
+.quiz-opt:hover { border-color: var(--accent); background: var(--panel-2); }
+.quiz-opt.is-correct { border-color: var(--ok); background: var(--ok-dim); font-weight: 600; }
+.quiz-opt.is-wrong { border-color: var(--err); background: var(--err-dim); }
+.quiz-hint { font-size: 12.5px; color: var(--muted); padding: 6px 10px; border-radius: 7px; background: var(--panel-2); }
 .nowrap { white-space: nowrap; }
 
 .qa-feed { display: flex; flex-direction: column; gap: 10px; max-height: 440px; overflow-y: auto; margin-bottom: 12px; }
@@ -328,6 +340,8 @@ details.more-info > summary:hover { color: var(--text); }
 
 <script>
 const $ = (s, r = document) => r.querySelector(s);
+const APP_BASE = location.pathname.replace(/\/+$/, '');
+const apiUrl = (p) => `${APP_BASE}${p.startsWith('/') ? p : `/${p}`}`;
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const fmtDate = (iso) => {
   if (!iso) return '-';
@@ -459,6 +473,69 @@ function renderCsvHTML(raw) {
   </table></div>`;
 }
 
+function parseQuizMd(raw) {
+  const src = String(raw || '').replace(/\r\n?/g, '\n');
+  const blocks = src.split(/(?=^##\s+Question\s+\d+)/im).filter((b) => /^##\s+Question\s+\d+/im.test(b.trim()));
+  if (!blocks.length) return null;
+  const qs = [];
+  for (const blk of blocks) {
+    const lines = blk.trim().split('\n');
+    const head = lines.shift().replace(/^##\s+/, '').trim();
+    const stem = [];
+    const opts = [];
+    let hint = '';
+    for (const ln of lines) {
+      const mOpt = ln.match(/^\s*[-*]\s+\[(x|X| )\]\s*(.+)$/);
+      if (mOpt) { opts.push({ text: mOpt[2].trim(), correct: mOpt[1].toLowerCase() === 'x' }); continue; }
+      const mHint = ln.match(/^\s*\*?\*?Hint:?\*?\*?\s*(.+)$/i);
+      if (mHint) { hint = mHint[1].trim(); continue; }
+      if (!opts.length && ln.trim()) stem.push(ln.trim());
+    }
+    if (opts.length) qs.push({ head, stem: stem.join(' '), opts, hint });
+  }
+  return qs.length ? qs : null;
+}
+
+function renderQuizHTML(pv) {
+  const qs = parseQuizMd(pv.content);
+  if (!qs) return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
+  const ans = pv.answers || {};
+  const revealAll = !!pv.revealAll;
+  let solved = 0, correctN = 0;
+  qs.forEach((q, qi) => {
+    if (ans[qi] !== undefined) {
+      solved++;
+      if (q.opts[ans[qi]]?.correct) correctN++;
+    }
+  });
+  return `<div class="preview-box"><div class="quiz-wrap">
+    <div class="quiz-bar">
+      <span class="badge${solved === qs.length ? ' ok' : ''}">진행 ${solved} / ${qs.length}${solved ? ` · 정답 ${correctN}개` : ''}</span>
+      <div class="actions">
+        <button type="button" class="btn sm${revealAll ? ' active' : ''}" id="btnQuizReveal">${revealAll ? '정답 숨기기' : '정답 모두 보기'}</button>
+        ${solved ? '<button type="button" class="btn sm ghost" id="btnQuizReset">다시 풀기</button>' : ''}
+      </div>
+    </div>
+    ${qs.map((q, qi) => {
+      const picked = ans[qi];
+      const answered = picked !== undefined;
+      return `<div class="quiz-card">
+        <div class="quiz-q"><span class="quiz-q-num">${esc(q.head)}</span>${esc(q.stem)}</div>
+        <div class="quiz-opts">
+          ${q.opts.map((o, oi) => {
+            const showOk = (answered || revealAll) && o.correct;
+            const showWrong = answered && picked === oi && !o.correct;
+            const cls = showOk ? ' is-correct' : showWrong ? ' is-wrong' : '';
+            const mark = showOk ? '✅' : showWrong ? '❌' : `${oi + 1}.`;
+            return `<button type="button" class="quiz-opt${cls}" data-quiz-q="${qi}" data-quiz-o="${oi}"><span>${mark}</span><span>${esc(o.text)}</span></button>`;
+          }).join('')}
+        </div>
+        ${q.hint && (answered || revealAll) ? `<div class="quiz-hint">💡 ${esc(q.hint)}</div>` : ''}
+      </div>`;
+    }).join('')}
+  </div></div>`;
+}
+
 function renderPreviewBody(pv) {
   if (!pv) return '';
   if (pv.kind === 'audio') return `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(pv.url)}"></audio>`;
@@ -467,6 +544,7 @@ function renderPreviewBody(pv) {
   if (pv.kind === 'image') return `<img src="${esc(pv.url)}" alt="${esc(pv.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`;
   if (pv.kind === 'mindmap') return renderMindMapHTML(pv.content);
   if (pv.kind === 'csv') return renderCsvHTML(pv.content);
+  if (pv.kind === 'quiz') return renderQuizHTML(pv);
   return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
 }
 
@@ -560,7 +638,7 @@ function syncStudioAutoPoll(id) {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
@@ -1115,6 +1193,25 @@ function renderMain(nb) {
 
   $('#btnReloadStudio')?.addEventListener('click', () => loadStudioData(id, true));
   $('#btnClosePreview')?.addEventListener('click', () => { state.preview = null; renderMain(nb); });
+  $('#btnQuizReveal')?.addEventListener('click', () => {
+    if (!state.preview) return;
+    state.preview.revealAll = !state.preview.revealAll;
+    renderMain(nb);
+  });
+  $('#btnQuizReset')?.addEventListener('click', () => {
+    if (!state.preview) return;
+    state.preview.answers = {};
+    state.preview.revealAll = false;
+    renderMain(nb);
+  });
+  $('#mainView').querySelectorAll('[data-quiz-q]').forEach((b) => {
+    b.onclick = () => {
+      if (!state.preview) return;
+      state.preview.answers = state.preview.answers || {};
+      state.preview.answers[Number(b.dataset.quizQ)] = Number(b.dataset.quizO);
+      renderMain(nb);
+    };
+  });
 
   // View artifact
   $('#mainView').querySelectorAll('[data-view-art]').forEach((btn) => {
@@ -1122,7 +1219,7 @@ function renderMain(nb) {
       const aid = btn.dataset.viewArt;
       const atype = String(btn.dataset.artType || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
       const title = btn.dataset.artTitle || '결과물';
-      const url = `/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`;
+      const url = apiUrl(`/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`);
       if (atype === 'slide-deck' || atype === 'slides') {
         state.preview = { title, kind: 'pdf', url };
         renderMain(nb);
@@ -1156,8 +1253,10 @@ function renderMain(nb) {
           ? 'mindmap'
           : (atype === 'data-table' || atype === 'table')
             ? 'csv'
-            : 'text';
-        state.preview = { title, kind, content: text, url };
+            : atype === 'quiz'
+              ? 'quiz'
+              : 'text';
+        state.preview = { title, kind, content: text, url, answers: {}, revealAll: false };
         renderMain(nb);
       } catch (err) {
         showToast(`결과물 불러오기 실패: ${err.message}`, true);

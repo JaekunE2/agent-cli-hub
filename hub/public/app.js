@@ -1247,6 +1247,8 @@ function applyTheme(mode) {
   const m = mode === 'light' || mode === 'dark' ? mode : 'system';
   if (m === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = m;
+  const metaScheme = $('meta[name="color-scheme"]');
+  if (metaScheme) metaScheme.content = m === 'system' ? 'light dark' : m;
   try { localStorage.setItem('ach-theme', m); } catch {}
   const btn = $('#btnTheme');
   if (btn) {
@@ -1374,7 +1376,6 @@ $('#btnSideMore').onclick = (e) => {
       onClick: () => { state.showDesktop = !state.showDesktop; try { localStorage.setItem('ccd-show-desktop', state.showDesktop ? '1' : ''); } catch {} renderSide(); },
     },
     { divider: true },
-    { label: '테마 전환 (시스템 · 라이트 · 다크)', icon: ICO.sun || ICO.settings, onClick: () => $('#btnTheme')?.click() },
     { label: '언어 전환 (KO / EN)', icon: ICO.settings, onClick: () => toggleLang() },
     { label: '단축키 · 레이아웃 프리셋 (?)', icon: ICO.clock || ICO.settings, onClick: () => window.HUB_OPS?.openShortcutsModal?.() },
   ]);
@@ -1412,6 +1413,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   else if (open === 'usage') select({ kind: 'usage' });
   else if (open === 'calendar') select({ kind: 'calendar' });
   else if (open === 'schedules') select({ kind: 'schedules' });
+  else if (open === 'appearance') select({ kind: 'appearance' });
   else if (open === 'apps') select({ kind: 'apps' });
   else if (open.startsWith('apps:')) select({ kind: 'apps', id: open.slice(5) });
   else if (open === 'store' || open.startsWith('store:')) { select({ kind: 'apps' }); setTimeout(() => window.viewAppStore?.(open.length > 6 ? { page: 'app', key: decodeURIComponent(open.slice(6)) } : null), 300); }
