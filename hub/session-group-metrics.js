@@ -28,7 +28,7 @@ async function sampleWindowsSystem() {
   const psScript = [
     '$ErrorActionPreference="SilentlyContinue"',
     '$procs = @(Get-CimInstance Win32_Process | ForEach-Object {',
-    '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
+    '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(260,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
     '})',
     '$conns = @(Get-NetTCPConnection | Where-Object { $_.State -eq 2 -or $_.State -eq 5 } | ForEach-Object {',
     '  [pscustomobject]@{ p=[int]$_.OwningProcess; lp=[int]$_.LocalPort; st=[int]$_.State }',
@@ -93,15 +93,25 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const groups = Array.isArray(sessionGroups?.groups) ? sessionGroups.groups.filter((g) => !g.hidden) : [];
   const assignments = sessionGroups?.assignments || {};
 
-  // Map active non-operator terminal PIDs per group
+  // Map active non-operator terminal PIDs and unique project folders per group
   const activeTerms = [...terms].filter((t) => t && t.exited === null && !t.operator);
   const groupRootPids = new Map();
-  for (const g of groups) groupRootPids.set(g.id, []);
+  const groupCwds = new Map();
+  const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
+  for (const g of groups) {
+    groupRootPids.set(g.id, []);
+    groupCwds.set(g.id, new Set());
+  }
   for (const t of activeTerms) {
     const gid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
     if (!gid || !groupRootPids.has(gid)) continue;
     const pid = Number(t.pid || 0);
     if (pid > 0) groupRootPids.get(gid).push(pid);
+    const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    // Only track specific project folders (skip user home root or shared operator folder)
+    if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
+      groupCwds.get(gid).add(cwdNorm);
+    }
   }
 
   if (process.platform !== 'win32') {
@@ -144,9 +154,46 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const dtSec = _prevSampleAt > 0 ? Math.max(0.5, (now - _prevSampleAt) / 1000) : 0;
   const byGroup = {};
 
+  // First pass: collect strict descendant process trees per group
+  const pidsByGroup = new Map();
+  const claimedPids = new Set();
   for (const g of groups) {
-    const roots = groupRootPids.get(g.id) || [];
-    const pids = collectDescendantPids(roots, childrenByParent);
+    const pids = collectDescendantPids(groupRootPids.get(g.id) || [], childrenByParent);
+    pidsByGroup.set(g.id, pids);
+    for (const p of pids) claimedPids.add(p);
+  }
+
+  // Second pass: attach detached background dev processes whose CommandLine clearly runs inside a group's unique project folder
+  // (excludes Hub core server.js / ptyhost.js and already-claimed PIDs)
+  for (const pr of procs) {
+    const pid = Number(pr.p || 0);
+    if (pid <= 0 || claimedPids.has(pid)) continue;
+    const cmdLow = String(pr.cmd || '').replace(/\\/g, '/').toLowerCase();
+    if (!cmdLow || /hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) continue;
+    let bestGid = '';
+    let bestLen = 0;
+    for (const g of groups) {
+      for (const cwd of groupCwds.get(g.id) || []) {
+        if (cwd.length > bestLen && cmdLow.includes(cwd)) {
+          bestLen = cwd.length;
+          bestGid = g.id;
+        }
+      }
+    }
+    if (bestGid) {
+      const extra = collectDescendantPids([pid], childrenByParent);
+      const targetSet = pidsByGroup.get(bestGid);
+      for (const ep of extra) {
+        if (!claimedPids.has(ep)) {
+          claimedPids.add(ep);
+          targetSet.add(ep);
+        }
+      }
+    }
+  }
+
+  for (const g of groups) {
+    const pids = pidsByGroup.get(g.id) || new Set();
     let procCount = 0;
     let ramBytes = 0;
     let cpuDelta100ns = 0;

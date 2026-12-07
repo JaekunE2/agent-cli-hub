@@ -1612,8 +1612,16 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       try {
         const { getSessionGroupMetrics } = require('./session-group-metrics');
         const force = url.searchParams.get('force') === '1';
+        const terms = [...hub.terms.values()].map((t) => {
+          const info = hub.termInfo(t);
+          if (!info.sessionId) {
+            const sid = hub.termSessionId?.(t) || (info.codex ? hub.codexSessionOf?.(t) : null);
+            if (sid) info.sessionId = sid;
+          }
+          return info;
+        });
         const data = await getSessionGroupMetrics({
-          terms: [...hub.terms.values()],
+          terms,
           sessionGroups: hub.loadSessionGroups(),
         }, { force });
         send(res, 200, { ok: true, ...data });
