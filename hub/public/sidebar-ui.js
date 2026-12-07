@@ -516,7 +516,7 @@ function renderSide() {
     <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
     <div class="snav-apps-row">
       <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
-      <button type="button" class="ghost icon-btn snav-apps-fold" data-apps-fold="1" aria-label="Apps 하위 목록 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 하위 목록 접기/펼치기">${appsFolded ? '▸' : '▾'}</button>
+      <button type="button" class="ghost icon-btn ssec-fold snav-apps-fold" data-apps-fold="1" aria-label="Apps 하위 목록 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 하위 목록 접기/펼치기">${appsFolded ? ICO.chevRight : ICO.chevDown}</button>
     </div>
     <div class="snav-sublist" data-snav-chips="1" aria-label="Apps 하위 메뉴"${appsFolded ? ' hidden' : ''}></div>
   </nav>`;

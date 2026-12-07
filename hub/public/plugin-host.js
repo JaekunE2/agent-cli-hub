@@ -505,7 +505,7 @@ $('#side')?.addEventListener('click', (e) => {
     const chips = $('#side [data-snav-chips]');
     const nextFolded = !(localStorage.getItem('hub.side.appsFolded') === '1');
     try { localStorage.setItem('hub.side.appsFolded', nextFolded ? '1' : '0'); } catch {}
-    foldBtn.textContent = nextFolded ? '▸' : '▾';
+    foldBtn.innerHTML = nextFolded ? ICO.chevRight : ICO.chevDown;
     foldBtn.setAttribute('aria-expanded', String(!nextFolded));
     if (chips) chips.hidden = nextFolded;
     return;
