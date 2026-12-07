@@ -198,13 +198,24 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(studioListMatch[1]);
       const force = url.searchParams.get('force') === '1';
       const c = _cache.studio.get(id);
-      if (!force && c && (Date.now() - c.at < 30_000)) return sendJson(res, 200, c.data);
-      const [artifacts, notes] = await Promise.all([
-        studio.listArtifacts(id).catch(() => []),
-        studio.listNotes(id).catch(() => []),
+      if (!force && c && (Date.now() - c.at < 60_000)) return sendJson(res, 200, c.data);
+      const [artRes, noteRes] = await Promise.allSettled([
+        studio.listArtifacts(id),
+        studio.listNotes(id),
       ]);
-      const out = { ok: true, artifacts, notes };
-      _cache.studio.set(id, { at: Date.now(), data: out });
+      const artOk = artRes.status === 'fulfilled';
+      const noteOk = noteRes.status === 'fulfilled';
+      const artifacts = artOk ? artRes.value : (c?.data?.artifacts || []);
+      const notes = noteOk ? noteRes.value : (c?.data?.notes || []);
+      const out = {
+        ok: true,
+        artifacts,
+        notes,
+        ...(artOk ? {} : { artifactsError: artRes.reason?.message || '결과물 조회 실패' }),
+        ...(noteOk ? {} : { notesError: noteRes.reason?.message || '노트 조회 실패' }),
+      };
+      // Only cache when both succeeded (never poison cache with empty [] from a transient CLI failure)
+      if (artOk && noteOk) _cache.studio.set(id, { at: Date.now(), data: { ok: true, artifacts, notes } });
       return sendJson(res, 200, out);
     }
 

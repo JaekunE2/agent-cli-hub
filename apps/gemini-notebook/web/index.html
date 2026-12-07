@@ -749,18 +749,29 @@ async function loadNotebooks(keepSelected = true) {
   }
 }
 
-async function loadStudioData(id, force = false) {
+async function loadStudioData(id, force = false, retried = false) {
   if (!state.studioStatus?.loggedIn) return;
   try {
     const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio${force ? '?force=1' : ''}`);
     if (state.selectedId !== id) return;
+    if (r.artifactsError && !(r.artifacts || []).length && !retried) {
+      await new Promise((ok) => setTimeout(ok, 1200));
+      if (state.selectedId === id) return loadStudioData(id, true, true);
+    }
     state.artifacts = r.artifacts || [];
     state.notes = r.notes || [];
+    state.studioError = r.artifactsError || '';
     state.studioLoaded = true;
     syncStudioAutoPoll(id);
     const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
     if (nb) renderMain(nb);
-  } catch {}
+  } catch (err) {
+    if (state.selectedId !== id) return;
+    state.studioError = err.message || '결과물을 불러오지 못했습니다.';
+    state.studioLoaded = true;
+    const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+    if (nb) renderMain(nb);
+  }
 }
 
 async function selectNotebook(id) {
@@ -775,6 +786,7 @@ async function selectNotebook(id) {
   state.srcTypeFilter = 'ALL';
   state.artifacts = [];
   state.notes = [];
+  state.studioError = '';
   state.studioLoaded = false;
   renderSidebar();
   const main = $('#mainView');
@@ -1004,7 +1016,7 @@ function renderMain(nb) {
                   ${ready && aid ? `<button type="button" class="btn sm" data-view-art="${esc(aid)}" data-art-type="${esc(atype)}" data-art-title="${esc(a.title || artifactTypeLabel(atype))}">보기</button>` : ''}
                 </div>
               </div>`;
-            }).join('') : '<div class="empty">아직 만들어진 결과물이 없습니다. 위 버튼으로 오디오 요약이나 보고서를 만들어 보세요.</div>'}
+            }).join('') : state.studioError ? `<div class="empty">결과물을 일시적으로 불러오지 못했습니다 (${esc(state.studioError)}). 우측 <b>새로고침</b>을 눌러 다시 확인해 주세요.</div>` : '<div class="empty">아직 만들어진 결과물이 없습니다. 위 버튼으로 오디오 요약이나 보고서를 만들어 보세요.</div>'}
           </div>
         </section>
 

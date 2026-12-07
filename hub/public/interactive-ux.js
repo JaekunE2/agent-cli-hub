@@ -871,9 +871,12 @@ window.HUB_UX = (() => {
   // ---------- #14 Account Quota Chip ----------
   function syncQuotaChip(connBar, { agent = '', accountId = '', term = null, sid = '' } = {}) {
     if (!connBar || !connBar.isConnected) return;
-    let chip = connBar.querySelector('[data-ux-quota-chip]');
     const apply = (list) => {
       if (!connBar.isConnected) return;
+      const existing = [...connBar.querySelectorAll('[data-ux-quota-chip]')];
+      let chip = existing[0] || null;
+      for (let i = 1; i < existing.length; i++) existing[i].remove();
+
       const cur = (list || []).find((c) => c.agent === agent && (accountId ? c.id === accountId : c.current)) || null;
       const fiveH = typeof cur?.fiveH === 'number' ? Math.round(cur.fiveH) : 0;
       const weekly = typeof cur?.weekly === 'number' ? Math.round(cur.weekly) : 0;
