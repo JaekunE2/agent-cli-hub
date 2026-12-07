@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createDotsManager } = require('../dots');
+const { createSystemRoutes } = require('../routes-system');
 
 function makeSandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-dots-test-'));
@@ -18,6 +19,58 @@ function makeSandbox() {
   fs.writeFileSync(mcpExe, 'stub', 'utf8');
   return { root, homeDir, hubDir, mcpExe };
 }
+
+test('Dots reads shared sessions and creates reusable artifacts without changing existing files', async () => {
+  const sb = makeSandbox();
+  try {
+    const term = { id: '200', title: 'Codex', customTitle: '내부공유영상', cwd: sb.root, agent: 'codex', exited: null, meta: { spawnedAt: Date.now() } };
+    const terms = new Map([[term.id, term]]);
+    const index = { get: () => null, docs: new Map() };
+    const outbound = [];
+    const hub = {
+      baseDir: sb.hubDir, config: {}, USAGE_DIR: sb.root, terms, index,
+      termInfo: (value) => value, termSessionId: () => '',
+      readTerm: () => ['fixture screen'],
+      dots: { sendMessage: async ({ message }) => { outbound.push(message); return { ok: true }; } },
+      artifacts: require('../artifacts')({ dir: sb.hubDir, index, terms, termSessionId: () => '' }),
+    };
+    const routes = createSystemRoutes(hub);
+    async function call(route, data) {
+      const p = '/api/dots/' + route;
+      let response;
+      await routes.handleSystemRoutes(p, new URL(p, 'http://localhost'), { method: 'POST', headers: {} },
+        {}, async () => data, (_, status, body) => { response = { status, body }; }, () => true);
+      return response;
+    }
+    assert.equal((await call('read-session', { query: '다른 세션' })).status, 404);
+    assert.equal((await call('read-session', { termId: '200' })).status, 403);
+    await call('sessions/share', { term: 't:200' });
+    assert.equal((await call('read-session', { query: '내부공유영상' })).body.screen, 'fixture screen');
+    const artifact = (data) => call('artifact', { termId: '200', ...data });
+    assert.equal((await artifact({ action: 'create', filename: '../outside.md', content: 'blocked' })).status, 400);
+    assert.equal((await artifact({ action: 'create', filename: '요약.md', content: '보고서' })).status, 200);
+    await artifact({ action: 'create', filename: '요약.md', content: '보고서' });
+    const { body: { items } } = await artifact({ action: 'list' });
+    assert.equal(items.filter(item => item.name === '요약.md').length, 1);
+    assert.equal((await artifact({ action: 'read', id: items.find(item => item.name === '요약.md').id })).body.content, '보고서');
+    assert.equal((await artifact({ action: 'read', id: '../outside.md' })).status, 404);
+    await call('send', { message: '첫 요청', includeGuide: true });
+    await call('send', { message: '자유로운 대화' });
+    await call('send', { message: 'fixture outcome', internal: true });
+    assert.match(outbound[0], /hub-artifact/);
+    assert.doesNotMatch(outbound[1], /hub-artifact/);
+    assert.equal(outbound[2], '[Hub 자동 작업 결과]\nfixture outcome');
+    await call('sessions/share', { term: 't:200', on: false });
+    term.recentText = () => { throw new Error('reference should fetch screen on demand'); };
+    const ref = await call('handoff-session', { termId: '200', note: '현재 상태 확인', referenceOnly: true });
+    assert.equal(ref.body.contextMode, 'reference');
+    assert.equal(ref.body.relayingTo, '');
+    assert.equal(outbound[3], '[Hub 참조 세션] t:200 · 내부공유영상\n현재 상태 확인');
+    assert.equal((await call('read-session', { termId: '200' })).body.screen, 'fixture screen');
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
 
 test('registerMcp preserves existing Claude, Codex, and Antigravity configs and prevents duplicate TOML sections', async () => {
   const sb = makeSandbox();

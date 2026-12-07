@@ -1158,7 +1158,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const branchOriginNote = gi === 0 && d.lineage?.parent
           ? `<div class="msg-branch-origin">${ICO.branch} <span>분기 시작 · 원본 #${d.lineage.parent.atIndex + 1}${d.lineage.parent.editedText ? ` · 요청: ${esc(String(d.lineage.parent.editedText).replace(/\s+/g, ' ').trim().slice(0, 80))}` : ''}</span></div>`
           : '';
-        if (tool || isMetaNote) {
+        const dotAction = m.role === 'user' && /^\[ChatGPT Dot\((.+?)\) (자동 지시|지시|전달|답장)\]\s*/.exec(rawTxt);
+        if (dotAction) {
+          const text = rawTxt.slice(dotAction[0].length);
+          parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}"><span class="badge">Dot · ${esc(dotAction[1])} · ${esc(dotAction[2])}</span><div class="msg-body">${linkPaths(hl(text, terms))}</div></div>${branchChipsHTML(gi)}`);
+        } else if (tool || isMetaNote) {
           parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}">${linkPaths(hl(rawTxt, terms))}</div>${branchChipsHTML(gi)}`);
         } else if (m.role === 'user') {
           resultRequest = rawTxt;

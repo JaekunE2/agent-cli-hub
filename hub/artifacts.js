@@ -427,7 +427,8 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     }
     return false;
   }
-  function pinFile(sid, rawPath, title = null) {
+  function pinFile(sid, rawPath, title = null, termId = '') {
+    sid = artifactKey(sid, termId);
     if (!sid || !rawPath) return false;
     const file = path.normalize(String(rawPath).replace(/^"|"$/g, '').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`));
     try { if (!fs.statSync(file).isFile()) return false; } catch { return false; }
