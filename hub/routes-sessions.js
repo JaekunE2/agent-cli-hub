@@ -1618,6 +1618,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             const sid = hub.termSessionId?.(t) || (info.codex ? hub.codexSessionOf?.(t) : null);
             if (sid) info.sessionId = sid;
           }
+          const rawBuf = typeof t.buf === 'string' ? t.buf.slice(-48000) : '';
+          info.recentText = rawBuf ? (hub.stripAnsi ? hub.stripAnsi(rawBuf) : rawBuf) : '';
           return info;
         });
         const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');

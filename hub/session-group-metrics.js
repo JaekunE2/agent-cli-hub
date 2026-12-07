@@ -112,10 +112,12 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   const groupRootPids = new Map();
   const groupCwds = new Map();
   const groupResPatterns = new Map(); // local linked resource path/program keywords per group
+  const groupText = new Map();        // combined recent terminal I/O text per group for dynamic attribution
   const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
   for (const g of groups) {
     groupRootPids.set(g.id, []);
     groupCwds.set(g.id, new Set());
+    groupText.set(g.id, '');
     const pats = new Set();
     for (const r of (Array.isArray(g.resources) ? g.resources : [])) {
       if (r.hostId && r.hostId !== 'local') continue;
@@ -127,6 +129,7 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
   groupRootPids.set(OTHER_ID, []);
   groupCwds.set(OTHER_ID, new Set());
   groupResPatterns.set(OTHER_ID, new Set());
+  groupText.set(OTHER_ID, '');
 
   // Collect explicit group cwds first so unassigned shells opened inside a group's unique project folder can also be recognized if needed
   for (const t of activeTerms) {
@@ -153,6 +156,10 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     }
     const pid = Number(t.pid || 0);
     if (pid > 0) groupRootPids.get(gid).push(pid);
+    if (t.recentText) {
+      const prev = groupText.get(gid) || '';
+      if (prev.length < 180000) groupText.set(gid, `${prev}\n${String(t.recentText).toLowerCase()}`);
+    }
   }
 
   if (process.platform !== 'win32') {
@@ -238,6 +245,82 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
         if (!claimedPids.has(ep)) {
           claimedPids.add(ep);
           targetSet.add(ep);
+        }
+      }
+    }
+  }
+
+  // Third pass: dynamic attribution of Windows services & external desktop apps launched/tested by a session group
+  // Matches non-OS processes whose unique executable name or listening service port appears in that group's recent terminal buffer
+  const GENERIC_PROCS = new Set([
+    'system', 'registry', 'idle', 'smss', 'csrss', 'wininit', 'services', 'lsass', 'winlogon', 'dwm', 'svchost',
+    'explorer', 'taskhostw', 'sihost', 'ctfmon', 'runtimebroker', 'searchindexer', 'spoolsv', 'fontdrvhost',
+    'chrome', 'msedge', 'msedgewebview2', 'firefox', 'brave', 'code', 'cursor', 'powershell', 'pwsh', 'cmd',
+    'conhost', 'openconsole', 'windowsterminal', 'node', 'python', 'pythonw', 'codex', 'claude', 'agy', 'git',
+    'ssh', 'sshd', 'tailscaled', 'teamviewer_service', 'onedrive', 'onedrive.sync.service', 'msiexec',
+  ]);
+  const attributedAppDirs = new Map(); // normalized install root dir -> gid
+
+  for (const pr of procs) {
+    const pid = Number(pr.p || 0);
+    if (pid <= 4 || claimedPids.has(pid)) continue;
+    const epLow = String(pr.ep || '').replace(/\\/g, '/').toLowerCase();
+    const cmdLow = String(pr.cmd || '').replace(/\\/g, '/').toLowerCase();
+    if (epLow.startsWith('c:/windows/') || /hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) continue;
+    const baseName = String(pr.n || '').replace(/\.exe$/i, '').toLowerCase();
+    if (!baseName || GENERIC_PROCS.has(baseName)) continue;
+
+    // Collect this process's own listening service ports (1024..49151)
+    const pListenPorts = [];
+    for (const c of (connsByPid.get(pid) || [])) {
+      if (c.st === 2 && c.lp >= 1024 && c.lp < 49152) pListenPorts.push(c.lp);
+    }
+
+    let matchedGid = '';
+    for (const g of groups) {
+      const txt = groupText.get(g.id) || '';
+      if (!txt) continue;
+      if (baseName.length >= 7 && txt.includes(baseName)) {
+        matchedGid = g.id;
+        break;
+      }
+      if (pListenPorts.some((port) => new RegExp(`(?:[:/\\s]|\\b)${port}\\b`).test(txt))) {
+        matchedGid = g.id;
+        break;
+      }
+    }
+    if (matchedGid) {
+      const extra = collectDescendantPids([pid], childrenByParent);
+      const targetSet = pidsByGroup.get(matchedGid);
+      for (const ep of extra) {
+        if (!claimedPids.has(ep)) {
+          claimedPids.add(ep);
+          targetSet.add(ep);
+        }
+      }
+      // Remember app package install folder (e.g. c:/program files/surro/dfc) to also include companion console/UI processes
+      const mDir = epLow.match(/^(c:\/program files(?: \(x86\))?\/[^/]+\/[^/]+)\//);
+      if (mDir && !attributedAppDirs.has(mDir[1])) attributedAppDirs.set(mDir[1], matchedGid);
+    }
+  }
+
+  // Companion processes under the same attributed app package folder (e.g. Surro.Dfc.Console + its WebView2 under C:\Program Files\Surro\DFC\)
+  if (attributedAppDirs.size) {
+    for (const pr of procs) {
+      const pid = Number(pr.p || 0);
+      if (pid <= 4 || claimedPids.has(pid)) continue;
+      const epLow = String(pr.ep || '').replace(/\\/g, '/').toLowerCase();
+      for (const [dirPrefix, gid] of attributedAppDirs) {
+        if (epLow.startsWith(`${dirPrefix}/`)) {
+          const extra = collectDescendantPids([pid], childrenByParent);
+          const targetSet = pidsByGroup.get(gid);
+          for (const ep of extra) {
+            if (!claimedPids.has(ep)) {
+              claimedPids.add(ep);
+              targetSet.add(ep);
+            }
+          }
+          break;
         }
       }
     }
