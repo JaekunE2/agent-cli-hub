@@ -1018,14 +1018,14 @@ function renderMain(nb) {
   $('#mainView').querySelectorAll('[data-view-art]').forEach((btn) => {
     btn.onclick = async () => {
       const aid = btn.dataset.viewArt;
-      const atype = String(btn.dataset.artType || '').toLowerCase().replace(/_/g, '-');
+      const atype = String(btn.dataset.artType || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
       const title = btn.dataset.artTitle || '결과물';
       const url = `/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`;
-      if (atype === 'slide-deck' || atype === 'video') {
+      if (atype === 'slide-deck' || atype === 'slides' || atype === 'video' || atype === 'video-overview') {
         window.open(url, '_blank', 'noopener,noreferrer');
         return;
       }
-      if (atype === 'audio') {
+      if (atype === 'audio' || atype === 'audio-overview') {
         state.preview = { title, kind: 'audio', url };
         renderMain(nb);
         return;
@@ -1038,7 +1038,11 @@ function renderMain(nb) {
       btn.disabled = true;
       try {
         const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { const j = await res.json(); if (j?.error) detail = j.error; } catch {}
+          throw new Error(detail);
+        }
         const text = await res.text();
         state.preview = { title, kind: 'text', content: text, url };
         renderMain(nb);

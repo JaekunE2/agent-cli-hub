@@ -180,19 +180,27 @@ async function generateArtifact(notebookId, type, instructions = '', options = {
 
 const TYPE_TO_DOWNLOAD = {
   audio: { cmd: 'audio', ext: '.m4a', mime: 'audio/mp4' },
+  'audio-overview': { cmd: 'audio', ext: '.m4a', mime: 'audio/mp4' },
   report: { cmd: 'report', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  'study-guide': { cmd: 'report', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  'briefing-doc': { cmd: 'report', ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  'blog-post': { cmd: 'report', ext: '.md', mime: 'text/markdown; charset=utf-8' },
   quiz: { cmd: 'quiz', ext: '.md', mime: 'text/markdown; charset=utf-8' },
   flashcard: { cmd: 'flashcards', ext: '.md', mime: 'text/markdown; charset=utf-8' },
   flashcards: { cmd: 'flashcards', ext: '.md', mime: 'text/markdown; charset=utf-8' },
   'slide-deck': { cmd: 'slide-deck', ext: '.pdf', mime: 'application/pdf' },
+  slides: { cmd: 'slide-deck', ext: '.pdf', mime: 'application/pdf' },
   'mind-map': { cmd: 'mind-map', ext: '.json', mime: 'application/json; charset=utf-8' },
+  mindmap: { cmd: 'mind-map', ext: '.json', mime: 'application/json; charset=utf-8' },
   infographic: { cmd: 'infographic', ext: '.png', mime: 'image/png' },
   'data-table': { cmd: 'data-table', ext: '.csv', mime: 'text/csv; charset=utf-8' },
+  table: { cmd: 'data-table', ext: '.csv', mime: 'text/csv; charset=utf-8' },
   video: { cmd: 'video', ext: '.mp4', mime: 'video/mp4' },
+  'video-overview': { cmd: 'video', ext: '.mp4', mime: 'video/mp4' },
 };
 
 async function downloadArtifact(notebookId, artifactId, rawType) {
-  const norm = String(rawType || '').toLowerCase().replace(/_/g, '-');
+  const norm = String(rawType || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
   const spec = TYPE_TO_DOWNLOAD[norm];
   if (!spec) throw new Error(`다운로드를 지원하지 않는 유형입니다: ${rawType}`);
   const safeId = String(artifactId).replace(/[^a-zA-Z0-9_-]/g, '_');
