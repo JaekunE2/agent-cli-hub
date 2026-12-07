@@ -780,14 +780,14 @@
             try {
               const r = await api('/api/dots/dispatch', {
                 method: 'POST',
-                body: { dotName: dot?.name || 'Dot', context: `[ChatGPT Dot(${dot?.name || 'Dot'}) 지시]\n${pushReplyText}` },
+                body: { dotName: dot?.name || 'Dot', forceUser: true, context: `[ChatGPT Dot(${dot?.name || 'Dot'}) 지시]\n${pushReplyText}` },
               });
               if (r?.pending && r?.request) {
-              toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
-              void loadDotSessions();
-              continue;
-            }
-            const tid = r?.term?.id;
+                toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
+                void loadDotSessions();
+                return;
+              }
+              const tid = r?.term?.id;
               const title = r?.term?.title || (tid ? `t:${tid}` : '새 세션');
               toast(`${tid ? `t:${tid} (${title})` : title} 세션으로 자동 지시했습니다.`);
               if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
