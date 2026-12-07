@@ -210,24 +210,40 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .gen-btn.active { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
 
 .preview-box {
-  margin-top: 12px; padding: 14px 16px; border-radius: 10px;
+  margin-top: 12px; padding: 16px 18px; border-radius: 10px;
   background: var(--bg); border: 1px solid var(--line);
-  word-break: break-word; font-size: 13.5px; line-height: 1.6;
-  max-height: 460px; overflow-y: auto;
+  word-break: break-word; font-size: 13.5px; line-height: 1.65;
+  max-height: 62vh; overflow-y: auto;
 }
 .md-view p { margin: 0 0 8px; white-space: pre-wrap; }
 .md-view p:last-child, .md-view ul:last-child, .md-view ol:last-child, .md-view pre:last-child { margin-bottom: 0; }
-.md-view h3, .md-view h4, .md-view h5 { margin: 12px 0 6px; font-size: 14.5px; font-weight: 700; line-height: 1.35; }
+.md-view h3, .md-view h4, .md-view h5 { margin: 14px 0 6px; font-weight: 700; line-height: 1.35; }
+.md-view h3 { font-size: 16px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.md-view h4 { font-size: 14.5px; color: var(--accent); }
+.md-view h5 { font-size: 13.5px; }
 .md-view h3:first-child, .md-view h4:first-child { margin-top: 0; }
+.md-view hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .md-view ul, .md-view ol { margin: 4px 0 8px; padding-left: 20px; }
-.md-view li { margin: 3px 0; }
-.md-view code { padding: 1px 5px; border-radius: 4px; background: rgba(91,147,255,.15); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-.md-view pre { margin: 8px 0; padding: 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
+.md-view li { margin: 4px 0; }
+.md-view li.md-chk-item { list-style: none; margin-left: -18px; display: flex; align-items: flex-start; gap: 7px; padding: 4px 8px; border-radius: 7px; }
+.md-view li.md-chk-item.checked { background: var(--ok-dim); color: var(--text); font-weight: 600; }
+.md-view .md-chk-ico { flex: none; font-size: 13px; line-height: 1.5; }
+.md-view code { padding: 1px 5px; border-radius: 4px; background: var(--accent-dim); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.md-view pre { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
 .md-view pre code { padding: 0; background: transparent; }
-.md-view blockquote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--accent); color: var(--muted); }
-.md-view table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
-.md-view th, .md-view td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; }
+.md-view blockquote { margin: 6px 0; padding: 6px 12px; border-left: 3px solid var(--accent); color: var(--muted); background: var(--panel); border-radius: 0 8px 8px 0; }
+.md-view table, .csv-tbl { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
+.md-view th, .md-view td, .csv-tbl th, .csv-tbl td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+.md-view th, .csv-tbl th { background: var(--panel-2); font-weight: 600; position: sticky; top: 0; }
 .md-view a { color: var(--accent); text-decoration: underline; }
+.mm-tree { display: flex; flex-direction: column; gap: 6px; }
+.mm-node { border-left: 2px solid var(--line-strong); padding-left: 12px; margin-left: 4px; }
+.mm-node.d0 { border-left: 0; padding-left: 0; margin-left: 0; }
+.mm-node > summary { cursor: pointer; font-weight: 600; padding: 4px 8px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.mm-node.d0 > summary { font-size: 15px; background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.mm-leaf { padding: 4px 9px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); margin: 3px 0; font-size: 13px; }
+.mm-children { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.pdf-frame { width: 100%; height: 68vh; min-height: 420px; border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; background: var(--panel); }
 .nowrap { white-space: nowrap; }
 
 .qa-feed { display: flex; flex-direction: column; gap: 10px; max-height: 440px; overflow-y: auto; margin-bottom: 12px; }
@@ -358,19 +374,100 @@ function renderMd(raw) {
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) { qs.push(fmtIn(lines[i++].replace(/^\s*>\s?/, ''))); }
       out.push(`<blockquote>${qs.join('<br>')}</blockquote>`); continue;
     }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*\|.+\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const ths = splitRow(l).map((c) => `<th>${fmtIn(c)}</th>`).join('');
+      i += 2;
+      const trs = [];
+      while (i < lines.length && /^\s*\|.+\|\s*$/.test(lines[i])) {
+        trs.push(`<tr>${splitRow(lines[i++]).map((c) => `<td>${fmtIn(c)}</td>`).join('')}</tr>`);
+      }
+      out.push(`<div style="overflow-x:auto"><table><thead><tr>${ths}</tr></thead><tbody>${trs.join('')}</tbody></table></div>`);
+      continue;
+    }
     if (listRe.test(l)) {
       const tag = l.match(listRe)[3] ? 'ol' : 'ul';
       const items = [];
-      while (i < lines.length && listRe.test(lines[i])) items.push(`<li>${fmtIn(lines[i++].match(listRe)[4])}</li>`);
+      while (i < lines.length && listRe.test(lines[i])) {
+        const rawItem = lines[i++].match(listRe)[4];
+        const chk = rawItem.match(/^\[(x|X| )\]\s*(.*)$/);
+        if (chk) {
+          const isOk = chk[1].toLowerCase() === 'x';
+          items.push(`<li class="md-chk-item${isOk ? ' checked' : ''}"><span class="md-chk-ico">${isOk ? '✅' : '⬜'}</span><span>${fmtIn(chk[2])}</span></li>`);
+        } else {
+          items.push(`<li>${fmtIn(rawItem)}</li>`);
+        }
+      }
       out.push(`<${tag}>${items.join('')}</${tag}>`); continue;
     }
     const ps = [];
-    while (i < lines.length && lines[i].trim() && !/^\x00CB_\d+\x00$/.test(lines[i].trim()) && !/^\s*#{1,4}\s+/.test(lines[i]) && !/^\s*>\s?/.test(lines[i]) && !listRe.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !/^\x00CB_\d+\x00$/.test(lines[i].trim()) && !/^\s*#{1,4}\s+/.test(lines[i]) && !/^\s*>\s?/.test(lines[i]) && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]) && !listRe.test(lines[i])) {
       ps.push(fmtIn(lines[i++]));
     }
     out.push(`<p>${ps.join('<br>')}</p>`);
   }
   return out.join('');
+}
+
+function renderMindMapNode(node, depth = 0) {
+  if (!node || typeof node !== 'object') return '';
+  const name = node.name || node.title || node.label || '(항목)';
+  const children = Array.isArray(node.children) ? node.children : [];
+  if (!children.length) return `<div class="mm-leaf">${esc(name)}</div>`;
+  return `<details class="mm-node d${Math.min(depth, 3)}"${depth < 2 ? ' open' : ''}>
+    <summary>${esc(name)} <span class="badge">${children.length}</span></summary>
+    <div class="mm-children">${children.map((c) => renderMindMapNode(c, depth + 1)).join('')}</div>
+  </details>`;
+}
+
+function renderMindMapHTML(raw) {
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return `<div class="preview-box"><div class="mm-tree">${renderMindMapNode(obj, 0)}</div></div>`;
+  } catch {
+    return `<div class="preview-box md-view">${renderMd(raw)}</div>`;
+  }
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cell = '', inQ = false;
+  const s = String(text || '').replace(/\r\n/g, '\n');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQ) {
+      if (ch === '"' && s[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else cell += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+
+function renderCsvHTML(raw) {
+  const rows = parseCsvRows(raw);
+  if (!rows.length) return '<div class="preview-box"><div class="empty">표 데이터가 비어 있습니다.</div></div>';
+  const [head, ...body] = rows;
+  return `<div class="preview-box" style="padding:0;overflow:auto"><table class="csv-tbl">
+    <thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${body.map((r) => `<tr>${head.map((_, idx) => `<td>${esc(r[idx] || '')}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function renderPreviewBody(pv) {
+  if (!pv) return '';
+  if (pv.kind === 'audio') return `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(pv.url)}"></audio>`;
+  if (pv.kind === 'video') return `<video controls style="width:100%;max-height:68vh;border-radius:10px;margin-top:12px;background:#000" src="${esc(pv.url)}"></video>`;
+  if (pv.kind === 'pdf') return `<iframe class="pdf-frame" src="${esc(pv.url)}#view=FitH" title="${esc(pv.title)}"></iframe>`;
+  if (pv.kind === 'image') return `<img src="${esc(pv.url)}" alt="${esc(pv.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`;
+  if (pv.kind === 'mindmap') return renderMindMapHTML(pv.content);
+  if (pv.kind === 'csv') return renderCsvHTML(pv.content);
+  return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
 }
 
 let toastTimer = null;
@@ -395,9 +492,10 @@ function mimeLabel(mime) {
 }
 
 function artifactTypeLabel(t) {
-  const k = String(t || '').toLowerCase().replace(/_/g, '-');
+  const k = String(t || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
   return ({
     audio: '🎙️ 오디오 요약',
+    'audio-overview': '🎙️ 오디오 요약',
     report: '📄 요약 보고서',
     quiz: '❓ 퀴즈',
     flashcard: '🃏 플래시카드',
@@ -407,6 +505,7 @@ function artifactTypeLabel(t) {
     infographic: '🖼️ 인포그래픽',
     'data-table': '📋 데이터 표',
     video: '🎬 비디오',
+    'video-overview': '🎬 비디오',
   })[k] || t || '결과물';
 }
 
@@ -424,7 +523,8 @@ let state = {
   sources: [],
   artifacts: [],
   notes: [],
-  studioStatus: { installed: false, loggedIn: false },
+  studioStatus: { installed: true, loggedIn: localStorage.getItem('nb.studioLoggedIn.v1') === '1' },
+  studioStatusChecked: false,
   studioLoaded: false,
   activeTab: 'studio', // 'studio' | 'qa' | 'sources'
   srcFilter: '',
@@ -481,12 +581,14 @@ async function checkStatus(force = false) {
     state.projectId = s.projectId || '';
     const wasLoggedIn = !!state.studioStatus?.loggedIn;
     state.studioStatus = st;
+    state.studioStatusChecked = true;
+    try { localStorage.setItem('nb.studioLoggedIn.v1', st.loggedIn ? '1' : '0'); } catch {}
     pill.className = 'conn-pill ok';
     pill.innerHTML = '<span class="conn-dot"></span><span>연결됨</span>';
-    if (!wasLoggedIn && st.loggedIn && state.selectedId) {
+    if (state.selectedId) {
       const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
-      if (nb) renderMain(nb);
-      void loadStudioData(state.selectedId, false);
+      if (nb && (wasLoggedIn !== !!st.loggedIn || !state.studioLoaded)) renderMain(nb);
+      if (st.loggedIn && (!wasLoggedIn || !state.studioLoaded)) void loadStudioData(state.selectedId, false);
     }
   } catch (err) {
     pill.className = 'conn-pill err';
@@ -607,6 +709,9 @@ function renderSourceListOnly() {
 }
 
 function studioConnectCardHTML() {
+  if (!state.studioStatusChecked) {
+    return `<section class="card"><div class="working-banner"><span class="spin" aria-hidden="true"></span><span>NotebookLM 스튜디오 연결 상태를 확인하고 있습니다…</span></div></section>`;
+  }
   return `
     <section class="card">
       <h3 style="margin:0 0 6px;font-size:16px">결과물 보기 · 만들기 · 질문 기능 연결</h3>
@@ -728,15 +833,12 @@ function renderMain(nb) {
           <div class="hero-hd" style="align-items:center">
             <strong style="font-size:15px">${esc(state.preview.title)}</strong>
             <div class="actions">
+              ${state.preview.url ? `<a class="btn sm ghost" href="${esc(state.preview.url)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>` : ''}
               ${state.preview.url ? `<a class="btn sm" href="${esc(state.preview.url)}&download=1">다운로드</a>` : ''}
               <button type="button" class="btn sm" id="btnClosePreview">닫기 ✕</button>
             </div>
           </div>
-          ${state.preview.kind === 'audio'
-            ? `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(state.preview.url)}"></audio>`
-            : state.preview.kind === 'image'
-              ? `<img src="${esc(state.preview.url)}" alt="${esc(state.preview.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`
-              : `<div class="preview-box md-view">${renderMd(state.preview.content)}</div>`}
+          ${renderPreviewBody(state.preview)}
         </section>` : ''}
 
         <section class="card">
@@ -1021,8 +1123,14 @@ function renderMain(nb) {
       const atype = String(btn.dataset.artType || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
       const title = btn.dataset.artTitle || '결과물';
       const url = `/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`;
-      if (atype === 'slide-deck' || atype === 'slides' || atype === 'video' || atype === 'video-overview') {
-        window.open(url, '_blank', 'noopener,noreferrer');
+      if (atype === 'slide-deck' || atype === 'slides') {
+        state.preview = { title, kind: 'pdf', url };
+        renderMain(nb);
+        return;
+      }
+      if (atype === 'video' || atype === 'video-overview') {
+        state.preview = { title, kind: 'video', url };
+        renderMain(nb);
         return;
       }
       if (atype === 'audio' || atype === 'audio-overview') {
@@ -1044,7 +1152,12 @@ function renderMain(nb) {
           throw new Error(detail);
         }
         const text = await res.text();
-        state.preview = { title, kind: 'text', content: text, url };
+        const kind = (atype === 'mind-map' || atype === 'mindmap')
+          ? 'mindmap'
+          : (atype === 'data-table' || atype === 'table')
+            ? 'csv'
+            : 'text';
+        state.preview = { title, kind, content: text, url };
         renderMain(nb);
       } catch (err) {
         showToast(`결과물 불러오기 실패: ${err.message}`, true);

@@ -53,8 +53,12 @@ function parseJsonLoose(text) {
 }
 
 let _studioStatusCache = { at: 0, data: null };
+function markStudioLoggedIn() {
+  _studioStatusCache = { at: Date.now(), data: { installed: true, loggedIn: true } };
+}
 async function getStudioStatus({ force = false } = {}) {
-  if (!force && _studioStatusCache.data && (Date.now() - _studioStatusCache.at < 60_000)) {
+  const ttl = _studioStatusCache.data?.loggedIn ? 300_000 : 5_000;
+  if (!force && _studioStatusCache.data && (Date.now() - _studioStatusCache.at < ttl)) {
     return _studioStatusCache.data;
   }
   const bin = findNotebooklmBin();
@@ -68,7 +72,7 @@ async function getStudioStatus({ force = false } = {}) {
     return out;
   }
   try {
-    const { stdout } = await runCli(['auth', 'check', '--json'], { timeoutMs: 12000 });
+    const { stdout } = await runCli(['auth', 'check', '--json'], { timeoutMs: 20000 });
     const data = parseJsonLoose(stdout) || {};
     const ok = Boolean(data.authenticated || data.valid || data.ok || data.status === 'ok' || (data.checks?.storage_exists && data.checks?.cookies_valid));
     const out = { installed: true, loggedIn: ok, detail: data };
@@ -107,6 +111,7 @@ function launchStudioLogin() {
 
 async function listArtifacts(notebookId) {
   const { stdout } = await runCli(['artifact', 'list', '-n', notebookId, '--json'], { timeoutMs: 30000 });
+  markStudioLoggedIn();
   const data = parseJsonLoose(stdout);
   if (Array.isArray(data)) return data;
   return data?.artifacts || data?.items || [];
@@ -114,6 +119,7 @@ async function listArtifacts(notebookId) {
 
 async function listNotes(notebookId) {
   const { stdout } = await runCli(['note', 'list', '-n', notebookId, '--json'], { timeoutMs: 30000 });
+  markStudioLoggedIn();
   const data = parseJsonLoose(stdout);
   if (Array.isArray(data)) return data;
   return data?.notes || data?.items || [];
