@@ -1,6 +1,7 @@
 {
   "sources": [
-    { "url": "https://raw.githubusercontent.com/JaekunE2/ccd-app-store/main/docs/catalog.json" }
+    { "url": "https://raw.githubusercontent.com/JaekunE2/ccd-app-store/main/docs/catalog.json" },
+    { "owner": "arscabar" }
   ],
   "apps": []
 }
