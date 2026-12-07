@@ -226,7 +226,10 @@
     };
   }
 
-  async function renderFloorplanInto({ host, p = null, cwd = '', gen, previewCwd = '', termCtx = null }) {
+  const _floorplanCache = new Map(); // url -> { at, fp }
+  const FLOORPLAN_TTL_MS = 120_000;
+
+  async function renderFloorplanInto({ host, p = null, cwd = '', gen, previewCwd = '', termCtx = null, force = false }) {
     const ico = window.UI_ICO || {};
     if (!host) return;
     const version = p?.scope?.version;
@@ -235,32 +238,39 @@
     const diagramTerm = termCtx?.termId || (state.sel.kind === 'term' ? state.sel.id : '');
     const canShareDiagram = !previewCwd && (p?.id || diagramSession || diagramTerm);
     let activeCwd = version ? version.workspace || '' : previewCwd || cwd || p?.cwd || '';
-    host.innerHTML = '<div class="empty" style="padding:24px 8px">코드 구조와 핵심 모듈을 분석하는 중…</div>';
 
     let fp;
     if (!activeCwd && !p?.id) {
       fp = { exists: false, nodes: [] };
     } else {
-      try {
-        const url = version ? `/api/projects/floorplan?id=${encodeURIComponent(p.id)}&version=${encodeURIComponent(version.number)}` : (previewCwd || !p?.id)
-          ? `/api/projects/floorplan?cwd=${encodeURIComponent(activeCwd)}`
-          : `/api/projects/floorplan?id=${encodeURIComponent(p.id)}`;
-        const r = await api(url);
-        if (gen !== viewGen) return;
-        if (r.error || !r.floorplan) throw new Error(r.error || '코드 구조를 불러올 수 없습니다.');
-        fp = r.floorplan;
+      const url = version ? `/api/projects/floorplan?id=${encodeURIComponent(p.id)}&version=${encodeURIComponent(version.number)}` : (previewCwd || !p?.id)
+        ? `/api/projects/floorplan?cwd=${encodeURIComponent(activeCwd)}`
+        : `/api/projects/floorplan?id=${encodeURIComponent(p.id)}`;
+      const cached = !force ? _floorplanCache.get(url) : null;
+      if (cached && (Date.now() - cached.at < FLOORPLAN_TTL_MS)) {
+        fp = cached.fp;
         if (version) activeCwd = fp.rootDir || activeCwd;
-      } catch (e) {
-        if (gen !== viewGen) return;
-        host.innerHTML = `<div class="pj-empty"><p role="alert">${esc(e.message)}</p><button type="button" id="fmRetry">다시 스캔</button></div>`;
-        $('#fmRetry', host).onclick = () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx });
-        return;
+      } else {
+        host.innerHTML = '<div class="empty" style="padding:24px 8px">코드 구조와 핵심 모듈을 분석하는 중…</div>';
+        try {
+          const r = await api(url);
+          if (gen !== viewGen) return;
+          if (r.error || !r.floorplan) throw new Error(r.error || '코드 구조를 불러올 수 없습니다.');
+          fp = r.floorplan;
+          _floorplanCache.set(url, { at: Date.now(), fp });
+          if (version) activeCwd = fp.rootDir || activeCwd;
+        } catch (e) {
+          if (gen !== viewGen) return;
+          host.innerHTML = `<div class="pj-empty"><p role="alert">${esc(e.message)}</p><button type="button" id="fmRetry">다시 스캔</button></div>`;
+          $('#fmRetry', host).onclick = () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true });
+          return;
+        }
       }
     }
 
     if (!fp.exists || !fp.nodes?.length) {
       host.innerHTML = buildBlueprintFallback(p, activeCwd);
-      $('#fmRescan', host)?.addEventListener('click', () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx }));
+      $('#fmRescan', host)?.addEventListener('click', () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true }));
       $('#fmPickDir', host)?.addEventListener('click', () => {
         if (typeof openFolderPickerDialog === 'function') {
           openFolderPickerDialog(activeCwd, (chosen) => renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx }));

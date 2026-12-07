@@ -793,19 +793,16 @@ function projectResourcesView(p) {
   });
 }
 
+let _projectsFetchInflight = null;
+let _projectsLastFetchedAt = 0;
+
 async function viewProjects() {
   const gen = viewGen;
   projectTab = projectViews.some(([id]) => id === state.tab) ? state.tab : projectTab;
   setBar('');
-  $('#view').innerHTML = '<div class="pj"><div class="empty">프로젝트를 불러오는 중…</div></div>';
-  try {
-    const r = await api('/api/projects');
-    if (gen !== viewGen) return;
-    if (r.error) throw new Error(r.error);
-    const projectList = r.projects;
-    state.projects = projectList;
-    if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
-    if (r.harness) state.projectHarness = r.harness;
+
+  const renderWithList = (projectList) => {
+    if (gen !== viewGen) return null;
     const fullProject = projectList.find(x => x.id === (state.sel.id || projectId)) || projectList[0];
     if (fullProject) { projectId = fullProject.id; state.sel.id = fullProject.id; }
     if (typeof renderSide === 'function') renderSide();
@@ -816,14 +813,15 @@ async function viewProjects() {
         <div class="pj-empty"><h3>첫 Project를 시작하세요</h3><p>목표와 작업을 설계하고, 작업별 CLI를 정해 전용 터미널에서 실행하세요.</p><button id="firstProject" class="primary">작업 설계 시작</button></div>
       </div>`;
       $('#projectNew').onclick = $('#firstProject').onclick = () => projectForm();
-      return;
+      return null;
     }
     const p = scopedProject(fullProject, state.sel.version);
     const current = p.scope.version;
     const unopened = current?.snapshotId && !current.workspace;
     if (state.sel.version && !current) {
       projectVersionPreference(p.id, '');
-      return openProject(p.id, projectTab, '');
+      openProject(p.id, projectTab, '');
+      return null;
     }
     if (current) projectVersionPreference(p.id, current.number);
     const displayCwd = current?.workspace || (!current ? p.cwd : '');
@@ -945,8 +943,40 @@ async function viewProjects() {
       delete state.sel.task;
       if (task) openProjectTaskDrawer(p, task);
     }
-  } catch (e) {
+    return fullProject;
+  };
+
+  // Instant SWR render when projects are already loaded (no blank "불러오는 중..." flash!)
+  const cachedList = Array.isArray(state.projects) && state.projects.length ? state.projects : null;
+  let paintedProject = null;
+  if (cachedList) {
+    paintedProject = renderWithList(cachedList);
+    // If fetched very recently (< 15s) and we already have the target project, skip redundant full refetch
+    if (paintedProject && (Date.now() - _projectsLastFetchedAt < 15_000)) return;
+  } else {
+    $('#view').innerHTML = '<div class="pj"><div class="empty">프로젝트를 불러오는 중…</div></div>';
+  }
+
+  try {
+    if (!_projectsFetchInflight) {
+      _projectsFetchInflight = api('/api/projects').finally(() => { _projectsFetchInflight = null; });
+    }
+    const r = await _projectsFetchInflight;
     if (gen !== viewGen) return;
+    if (r.error) throw new Error(r.error);
+    _projectsLastFetchedAt = Date.now();
+    const projectList = r.projects;
+    const prevIds = (state.projects || []).map((x) => `${x.id}:${x.revision}`).join(',');
+    const nextIds = (projectList || []).map((x) => `${x.id}:${x.revision}`).join(',');
+    state.projects = projectList;
+    if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
+    if (r.harness) state.projectHarness = r.harness;
+    // Only re-render if we didn't paint from cache yet, or if the project data actually changed
+    if (!paintedProject || prevIds !== nextIds) {
+      renderWithList(projectList);
+    }
+  } catch (e) {
+    if (gen !== viewGen || paintedProject) return;
     $('#view').innerHTML = `<div class="pj"><div class="pj-empty"><p role="alert">${esc(e.message)}</p><button id="projectRetry">다시 불러오기</button></div></div>`;
     $('#projectRetry').onclick = () => openProject();
   }

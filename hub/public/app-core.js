@@ -587,7 +587,8 @@ async function refreshOverview() {
           }
         }
       } catch (e) { console.warn('[project-handoff]', e.message); }
-    } else if (!drawer && (projTermChanged || revision > project?.revision)) {
+    } else if (!drawer && (revision > project?.revision || (projTermChanged && ['design', 'board', 'terms'].includes(projectTab)))) {
+      if (revision > project?.revision && typeof refreshProjects === 'function') await refreshProjects();
       if (typeof openProject === 'function') openProject(state.sel.id, projectTab);
     }
   }

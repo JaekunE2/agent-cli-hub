@@ -6,14 +6,18 @@ function formatRefBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(1)}MB`;
 }
 
+const _pjRefsCache = new Map();
+
 async function projectRefsView(project, gen, host = $('#projectContent')) {
   if (!host || !project?.id) return;
   const ico = window.UI_ICO || {};
-  host.innerHTML = '<div class="empty">산출물을 불러오는 중…</div>';
-
-  const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
   const scope = { projectId: project.id, version: project.scope?.number || '' };
   const query = new URLSearchParams(scope);
+  const cacheKey = query.toString();
+  const cached = _pjRefsCache.get(cacheKey);
+  if (!cached) host.innerHTML = '<div class="empty">산출물을 불러오는 중…</div>';
+
+  const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
   const fileUrl = (name) => `/api/projects/refs/file?${query}&name=${encodeURIComponent(name)}&t=${encodeURIComponent(authTok())}&_t=${Date.now()}`;
 
   const uploadFileObj = async (file) => {
@@ -154,11 +158,14 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
     });
   };
 
+  if (cached) paint(cached);
   try {
     const r = await api(`/api/projects/refs?${query}`);
     if (r?.error) throw new Error(r.error);
-    paint(r);
+    const sig = (d) => JSON.stringify((d?.files || []).map((f) => [f.name, f.size, f.mtime]));
+    _pjRefsCache.set(cacheKey, r);
+    if (!cached || sig(cached) !== sig(r)) paint(r);
   } catch (e) {
-    if (gen === viewGen) host.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    if (gen === viewGen && !cached) host.innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }
 }
