@@ -634,9 +634,11 @@ let state = {
   sources: [],
   artifacts: [],
   notes: [],
+  cacheByNb: (() => { try { return JSON.parse(localStorage.getItem('nb.detailCache.v1') || '{}') || {}; } catch { return {}; } })(),
   studioStatus: { installed: true, loggedIn: localStorage.getItem('nb.studioLoggedIn.v1') === '1' },
   studioStatusChecked: false,
   studioLoaded: false,
+  studioError: '',
   activeTab: 'studio', // 'studio' | 'qa' | 'sources'
   srcFilter: '',
   srcTypeFilter: 'ALL',
@@ -749,22 +751,62 @@ async function loadNotebooks(keepSelected = true) {
   }
 }
 
+function saveNbDetailCache(id, patch) {
+  if (!id) return;
+  const cur = state.cacheByNb[id] || {};
+  state.cacheByNb[id] = { ...cur, ...patch };
+  try {
+    const keys = Object.keys(state.cacheByNb);
+    if (keys.length > 20) delete state.cacheByNb[keys[0]];
+    localStorage.setItem('nb.detailCache.v1', JSON.stringify(state.cacheByNb));
+  } catch {}
+}
+
 async function loadStudioData(id, force = false, retried = false) {
   if (!state.studioStatus?.loggedIn) return;
+  const cached = state.cacheByNb[id];
+  if (!force && cached?.studioAt && (Date.now() - cached.studioAt < 60_000) && Array.isArray(cached.artifacts)) {
+    if (state.selectedId === id && !state.studioLoaded) {
+      state.artifacts = cached.artifacts;
+      state.notes = cached.notes || [];
+      state.studioLoaded = true;
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+    }
+    return;
+  }
   try {
     const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio${force ? '?force=1' : ''}`);
     if (state.selectedId !== id) return;
+    if (r.artifactsError && /AUTH_ERROR|Authentication expired|notebooklm login/i.test(String(r.artifactsError))) {
+      state.studioStatus = { installed: true, loggedIn: false };
+      state.studioStatusChecked = true;
+      try { localStorage.setItem('nb.studioLoggedIn.v1', '0'); } catch {}
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+      showToast('Google 로그인 세션이 만료되었습니다. [Google 로그인 창 열기]를 눌러 다시 연결해 주세요.', true);
+      return;
+    }
     if (r.artifactsError && !(r.artifacts || []).length && !retried) {
       await new Promise((ok) => setTimeout(ok, 1200));
       if (state.selectedId === id) return loadStudioData(id, true, true);
     }
-    state.artifacts = r.artifacts || [];
-    state.notes = r.notes || [];
+    const nextArts = r.artifacts || [];
+    const nextNotes = r.notes || [];
+    const changed = !state.studioLoaded
+      || state.artifacts.length !== nextArts.length
+      || state.notes.length !== nextNotes.length
+      || JSON.stringify(state.artifacts.map((a) => [a.id, a.status])) !== JSON.stringify(nextArts.map((a) => [a.id, a.status]));
+    state.artifacts = nextArts;
+    state.notes = nextNotes;
     state.studioError = r.artifactsError || '';
     state.studioLoaded = true;
+    if (!r.artifactsError) saveNbDetailCache(id, { artifacts: nextArts, notes: nextNotes, studioAt: Date.now() });
     syncStudioAutoPoll(id);
-    const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
-    if (nb) renderMain(nb);
+    if (changed) {
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+    }
   } catch (err) {
     if (state.selectedId !== id) return;
     state.studioError = err.message || '결과물을 불러오지 못했습니다.';
@@ -774,7 +816,7 @@ async function loadStudioData(id, force = false, retried = false) {
   }
 }
 
-async function selectNotebook(id) {
+async function selectNotebook(id, force = false) {
   state.selectedId = id;
   state.showAddSource = false;
   state.showRename = false;
@@ -784,10 +826,12 @@ async function selectNotebook(id) {
   state.preview = null;
   state.srcFilter = '';
   state.srcTypeFilter = 'ALL';
-  state.artifacts = [];
-  state.notes = [];
+  const cached = state.cacheByNb[id] || null;
+  state.sources = Array.isArray(cached?.sources) ? cached.sources : [];
+  state.artifacts = Array.isArray(cached?.artifacts) ? cached.artifacts : [];
+  state.notes = Array.isArray(cached?.notes) ? cached.notes : [];
   state.studioError = '';
-  state.studioLoaded = false;
+  state.studioLoaded = Array.isArray(cached?.artifacts);
   renderSidebar();
   const main = $('#mainView');
   const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
@@ -799,15 +843,28 @@ async function selectNotebook(id) {
     sb.classList.add('mob-collapsed');
     $('#btnMobToggleList')?.setAttribute('aria-expanded', 'false');
   }
-  main.innerHTML = `<div class="card empty"><strong>${esc(nb.displayName || '(제목 없음)')}</strong> 불러오는 중…</div>`;
-  try {
-    const data = await api(`/api/notebooks/${encodeURIComponent(id)}/sources`);
-    state.sources = data.sources || [];
-    renderMain(nb);
-    void loadStudioData(id);
-  } catch (err) {
-    main.innerHTML = `<div class="card"><span class="badge err">불러오기 실패</span> ${esc(err.message)}</div>`;
+  renderMain(nb);
+  const srcFresh = !force && cached?.sourcesAt && (Date.now() - cached.sourcesAt < 60_000);
+  const jobs = [loadStudioData(id, force)];
+  if (!srcFresh) {
+    jobs.push((async () => {
+      try {
+        const data = await api(`/api/notebooks/${encodeURIComponent(id)}/sources`);
+        if (state.selectedId !== id) return;
+        const nextSrc = data.sources || [];
+        const changed = state.sources.length !== nextSrc.length
+          || JSON.stringify(state.sources.map((s) => [s.name, s.state])) !== JSON.stringify(nextSrc.map((s) => [s.name, s.state]));
+        state.sources = nextSrc;
+        saveNbDetailCache(id, { sources: nextSrc, sourcesAt: Date.now() });
+        if (changed) renderMain(nb);
+      } catch (err) {
+        if (state.selectedId === id && !state.sources.length) {
+          main.innerHTML = `<div class="card"><span class="badge err">불러오기 실패</span> ${esc(err.message)}</div>`;
+        }
+      }
+    })());
   }
+  await Promise.all(jobs);
 }
 
 function renderSourceListOnly() {
