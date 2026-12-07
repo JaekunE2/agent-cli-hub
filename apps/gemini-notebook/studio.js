@@ -19,7 +19,10 @@ function findNotebooklmBin() {
   return candidates[candidates.length - 1];
 }
 
-function runCli(args, { timeoutMs = 45000 } = {}) {
+// Serialize notebooklm-py invocations so concurrent processes never clash on .storage_state.json.rotate.lock
+let _cliChain = Promise.resolve();
+
+function execCliRaw(args, { timeoutMs = 45000 } = {}) {
   return new Promise((resolve, reject) => {
     const bin = findNotebooklmBin();
     execFile(bin, args, {
@@ -37,6 +40,27 @@ function runCli(args, { timeoutMs = 45000 } = {}) {
       resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
     });
   });
+}
+
+function runCli(args, { timeoutMs = 45000, allowRefresh = true } = {}) {
+  const run = async () => {
+    try {
+      return await execCliRaw(args, { timeoutMs });
+    } catch (err) {
+      const isAuthErr = /AUTH_ERROR|Authentication expired|notebooklm login/i.test(String(err.message || ''));
+      const isAuthCmd = args[0] === 'auth' || args[0] === '--version';
+      if (allowRefresh && isAuthErr && !isAuthCmd) {
+        try {
+          await execCliRaw(['auth', 'refresh'], { timeoutMs: 25000 });
+          return await execCliRaw(args, { timeoutMs });
+        } catch {}
+      }
+      throw err;
+    }
+  };
+  const next = _cliChain.then(run, run);
+  _cliChain = next.catch(() => {});
+  return next;
 }
 
 function parseJsonLoose(text) {
