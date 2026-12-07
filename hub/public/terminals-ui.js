@@ -36,7 +36,7 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
 function unmountMini(m) {
   try { m.ws.close(); } catch {}
   try { m.term.dispose(); } catch {}
-  const inner = $('.mini-in', m.host); if (inner) inner.innerHTML = '';
+  const inner = $('.mini-in', m.host); if (inner) inner.replaceChildren();
   const index = minis.indexOf(m);
   if (index >= 0) minis.splice(index, 1);
 }
@@ -357,6 +357,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   hostEl.innerHTML = `<div class="full"><div class="tool-stream-host" id="termToolStreamHost" hidden></div><div id="termwrap"><div class="termhint" id="termConnectionStatus" role="status" hidden></div><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnTermFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
     <div class="term-dock">
       <div class="tdock-bar">
+        <button type="button" class="ghost btn-sm" id="tTermIdBadge" title="클릭하여 터미널 ID (t:${esc(termId)}) 복사" aria-label="터미널 ID t:${esc(termId)} 복사"><code>t:${esc(termId)}</code></button>
         <button class="ghost btn-sm" id="tDockToggle" aria-expanded="${!dockCollapsed}" title="하단 프롬프트 작성창 접기/펼치기">${dockCollapsed ? `${ICO.chevUp} 터미널 입력` : `${ICO.chevDown} 터미널 입력`}</button>
         <div class="tdock-tools">
           <label class="filebtn" title="이 PC의 파일·스크린샷 첨부 → 경로 자동 입력 (드래그/Ctrl+V 가능)">${ICO.clip}<span>파일 첨부</span><input type="file" class="fpick" multiple hidden></label>
@@ -400,17 +401,24 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  const screen = new Terminal({ fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 10000, theme: { background: '#0e0e11' } });
+  const screen = new Terminal({ fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 3000, theme: { background: '#0e0e11' } });
   if (!embedded) xterm = screen;
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
   screen.open(wrapEl);
+  const termIdBadge = $('#tTermIdBadge', fullEl);
+  if (termIdBadge) termIdBadge.onclick = () => copyText(`t:${termId}`);
   const termFloatBtn = $('#btnTermFloatBottom', fullEl);
+  let bottomRaf = 0;
   const syncTermBottom = () => {
-    if (!termFloatBtn || !screen) return;
-    const buf = screen.buffer?.active;
-    const up = buf ? (buf.baseY - buf.viewportY) > 1 : false;
-    termFloatBtn.hidden = !up;
+    if (bottomRaf) return;
+    bottomRaf = requestAnimationFrame(() => {
+      bottomRaf = 0;
+      if (!termFloatBtn || !screen || disposed) return;
+      const buf = screen.buffer?.active;
+      const up = buf ? (buf.baseY - buf.viewportY) > 1 : false;
+      termFloatBtn.hidden = !up;
+    });
   };
   const scrollTermBottom = () => {
     if (!screen) return;
@@ -436,9 +444,101 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   }, { passive: true });
 
   const connectionNote = $('#termConnectionStatus', fullEl);
+  let detectedResume = null;
+  let resumeBannerShown = false;
+  const detectResumeFromText = (raw) => {
+    const clean = String(raw || '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
+    if (t?.agent === 'codex') {
+      const mCodex = /To continue this session,\s*run:\s*(?:\r?\n)+\s*codex\s+resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mCodex) return { kind: 'codex', sessionId: mCodex[1] };
+    }
+    if (t?.agent === 'claude') {
+      const mClaude = /\bclaude\s+--resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mClaude) return { kind: 'claude', sessionId: mClaude[1] };
+    }
+    if (t?.agent === 'agy') {
+      const mAgy = /\bagy\s+--conversation\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mAgy) return { kind: 'agy', sessionId: mAgy[1] };
+    }
+    return null;
+  };
+  const resumeSessionAction = async (info, btn, idleLabel) => {
+    btn.disabled = true;
+    btn.textContent = '세션 여는 중…';
+    try {
+      if (!exited && termId) {
+        await api('/api/term/close', { method: 'POST', body: { id: termId } }).catch(() => {});
+      }
+      const res = await api('/api/term/new', {
+        method: 'POST',
+        body: {
+          kind: info.kind,
+          cwd: t?.cwd || '',
+          resume: info.sessionId,
+          ...(t?.account?.id ? { account: t.account.id } : {}),
+        },
+      });
+      if (res?.id) {
+        select({ kind: 'term', id: res.id }, embedded ? 'split' : undefined);
+      } else {
+        throw new Error('새 터미널 ID를 받지 못했습니다');
+      }
+    } catch (err) {
+      toast(err?.message || '세션을 이어서 열지 못했습니다', 4000, 'danger');
+      btn.disabled = false;
+      btn.textContent = idleLabel;
+    }
+  };
+  const makeResumeBannerContent = (targetEl, info) => {
+    targetEl.replaceChildren();
+    const span = document.createElement('span');
+    span.textContent = `${info.kind} 세션이 종료/정지되었습니다 (${info.sessionId.slice(0, 8)})`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'background:var(--accent);color:var(--on-accent);border:0;border-radius:6px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer;margin-left:8px';
+    btn.textContent = '이 세션 이어서 실행 ↻';
+    btn.onclick = () => resumeSessionAction(info, btn, '이 세션 이어서 실행 ↻');
+    targetEl.append(span, btn);
+  };
+  let chatResumeEl = null;
+  const syncChatResumeBanner = (info) => {
+    const parent = chatHost?.parentElement;
+    if (!parent) return;
+    if (!chatResumeEl || !chatResumeEl.isConnected) {
+      chatResumeEl = parent.querySelector('#chatResumeBanner') || document.createElement('div');
+      chatResumeEl.id = 'chatResumeBanner';
+      chatResumeEl.setAttribute('role', 'status');
+      chatResumeEl.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 12px;padding:8px 12px;border-radius:8px;background:var(--panel);color:var(--text);border:1px solid var(--line-strong);font-size:12.5px';
+      const compHost = parent.querySelector('.composer, .chat-comp, [data-chat-comp]');
+      if (compHost && compHost.parentElement === parent) parent.insertBefore(chatResumeEl, compHost);
+      else chatHost.after(chatResumeEl);
+    }
+    makeResumeBannerContent(chatResumeEl, info);
+    chatResumeEl.hidden = false;
+  };
+  const showResumeBanner = (info) => {
+    if (!info?.sessionId) return;
+    resumeBannerShown = true;
+    if (connectionNote) {
+      connectionNote.style.background = 'var(--panel)';
+      connectionNote.style.color = 'var(--text)';
+      connectionNote.style.border = '1px solid var(--line-strong)';
+      connectionNote.style.boxShadow = '0 6px 20px rgba(0,0,0,0.28)';
+      makeResumeBannerContent(connectionNote, info);
+      connectionNote.hidden = false;
+    }
+    syncChatResumeBanner(info);
+  };
   const showConnection = (message) => {
+    if (!message && resumeBannerShown) return;
+    resumeBannerShown = false;
+    connectionNote.style.background = '';
+    connectionNote.style.color = '';
+    connectionNote.style.border = '';
+    connectionNote.style.boxShadow = '';
     connectionNote.textContent = message;
     connectionNote.hidden = !message;
+    if (chatResumeEl) chatResumeEl.hidden = true;
   };
   let ws, disposed = false, connected = false, exited = t?.exited != null;
   let polling = false, httpReady = false, cursor = '', inputChain = Promise.resolve();
@@ -493,6 +593,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     ws.send(JSON.stringify({ type: 'input', data }));
     return true;
   };
+  let lastCols = 0, lastRows = 0, resizeTimer = 0;
   const resize = () => {
     if (!current()) return;
     const show = visible();
@@ -503,18 +604,29 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     }
     if (!show) return;
     try { fit.fit(); } catch {}
-    if (ws?.readyState === WebSocket.OPEN && screen) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
-    else if (httpReady && screen) {
+    if (!screen || (screen.cols === lastCols && screen.rows === lastRows)) return;
+    lastCols = screen.cols;
+    lastRows = screen.rows;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
+    else if (httpReady) {
       flushInput();
       sendHttp({ cols: screen.cols, rows: screen.rows });
     }
   };
+  const scheduleResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 80);
+  };
   applyTerminalFont(screen, resize);
-  const layoutObserver = new ResizeObserver(resize);
+  const layoutObserver = new ResizeObserver(scheduleResize);
   layoutObserver.observe(wrapEl);
   const showExit = (code) => {
     exited = true;
     screen?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
+    const fallbackSid = (typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : t?.sessionId) || '';
+    const info = detectedResume || (fallbackSid && ['codex', 'claude', 'agy'].includes(t?.agent)
+      ? { kind: t.agent, sessionId: fallbackSid } : null);
+    if (info && (code !== 0 || detectedResume)) showResumeBanner(info);
   };
   const poll = async () => {
     if (!current() || exited || !polling || pollInFlight) return;
@@ -545,15 +657,37 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
     }
   };
-  const connect = () => {
-    if (!current() || exited || httpReady) return;
-    const socket = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}&t=${TOKEN}`);
-    if (!embedded) xws = socket;
+  let retryWsTimer = 0;
+  let pendingWriteChunks = [], writeRaf = 0;
+  const flushScreenWrite = () => {
+    writeRaf = 0;
+    if (!pendingWriteChunks.length || !current()) { pendingWriteChunks = []; return; }
+    const data = pendingWriteChunks.join('');
+    pendingWriteChunks = [];
+    screen?.write(data);
+    chatHost?._notifyOutput?.();
+  };
+  const queueScreenWrite = (data) => {
+    if (!data) return;
+    const hit = detectResumeFromText(data);
+    if (hit) detectedResume = hit;
+    pendingWriteChunks.push(data);
+    if (!writeRaf) writeRaf = requestAnimationFrame(flushScreenWrite);
+  };
+  const connect = (upgradeFromPoll = false) => {
+    if (!current() || exited || (httpReady && !upgradeFromPoll)) return;
+    clearTimeout(retryWsTimer);
+    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}&t=${TOKEN}`);
+    if (!upgradeFromPoll) ws = socket;
+    if (!embedded && !upgradeFromPoll) xws = socket;
     const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
     let opened = false;
     socket.onopen = () => {
       clearTimeout(timeout);
-      if (!current()) return;
+      if (!current()) { try { socket.close(); } catch {} return; }
+      if (upgradeFromPoll && ws && ws !== socket) { try { ws.close(); } catch {} }
+      ws = socket;
+      if (!embedded) xws = socket;
       opened = true;
       polling = false;
       httpReady = false;
@@ -561,18 +695,17 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       if (connected) screen?.write('\x1bc');
       connected = true;
       wasVisible = undefined;
+      lastCols = 0; lastRows = 0;
       showConnection('');
       resize();
     };
     socket.onmessage = (m) => {
-      if (!current()) return;
+      if (!current() || socket !== ws) return;
       const msg = JSON.parse(m.data);
-      if (msg.type === 'data') {
-        screen?.write(msg.data);
-        chatHost?._notifyOutput?.();
-      }
+      if (msg.type === 'data') queueScreenWrite(msg.data);
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
       if (msg.type === 'exit') {
+        flushScreenWrite();
         showExit(msg.code);
         void refreshOverview();
         chatHost?._notifyOutput?.();
@@ -581,9 +714,17 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     socket.onclose = () => {
       clearTimeout(timeout);
       if (!current() || exited) return;
+      if (upgradeFromPoll && socket !== ws) {
+        if (httpReady) retryWsTimer = setTimeout(() => connect(true), 10_000);
+        return;
+      }
       showConnection('터미널 연결이 끊겼습니다. 재연결 중…');
-      setTimeout(connect, opened ? 500 : 1500);
-      if (!opened && !polling) { polling = true; poll(); }
+      setTimeout(() => connect(false), opened ? 500 : 1500);
+      if (!opened && !polling) {
+        polling = true;
+        poll();
+        retryWsTimer = setTimeout(() => connect(true), 10_000);
+      }
     };
   };
   connect();
@@ -762,6 +903,10 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
   const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
   const cleanupTermListeners = () => {
+    clearTimeout(retryWsTimer);
+    clearTimeout(resizeTimer);
+    if (bottomRaf) { cancelAnimationFrame(bottomRaf); bottomRaf = 0; }
+    if (writeRaf) { cancelAnimationFrame(writeRaf); writeRaf = 0; }
     layoutObserver.disconnect();
     window.removeEventListener('resize', onResizeEv);
     window.removeEventListener('focus', onResizeEv);
@@ -905,7 +1050,7 @@ function viewTerm() {
           onClick: async () => {
             if (!confirm('이 터미널의 프로세스를 종료하고 닫을까요?')) return;
             await api('/api/term/close', { method: 'POST', body: { id: state.sel.id } });
-            await refreshOverview();
+            await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
             select({ kind: 'home' });
           },
         },

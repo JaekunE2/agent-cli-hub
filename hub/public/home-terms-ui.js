@@ -1016,7 +1016,7 @@ function viewTerms() {
     if (closeBtn) {
       e.stopPropagation();
       await api('/api/term/close', { method: 'POST', body: { id: closeBtn.dataset.termClose } });
-      await refreshOverview();
+      await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
       return viewTerms();
     }
     const rrBtn = e.target.closest('[data-rrefresh]');

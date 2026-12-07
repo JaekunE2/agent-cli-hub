@@ -698,7 +698,7 @@ function renderSide() {
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter((r) => isProjectSubRecent(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
   const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter((r) => !isProjectSubRecent(r)))
-    .slice(0, 18)
+    .slice(0, 40)
     .map((r) => {
       const lp = liveBySid.get(r.sessionId);
       const rank = lp ? 0 : 9;
@@ -1059,7 +1059,7 @@ $('#side')?.addEventListener('click', async (e) => {
     try {
       await api('/api/term/close', { method: 'POST', body: { id: t.id } });
       if (state.sel.kind === 'term' && String(state.sel.id) === String(t.id)) select({ kind: 'home' });
-      await refreshOverview();
+      await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
       toast(t.exited === null ? `세션을 종료했습니다: ${lbl}` : `목록에서 제거했습니다: ${lbl}`);
     } catch (er) {
       closeTerm.disabled = false;

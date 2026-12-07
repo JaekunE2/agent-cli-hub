@@ -876,7 +876,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ? 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.'
         : '터미널 호스트의 응답이 없습니다. 상태를 확인하세요.', ...(recovery && { delivery: 'not-sent' }) });
     }
-    if (!reuseTerm && b.fork) {
+    if (!reuseTerm && (b.fork || (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind)))) {
       autoConfirmBranchStartupPrompts(hub, t, 18000).catch(() => {});
     }
     if (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
@@ -1618,8 +1618,6 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             const sid = hub.termSessionId?.(t) || (info.codex ? hub.codexSessionOf?.(t) : null);
             if (sid) info.sessionId = sid;
           }
-          const rawBuf = typeof t.buf === 'string' ? t.buf.slice(-48000) : '';
-          info.recentText = rawBuf ? (hub.stripAnsi ? hub.stripAnsi(rawBuf) : rawBuf) : '';
           return info;
         });
         const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
@@ -2949,6 +2947,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
         hub.rememberProjectTerm(t);
         hub.forgetTerm(t);
+        if (typeof hub.refreshIndex === 'function') Promise.resolve(hub.refreshIndex()).catch(() => {});
         overviewStale();
       }
       send(res, 200, { ok: true });
