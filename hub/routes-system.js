@@ -401,6 +401,22 @@ function createSystemRoutes(hub) {
       return true;
     }
     const handedOffDotSessions = (hub._handedOffDotSessions ||= new Set());
+    const dotsSessions = (hub._dotsSessions ||= require('./dots-sessions').createDotsSessions({
+      dataFile: path.join(hub.baseDir || __dirname, 'data', 'dots-sessions.json'),
+      defaultCwd: hub.baseDir ? path.dirname(hub.baseDir) : process.cwd(),
+    }));
+    const HUB_DOT_GUIDE = [
+      '[Agent CLI Hub 연동 기본 지침 (1회 설정)]',
+      '사용자가 Hub 터미널 세션에 작업 지시를 원할 때만 답변에 아래 블록을 포함하세요 (일반 대화에는 넣지 마세요).',
+      '- 기존 세션 지정 시 target에 t:ID 또는 키워드, 새 세션 생성 시 target: new',
+      '```hub-dispatch',
+      'target: <t:ID | 키워드 | new>',
+      'cwd: <필요시 작업경로>',
+      'kind: <codex|claude>',
+      'prompt: <세션에 보낼 지시>',
+      '```',
+    ].join('\n');
+
     const startDotReplyRelay = async ({ replyTermId, codexHome = '', dotId = '' }) => {
       const tid = String(replyTermId || '').replace(/^t:/i, '').trim();
       if (!tid || !hub.dots) return false;
@@ -446,8 +462,42 @@ function createSystemRoutes(hub) {
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
       const armRelay = b?.replyTermId ? await startDotReplyRelay({ replyTermId: b.replyTermId, codexHome: b.codexHome || '', dotId: b.dotId || '' }) : null;
       const data = await hub.dots.sendMessage(b || {});
+      if (data.ok && b?.replyTermId) {
+        const tm = hub.terms.get(String(b.replyTermId)) || [...hub.terms.values()].find((x) => String(x.id) === String(b.replyTermId));
+        try { dotsSessions.share(String(b.replyTermId), true, { by: 'user', title: tm?.title || '' }); } catch {}
+      }
       if (data.ok && typeof armRelay === 'function') armRelay();
       send(res, data.ok ? 200 : 400, { ...data, relayingTo: data.ok && b?.replyTermId ? String(b.replyTermId) : '' });
+      return true;
+    }
+    if (p === '/api/dots/guide' && req.method === 'GET') {
+      send(res, 200, { ok: true, guide: HUB_DOT_GUIDE });
+      return true;
+    }
+    if (p === '/api/dots/sessions' && req.method === 'GET') {
+      send(res, 200, { ok: true, ...dotsSessions.state([...(hub.terms?.values?.() || [])]) });
+      return true;
+    }
+    if (p === '/api/dots/sessions/mode' && req.method === 'POST') {
+      const b = await body(req);
+      try {
+        const s = dotsSessions.setMode({ mode: b?.mode, cwd: b?.cwd });
+        send(res, 200, { ok: true, ...s });
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message });
+      }
+      return true;
+    }
+    if (p === '/api/dots/sessions/share' && req.method === 'POST') {
+      const b = await body(req);
+      try {
+        const tid = String(b?.term || '').replace(/^t:/i, '');
+        const tm = hub.terms.get(tid) || [...hub.terms.values()].find((x) => String(x.id) === tid);
+        const s = dotsSessions.share(b?.term, b?.on !== false, { by: 'user', title: tm?.title || '' });
+        send(res, 200, { ok: true, ...s });
+      } catch (e) {
+        send(res, 400, { ok: false, error: e.message });
+      }
       return true;
     }
     if (p === '/api/dots/insights' && req.method === 'POST') {
@@ -487,13 +537,13 @@ function createSystemRoutes(hub) {
       const data = await hub.dots.sendMessage({ codexHome: b.codexHome || '', dotId: targetDotId, message: msg });
       if (data.ok) {
         handedOffDotSessions.add(handoffKey);
+        try { dotsSessions.share(String(t.id), true, { by: 'user', title: t.title || '' }); } catch {}
         if (typeof armRelay === 'function') armRelay();
       }
       send(res, data.ok ? 200 : 400, { ...data, contextMode: isFirst ? 'initial' : 'followup', relayingTo: data.ok && b.replyBack !== false ? String(t.id) : '' });
       return true;
     }
-    if ((p === '/api/dots/open-hub-session' || p === '/api/dots/dispatch') && req.method === 'POST') {
-      const b = await body(req);
+    async function executeDotDispatch(b = {}, reqObj = req) {
       const dotName = String(b.dotName || 'Dot').trim().slice(0, 40);
       const context = String(b.context || '').trim().slice(0, 6000);
       const query = String(b.query || '').trim();
@@ -506,12 +556,11 @@ function createSystemRoutes(hub) {
 
       const liveTerms = [...(hub.terms?.values?.() || [])].filter((x) => x.exited === null && x.agent && x.agent !== 'shell');
 
-      // 1. Auto-discover matching open terminal or recent session from query / context
       if (!forceNew && !termId && !sessionId) {
         const probeText = `${query}\n${context}`.trim();
         const tidHit = /\bt:(\d+)\b/i.exec(probeText);
         if (tidHit) {
-          const hit = liveTerms.find((x) => String(x.id) === tidHit[1]);
+          const hit = [...(hub.terms?.values?.() || [])].find((x) => x.exited === null && String(x.id) === tidHit[1]);
           if (hit) { termId = String(hit.id); matchedBy = 'mention-t-id'; }
         }
         if (!termId && probeText) {
@@ -537,7 +586,6 @@ function createSystemRoutes(hub) {
           termId = String(liveTerms[0].id);
           matchedBy = 'single-live-term';
         }
-        // Fallback to recent closed sessions in SearchIndex
         if (!termId && hub.searchIndex?.recent) {
           const recents = hub.searchIndex.recent(40) || [];
           const tokens = `${query}\n${context}`.toLowerCase().split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 24);
@@ -557,14 +605,13 @@ function createSystemRoutes(hub) {
         }
       }
 
-      // If sessionId is already open in a live terminal, reuse that terminal
       if (!termId && sessionId && hub.termSessionId) {
         const openBySid = liveTerms.find((x) => hub.termSessionId(x) === sessionId);
         if (openBySid) { termId = String(openBySid.id); matchedBy = matchedBy || 'sessionId-live'; }
       }
 
-      const localBase = hub.localBaseUrl?.() || `http://127.0.0.1:${req.socket?.localPort || 7777}`;
-      const localToken = hub.localToken?.() || req.headers['x-token'] || '';
+      const localBase = hub.localBaseUrl?.() || `http://127.0.0.1:${reqObj.socket?.localPort || 7777}`;
+      const localToken = hub.localToken?.() || reqObj.headers['x-token'] || '';
       const callLocal = async (apiPath, payload) => {
         const r = await fetch(`${localBase}${apiPath}`, {
           method: 'POST',
@@ -577,51 +624,111 @@ function createSystemRoutes(hub) {
         return j;
       };
 
-      try {
-        if (termId) {
-          const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
-          if (!existing || existing.exited !== null) {
-            send(res, 404, { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' });
-            return true;
-          }
-          if (context) {
-            if (localToken) {
-              await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true });
-            } else {
-              existing.write?.(`${context}\r`);
-            }
-          }
-          send(res, 200, { ok: true, mode: 'existing-term', matchedBy: matchedBy || 'termId', term: hub.termInfo(existing) });
-          return true;
+      if (termId) {
+        const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
+        if (!existing || existing.exited !== null) {
+          return { code: 404, body: { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' } };
         }
+        if (context) {
+          if (localToken) {
+            await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true });
+          } else {
+            existing.write?.(`${context}\r`);
+          }
+        }
+        return { code: 200, body: { ok: true, mode: 'existing-term', matchedBy: matchedBy || 'termId', term: hub.termInfo(existing) } };
+      }
 
-        // Resume matched closed session or open a new working session
-        const recDoc = sessionId && hub.searchIndex?.get ? hub.searchIndex.get(sessionId) : null;
-        const kind = recDoc?.agent || requestedKind;
-        const cwd = requestedCwd || recDoc?.cwd || process.cwd();
-        const safeCwd = fs.existsSync(cwd) ? cwd : os.homedir();
-        if (localToken) {
-          const created = await callLocal('/api/term/new', {
-            kind,
-            cwd: safeCwd,
-            ...(sessionId ? { resume: sessionId } : {}),
-            ...(context ? { _rawPrompt: context } : {}),
-            skipPermissions: true,
-          });
-          send(res, 200, {
+      const dsState = dotsSessions.state();
+      const recDoc = sessionId && hub.searchIndex?.get ? hub.searchIndex.get(sessionId) : null;
+      const kind = recDoc?.agent || requestedKind;
+      const cwd = requestedCwd || recDoc?.cwd || dsState.cwd || process.cwd();
+      const safeCwd = fs.existsSync(cwd) ? cwd : os.homedir();
+      if (localToken) {
+        const created = await callLocal('/api/term/new', {
+          kind,
+          cwd: safeCwd,
+          ...(sessionId ? { resume: sessionId } : {}),
+          ...(context ? { _rawPrompt: context } : {}),
+          skipPermissions: true,
+        });
+        return {
+          code: 200,
+          body: {
             ok: true,
             mode: sessionId ? 'resumed-session' : 'new-session',
             matchedBy: matchedBy || (sessionId ? 'sessionId' : 'new'),
             term: created,
+          },
+        };
+      }
+
+      const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
+      const args = process.platform === 'win32' ? ['/c', kind] : [];
+      const t = hub.createTerm({ cwd: safeCwd, cmd, args, title: `${dotName} → ${kind}`, agent: kind });
+      if (context) setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
+      return { code: 200, body: { ok: true, mode: 'new-session', matchedBy: matchedBy || 'new', term: hub.termInfo(t) } };
+    }
+
+    if (p === '/api/dots/sessions/decide' && req.method === 'POST') {
+      const b = await body(req);
+      const id = String(b?.id || '').trim().toUpperCase();
+      const ok = b?.ok === true;
+      const reqItem = dotsSessions.getRequest(id);
+      if (!reqItem) { send(res, 404, { ok: false, error: `요청 ${id}을(를) 찾을 수 없습니다.` }); return true; }
+      if (!ok) {
+        const updated = dotsSessions.updateRequest(id, { status: 'denied' });
+        send(res, 200, { ok: true, request: updated, ...dotsSessions.state([...(hub.terms?.values?.() || [])]) });
+        return true;
+      }
+      dotsSessions.updateRequest(id, { status: 'approved' });
+      try {
+        const resDisp = await executeDotDispatch(reqItem, req);
+        if (resDisp.code === 200 && resDisp.body?.term?.id) {
+          dotsSessions.share(String(resDisp.body.term.id), true, { by: 'dot', req: id, title: resDisp.body.term.title || '' });
+          const updated = dotsSessions.updateRequest(id, { status: 'open', term: `t:${resDisp.body.term.id}` });
+          send(res, 200, { ok: true, request: updated, dispatch: resDisp.body, ...dotsSessions.state([...(hub.terms?.values?.() || [])]) });
+        } else {
+          const updated = dotsSessions.updateRequest(id, { status: 'failed', error: resDisp.body?.error || '실행 실패' });
+          send(res, resDisp.code, { ok: false, error: resDisp.body?.error || '실행 실패', request: updated });
+        }
+      } catch (e) {
+        const updated = dotsSessions.updateRequest(id, { status: 'failed', error: e.message });
+        send(res, 500, { ok: false, error: e.message, request: updated });
+      }
+      return true;
+    }
+
+    if ((p === '/api/dots/open-hub-session' || p === '/api/dots/dispatch') && req.method === 'POST') {
+      const b = await body(req);
+      const curState = dotsSessions.state([...(hub.terms?.values?.() || [])]);
+      const forceUser = b?.forceUser === true;
+      const explicitTid = String(b?.termId || '').replace(/^t:/i, '').trim();
+      const probeTid = explicitTid || (/\bt:(\d+)\b/i.exec(`${b?.query || ''}\n${b?.context || ''}`)?.[1] || '');
+      const isShared = probeTid ? dotsSessions.isGranted(probeTid) : false;
+
+      if (!forceUser && !isShared) {
+        if (curState.mode === 'off') {
+          send(res, 403, {
+            ok: false,
+            blocked: 'off',
+            error: 'Dot 세션 제어가 꺼져 있습니다. [Dot 세션]에서 모드를 켜거나 세션을 공유하세요.',
           });
           return true;
         }
+        if (curState.mode === 'ask') {
+          const reqObj = dotsSessions.createRequest({ ...(b || {}), ...(probeTid && !b?.termId ? { termId: probeTid } : {}) });
+          send(res, 202, { ok: true, pending: true, request: reqObj });
+          return true;
+        }
+      }
 
-        const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
-        const args = process.platform === 'win32' ? ['/c', kind] : [];
-        const t = hub.createTerm({ cwd: safeCwd, cmd, args, title: `${dotName} → ${kind}`, agent: kind });
-        if (context) setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
-        send(res, 200, { ok: true, mode: 'new-session', matchedBy: matchedBy || 'new', term: hub.termInfo(t) });
+      try {
+        const resDisp = await executeDotDispatch(b || {}, req);
+        if (resDisp.code === 200 && resDisp.body?.term?.id && !isShared) {
+          try { dotsSessions.share(String(resDisp.body.term.id), true, { by: forceUser ? 'user' : 'dot', title: resDisp.body.term.title || '' }); } catch {}
+        }
+        send(res, resDisp.code, resDisp.body);
         return true;
       } catch (err) {
         send(res, 500, { ok: false, error: err?.message || '세션 전달에 실패했습니다.' });

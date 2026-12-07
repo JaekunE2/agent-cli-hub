@@ -148,6 +148,9 @@
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
+        <button type="button" id="btnToggleSessions" title="Dot 세션 제어 · 공유 · 승인 관리">
+          <span class="row" style="gap:5px"><span>Dot 세션</span><span class="badge" id="dotSessBadge">ask</span></span>
+        </button>
         <button type="button" id="btnToggleInsights" title="남은 사용량 · 연결 PC · 자동화 보기">내 정보</button>
         <button type="button" class="float-hide" id="btnToggleSettings" title="연결 및 계정 설정">
           <span class="row" style="gap:5px"><span>연결 설정</span><span class="badge" id="progBadge">0%</span></span>
@@ -155,6 +158,33 @@
         <button type="button" id="btnRefresh" title="대화 새로고침">새로고침</button>
       </div>
     </header>
+
+    <!-- Collapsible Pickle-style Dot session control panel -->
+    <section class="settings-panel" id="sessionsPanel" hidden>
+      <div class="row" style="justify-content:space-between;gap:8px">
+        <div class="row" style="gap:8px">
+          <b>Dot 세션 제어</b>
+          <select id="selDotSessMode" aria-label="Dot 세션 제어 모드">
+            <option value="off">끔 (차단)</option>
+            <option value="ask">물어보고 열기 (권장)</option>
+            <option value="on">바로 열기</option>
+          </select>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" id="btnCopyDotGuide" title="Dot 기본 지침으로 붙여넣을 Hub 연동 안내 복사">연동 지침 복사</button>
+          <button type="button" id="btnSendDotGuide" title="현재 Dot에 Hub 연동 기본 지침 1회 전송">1회 지침 전송</button>
+        </div>
+      </div>
+      <div id="dotSessPendingHost"></div>
+      <div class="row" style="justify-content:space-between;gap:6px">
+        <span class="muted">공유된 세션 (Dot이 바로 지시 가능)</span>
+        <div class="row" style="gap:4px">
+          <select id="selDotShareTerm" style="min-width:140px;max-width:240px"><option value="">세션 선택…</option></select>
+          <button type="button" id="btnDotShareAdd">공유 추가</button>
+        </div>
+      </div>
+      <div class="grid" id="dotSessGrantsHost"></div>
+    </section>
 
     <!-- Collapsible Setup & MCP panel (full-page only) -->
     <section class="settings-panel float-hide" id="settingsPanel" hidden>
@@ -648,6 +678,11 @@
                 context: `[ChatGPT Dot(${dotName || 'Dot'}) 자동 지시]\n${blk.prompt}`,
               },
             });
+            if (r?.pending && r?.request) {
+              toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
+              void loadDotSessions();
+              continue;
+            }
             const tid = r?.term?.id;
             const title = r?.term?.title || (tid ? `t:${tid}` : '세션');
             if (tid) {
@@ -747,7 +782,12 @@
                 method: 'POST',
                 body: { dotName: dot?.name || 'Dot', context: `[ChatGPT Dot(${dot?.name || 'Dot'}) 지시]\n${pushReplyText}` },
               });
-              const tid = r?.term?.id;
+              if (r?.pending && r?.request) {
+              toast(`Dot 세션 요청 ${r.request.id} — [Dot 세션]에서 허용하세요.`);
+              void loadDotSessions();
+              continue;
+            }
+            const tid = r?.term?.id;
               const title = r?.term?.title || (tid ? `t:${tid}` : '새 세션');
               toast(`${tid ? `t:${tid} (${title})` : title} 세션으로 자동 지시했습니다.`);
               if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
@@ -847,6 +887,123 @@
       } finally { btn.disabled = false; }
     }
 
+    async function loadDotSessions() {
+      try {
+        const [s, ov] = await Promise.all([
+          api('/api/dots/sessions'),
+          api('/api/overview').catch(() => ({ terms: [] })),
+        ]);
+        const modeSel = document.getElementById('selDotSessMode');
+        if (modeSel) modeSel.value = s.mode || 'ask';
+        const pend = (s.reqs || []).filter((q) => q.status === 'pending');
+        const badge = document.getElementById('dotSessBadge');
+        if (badge) {
+          badge.textContent = pend.length ? `대기 ${pend.length}` : (s.mode || 'ask');
+          badge.className = `badge ${pend.length ? 'warn' : (s.mode === 'on' ? 'ok' : '')}`;
+        }
+        const liveTerms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
+        const shareSel = document.getElementById('selDotShareTerm');
+        if (shareSel) {
+          const grantedSet = new Set((s.grants || []).map((g) => g.term));
+          const avail = liveTerms.filter((t) => !grantedSet.has(`t:${t.id}`));
+          shareSel.innerHTML = '<option value="">세션 선택…</option>'
+            + avail.map((t) => `<option value="t:${esc(t.id)}">t:${esc(t.id)} · ${esc(t.title || t.agent || '세션')}</option>`).join('');
+        }
+        const pendHost = document.getElementById('dotSessPendingHost');
+        if (pendHost) {
+          pendHost.innerHTML = pend.length
+            ? `<div style="display:flex;flex-direction:column;gap:6px">${pend.map((q) => `
+              <div class="step" style="border-color:color-mix(in srgb,var(--warn) 45%,var(--line))">
+                <div style="min-width:0;flex:1">
+                  <b>${esc(q.id)}</b> · ${esc(q.title)}
+                  <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(q.cwd || q.kind || '')}</div>
+                </div>
+                <div class="row" style="gap:4px;flex:none">
+                  <button type="button" class="primary" data-dot-decide="${esc(q.id)}" data-ok="1">허용</button>
+                  <button type="button" data-dot-decide="${esc(q.id)}" data-ok="0">거절</button>
+                </div>
+              </div>`).join('')}</div>`
+            : '';
+          pendHost.querySelectorAll('[data-dot-decide]').forEach((b) => {
+            b.onclick = async () => {
+              b.disabled = true;
+              try {
+                const res = await api('/api/dots/sessions/decide', {
+                  method: 'POST',
+                  body: { id: b.dataset.dotDecide, ok: b.dataset.ok === '1' },
+                });
+                toast(b.dataset.ok === '1' ? `${b.dataset.dotDecide} 허용됨` : `${b.dataset.dotDecide} 거절됨`);
+                if (res?.request?.term && window.parent?.select) {
+                  window.parent.select({ kind: 'term', id: res.request.term.replace(/^t:/, '') });
+                }
+                await loadDotSessions();
+              } catch (err) { toast(`처리 실패: ${err.message}`); b.disabled = false; }
+            };
+          });
+        }
+        const grantsHost = document.getElementById('dotSessGrantsHost');
+        if (grantsHost) {
+          const grants = s.grants || [];
+          grantsHost.innerHTML = grants.length
+            ? grants.map((g) => `<div class="step">
+                <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  <b>${esc(g.term)}</b> · ${esc(g.title || (g.by === 'dot' ? 'Dot 생성' : '공유됨'))}
+                </span>
+                <div class="row" style="gap:4px;flex:none">
+                  <button type="button" data-dot-open="${esc(g.term.replace(/^t:/, ''))}">열기 ↗</button>
+                  <button type="button" data-dot-unshare="${esc(g.term)}">해제</button>
+                </div>
+              </div>`).join('')
+            : '<div class="muted">공유된 세션이 없습니다. @세션으로 전달하거나 위에서 세션을 공유할 수 있습니다.</div>';
+          grantsHost.querySelectorAll('[data-dot-open]').forEach((b) => {
+            b.onclick = () => { if (window.parent?.select) window.parent.select({ kind: 'term', id: b.dataset.dotOpen }); };
+          });
+          grantsHost.querySelectorAll('[data-dot-unshare]').forEach((b) => {
+            b.onclick = async () => {
+              await api('/api/dots/sessions/share', { method: 'POST', body: { term: b.dataset.dotUnshare, on: false } });
+              toast(`${b.dataset.dotUnshare} 공유 해제됨`);
+              await loadDotSessions();
+            };
+          });
+        }
+      } catch {}
+    }
+
+    document.getElementById('btnToggleSessions').onclick = () => {
+      const p = document.getElementById('sessionsPanel');
+      p.hidden = !p.hidden;
+      document.getElementById('btnToggleSessions').classList.toggle('active', !p.hidden);
+      if (!p.hidden) void loadDotSessions();
+    };
+    document.getElementById('selDotSessMode').onchange = async (e) => {
+      try {
+        await api('/api/dots/sessions/mode', { method: 'POST', body: { mode: e.target.value } });
+        toast(`Dot 세션 모드: ${e.target.value}`);
+        await loadDotSessions();
+      } catch (err) { toast(`모드 변경 실패: ${err.message}`); }
+    };
+    document.getElementById('btnDotShareAdd').onclick = async () => {
+      const val = document.getElementById('selDotShareTerm').value;
+      if (!val) return toast('공유할 세션을 선택하세요.');
+      await api('/api/dots/sessions/share', { method: 'POST', body: { term: val, on: true } });
+      toast(`${val} 공유됨`);
+      await loadDotSessions();
+    };
+    document.getElementById('btnCopyDotGuide').onclick = async () => {
+      const r = await api('/api/dots/guide');
+      await navigator.clipboard.writeText(r.guide || '');
+      toast('Dot 연동 기본 지침을 복사했습니다.');
+    };
+    document.getElementById('btnSendDotGuide').onclick = async () => {
+      const acc = currentAccount();
+      const dot = currentDot();
+      if (!acc || !dot) return toast('계정과 Dot을 먼저 선택하세요.');
+      const r = await api('/api/dots/guide');
+      await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: r.guide } });
+      toast(`${dot.name}에 Hub 연동 기본 지침을 1회 전송했습니다.`);
+      startFastReplyPoll();
+    };
+
     async function boot() {
       // Instant hydration from last cached conversation (0ms perceived load)
       try {
@@ -861,7 +1018,7 @@
       try {
         const st = await api('/api/dots/status');
         renderSettings(st);
-        await loadDotsForCurrentAccount();
+        await Promise.all([loadDotsForCurrentAccount(), loadDotSessions()]);
       } catch (err) { toast(`초기화 실패: ${err.message}`); }
     }
 

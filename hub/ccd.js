@@ -413,7 +413,42 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       console.log(termRaw && replyBack ? `sent to ChatGPT Dot (reply will relay back to t:${termRaw})` : 'sent to ChatGPT Dot');
       return;
     }
-    die('usage: ccd dot [status | list | send "메시지" | ask "메시지" --session t:<id>]');
+    if (sub === 'sessions') {
+      if (flags.mode !== undefined || flags.cwd !== undefined) {
+        const r = await api('/api/dots/sessions/mode', {
+          ...(flags.mode !== undefined ? { mode: flags.mode } : {}),
+          ...(flags.cwd !== undefined ? { cwd: flags.cwd } : {}),
+        });
+        if (!r.ok) die(r.error || 'Dot sessions update failed');
+        if (flags.json) return console.log(JSON.stringify(r, null, 2));
+        return console.log(`Dot sessions: ${r.mode}, cwd=${r.cwd}`);
+      }
+      const r = await api('/api/dots/sessions');
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      console.log(`Dot sessions: ${r.mode} (off | ask | on), cwd=${r.cwd}`);
+      for (const g of r.grants || []) console.log(`  ${g.term.padEnd(6)} ${g.by === 'dot' ? `opened by Dot (${g.req || '-'})` : 'shared by user'}${g.title ? ` · ${g.title}` : ''}`);
+      for (const q of (r.reqs || []).slice(-10)) console.log(`  ${q.id.padEnd(5)} ${q.status.padEnd(8)} ${q.term || ''} ${q.title}`);
+      return;
+    }
+    if (sub === 'share' || sub === 'unshare') {
+      const target = pos[2] || (SELF_TERM_ID ? `t:${SELF_TERM_ID}` : '');
+      if (!target) die(`usage: ccd dot ${sub} <t:N>`);
+      const r = await api('/api/dots/sessions/share', { term: target, on: sub === 'share' });
+      if (!r.ok) die(r.error || 'Dot share failed');
+      return console.log(`Dot shared sessions: ${(r.grants || []).map((g) => g.term).join(', ') || '(none)'}`);
+    }
+    if (sub === 'allow' || sub === 'deny') {
+      const rid = pos[2];
+      if (!rid) die(`usage: ccd dot ${sub} <D1>`);
+      const r = await api('/api/dots/sessions/decide', { id: rid, ok: sub === 'allow' });
+      if (!r.ok) die(r.error || 'Dot decide failed');
+      return console.log(`${r.request.id} → ${r.request.status}${r.request.term ? ` (${r.request.term})` : ''}`);
+    }
+    if (sub === 'guide') {
+      const r = await api('/api/dots/guide');
+      return console.log(r.guide || '');
+    }
+    die('usage: ccd dot [status | list | send "메시지" | ask "메시지" --session t:<id> | sessions [--mode off|ask|on] | share|unshare t:<id> | allow|deny <D1> | guide]');
   },
   async notebook() {
     const nbBase = process.env.GEMINI_NOTEBOOK_URL || `http://127.0.0.1:${process.env.GEMINI_NOTEBOOK_PORT || 4788}`;
