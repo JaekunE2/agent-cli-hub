@@ -514,13 +514,11 @@ function renderSide() {
     <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home">${ICO.home}<span class="snav-lbl">홈</span></button>
     <button type="button" class="snav-item${isPlan ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">일정</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
     <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
-    <div class="snav-apps-group">
-      <div class="snav-apps-hd">
-        <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
-        <button type="button" class="ghost icon-btn snav-apps-fold" data-apps-fold="1" aria-label="Apps 그룹 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 목록 접기/펼치기">${appsFolded ? '▸' : '▾'}</button>
-      </div>
-      <div class="snav-chips" data-snav-chips="1" aria-label="사이드바 고정 앱"${appsFolded ? ' hidden' : ''}></div>
+    <div class="snav-apps-row">
+      <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
+      <button type="button" class="ghost icon-btn snav-apps-fold" data-apps-fold="1" aria-label="Apps 하위 목록 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 하위 목록 접기/펼치기">${appsFolded ? '▸' : '▾'}</button>
     </div>
+    <div class="snav-sublist" data-snav-chips="1" aria-label="Apps 하위 메뉴"${appsFolded ? ' hidden' : ''}></div>
   </nav>`;
 
   // Section 0: Dedicated Favorites (Projects + Terminals + Recent Sessions — resolved live items only!)

@@ -186,12 +186,11 @@ function addPluginNav(force = false) {
   if (!host) return;
   if (!force && host.dataset.renderedChips === '1') return;
   host.dataset.renderedChips = '1';
-  const isChip = host.hasAttribute('data-snav-chips');
-  const cls = isChip ? 'snav-chip' : 'snav-item';
+  const cls = host.classList.contains('snav-sublist') ? 'snav-subitem' : 'snav-item';
   const cur = state.sel || {};
   const visible = window.HubSidebarApps.listAllItems().filter((it) => it.pinned);
   if (!visible.length) {
-    host.innerHTML = '<div class="srow-empty" style="grid-column:1/-1;padding:3px 6px;font-size:11.5px">Apps에서 사이드바에 고정할 앱을 선택하세요.</div>';
+    host.innerHTML = '<div class="srow-empty" style="padding:3px 6px;font-size:11.5px">Apps에서 ★로 고정하세요</div>';
     return;
   }
   host.innerHTML = visible.map((it) => {
