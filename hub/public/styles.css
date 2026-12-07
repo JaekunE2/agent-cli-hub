@@ -875,6 +875,7 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
   .ugrid-sys { grid-template-columns: minmax(0, 1fr); }
   .h-stats { gap: 10px; }
   .h-stat { padding: 14px; }
+  .toast-host { top: calc(env(safe-area-inset-top, 0px) + 56px); left: 12px; right: 12px; max-width: none; }
 }
 
 /* Dedicated embedded app frames (Dots, Gemini Notebook, CHBook): prevent outer double scrollbars */
@@ -906,9 +907,17 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
 .grp-bar > i.warn { background: var(--warn); }
 .grp-bar > i.hot { background: var(--danger); }
 .grp-res-extra { padding: 0 14px 8px 30px; display: flex; flex-direction: column; gap: 4px; }
+.grp-res-act { text-align: right; }
 @media (max-width: 960px) {
   .grp-res-hd { display: none; }
-  .grp-res-row { grid-template-columns: 1fr auto; gap: 6px 12px; }
-  .grp-res-cell { flex-direction: row; align-items: center; gap: 6px; }
+  .grp-res-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; padding: 12px; }
+  .grp-res-name { grid-column: 1 / -1; gap: 4px; }
+  .grp-res-sub { flex-wrap: wrap; padding-left: 15px; line-height: 1.4; }
+  .grp-res-cell { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--panel2) 55%, transparent); }
+  .grp-res-cell::before { content: attr(data-label); font-size: 11px; font-weight: 600; color: var(--muted); flex: none; }
+  .grp-res-cell .grp-res-val { text-align: right; min-width: 0; }
+  .grp-res-net { grid-column: 1 / -1; }
+  .grp-res-act { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+  .grp-res-extra { padding: 0 12px 10px 14px; }
   .grp-bar { display: none; }
 }

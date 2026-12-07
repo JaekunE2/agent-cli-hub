@@ -39,6 +39,14 @@
   .side { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); max-height: var(--mobile-vh, 100dvh); box-sizing: border-box; }
   #side { gap: 12px; padding: 8px 10px 14px; }
   .side .snav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .side .snav-search-row,
+  .side .snav-item[data-key="home"],
+  .side .snav-apps-row,
+  .side .snav-sublist { grid-column: 1 / -1; }
+  .side .snav-search-row { margin-bottom: 2px; }
+  .side .snav-sublist { margin: 2px 0 4px 10px; padding-left: 8px; }
+  .side .snav-subitem { min-height: 36px; height: 36px; padding: 0 8px; font-size: 13px; touch-action: pan-y; }
+  .side .snav-sub-grip { display: none; }
   .side button.snav-item { min-height: 36px; height: 36px; padding: 0 9px; gap: 6px; font-size: 12.5px; }
   .side .snav-kbd { display: none; }
   .side .srow { min-height: 38px; padding: 5px 9px; }

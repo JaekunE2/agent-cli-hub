@@ -487,12 +487,12 @@ function homeGroupResourcesHTML() {
           </div>
           <div class="grp-res-sub">${esc(subParts)}</div>
         </div>
-        <div class="grp-res-cell">${cpuCell}</div>
-        <div class="grp-res-cell">${ramCell}</div>
-        <div class="grp-res-cell">${gpuCell}</div>
-        <div class="grp-res-cell">${diskCell}</div>
-        <div class="grp-res-cell">${netCell}</div>
-        <div style="text-align:right">
+        <div class="grp-res-cell" data-label="CPU">${cpuCell}</div>
+        <div class="grp-res-cell" data-label="메모리">${ramCell}</div>
+        <div class="grp-res-cell" data-label="GPU">${gpuCell}</div>
+        <div class="grp-res-cell" data-label="디스크 I/O">${diskCell}</div>
+        <div class="grp-res-cell grp-res-net" data-label="네트워크">${netCell}</div>
+        <div class="grp-res-act">
           ${isOther ? '<span class="grp-res-val is-dim" style="font-size:11.5px">미배정</span>' : `<button type="button" class="ghost btn-sm" data-hgrp-add-res="${esc(g.id)}" title="서버 · 데이터 · 프로그램 리소스 수동 연결">+ 연결</button>`}
         </div>
       </div>
