@@ -571,7 +571,7 @@
         window.addEventListener('pointerup', onUp);
       });
       wrap.querySelector('[data-df-close]')?.addEventListener('click', () => { panel.hidden = true; });
-      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; select({ kind: 'apps', id: 'chatgpt-dots' }); });
+      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; select(window.HubPlugins?.views?.dots ? { kind: 'dots' } : { kind: 'apps', id: 'chatgpt-dots' }); });
       document.addEventListener('keydown', (ev) => {
         if (ev.key === 'Escape' && !panel.hidden) panel.hidden = true;
       });

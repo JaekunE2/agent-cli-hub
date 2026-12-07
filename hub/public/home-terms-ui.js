@@ -531,6 +531,8 @@ function viewHome() {
     const openApp = e.target.closest('[data-open-app]');
     if (openApp) {
       const appId = openApp.dataset.openApp;
+      if (appId === 'gemini-notebook' && HubPlugins?.views?.notebook) return select({ kind: 'notebook' });
+      if (appId === 'chatgpt-dots' && HubPlugins?.views?.dots) return select({ kind: 'dots' });
       return select({ kind: 'apps', id: appId });
     }
     const openProj = e.target.closest('[data-open-proj]');

@@ -105,6 +105,64 @@ window.HubPlugins = HubPlugins;
   };
 })();
 
+// Built-in dedicated full-height plugin views for ChatGPT Dots & Gemini Notebook
+function mountDedicatedFrame(titleHtml, iframeSrc, appId, extraBarHtml = '') {
+  setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
+    <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">${titleHtml}</h2>
+    <span style="flex:1"></span>
+    ${extraBarHtml}
+    ${appId ? `<button type="button" class="ghost btn-sm" data-ded-manage="${esc(appId)}" title="앱 시작/중지 · 설정 관리">앱 관리</button>` : ''}
+  </div>`);
+  $('#bar [data-ded-manage]')?.addEventListener('click', (e) => {
+    select({ kind: 'apps', id: e.currentTarget.dataset.dedManage });
+  });
+  const v = $('#view');
+  if (!v) return;
+  v.innerHTML = `<div style="height:100%;width:100%;display:flex;flex-direction:column;min-height:0">
+    <iframe src="${esc(iframeSrc)}" style="flex:1;width:100%;height:100%;min-height:calc(100vh - 52px);border:0;background:var(--bg)"></iframe>
+  </div>`;
+}
+
+HubPlugins.register({
+  id: 'chatgpt-dots',
+  nav: [{ key: 'dots', icon: '●', label: 'Dots' }],
+  views: {
+    dots() {
+      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
+      mountDedicatedFrame(
+        '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',
+        `/api/dots/app?t=${encodeURIComponent(tok)}`,
+        'chatgpt-dots'
+      );
+    },
+  },
+  open(param) {
+    if (param === 'dots' || param === 'chatgpt-dots') { select({ kind: 'dots' }); return true; }
+    return false;
+  },
+});
+
+HubPlugins.register({
+  id: 'gemini-notebook',
+  nav: [{ key: 'notebook', icon: '📒', label: '노트북' }],
+  views: {
+    notebook() {
+      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
+      const src = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}/` : 'http://127.0.0.1:4788/';
+      mountDedicatedFrame(
+        '📒 Gemini Notebook',
+        src,
+        'gemini-notebook',
+        `<a class="btnlike btn-sm" href="${esc(src)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`
+      );
+    },
+  },
+  open(param) {
+    if (param === 'notebook' || param === 'gemini-notebook') { select({ kind: 'notebook' }); return true; }
+    return false;
+  },
+});
+
 const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
 let _sidebarInstalledApps = [];
 let _sidebarAppsFetched = false;
@@ -131,18 +189,13 @@ window.HubSidebarApps = {
       const pinned = key in pins ? !!pins[key] : true;
       items.push({ key, label: n.label, icon: n.icon || '🧩', kind: 'plugin', pinned });
     }
-    if (!seen.has('apps:chatgpt-dots')) {
-      seen.add('apps:chatgpt-dots');
-      const key = 'apps:chatgpt-dots';
-      items.push({ key, label: 'Dots', icon: '●', kind: 'builtin', pinned: key in pins ? !!pins[key] : true });
-    }
     if (!seen.has('chbook')) {
       seen.add('chbook');
       const key = 'chbook';
       items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true });
     }
     for (const app of installedApps || []) {
-      if (!app?.id || app.id === 'chatgpt-dots') continue;
+      if (!app?.id || app.id === 'chatgpt-dots' || app.id === 'gemini-notebook') continue;
       const key = `apps:${app.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -196,7 +249,7 @@ function addPluginNav(force = false) {
   host.innerHTML = visible.map((it) => {
     const [kind, id] = it.key.split(':');
     const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
-    const icoHtml = it.key === 'apps:chatgpt-dots'
+    const icoHtml = it.key === 'dots'
       ? '<span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
       : `<span class="snav-ico" aria-hidden="true">${esc(it.icon)}</span>`;
     return `<button type="button" class="${cls}${sel ? ' sel' : ''}" data-key="${esc(it.key)}" data-side-app-chip="1" title="${esc(it.label)}">${icoHtml}<span>${esc(it.label)}</span></button>`;
