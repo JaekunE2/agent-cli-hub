@@ -246,7 +246,22 @@ function homeListsHTML() {
 }
 
 let homeExtrasAt = 0;
+let homeGroupMetricsAt = 0;
+function loadHomeGroupMetrics(force = false) {
+  const now = Date.now();
+  if (!force && now - homeGroupMetricsAt < 5_000) return;
+  homeGroupMetricsAt = now;
+  api(`/api/session-groups/metrics${force ? '?force=1' : ''}`).then((r) => {
+    if (r?.byGroup) {
+      state.groupMetrics = r.byGroup;
+      state.groupMetricsTotalRam = Number(r.totalRamBytes || 0);
+      state.groupMetricsAt = r.at || Date.now();
+      if (state.sel.kind === 'home') updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
+    }
+  }).catch(() => {});
+}
 function loadHomeExtras() {
+  loadHomeGroupMetrics(false);
   const now = Date.now();
   if (now - homeExtrasAt < 10_000) return;
   homeExtrasAt = now;
@@ -292,8 +307,25 @@ function homeGroupResourcesHTML() {
     return `<button type="button" class="badge ${cls}" data-hgrp-go-srv="${esc(s.id)}" style="cursor:pointer" title="서버 상세 보기">${esc(s.name || s.id)} · ${s.reachable ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'} ↗</button>`;
   };
 
-  const normPath = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const pathMatches = (a, b) => a && b && (a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`));
+  const fmtMemBytes = (b) => {
+    const n = Number(b || 0);
+    if (n <= 0) return '0 MB';
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n >= 1024 * 1024) return `${Math.round(n / (1024 * 1024))} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  };
+  const fmtGpuMb = (mb) => {
+    const n = Number(mb || 0);
+    if (n <= 0) return '0 MB';
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} GB`;
+    return `${Math.round(n)} MB`;
+  };
+  const fmtIoBps = (bps) => {
+    const n = Number(bps || 0);
+    if (n <= 0) return '';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB/s`;
+    return `${Math.max(1, Math.round(n / 1024))} KB/s`;
+  };
   const agentLabel = (t) => {
     const a = String(t.agent || '').toLowerCase();
     if (a === 'claude' || t.claude) return 'Claude';
@@ -302,139 +334,150 @@ function homeGroupResourcesHTML() {
     return '셸';
   };
 
+  const metricsMap = state.groupMetrics && typeof state.groupMetrics === 'object' ? state.groupMetrics : null;
+  const totalRam = Number(state.groupMetricsTotalRam || 0) || (32 * 1024 * 1024 * 1024);
+  const totalGpuMb = (Array.isArray(state.gpu?.gpus) && state.gpu.gpus.length)
+    ? state.gpu.gpus.reduce((s, x) => s + Number(x.memTotal || x.memoryTotal || 0), 0) || 16384
+    : 16384;
   const gpuAll = [...(state.gpu?.active || []), ...(state.gpu?.waiting || [])];
-  const allApps = Array.isArray(state.homeApps) ? state.homeApps : [];
-  const allScheds = Array.isArray(state.homeSchedules) ? state.homeSchedules : [];
+
+  const barHtml = (pct, tone = '') => {
+    const w = Math.max(0, Math.min(100, Math.round(pct)));
+    return `<div class="grp-bar"><i class="${tone}" style="width:${w}%"></i></div>`;
+  };
 
   const cards = groups.map((g) => {
     const terms = groupTerms(g.id);
     const resList = Array.isArray(g.resources) ? g.resources : [];
     const hostIds = new Set(resList.map((r) => r.hostId).filter((x) => x && x !== 'local'));
+    const m = metricsMap ? metricsMap[g.id] : null;
 
-    // Group active status & runtime breakdown (without showing individual session titles)
     let busyN = 0, inputN = 0;
     const cliCounts = new Map();
-    const cwdMap = new Map(); // norm -> { raw, branches: Set, busy: number, total: number }
+    const cwds = new Set();
     for (const t of terms) {
       const st = typeof termStateOf === 'function' ? termStateOf(t) : t.status;
-      const isBusy = st === 'busy' || t.status === 'busy';
-      if (isBusy) busyN++;
+      if (st === 'busy' || t.status === 'busy') busyN++;
       if (t.needsInput) inputN++;
       const al = agentLabel(t);
       cliCounts.set(al, (cliCounts.get(al) || 0) + 1);
-      const rawCwd = String(t.cwd || '').trim();
-      const nc = normPath(rawCwd);
-      if (nc) {
-        const cur = cwdMap.get(nc) || { raw: rawCwd, branches: new Set(), busy: 0, total: 0 };
-        cur.total++;
-        if (isBusy) cur.busy++;
-        const brName = typeof t.branch === 'string' ? t.branch : (t.branch?.name || t.branch?.current || t.branch?.branch || '');
-        if (brName) cur.branches.add(String(brName));
-        cwdMap.set(nc, cur);
-      }
+      const nc = String(t.cwd || '').replace(/\\/g, '/').toLowerCase();
+      if (nc) cwds.add(nc);
     }
-    const cwds = [...cwdMap.keys()];
-    const resPaths = resList.map((r) => normPath(r.path)).filter(Boolean);
-    const allGroupPaths = [...new Set([...cwds, ...resPaths])];
 
     const jobs = gpuAll.filter((j) => {
-      const jc = normPath(j.cwd);
-      if (jc && allGroupPaths.some((c) => pathMatches(jc, c))) return true;
+      const jc = String(j.cwd || '').replace(/\\/g, '/').toLowerCase();
+      if (jc && [...cwds].some((c) => jc === c || jc.startsWith(`${c}/`))) return true;
       const gh = String(j.gpu || j.asked || '').split(':')[0];
       return gh && hostIds.has(gh);
     });
-    const matchedApps = allApps.filter((a) => {
-      const running = a.status === 'running' || a.running;
-      if (!running) return false;
-      const ac = normPath(a.cwd);
-      return ac && allGroupPaths.some((c) => pathMatches(ac, c));
-    });
-    const matchedScheds = allScheds.filter((s) => {
-      if (s.enabled === false) return false;
-      const sc = normPath(s.cwd || s.projectCwd);
-      return sc && allGroupPaths.some((c) => pathMatches(sc, c));
-    });
 
-    // Live runtime rows (what is actually running / active inside this group)
-    const liveRows = [];
-    for (const j of jobs) {
-      const active = j.status === 'active' || j.status === 'running';
-      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
-        <span class="badge ${active ? 'ok' : 'c'}">GPU ${active ? '실행 중' : '대기'}</span>
-        <b style="font-size:12.5px">${esc(j.label || j.id)}</b>
-        ${j.gpu ? `<span class="badge">${esc(j.gpu)}</span>` : ''}
-        ${j.mem ? `<span class="ums" style="margin:0">${esc(j.mem)}</span>` : ''}
-      </div>`);
-    }
-    for (const a of matchedApps) {
-      const urlClean = a.entryUrl && !String(a.entryUrl).includes('{{') ? a.entryUrl : '';
-      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
-        <span class="badge ok">앱 · 실행 중</span>
-        <span style="font-size:12.5px;font-weight:500">${esc(a.name || a.id)}</span>
-        ${urlClean ? `<code style="font-size:11.5px;color:var(--muted)">${esc(urlClean)}</code>` : ''}
-      </div>`);
-    }
-    for (const s of matchedScheds) {
-      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
-        <span class="badge">스케줄</span>
-        <span style="font-size:12.5px">${esc(s.name || s.title || s.id)}</span>
-        ${s.cron || s.every ? `<span class="ums" style="margin:0">${esc(s.cron || s.every)}</span>` : ''}
-      </div>`);
-    }
-    for (const cw of cwdMap.values()) {
-      const br = [...cw.branches].join(', ');
-      liveRows.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-top:1px solid var(--line)">
-        <span class="badge ${cw.busy ? 'ok' : 'c'}">작업 폴더${cw.busy ? ` · 실행 ${cw.busy}` : ''}</span>
-        <code style="font-size:12px;word-break:break-all">${esc(cw.raw)}</code>
-        ${br ? `<span class="badge">${esc(br)}</span>` : ''}
-      </div>`);
-    }
+    const hasActive = terms.length > 0;
+    const loading = hasActive && !m;
+    const cpuPct = m ? Number(m.cpuPct || 0) : 0;
+    const ramBytes = m ? Number(m.ramBytes || 0) : 0;
+    const ramPct = Math.min(100, (ramBytes / totalRam) * 100);
+    const gpuMb = m ? Number(m.gpuMemMb || 0) : 0;
+    const gpuPct = Math.min(100, (gpuMb / totalGpuMb) * 100);
+    const diskBps = m ? Number(m.diskBps || 0) : 0;
+    const diskBytes = m ? Number(m.diskBytes || 0) : 0;
+    const netEst = m ? Number(m.netEstablished || 0) : 0;
+    const ports = m && Array.isArray(m.netListenPorts) ? m.netListenPorts : [];
 
-    const resRows = resList.map((r) => `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-top:1px solid var(--line)">
+    const cpuCell = !hasActive
+      ? '<span class="grp-res-val is-dim">—</span>'
+      : loading
+        ? '<span class="grp-res-val is-dim">…</span>'
+        : `<span class="grp-res-val${cpuPct >= 40 ? ' is-hot' : cpuPct >= 5 ? ' is-act' : cpuPct === 0 ? ' is-dim' : ''}">${cpuPct.toFixed(1)}%</span>${barHtml(cpuPct, cpuPct >= 40 ? 'hot' : cpuPct >= 15 ? 'warn' : 'ok')}`;
+
+    const ramCell = !hasActive
+      ? '<span class="grp-res-val is-dim">—</span>'
+      : loading
+        ? '<span class="grp-res-val is-dim">…</span>'
+        : `<span class="grp-res-val${ramBytes >= 2 * 1024 * 1024 * 1024 ? ' is-hot' : ramBytes === 0 ? ' is-dim' : ''}">${ramBytes > 0 ? fmtMemBytes(ramBytes) : '—'}</span>${ramBytes > 0 ? barHtml(Math.max(ramPct, 3), ramPct >= 25 ? 'warn' : '') : ''}`;
+
+    const gpuCell = !hasActive || loading
+      ? `<span class="grp-res-val is-dim">${loading ? '…' : '—'}</span>`
+      : gpuMb > 0
+        ? `<span class="grp-res-val is-act">${fmtGpuMb(gpuMb)}</span>${barHtml(Math.max(gpuPct, 4), gpuPct >= 70 ? 'hot' : 'ok')}`
+        : '<span class="grp-res-val is-dim">—</span>';
+
+    const bpsTxt = fmtIoBps(diskBps);
+    const diskCell = !hasActive || loading
+      ? `<span class="grp-res-val is-dim">${loading ? '…' : '—'}</span>`
+      : bpsTxt
+        ? `<span class="grp-res-val is-act">${bpsTxt}</span>`
+        : diskBytes > 0
+          ? `<span class="grp-res-val is-dim" title="누적 디스크 I/O">${fmtMemBytes(diskBytes)}</span>`
+          : '<span class="grp-res-val is-dim">—</span>';
+
+    const netCell = !hasActive || loading
+      ? `<span class="grp-res-val is-dim">${loading ? '…' : '—'}</span>`
+      : ports.length
+        ? `<span class="grp-res-val is-act" title="리스닝 포트 · 활성 연결 ${netEst}">${ports.map((p) => `:${p}`).join(' ')}</span>`
+        : netEst > 0
+          ? `<span class="grp-res-val" title="활성 TCP 연결 수">연결 ${netEst}</span>`
+          : '<span class="grp-res-val is-dim">—</span>';
+
+    const statusTxt = busyN ? `작업 중 ${busyN}` : inputN ? `입력 대기 ${inputN}` : terms.length ? `대기 ${terms.length}` : '세션 없음';
+    const cliTxt = cliCounts.size ? [...cliCounts.entries()].map(([k, n]) => `${k} ${n}`).join(' · ') : '';
+    const procTxt = m && m.procCount > 0 ? `프로세스 ${m.procCount}` : '';
+    const subParts = [statusTxt, cliTxt, procTxt].filter(Boolean).join(' · ');
+
+    const extraParts = [];
+    if (jobs.length) {
+      extraParts.push(`<div class="ums" style="margin:0">GPU 대기열: ${jobs.map((j) => `${esc(j.label || j.id)} (${j.status === 'active' ? '실행' : '대기'})`).join(', ')}</div>`);
+    }
+    for (const r of resList) {
+      extraParts.push(`<div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-top:1px dashed var(--line)">
         <div class="row" style="gap:6px;flex-wrap:wrap;min-width:0;align-items:center">
           <span class="badge">${esc(GROUP_RES_ROLES[r.role] || r.role)}</span>
           ${srvBadge(r.hostId)}
-          ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
+          ${r.path ? `<code style="font-size:11.5px;word-break:break-all">${esc(r.path)}</code>` : ''}
           ${r.note ? `<span class="ums" style="margin:0">${esc(r.note)}</span>` : ''}
         </div>
         <button type="button" class="danger ghost btn-sm" data-hgrp-del-res="${esc(r.id)}" data-hgrp-id="${esc(g.id)}" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">삭제</button>
       </div>`);
+    }
 
-    const allDetailRows = [...liveRows, ...resRows].join('')
-      || '<div class="ums" style="margin:2px 0 0">현재 실행 중인 작업 · 연결된 리소스 없음</div>';
-
-    const statusBadge = busyN
-      ? `<span class="badge ok">작업 중 ${busyN}</span>`
-      : inputN
-        ? `<span class="badge lim">입력 대기 ${inputN}</span>`
-        : terms.length
-          ? `<span class="badge">대기 중 ${terms.length}</span>`
-          : '<span class="badge">세션 없음</span>';
-    const cliSummary = cliCounts.size
-      ? `<span class="ums" style="margin:0">${[...cliCounts.entries()].map(([k, n]) => `${k} ${n}`).join(' · ')}</span>`
-      : '';
-
-    return `<div class="m-row" data-home-grp-card="${esc(g.id)}" style="cursor:default;flex-direction:column;align-items:stretch;gap:6px;padding:12px 14px">
-      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <div class="row" style="gap:7px;align-items:center;flex-wrap:wrap">
-          <span style="width:9px;height:9px;border-radius:50%;background:${esc(g.color || 'var(--accent)')};display:inline-block"></span>
-          <b>${esc(g.name)}</b>
-          ${statusBadge}
-          ${cliSummary}
-          ${resList.length ? `<span class="badge c">연결 리소스 ${resList.length}</span>` : ''}
+    return `<div class="grp-res-item" data-home-grp-card="${esc(g.id)}">
+      <div class="grp-res-row">
+        <div class="grp-res-name">
+          <div class="grp-res-title">
+            <span class="grp-res-dot" style="background:${esc(g.color || 'var(--accent)')}"></span>
+            <b>${esc(g.name)}</b>
+            ${busyN ? '<span class="badge ok" style="font-size:10.5px;padding:1px 6px">실행 중</span>' : ''}
+          </div>
+          <div class="grp-res-sub">${esc(subParts)}</div>
         </div>
-        <button type="button" class="btn-sm" data-hgrp-add-res="${esc(g.id)}">+ 리소스 연결</button>
+        <div class="grp-res-cell">${cpuCell}</div>
+        <div class="grp-res-cell">${ramCell}</div>
+        <div class="grp-res-cell">${gpuCell}</div>
+        <div class="grp-res-cell">${diskCell}</div>
+        <div class="grp-res-cell">${netCell}</div>
+        <div style="text-align:right">
+          <button type="button" class="ghost btn-sm" data-hgrp-add-res="${esc(g.id)}" title="서버 · 데이터 · 프로그램 리소스 수동 연결">+ 연결</button>
+        </div>
       </div>
-      <div style="margin-top:2px">${allDetailRows}</div>
+      ${extraParts.length ? `<div class="grp-res-extra">${extraParts.join('')}</div>` : ''}
     </div>`;
   }).join('');
+
+  const bodyHtml = cards
+    ? `<div class="grp-res-list">
+        <div class="grp-res-hd">
+          <span>세션 그룹</span><span>CPU</span><span>메모리</span><span>GPU</span><span>디스크 I/O</span><span>네트워크</span><span style="text-align:right">리소스</span>
+        </div>
+        ${cards}
+      </div>`
+    : '<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 리소스를 한눈에 볼 수 있습니다.</div>';
 
   return `<section class="sheet" style="margin-top:14px">
     <div class="sheet-hd">
       <h2>세션 그룹별 사용 리소스 <span class="badge">${groups.length}</span></h2>
       <button type="button" class="ghost btn-sm" data-hgrp-manage="1">그룹 관리</button>
     </div>
-    <div>${cards || '<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 서버 · 데이터 · 프로그램 리소스를 묶어 볼 수 있습니다.</div>'}</div>
+    ${bodyHtml}
   </section>`;
 }
 

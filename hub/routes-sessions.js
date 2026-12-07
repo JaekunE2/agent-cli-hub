@@ -1608,6 +1608,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { favs: hub.liveFavs() });
       return true;
     }
+    if (p === '/api/session-groups/metrics' && req.method === 'GET') {
+      try {
+        const { getSessionGroupMetrics } = require('./session-group-metrics');
+        const force = url.searchParams.get('force') === '1';
+        const data = await getSessionGroupMetrics({
+          terms: [...hub.terms.values()],
+          sessionGroups: hub.loadSessionGroups(),
+        }, { force });
+        send(res, 200, { ok: true, ...data });
+      } catch (e) {
+        send(res, 500, { ok: false, error: e.message });
+      }
+      return true;
+    }
     if (p === '/api/session-groups' && req.method === 'GET') {
       send(res, 200, { ok: true, sessionGroups: hub.loadSessionGroups() });
       return true;
