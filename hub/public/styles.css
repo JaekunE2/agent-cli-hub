@@ -252,6 +252,8 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
 .snav-subitem.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
 .snav-subitem.is-pinned-bottom { margin-top: 4px; padding-top: 2px; border-top: 1px dashed var(--line); }
 .snav-subitem > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.snav-app-img { width: 18px; height: 18px; border-radius: 5px; object-fit: cover; flex: none; display: inline-block; }
+.app-tile-ico { width: 22px; height: 22px; border-radius: 6px; object-fit: cover; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
 .snav-sub-grip { font-size: 11px; color: var(--muted); opacity: 0; letter-spacing: -1px; flex: none; transition: opacity .12s; }
 .snav-subitem:hover .snav-sub-grip { opacity: .75; }
 .snav-item { display: flex; width: 100%; align-items: center; gap: 9px; height: 34px; min-height: 34px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text); transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); user-select: none; }

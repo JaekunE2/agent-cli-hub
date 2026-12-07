@@ -428,12 +428,35 @@
     }
   });
 
+  let _chbookCfgCache = null;
+  function preloadChbookConfig() {
+    api('/api/chbook/config').then((cfg) => { _chbookCfgCache = cfg || null; }).catch(() => {});
+  }
+  setTimeout(preloadChbookConfig, 800);
+
   async function openCHBookWeb() {
+    // Open synchronously using cached launchUrl so browser popup-blocker never blocks it
+    if (_chbookCfgCache?.launchUrl && String(_chbookCfgCache?.displayName || '').trim()) {
+      const win = window.open(_chbookCfgCache.launchUrl, '_blank', 'noopener,noreferrer');
+      preloadChbookConfig();
+      if (win) return;
+    }
     try {
       const cfg = await api('/api/chbook/config');
+      _chbookCfgCache = cfg || null;
       const hasName = !!String(cfg?.displayName || '').trim();
       if (cfg?.launchUrl && hasName) {
-        window.open(cfg.launchUrl, '_blank', 'noopener,noreferrer');
+        const win = window.open(cfg.launchUrl, '_blank', 'noopener,noreferrer');
+        if (!win) {
+          openDrawer({
+            title: 'CHBook 열기',
+            width: 380,
+            bodyHTML: `<div style="display:flex;flex-direction:column;gap:10px">
+              <p class="ums" style="margin:0">브라우저 팝업 차단으로 자동 열기가 막혔습니다. 아래 버튼을 눌러 CHBook을 열어주세요.</p>
+              <a class="btnlike primary" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer" style="justify-content:center">CHBook 새 창으로 열기 ↗</a>
+            </div>`,
+          });
+        }
         return;
       }
       const d = openDrawer({
@@ -458,6 +481,7 @@
           const displayName = form.querySelector('#chbQuickName')?.value.trim() || '';
           if (!displayName) return;
           const saved = await api('/api/chbook/config', { method: 'POST', requireOk: true, body: { displayName } });
+          _chbookCfgCache = saved || null;
           api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true } }).catch(() => {});
           d.close();
           if (saved?.launchUrl) window.open(saved.launchUrl, '_blank', 'noopener,noreferrer');

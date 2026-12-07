@@ -163,10 +163,58 @@ HubPlugins.register({
   },
 });
 
+HubPlugins.register({
+  id: 'chbook',
+  nav: [{ key: 'chbook', icon: '📘', label: 'CHBook' }],
+  views: {
+    async chbook() {
+      setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
+        <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">📘 CHBook</h2>
+        <span style="flex:1"></span>
+        <span id="chbExtSlot"></span>
+      </div>`);
+      const v = $('#view');
+      if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
+      try {
+        const cfg = await api('/api/chbook/config');
+        const hasName = !!String(cfg?.displayName || '').trim();
+        if (cfg?.launchUrl && hasName) {
+          const ext = $('#chbExtSlot');
+          if (ext) ext.innerHTML = `<a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;
+          if (v) {
+            v.innerHTML = `<div style="height:100%;width:100%;display:flex;flex-direction:column;min-height:0">
+              <iframe src="${esc(cfg.launchUrl)}" style="flex:1;width:100%;height:100%;min-height:calc(100vh - 52px);border:0;background:var(--bg)"></iframe>
+            </div>`;
+          }
+          return;
+        }
+        window.HUB_OPS?.openCHBookWeb?.();
+      } catch (err) {
+        if (v) v.innerHTML = `<div class="err" style="padding:16px">CHBook 연결 실패: ${esc(err.message)}</div>`;
+      }
+    },
+  },
+  open(param) {
+    if (param === 'chbook') { select({ kind: 'chbook' }); return true; }
+    return false;
+  },
+});
+
 const SIDEBAR_APPS_PREF_KEY = 'hub.side.appsPins.v1';
 const SIDEBAR_APPS_ORDER_KEY = 'hub.side.appsOrder.v1';
+const SIDEBAR_APPS_ICONS_KEY = 'hub.side.appsIcons.v1';
 let _sidebarInstalledApps = [];
 let _sidebarAppsFetched = false;
+
+function readSidebarAppIcons() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_APPS_ICONS_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function writeSidebarAppIcons(map) {
+  try { localStorage.setItem(SIDEBAR_APPS_ICONS_KEY, JSON.stringify(map)); } catch {}
+}
 
 function readSidebarAppPins() {
   try {
@@ -267,6 +315,28 @@ window.HubSidebarApps = {
     _sidebarAppsFetched = true;
     addPluginNav(true);
   },
+  getCustomIcon(key) {
+    return readSidebarAppIcons()[key] || '';
+  },
+  setCustomIcon(key, iconVal) {
+    const map = readSidebarAppIcons();
+    const v = String(iconVal || '').trim();
+    if (v) map[key] = v;
+    else delete map[key];
+    writeSidebarAppIcons(map);
+    addPluginNav(true);
+  },
+  renderIconHTML(key, fallbackIcon = '▦', imgCls = 'snav-app-img') {
+    const custom = this.getCustomIcon(key);
+    const val = custom || fallbackIcon;
+    if (/^data:image\//i.test(val)) {
+      return `<img class="${imgCls}" src="${esc(val)}" alt="" aria-hidden="true">`;
+    }
+    if (!custom && key === 'dots') {
+      return '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>';
+    }
+    return `<span class="snav-ico" aria-hidden="true">${esc(val)}</span>`;
+  },
   refresh() { addPluginNav(true); },
 };
 
@@ -298,9 +368,7 @@ function addPluginNav(force = false) {
   host.innerHTML = visible.map((it) => {
     const [kind, id] = it.key.split(':');
     const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
-    const icoHtml = it.key === 'dots'
-      ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
-      : `<span class="snav-ico" aria-hidden="true">${esc(it.icon)}</span>`;
+    const icoHtml = window.HubSidebarApps.renderIconHTML(it.key, it.icon, 'snav-app-img');
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
     const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
     return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(it.label)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(it.label)}</span>${grip}</button>`;
@@ -382,10 +450,6 @@ $('#side')?.addEventListener('click', (e) => {
   if (Date.now() - _justDraggedAppAt < 250) { e.stopImmediatePropagation(); return; }
   e.stopImmediatePropagation();
   const key = chip.dataset.key || '';
-  if (key === 'chbook') {
-    window.HUB_OPS?.openCHBookWeb?.();
-    return;
-  }
   const [kind, id] = key.split(':');
   select(id ? { kind, id } : { kind });
 }, true);
