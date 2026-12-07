@@ -248,13 +248,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .quiz-wrap { display: flex; flex-direction: column; gap: 14px; }
 .quiz-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .quiz-card { padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
-.quiz-q { font-weight: 600; font-size: 13.5px; line-height: 1.5; }
-.quiz-q-num { color: var(--accent); margin-right: 6px; }
+.quiz-q { font-weight: 600; font-size: 13.5px; line-height: 1.5; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.quiz-q-num { color: var(--accent); flex: none; }
+.quiz-q code, .quiz-opt code, .quiz-hint code { padding: 1px 5px; border-radius: 4px; background: var(--accent-dim); font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 500; }
 .quiz-opts { display: flex; flex-direction: column; gap: 6px; }
+.quiz-opts.is-ox { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.quiz-opts.is-ox .quiz-opt { justify-content: center; font-weight: 700; font-size: 15px; padding: 11px 14px; }
 .quiz-opt { text-align: left; width: 100%; padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); cursor: pointer; font-size: 13px; line-height: 1.45; display: flex; align-items: flex-start; gap: 8px; transition: border-color .14s, background .14s; }
-.quiz-opt:hover { border-color: var(--accent); background: var(--panel-2); }
+.quiz-opt:hover:not(:disabled) { border-color: var(--accent); background: var(--panel-2); }
+.quiz-opt.is-picked { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
 .quiz-opt.is-correct { border-color: var(--ok); background: var(--ok-dim); font-weight: 600; }
 .quiz-opt.is-wrong { border-color: var(--err); background: var(--err-dim); }
+.quiz-opt:disabled { opacity: 1; cursor: default; }
 .quiz-hint { font-size: 12.5px; color: var(--muted); padding: 6px 10px; border-radius: 7px; background: var(--panel-2); }
 .nowrap { white-space: nowrap; }
 
@@ -473,6 +478,12 @@ function renderCsvHTML(raw) {
   </table></div>`;
 }
 
+function fmtQuizInline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
 function parseQuizMd(raw) {
   const src = String(raw || '').replace(/\r\n?/g, '\n');
   const blocks = src.split(/(?=^##\s+Question\s+\d+)/im).filter((b) => /^##\s+Question\s+\d+/im.test(b.trim()));
@@ -491,7 +502,12 @@ function parseQuizMd(raw) {
       if (mHint) { hint = mHint[1].trim(); continue; }
       if (!opts.length && ln.trim()) stem.push(ln.trim());
     }
-    if (opts.length) qs.push({ head, stem: stem.join(' '), opts, hint });
+    if (opts.length) {
+      const correctN = opts.filter((o) => o.correct).length;
+      const isOx = opts.length === 2 && opts.every((o) => /^(?:o|x|true|false|예|아니오|맞다|틀리다)$/i.test(o.text));
+      const mode = correctN > 1 ? 'multi' : isOx ? 'ox' : 'single';
+      qs.push({ head, stem: stem.join(' '), opts, hint, mode, correctN });
+    }
   }
   return qs.length ? qs : null;
 }
@@ -499,38 +515,55 @@ function parseQuizMd(raw) {
 function renderQuizHTML(pv) {
   const qs = parseQuizMd(pv.content);
   if (!qs) return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
-  const ans = pv.answers || {};
+  const ans = pv.answers || {};      // qi -> Set/Array of picked indices
+  const checked = pv.checked || {};  // qi -> boolean (submitted)
   const revealAll = !!pv.revealAll;
   let solved = 0, correctN = 0;
   qs.forEach((q, qi) => {
-    if (ans[qi] !== undefined) {
-      solved++;
-      if (q.opts[ans[qi]]?.correct) correctN++;
-    }
+    if (!checked[qi]) return;
+    solved++;
+    const picked = new Set(Array.isArray(ans[qi]) ? ans[qi] : []);
+    const allOk = q.opts.every((o, oi) => o.correct === picked.has(oi));
+    if (allOk) correctN++;
   });
   return `<div class="preview-box"><div class="quiz-wrap">
     <div class="quiz-bar">
       <span class="badge${solved === qs.length ? ' ok' : ''}">진행 ${solved} / ${qs.length}${solved ? ` · 정답 ${correctN}개` : ''}</span>
       <div class="actions">
         <button type="button" class="btn sm${revealAll ? ' active' : ''}" id="btnQuizReveal">${revealAll ? '정답 숨기기' : '정답 모두 보기'}</button>
-        ${solved ? '<button type="button" class="btn sm ghost" id="btnQuizReset">다시 풀기</button>' : ''}
+        ${solved || Object.keys(ans).length ? '<button type="button" class="btn sm ghost" id="btnQuizReset">다시 풀기</button>' : ''}
       </div>
     </div>
     ${qs.map((q, qi) => {
-      const picked = ans[qi];
-      const answered = picked !== undefined;
+      const picked = new Set(Array.isArray(ans[qi]) ? ans[qi] : []);
+      const isChecked = !!checked[qi];
+      const modeBadge = q.mode === 'ox' ? 'O / X' : q.mode === 'multi' ? `복수 선택 (${q.correctN}개)` : '단일 선택';
       return `<div class="quiz-card">
-        <div class="quiz-q"><span class="quiz-q-num">${esc(q.head)}</span>${esc(q.stem)}</div>
-        <div class="quiz-opts">
+        <div class="quiz-q">
+          <span class="quiz-q-num">${esc(q.head)}</span>
+          <span class="badge" style="font-size:11px;padding:1px 7px">${modeBadge}</span>
+          <span>${fmtQuizInline(q.stem)}</span>
+        </div>
+        <div class="quiz-opts${q.mode === 'ox' ? ' is-ox' : ''}">
           ${q.opts.map((o, oi) => {
-            const showOk = (answered || revealAll) && o.correct;
-            const showWrong = answered && picked === oi && !o.correct;
-            const cls = showOk ? ' is-correct' : showWrong ? ' is-wrong' : '';
-            const mark = showOk ? '✅' : showWrong ? '❌' : `${oi + 1}.`;
-            return `<button type="button" class="quiz-opt${cls}" data-quiz-q="${qi}" data-quiz-o="${oi}"><span>${mark}</span><span>${esc(o.text)}</span></button>`;
+            const isPicked = picked.has(oi);
+            const showOk = (isChecked || revealAll) && o.correct;
+            const showWrong = isChecked && isPicked && !o.correct;
+            const cls = showOk ? ' is-correct' : showWrong ? ' is-wrong' : (!isChecked && isPicked ? ' is-picked' : '');
+            const mark = showOk
+              ? '✅'
+              : showWrong
+                ? '❌'
+                : q.mode === 'multi'
+                  ? (isPicked ? '☑' : '☐')
+                  : q.mode === 'ox'
+                    ? ''
+                    : `${oi + 1}.`;
+            return `<button type="button" class="quiz-opt${cls}" data-quiz-q="${qi}" data-quiz-o="${oi}" data-quiz-mode="${q.mode}"${isChecked ? ' disabled' : ''}>${mark ? `<span>${mark}</span>` : ''}<span>${fmtQuizInline(o.text)}</span></button>`;
           }).join('')}
         </div>
-        ${q.hint && (answered || revealAll) ? `<div class="quiz-hint">💡 ${esc(q.hint)}</div>` : ''}
+        ${q.mode === 'multi' && !isChecked ? `<div class="actions"><button type="button" class="btn sm primary" data-quiz-submit="${qi}"${picked.size ? '' : ' disabled'}>정답 확인 (${picked.size}개 선택)</button></div>` : ''}
+        ${q.hint && (isChecked || revealAll) ? `<div class="quiz-hint">💡 ${fmtQuizInline(q.hint)}</div>` : ''}
       </div>`;
     }).join('')}
   </div></div>`;
@@ -1201,14 +1234,36 @@ function renderMain(nb) {
   $('#btnQuizReset')?.addEventListener('click', () => {
     if (!state.preview) return;
     state.preview.answers = {};
+    state.preview.checked = {};
     state.preview.revealAll = false;
     renderMain(nb);
   });
   $('#mainView').querySelectorAll('[data-quiz-q]').forEach((b) => {
     b.onclick = () => {
       if (!state.preview) return;
+      const qi = Number(b.dataset.quizQ);
+      const oi = Number(b.dataset.quizO);
+      const mode = b.dataset.quizMode || 'single';
       state.preview.answers = state.preview.answers || {};
-      state.preview.answers[Number(b.dataset.quizQ)] = Number(b.dataset.quizO);
+      state.preview.checked = state.preview.checked || {};
+      if (state.preview.checked[qi]) return;
+      if (mode === 'multi') {
+        const cur = new Set(Array.isArray(state.preview.answers[qi]) ? state.preview.answers[qi] : []);
+        if (cur.has(oi)) cur.delete(oi); else cur.add(oi);
+        state.preview.answers[qi] = [...cur];
+      } else {
+        state.preview.answers[qi] = [oi];
+        state.preview.checked[qi] = true;
+      }
+      renderMain(nb);
+    };
+  });
+  $('#mainView').querySelectorAll('[data-quiz-submit]').forEach((b) => {
+    b.onclick = () => {
+      if (!state.preview) return;
+      const qi = Number(b.dataset.quizSubmit);
+      state.preview.checked = state.preview.checked || {};
+      state.preview.checked[qi] = true;
       renderMain(nb);
     };
   });
