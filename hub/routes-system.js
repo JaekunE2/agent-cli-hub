@@ -490,12 +490,28 @@ function createSystemRoutes(hub) {
         })
         .join('\n');
       const rawMsg = String(b?.message || '').trim();
+      let mentionedTails = '';
+      if (rawMsg && b?.internal !== true && b?.includeHubSessions !== false) {
+        const dsCur = dotsSessions.state([...(hub.terms?.values?.() || [])]);
+        const tids = [...new Set([...rawMsg.matchAll(/\bt:(\d+)\b/gi)].map((m) => m[1]))].slice(0, 2);
+        const snippets = [];
+        for (const tid of tids) {
+          if (dsCur.mode !== 'on' && !dotsSessions.isGranted(tid)) continue;
+          const tm = hub.terms.get(tid) || [...hub.terms.values()].find((x) => String(x.id) === tid);
+          if (!tm || tm.exited !== null) continue;
+          const rawLog = typeof tm.recentText === 'function' ? tm.recentText(2400) : String(tm.buf || '').slice(-2400);
+          const cleanLog = (typeof hub.stripAnsi === 'function' ? hub.stripAnsi(rawLog) : rawLog).trim().slice(-1800);
+          if (cleanLog) snippets.push(`[Hub 세션 t:${tid} 최근 출력 발췌]\n${cleanLog}`);
+        }
+        mentionedTails = snippets.join('\n\n');
+      }
       const enrichedMsg = b?.internal === true
         ? (rawMsg.startsWith(DOT_RESULT + '\n') ? rawMsg : `${DOT_RESULT}\n${rawMsg}`)
         : [
         rawMsg,
         rawMsg && b?.includeGuide === true ? HUB_DOT_GUIDE : '',
         rawMsg && b?.includeHubSessions !== false && liveList ? `[Hub 현재 열린 세션 목록]\n${liveList}` : '',
+        mentionedTails,
       ].filter(Boolean).join('\n\n');
       const sendPayload = rawMsg ? { ...(b || {}), message: enrichedMsg } : (b || {});
       const armRelay = b?.replyTermId ? await startDotReplyRelay({ replyTermId: b.replyTermId, codexHome: b.codexHome || '', dotId: b.dotId || '' }) : null;
