@@ -230,11 +230,34 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     };
   }
 
-  async function getStatus() {
-    const uvRes = await runExec('uv', ['--version'], { timeout: 6000 });
+  let _binVerCache = { at: 0, uvRes: null, verRes: null };
+  const _dotsListCache = new Map(); // codexHome -> { at, data }
+  const _messagesCache = new Map(); // key -> { at, data }
+  const _insightsCache = new Map(); // key -> { at, data }
+  const _inFlight = new Map();
+
+  function dedup(key, fn) {
+    if (_inFlight.has(key)) return _inFlight.get(key);
+    const p = Promise.resolve().then(fn).finally(() => _inFlight.delete(key));
+    _inFlight.set(key, p);
+    return p;
+  }
+
+  async function getStatus({ force = false } = {}) {
     const hasCli = fs.existsSync(cliBin);
     const hasMcp = fs.existsSync(mcpBin);
-    const verRes = hasCli ? await runExec(cliBin, ['--version'], { timeout: 6000 }) : { ok: false, out: '' };
+    const now = Date.now();
+    let uvRes, verRes;
+    if (!force && _binVerCache.uvRes && (now - _binVerCache.at < 300_000) && (!hasCli || _binVerCache.verRes?.ok)) {
+      uvRes = _binVerCache.uvRes;
+      verRes = hasCli ? _binVerCache.verRes : { ok: false, out: '' };
+    } else {
+      [uvRes, verRes] = await Promise.all([
+        runExec('uv', ['--version'], { timeout: 6000 }),
+        hasCli ? runExec(cliBin, ['--version'], { timeout: 6000 }) : Promise.resolve({ ok: false, out: '' }),
+      ]);
+      _binVerCache = { at: now, uvRes, verRes };
+    }
     const accounts = discoverCodexHomes();
     const loggedInAccounts = accounts.filter((a) => a.hasAuth);
     const mcps = inspectMcpRegistrations();
@@ -265,7 +288,8 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
 
   async function installCli() {
     const res = await runExec('uv', ['tool', 'install', '--force', INSTALL_SPEC], { timeout: 120_000 });
-    const status = await getStatus();
+    _binVerCache = { at: 0, uvRes: null, verRes: null };
+    const status = await getStatus({ force: true });
     return { ok: res.ok && status.steps[1].done && status.steps[2].done, output: (res.out || res.err).slice(-600), status };
   }
 
@@ -391,53 +415,67 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     return { ok: res.ok, action, output: res.out || res.err || '(출력 없음)', error: res.ok ? '' : (res.err || res.out || '실행 실패') };
   }
 
-  async function listDots({ codexHome = '' } = {}) {
+  async function listDots({ codexHome = '', force = false } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', dots: [] };
-    const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
-    const res = await runExec(cliBin, ['--json', 'list'], { env, timeout: 25_000 });
-    if (!res.ok) return { ok: false, error: res.err || res.out || 'Dot 목록 조회 실패', dots: [] };
-    try {
-      const raw = JSON.parse(res.out || '[]');
-      const arr = Array.isArray(raw) ? raw : [];
-      const dots = arr.map((d) => ({
-        id: String(d.id || ''),
-        name: String(d.display_name || d.name || 'Dot'),
-        avatarUrl: String(d.avatar_url || ''),
-        status: d.is_paused ? 'paused' : String(d.status || 'active'),
-        isPrimary: !!d.is_primary,
-        preview: String(d.messaging_room_preview?.message_preview?.preview || ''),
-        updatedAt: d.messaging_room_preview?.message_preview?.latest_item_timestamp || d.updated_at || '',
-      }));
-      return { ok: true, dots };
-    } catch (e) {
-      return { ok: false, error: `Dot JSON 파싱 실패: ${e.message}`, dots: [] };
-    }
+    const ck = codexHome || '__default__';
+    const cached = _dotsListCache.get(ck);
+    if (!force && cached && (Date.now() - cached.at < 300_000)) return cached.data;
+    return dedup(`list:${ck}`, async () => {
+      const env = { ...process.env, ...(codexHome ? { CODEX_HOME: codexHome } : {}) };
+      const res = await runExec(cliBin, ['--json', 'list'], { env, timeout: 25_000 });
+      if (!res.ok) return { ok: false, error: res.err || res.out || 'Dot 목록 조회 실패', dots: [] };
+      try {
+        const raw = JSON.parse(res.out || '[]');
+        const arr = Array.isArray(raw) ? raw : [];
+        const dots = arr.map((d) => ({
+          id: String(d.id || ''),
+          name: String(d.display_name || d.name || 'Dot'),
+          avatarUrl: String(d.avatar_url || ''),
+          status: d.is_paused ? 'paused' : String(d.status || 'active'),
+          isPrimary: !!d.is_primary,
+          preview: String(d.messaging_room_preview?.message_preview?.preview || ''),
+          updatedAt: d.messaging_room_preview?.message_preview?.latest_item_timestamp || d.updated_at || '',
+        }));
+        const out = { ok: true, dots };
+        _dotsListCache.set(ck, { at: Date.now(), data: out });
+        return out;
+      } catch (e) {
+        return { ok: false, error: `Dot JSON 파싱 실패: ${e.message}`, dots: [] };
+      }
+    });
   }
 
-  async function getMessages({ codexHome = '', dotId = '', limit = 20 } = {}) {
+  async function getMessages({ codexHome = '', dotId = '', limit = 20, fresh = false } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', messages: [] };
     const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
-    const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const lim = Math.min(32, Math.max(1, Number(limit) || 20));
-    const args = ['--json', 'messages', '--limit', String(lim), ...(dotId ? ['--dot-id', String(dotId)] : [])];
-    const res = await runExec(cliBin, args, { env, timeout: 25_000 });
-    if (!res.ok) return { ok: false, error: res.err || res.out || '메시지 조회 실패', messages: [] };
-    try {
-      const raw = JSON.parse(res.out || '{}');
-      const list = Array.isArray(raw.messages) ? raw.messages : [];
-      const messages = list
-        .filter((m) => !m.deleted_at)
-        .map((m) => ({
-          id: String(m.id || ''),
-          from: String(m.account_user_id || '').startsWith('calpico-member-') ? 'dot' : 'user',
-          text: String(m.content?.text || m.preview || '').trim(),
-          createdAt: m.created_at || '',
-        }))
-        .filter((m) => m.text);
-      return { ok: true, name: raw.name || '', messages };
-    } catch (e) {
-      return { ok: false, error: `메시지 JSON 파싱 실패: ${e.message}`, messages: [] };
-    }
+    const ck = `${resolvedHome}:${dotId || 'primary'}:${lim}`;
+    const cached = _messagesCache.get(ck);
+    if (!fresh && cached && (Date.now() - cached.at < 8_000)) return cached.data;
+    return dedup(`msg:${ck}`, async () => {
+      const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
+      const args = ['--json', 'messages', '--limit', String(lim), ...(dotId ? ['--dot-id', String(dotId)] : [])];
+      const res = await runExec(cliBin, args, { env, timeout: 25_000 });
+      if (!res.ok) return { ok: false, error: res.err || res.out || '메시지 조회 실패', messages: [] };
+      try {
+        const raw = JSON.parse(res.out || '{}');
+        const list = Array.isArray(raw.messages) ? raw.messages : [];
+        const messages = list
+          .filter((m) => !m.deleted_at)
+          .map((m) => ({
+            id: String(m.id || ''),
+            from: String(m.account_user_id || '').startsWith('calpico-member-') ? 'dot' : 'user',
+            text: String(m.content?.text || m.preview || '').trim(),
+            createdAt: m.created_at || '',
+          }))
+          .filter((m) => m.text);
+        const out = { ok: true, name: raw.name || '', messages };
+        _messagesCache.set(ck, { at: Date.now(), data: out });
+        return out;
+      } catch (e) {
+        return { ok: false, error: `메시지 JSON 파싱 실패: ${e.message}`, messages: [] };
+      }
+    });
   }
 
   async function sendMessage({ codexHome = '', dotId = '', message = '' } = {}) {
@@ -448,28 +486,40 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const args = ['send', ...(dotId ? ['--dot-id', String(dotId)] : []), '--stdin'];
     const res = await runExec(cliBin, args, { env, timeout: 30_000, stdinText: msg });
+    if (res.ok) {
+      for (const k of _messagesCache.keys()) {
+        if (k.startsWith(`${resolvedHome}:`)) _messagesCache.delete(k);
+      }
+    }
     return { ok: res.ok, output: res.out || '', error: res.ok ? '' : (res.err || res.out || '전송 실패') };
   }
 
-  async function getInsights({ codexHome = '', dotId = '' } = {}) {
+  async function getInsights({ codexHome = '', dotId = '', force = false } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
     const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
-    const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
-    const dotArg = dotId ? ['--dot-id', String(dotId)] : [];
-    const runJson = async (subArgs) => {
-      const r = await runExec(cliBin, ['--json', ...subArgs], { env, timeout: 15_000 });
-      if (!r.ok) return { ok: false, error: r.err || r.out || '조회 실패' };
-      try { return { ok: true, data: JSON.parse(r.out || 'null') }; }
-      catch { return { ok: true, data: r.out }; }
-    };
-    const [usage, computers, automations, envStatus, threads] = await Promise.all([
-      runJson(['usage']),
-      runJson(['computers', ...dotArg]),
-      runJson(['automations', ...dotArg]),
-      runJson(['env', ...dotArg]),
-      runJson(['threads', ...dotArg]),
-    ]);
-    return { ok: true, usage, computers, automations, envStatus, threads };
+    const ck = `${resolvedHome}:${dotId || 'primary'}`;
+    const cached = _insightsCache.get(ck);
+    if (!force && cached && (Date.now() - cached.at < 60_000)) return cached.data;
+    return dedup(`ins:${ck}`, async () => {
+      const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
+      const dotArg = dotId ? ['--dot-id', String(dotId)] : [];
+      const runJson = async (subArgs) => {
+        const r = await runExec(cliBin, ['--json', ...subArgs], { env, timeout: 15_000 });
+        if (!r.ok) return { ok: false, error: r.err || r.out || '조회 실패' };
+        try { return { ok: true, data: JSON.parse(r.out || 'null') }; }
+        catch { return { ok: true, data: r.out }; }
+      };
+      const [usage, computers, automations, envStatus, threads] = await Promise.all([
+        runJson(['usage']),
+        runJson(['computers', ...dotArg]),
+        runJson(['automations', ...dotArg]),
+        runJson(['env', ...dotArg]),
+        runJson(['threads', ...dotArg]),
+      ]);
+      const out = { ok: true, usage, computers, automations, envStatus, threads };
+      _insightsCache.set(ck, { at: Date.now(), data: out });
+      return out;
+    });
   }
 
   return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage, getInsights };

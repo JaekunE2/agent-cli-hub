@@ -421,7 +421,8 @@
       const accounts = st.accounts || [];
       const sel = document.getElementById('selAccount');
       const prev = sel.value;
-      const def = accounts.find((a) => a.isDefault) || accounts[0];
+      const rawDef = accounts.find((a) => a.isDefault) || accounts[0];
+      const def = rawDef?.hasAuth ? rawDef : (accounts.find((a) => a.hasAuth) || rawDef);
       sel.innerHTML = accounts.map((a) =>
         `<option value="${esc(a.id)}">${esc(a.label)}${a.hasAuth ? '' : ' (로그인 필요)'}</option>`
       ).join('');
@@ -432,7 +433,7 @@
 
     function renderDotStrip() {
       const strip = document.getElementById('dotStrip');
-      if (dots.length <= 1) { strip.hidden = true; strip.innerHTML = ''; return; }
+      if (dots.length <= 1) { strip.hidden = true; strip.replaceChildren(); return; }
       strip.hidden = false;
       strip.innerHTML = dots.map((d) => {
         const av = d.avatarUrl
@@ -468,15 +469,29 @@
         feed.innerHTML = '<div class="empty">메시지가 없습니다. 아래에서 바로 대화를 시작해 보세요.</div>';
         return;
       }
-      feed.innerHTML = list.map((m, idx) => `
+      feed.innerHTML = list.map((m, idx) => {
+        const autoRefs = dispatchResults[m.id] || [];
+        const autoBadges = autoRefs.map((ref) =>
+          `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ 자동 지시됨 → t:${esc(ref.termId)} (${esc(ref.title)}) ↗</button>`
+        ).join('');
+        return `
         <div class="msg ${m.from}">
           <div class="msg-meta">
             <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
           <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(m.text) : esc(m.text)}</div>
-        </div>`).join('');
+          ${autoBadges ? `<div class="row" style="gap:6px">${autoBadges}</div>` : ''}
+        </div>`;
+      }).join('');
       feed.scrollTop = feed.scrollHeight;
+
+      feed.querySelectorAll('[data-open-term]').forEach((btn) => {
+        btn.onclick = () => {
+          const tid = Number(btn.dataset.openTerm);
+          if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+        };
+      });
 
       feed.querySelectorAll('[data-copy-msg]').forEach((btn) => {
         btn.onclick = async () => {
@@ -531,13 +546,94 @@
       return [...incoming, ...pendingUserMsgs];
     }
 
-    async function loadMessages(silent = false) {
+    const DISPATCH_STORE_KEY = 'hub.dots.dispatchedIds';
+    const DISPATCH_RESULTS_KEY = 'hub.dots.dispatchResults';
+    let dispatchedIds = new Set((() => {
+      try { return JSON.parse(localStorage.getItem(DISPATCH_STORE_KEY) || '[]'); } catch { return []; }
+    })());
+    let dispatchResults = (() => {
+      try { return JSON.parse(localStorage.getItem(DISPATCH_RESULTS_KEY) || '{}') || {}; } catch { return {}; }
+    })();
+    let initializedDotMsgs = new Set();
+
+    function parseHubDispatchBlocks(text) {
+      const blocks = [];
+      const re = /```hub-dispatch\s*\r?\n([\s\S]*?)```/gi;
+      let m;
+      while ((m = re.exec(String(text || ''))) !== null) {
+        const raw = m[1].trim();
+        let target = '', cwd = '', kind = '', promptLines = [], inPrompt = false;
+        for (const line of raw.split(/\r?\n/)) {
+          if (!inPrompt && /^target\s*:/i.test(line)) { target = line.replace(/^target\s*:/i, '').trim(); continue; }
+          if (!inPrompt && /^cwd\s*:/i.test(line)) { cwd = line.replace(/^cwd\s*:/i, '').trim(); continue; }
+          if (!inPrompt && /^kind\s*:/i.test(line)) { kind = line.replace(/^kind\s*:/i, '').trim().toLowerCase(); continue; }
+          if (!inPrompt && /^prompt\s*:/i.test(line)) {
+            inPrompt = true;
+            const first = line.replace(/^prompt\s*:/i, '').trim();
+            if (first) promptLines.push(first);
+            continue;
+          }
+          promptLines.push(line);
+        }
+        const prompt = promptLines.join('\n').trim() || raw;
+        if (prompt) blocks.push({ target, cwd, kind, prompt });
+      }
+      return blocks;
+    }
+
+    async function processAutoDispatches(incoming, dotId, dotName) {
+      if (!initializedDotMsgs.has(dotId)) {
+        initializedDotMsgs.add(dotId);
+        for (const m of incoming) {
+          if (m.from === 'dot' && m.id) dispatchedIds.add(m.id);
+        }
+        try { localStorage.setItem(DISPATCH_STORE_KEY, JSON.stringify([...dispatchedIds].slice(-100))); } catch {}
+        return;
+      }
+      for (const m of incoming) {
+        if (m.from !== 'dot' || !m.id || dispatchedIds.has(m.id)) continue;
+        const blocks = parseHubDispatchBlocks(m.text);
+        dispatchedIds.add(m.id);
+        try { localStorage.setItem(DISPATCH_STORE_KEY, JSON.stringify([...dispatchedIds].slice(-100))); } catch {}
+        for (const blk of blocks) {
+          try {
+            const isNew = /^(new|새\s*세션)$/i.test(blk.target);
+            const tidMatch = /^t:(\d+)$/i.exec(blk.target);
+            const r = await api('/api/dots/dispatch', {
+              method: 'POST',
+              body: {
+                dotName: dotName || 'Dot',
+                ...(isNew ? { forceNew: true } : {}),
+                ...(tidMatch ? { termId: tidMatch[1] } : {}),
+                ...(!isNew && !tidMatch && blk.target ? { query: blk.target } : {}),
+                ...(blk.cwd ? { cwd: blk.cwd } : {}),
+                ...(blk.kind ? { kind: blk.kind } : {}),
+                context: `[ChatGPT Dot(${dotName || 'Dot'}) 자동 지시]\n${blk.prompt}`,
+              },
+            });
+            const tid = r?.term?.id;
+            const title = r?.term?.title || (tid ? `t:${tid}` : '세션');
+            if (tid) {
+              dispatchResults[m.id] = [...(dispatchResults[m.id] || []), { termId: String(tid), title }];
+              try { localStorage.setItem(DISPATCH_RESULTS_KEY, JSON.stringify(dispatchResults)); } catch {}
+              renderMessages(lastMessages, true);
+            }
+            toast(`Dot 자동 지시 → ${tid ? `t:${tid} (${title})` : title}`);
+            if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+          } catch (err) {
+            toast(`Dot 자동 지시 실패: ${err.message}`);
+          }
+        }
+      }
+    }
+
+    async function loadMessages(silent = false, fresh = false) {
       const acc = currentAccount();
       const dot = currentDot();
       if (!acc || !dot) return;
-      if (!silent) document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
+      if (!silent && !lastMessages.length) document.getElementById('chatFeed').innerHTML = '<div class="empty">대화 불러오는 중…</div>';
       try {
-        const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 12 } });
+        const r = await api('/api/dots/messages', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, limit: 12, fresh } });
         const incoming = r.messages || [];
         serverMessages = incoming;
         const dotCount = incoming.filter((m) => m.from === 'dot').length;
@@ -547,8 +643,10 @@
           toast('');
         }
         renderMessages(reconcilePending(incoming, dot.id), !silent);
+        try { localStorage.setItem('dots.cache.v1', JSON.stringify({ accId: acc.id, dot, messages: incoming.slice(-12) })); } catch {}
+        void processAutoDispatches(incoming, dot.id, dot.name);
       } catch (err) {
-        if (!silent) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
+        if (!silent && !lastMessages.length) document.getElementById('chatFeed').innerHTML = `<div class="empty">대화 조회 실패: ${esc(err.message)}</div>`;
       }
     }
 
@@ -559,7 +657,7 @@
       const tick = async () => {
         if (fastPollLeft <= 0) return;
         fastPollLeft--;
-        await loadMessages(true);
+        await loadMessages(true, true);
         if (fastPollLeft > 0) fastPollTimer = setTimeout(tick, 1200);
       };
       fastPollTimer = setTimeout(tick, 1200);
@@ -581,19 +679,44 @@
       try {
         const ov = await api('/api/overview');
         const terms = (ov.terms || []).filter((t) => t.exited === null && !t.operator);
+        const autoRow = mode === 'push'
+          ? `<button type="button" class="mention-item" id="btnAutoDispatchDot" style="border:1px solid rgba(108,140,255,.45);background:rgba(108,140,255,.12);margin-bottom:4px">
+              <span><b>✨ 세션 자동 찾아서 바로 지시</b> · 문맥/경로 기준 매칭 (없으면 새 세션)</span>
+              <span class="badge ok">자동</span>
+            </button>`
+          : '';
         if (!terms.length) {
-          pop.innerHTML = '<div class="muted" style="padding:8px 10px">열려 있는 Hub 세션이 없습니다.</div>';
-          return;
+          pop.innerHTML = autoRow + (mode === 'push'
+            ? '<div class="muted" style="padding:6px 10px">열려 있는 Hub 세션이 없습니다. 위 자동 버튼으로 새 세션을 열어 지시할 수 있습니다.</div>'
+            : '<div class="muted" style="padding:8px 10px">열려 있는 Hub 세션이 없습니다.</div>');
+        } else {
+          const header = mode === 'push'
+            ? '<div class="muted" style="padding:4px 10px;font-weight:600">이 Dot 답변을 보낼 Hub 세션 선택:</div>'
+            : '<div class="muted" style="padding:4px 10px;font-weight:600">참조할 Hub 세션 선택 (@):</div>';
+          pop.innerHTML = autoRow + header + terms.map((t) =>
+            `<button type="button" class="mention-item" data-tid="${esc(t.id)}" data-title="${esc(t.title || t.cwd || `t:${t.id}`)}">
+              <span><b>@t:${esc(t.id)}</b> · ${esc(t.title || t.cwd || '세션')}</span>
+              <span class="badge">${esc(t.agent || 'term')}</span>
+            </button>`
+          ).join('');
         }
-        const header = mode === 'push'
-          ? '<div class="muted" style="padding:4px 10px;font-weight:600">이 Dot 답변을 보낼 Hub 세션 선택:</div>'
-          : '<div class="muted" style="padding:4px 10px;font-weight:600">참조할 Hub 세션 선택 (@):</div>';
-        pop.innerHTML = header + terms.map((t) =>
-          `<button type="button" class="mention-item" data-tid="${esc(t.id)}" data-title="${esc(t.title || t.cwd || `t:${t.id}`)}">
-            <span><b>@t:${esc(t.id)}</b> · ${esc(t.title || t.cwd || '세션')}</span>
-            <span class="badge">${esc(t.agent || 'term')}</span>
-          </button>`
-        ).join('');
+        const autoBtn = document.getElementById('btnAutoDispatchDot');
+        if (autoBtn) {
+          autoBtn.onclick = async () => {
+            pop.hidden = true;
+            const dot = currentDot();
+            try {
+              const r = await api('/api/dots/dispatch', {
+                method: 'POST',
+                body: { dotName: dot?.name || 'Dot', context: `[ChatGPT Dot(${dot?.name || 'Dot'}) 지시]\n${pushReplyText}` },
+              });
+              const tid = r?.term?.id;
+              const title = r?.term?.title || (tid ? `t:${tid}` : '새 세션');
+              toast(`${tid ? `t:${tid} (${title})` : title} 세션으로 자동 지시했습니다.`);
+              if (tid && window.parent?.select) window.parent.select({ kind: 'term', id: tid });
+            } catch (err) { toast(`자동 지시 실패: ${err.message}`); }
+          };
+        }
         pop.querySelectorAll('[data-tid]').forEach((b) => {
           b.onclick = async () => {
             pop.hidden = true;
@@ -673,9 +796,17 @@
             body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note },
           });
         } else {
+          let hubHint = '';
+          try {
+            const ov = await api('/api/overview');
+            const live = (ov.terms || []).filter((t) => t.exited === null && !t.operator).slice(0, 8)
+              .map((t) => `- t:${t.id} | ${t.title || '세션'} | ${t.agent || 'cli'} | ${t.cwd || ''}`).join('\n');
+            hubHint = `[Hub 세션 자동 연동 안내]\n현재 Hub 열린 세션:\n${live || '(열린 세션 없음)'}\n사용자가 Hub 세션에 작업 지시를 원하면 답변에 아래 블록을 포함하세요 (기존 세션 탐색 시 target에 t:ID 또는 키워드/경로, 새 세션 생성 시 target: new):\n\`\`\`hub-dispatch\ntarget: <t:ID | 키워드 | new>\ncwd: <필요시 작업경로>\nkind: <codex|claude>\nprompt: <세션에 보낼 지시>\n\`\`\``;
+          } catch {}
           const payload = [
             curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
             rawText,
+            hubHint,
           ].filter(Boolean).join('\n\n');
           await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload } });
         }
@@ -688,6 +819,16 @@
     }
 
     async function boot() {
+      // Instant hydration from last cached conversation (0ms perceived load)
+      try {
+        const cached = JSON.parse(localStorage.getItem('dots.cache.v1') || 'null');
+        if (cached?.dot && Array.isArray(cached.messages) && cached.messages.length) {
+          dots = [cached.dot];
+          selectedDotId = cached.dot.id || '';
+          serverMessages = cached.messages;
+          renderMessages(cached.messages, true);
+        }
+      } catch {}
       try {
         const st = await api('/api/dots/status');
         renderSettings(st);
