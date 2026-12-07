@@ -250,15 +250,15 @@ window.HubSidebarApps = {
     writeSidebarAppPins(pins);
     addPluginNav(true);
   },
-  reorder(fromKey, beforeKey) {
-    if (!fromKey || !beforeKey || fromKey === beforeKey) return;
+  reorder(fromKey, targetKey, placeAfter = false) {
+    if (!fromKey || !targetKey || fromKey === targetKey) return;
     const keys = this.listAllItems().filter((it) => !it.fixedBottom).map((it) => it.key);
     const fi = keys.indexOf(fromKey);
-    const bi = keys.indexOf(beforeKey);
-    if (fi < 0 || bi < 0) return;
+    const ti = keys.indexOf(targetKey);
+    if (fi < 0 || ti < 0) return;
     keys.splice(fi, 1);
-    const targetIdx = keys.indexOf(beforeKey);
-    keys.splice(targetIdx, 0, fromKey);
+    const nextIdx = keys.indexOf(targetKey) + (placeAfter ? 1 : 0);
+    keys.splice(nextIdx, 0, fromKey);
     writeSidebarAppOrder(keys);
     addPluginNav(true);
   },
@@ -281,7 +281,7 @@ function ensureSidebarAppsLoaded() {
   }).catch(() => {});
 }
 
-let _dragAppKey = '';
+let _justDraggedAppAt = 0;
 function addPluginNav(force = false) {
   ensureSidebarAppsLoaded();
   const host = $('#side [data-snav-chips]') || $('#side .snav');
@@ -299,38 +299,68 @@ function addPluginNav(force = false) {
     const [kind, id] = it.key.split(':');
     const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
     const icoHtml = it.key === 'dots'
-      ? '<span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
+      ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>'
       : `<span class="snav-ico" aria-hidden="true">${esc(it.icon)}</span>`;
-    const dragAttr = it.fixedBottom ? '' : ' draggable="true"';
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
-    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${dragAttr} title="${esc(it.label)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(it.label)}</span></button>`;
+    const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
+    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(it.label)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(it.label)}</span>${grip}</button>`;
   }).join('');
 
-  host.querySelectorAll('[data-side-app-chip][draggable="true"]').forEach((btn) => {
-    btn.addEventListener('dragstart', (ev) => {
-      _dragAppKey = btn.dataset.key || '';
-      btn.classList.add('is-dragging');
-      try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', _dragAppKey); } catch {}
-    });
-    btn.addEventListener('dragend', () => {
-      _dragAppKey = '';
-      btn.classList.remove('is-dragging');
-      host.querySelectorAll('.drop-before').forEach((el) => el.classList.remove('drop-before'));
-    });
-    btn.addEventListener('dragover', (ev) => {
-      if (!_dragAppKey || _dragAppKey === btn.dataset.key) return;
-      ev.preventDefault();
-      host.querySelectorAll('.drop-before').forEach((el) => el.classList.remove('drop-before'));
-      btn.classList.add('drop-before');
-    });
-    btn.addEventListener('dragleave', () => btn.classList.remove('drop-before'));
-    btn.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      btn.classList.remove('drop-before');
-      const from = _dragAppKey || ev.dataTransfer?.getData('text/plain') || '';
-      if (from && btn.dataset.key && from !== btn.dataset.key) {
-        window.HubSidebarApps.reorder(from, btn.dataset.key);
-      }
+  // Reliable pointer-based drag-and-drop reordering (works smoothly for top & bottom slots)
+  host.querySelectorAll('[data-app-drag="1"]').forEach((btn) => {
+    btn.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      const fromKey = btn.dataset.key || '';
+      const sx = ev.clientX, sy = ev.clientY;
+      let started = false;
+      let ghost = null;
+      let dropTarget = null;
+      let dropAfter = false;
+
+      const clearMarks = () => host.querySelectorAll('.drop-before,.drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+      const onMove = (m) => {
+        if (!started) {
+          if (Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
+          started = true;
+          btn.classList.add('is-dragging');
+          document.body.classList.add('is-side-dragging');
+          ghost = document.createElement('div');
+          ghost.className = 'side-drag-ghost';
+          ghost.textContent = btn.querySelector('span:nth-child(2)')?.textContent || fromKey;
+          document.body.appendChild(ghost);
+        }
+        if (ghost) ghost.style.transform = `translate(${m.clientX + 12}px, ${m.clientY - 14}px)`;
+        clearMarks();
+        dropTarget = null;
+        const siblings = [...host.querySelectorAll('[data-app-drag="1"]')].filter((el) => el !== btn);
+        for (const el of siblings) {
+          const r = el.getBoundingClientRect();
+          if (m.clientY >= r.top - 4 && m.clientY <= r.bottom + 4) {
+            dropTarget = el;
+            dropAfter = m.clientY > (r.top + r.height / 2);
+            el.classList.add(dropAfter ? 'drop-after' : 'drop-before');
+            break;
+          }
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        clearMarks();
+        btn.classList.remove('is-dragging');
+        document.body.classList.remove('is-side-dragging');
+        if (ghost) ghost.remove();
+        if (started) {
+          _justDraggedAppAt = Date.now();
+          if (dropTarget && dropTarget.dataset.key) {
+            window.HubSidebarApps.reorder(fromKey, dropTarget.dataset.key, dropAfter);
+          }
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     });
   });
 }
@@ -349,6 +379,7 @@ $('#side')?.addEventListener('click', (e) => {
   }
   const chip = e.target.closest('[data-side-app-chip]');
   if (!chip) return;
+  if (Date.now() - _justDraggedAppAt < 250) { e.stopImmediatePropagation(); return; }
   e.stopImmediatePropagation();
   const key = chip.dataset.key || '';
   if (key === 'chbook') {
