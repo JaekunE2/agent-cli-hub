@@ -508,13 +508,16 @@
         const autoBadges = autoRefs.map((ref) =>
           `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ 자동 지시됨 → t:${esc(ref.termId)} (${esc(ref.title)}) ↗</button>`
         ).join('');
+        const displayTxt = m.from === 'user'
+          ? String(m.text || '').replace(/\n*\[Hub 세션 자동 연동 안내\][\s\S]*$/m, '').trim()
+          : m.text;
         return `
         <div class="msg ${m.from}">
           <div class="msg-meta">
             <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
-          <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(m.text) : esc(m.text)}</div>
+          <div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(displayTxt) : esc(displayTxt)}</div>
           ${autoBadges ? `<div class="row" style="gap:6px">${autoBadges}</div>` : ''}
         </div>`;
       }).join('');
@@ -830,17 +833,9 @@
             body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note },
           });
         } else {
-          let hubHint = '';
-          try {
-            const ov = await api('/api/overview');
-            const live = (ov.terms || []).filter((t) => t.exited === null && !t.operator).slice(0, 8)
-              .map((t) => `- t:${t.id} | ${t.title || '세션'} | ${t.agent || 'cli'} | ${t.cwd || ''}`).join('\n');
-            hubHint = `[Hub 세션 자동 연동 안내]\n현재 Hub 열린 세션:\n${live || '(열린 세션 없음)'}\n사용자가 Hub 세션에 작업 지시를 원하면 답변에 아래 블록을 포함하세요 (기존 세션 탐색 시 target에 t:ID 또는 키워드/경로, 새 세션 생성 시 target: new):\n\`\`\`hub-dispatch\ntarget: <t:ID | 키워드 | new>\ncwd: <필요시 작업경로>\nkind: <codex|claude>\nprompt: <세션에 보낼 지시>\n\`\`\``;
-          } catch {}
           const payload = [
             curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
             rawText,
-            hubHint,
           ].filter(Boolean).join('\n\n');
           await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload } });
         }
