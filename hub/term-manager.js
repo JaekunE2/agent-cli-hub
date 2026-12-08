@@ -22,7 +22,7 @@ const { chatQueueState } = require('./chat-queue-state');
 const { isCodexGoalCommand, codexGoalContext } = require('./codex-goal');
 
 const SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|SESSION_ATTENDED|MESSAGING_SOCKET|MESSAGING_TOKEN|ENTRYPOINT|EXECPATH))$/;
-const CODEX_BUSY = /esc to interrupt|esc to cancel/i;
+const CODEX_BUSY = /esc to interrupt|esc to cancel|\(\s*(?:\d+[hms]\s*)+•\s*esc\b|^\s*◦\s+\S[^\n]*\(\s*(?:\d+[hm]\s*)?\d+[hms]?(?:\s*[•.]|\s*…|$)/im;
 const SUBMIT_DELAY = 350;
 const TERM_OUTPUT_LIMIT = 400_000;
 const HEADLESS_CODEX_COLS = 200;
