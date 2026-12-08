@@ -270,6 +270,12 @@ test('Clova server resolves note metadata, serializes summaries, and sends to Hu
     assert.equal(restored.meta.hiddenFromList, false);
     assert.equal((await (await api('/api/notes')).json()).notes[0].filename, file);
     assert.equal(fs.readFileSync(path.join(vault, file), 'utf8'), sample);
+    const batchHidden = await (await api('/api/notes/manage', { action: 'hide', files: [file, '../outside.md', file] })).json();
+    assert.deepEqual(batchHidden.results.map(({ filename, ok }) => [filename, ok]), [[file, true], ['../outside.md', false]]);
+    const batchRestore = await (await api('/api/notes/manage', { action: 'restore', files: [file] })).json();
+    assert.deepEqual(batchRestore.results, [{ filename: file, ok: true }]);
+    assert.equal((await api('/api/notes/manage', { action: 'trash', files: [file] })).status, 400);
+    assert.equal(fs.readFileSync(path.join(vault, file), 'utf8'), sample);
 
     const legacyFile = 'legacy.md';
     fs.writeFileSync(path.join(vault, legacyFile), sample.replace('noteId: "note-abc-123"', 'clova_note_id: "legacy"'));

@@ -14,13 +14,18 @@
         <span id="connBadge" class="badge" role="status"><span class="dot"></span><span>확인 중…</span></span>
       </div>
       <div class="top-actions">
-        <button type="button" id="btnLogs" class="btn ghost sm" title="동기화 · 요약 실행 로그">로그</button>
-        <button type="button" id="btnVaultOpen" class="btn ghost sm" title="Hub가 실행 중인 Windows PC에서 Vault 폴더 열기">폴더 열기</button>
-        <button type="button" id="btnBatchSum" class="btn sm" hidden>일괄 요약</button>
-        <button type="button" id="btnRemoteSync" class="btn sm">원격 선택</button>
-        <button type="button" id="btnCloudUpload" class="btn primary sm">오디오 업로드</button>
-        <button type="button" id="btnSettings" class="btn sm">로그인 · 설정</button>
-        <button type="button" id="btnSync" class="btn sm">지금 동기화</button>
+        <button type="button" id="btnCloudUpload" class="btn primary sm" data-tip="녹음 파일을 네이버로 보냅니다.&#10;파일별 전사 진행률을 확인합니다.">오디오 업로드</button>
+        <button type="button" id="btnSync" class="btn sm" data-tip="네이버의 최근 전사를 Vault로 가져옵니다.">동기화</button>
+        <details class="action-menu">
+          <summary class="btn sm" data-tip="원격 노트 선택, 폴더 열기, 로그인 설정을 확인합니다.">관리</summary>
+          <div class="action-menu-items">
+            <button type="button" id="btnRemoteSync" class="btn ghost sm" data-tip="네이버에 있는 노트 중 필요한 것만 가져옵니다.">네이버 노트 선택</button>
+            <button type="button" id="btnVaultOpen" class="btn ghost sm" data-tip="Hub PC의 저장 폴더를 엽니다.&#10;다른 기기에서는 경로를 확인할 수 있습니다.">폴더 열기</button>
+            <button type="button" id="btnBatchSum" class="btn ghost sm" data-tip="요약이 없는 여러 노트를 Hub AI로 정리합니다." hidden>Hub 일괄 요약</button>
+            <button type="button" id="btnLogs" class="btn ghost sm" data-tip="업로드와 동기화 결과 또는 오류를 확인합니다.">작업 로그</button>
+            <button type="button" id="btnSettings" class="btn ghost sm" data-tip="네이버 로그인과 Vault 저장 위치를 설정합니다.">로그인 · 설정</button>
+          </div>
+        </details>
       </div>
     </header>
 
@@ -35,7 +40,10 @@
     <main class="workspace">
       <aside class="list-pane" aria-label="저장된 클로바노트 목록">
         <div class="list-tools">
-          <input id="searchInput" type="search" placeholder="제목 · 키워드 · 내용 검색" aria-label="노트 검색">
+          <div class="note-search-tools">
+            <input id="searchInput" type="search" placeholder="노트 검색" aria-label="노트 검색">
+            <button id="btnSelectNotes" type="button" class="btn sm" aria-pressed="false" data-tip="노트를 한 개 또는 여러 개 골라 숨기거나 삭제합니다." hidden>선택</button>
+          </div>
           <div class="seg" role="tablist" aria-label="노트 필터">
             <button type="button" class="seg-btn active" data-filter="all" role="tab" aria-selected="true">전체</button>
             <button type="button" class="seg-btn" data-filter="summary" role="tab" aria-selected="false">요약됨</button>
@@ -44,13 +52,22 @@
           </div>
         </div>
         <div id="listMeta" class="list-meta">불러오는 중…</div>
-        <div id="noteList" class="note-list" role="listbox" aria-label="노트 목록"></div>
+        <div id="noteSelection" class="note-selection" hidden>
+          <div class="note-selection-count">
+            <label><input type="checkbox" id="selectVisibleNotes"> 전체 선택</label>
+            <span id="selectedNoteCount" role="status"></span>
+          </div>
+          <div class="note-selection-actions">
+            <button id="btnHideSelected" type="button" class="btn sm" data-tip="선택한 노트를 목록에서 숨깁니다.&#10;파일은 보관되며 숨긴 노트에서 되돌릴 수 있습니다.">숨기기</button>
+            <button id="btnTrashSelected" type="button" class="btn sm" data-tip="선택한 Vault 파일과 요약을 휴지통에 옮깁니다.&#10;네이버 원본과 녹음은 그대로 둡니다.">삭제</button>
+          </div>
+        </div>
+        <div id="noteList" class="note-list" role="group" aria-label="노트 목록"></div>
       </aside>
 
       <section class="detail-pane" aria-label="노트 상세">
         <div id="detailEmpty" class="empty-state">
           <p class="empty-title">오디오를 업로드하거나 기존 노트를 동기화하세요</p>
-          <p class="empty-sub">클로바노트의 화자별 전사 기록이 Markdown Vault에 자동 저장되며, 수동으로 수정한 노트는 해시 검증으로 덮어쓰지 않습니다.</p>
         </div>
 
         <div id="detailView" class="detail-view" hidden>
@@ -59,7 +76,6 @@
             <div class="detail-title-wrap">
               <div class="title-edit-row">
                 <h2 id="detailTitle"></h2>
-                <button type="button" id="btnEditTitle" class="btn ghost sm" title="로컬 노트 제목 수정">제목 수정</button>
               </div>
               <form id="titleEditForm" class="title-edit-form" hidden>
                 <input id="titleEditInput" type="text" placeholder="노트 제목 입력" aria-label="노트 제목">
@@ -69,28 +85,20 @@
               <div id="detailMeta" class="detail-meta"></div>
               <div id="detailKeywords" class="kw-row"></div>
             </div>
-            <div class="detail-actions">
-              <select id="summaryProvider" aria-label="요약 서비스" hidden>
-                <option value="naver">네이버 클로바노트</option>
-                <option value="hub">Hub AI</option>
-              </select>
-              <select id="sumCliSelect" aria-label="AI 요약 CLI">
-                <option value="codex">Codex</option>
-                <option value="claude">Claude</option>
-                <option value="agy">AGY</option>
-              </select>
-              <button type="button" id="btnSummarize" class="btn primary sm">AI 요약 생성</button>
-              <button type="button" id="btnSendHub" class="btn sm">Hub 전달</button>
-              <button type="button" id="btnCopyMd" class="btn sm">MD 복사</button>
-              <button type="button" id="btnDownloadMd" class="btn sm">MD 다운로드</button>
-              <button type="button" id="btnNoteVisibility" class="btn ghost sm" title="Hub 목록 표시만 변경합니다" hidden>목록에서 숨기기</button>
-              <button type="button" id="btnTrashNote" class="btn ghost sm" hidden>Vault 파일 삭제</button>
-            </div>
+            <details class="action-menu">
+              <summary class="btn sm" data-tip="제목 수정, 전사 다운로드, 작업 세션 전달을 확인합니다.">더보기</summary>
+              <div class="action-menu-items">
+                <button type="button" id="btnEditTitle" class="btn ghost sm" data-tip="Vault 화면에 표시되는 이름을 바꿉니다.">제목 수정</button>
+                <button type="button" id="btnSendHub" class="btn ghost sm" data-tip="전사나 요약을 Hub 작업 세션에서 사용합니다.">Hub로 전달</button>
+                <button type="button" id="btnCopyMd" class="btn ghost sm" data-tip="전사 원본 Markdown을 클립보드에 복사합니다.">전사 복사</button>
+                <button type="button" id="btnDownloadMd" class="btn ghost sm" data-tip="전사를 Markdown 파일로 내려받습니다.">전사 다운로드</button>
+              </div>
+            </details>
           </div>
 
           <div class="tabs" role="tablist" aria-label="노트 보기 전환">
             <button type="button" class="tab active" data-tab="transcript" role="tab" aria-selected="true">화자별 전사</button>
-            <button type="button" class="tab" data-tab="summary" role="tab" aria-selected="false">AI 요약</button>
+            <button type="button" class="tab" data-tab="summary" role="tab" aria-selected="false" data-tip="네이버 또는 Hub AI로 요약을 만들고 읽습니다.">요약</button>
             <button type="button" class="tab" data-tab="markdown" role="tab" aria-selected="false">원본 Markdown</button>
           </div>
           <div id="detailAudioBar" class="audio-bar" hidden>
@@ -99,7 +107,22 @@
           </div>
 
           <div id="tabTranscript" class="tab-panel" role="tabpanel"></div>
-          <div id="tabSummary" class="tab-panel" role="tabpanel" hidden></div>
+          <div id="tabSummary" class="tab-panel" role="tabpanel" hidden>
+            <div class="summary-actions">
+              <select id="summaryProvider" aria-label="요약 서비스" data-tip="기본은 네이버입니다.&#10;Hub에서만 요약하려면 Hub AI를 고르세요." hidden>
+                <option value="naver">네이버 요약</option>
+                <option value="hub">Hub AI 요약</option>
+              </select>
+              <select id="sumCliSelect" aria-label="Hub AI 선택">
+                <option value="codex">Codex</option>
+                <option value="claude">Claude</option>
+                <option value="agy">AGY</option>
+              </select>
+              <button type="button" id="btnSummarize" class="btn primary sm">요약 만들기</button>
+              <button type="button" id="btnDownloadSummary" class="btn sm" data-tip="현재 보고 있는 요약을 Markdown 파일로 내려받습니다." hidden>요약 다운로드</button>
+            </div>
+            <div id="summaryContent"></div>
+          </div>
           <div id="tabMarkdown" class="tab-panel" role="tabpanel" hidden></div>
         </div>
       </section>
@@ -130,7 +153,10 @@
     </div>
     <div class="modal-body">
       <strong id="vaultTrashName"></strong>
-      <p id="vaultTrashHelp">이 노트의 Markdown과 저장된 요약을 Vault 휴지통으로 이동합니다. 네이버 노트와 녹음 원본은 유지됩니다.</p>
+      <ul id="vaultTrashHelp">
+        <li>선택한 노트와 요약을 Vault 휴지통으로 이동합니다.</li>
+        <li>네이버 노트와 녹음 원본은 유지됩니다.</li>
+      </ul>
       <div class="modal-foot">
         <button type="button" data-close-modal class="btn" autofocus>취소</button>
         <button type="button" id="btnConfirmVaultTrash" class="btn primary">휴지통으로 이동</button>
@@ -294,6 +320,8 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/summary-markdown.js"></script>
+  <script src="/button-help.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

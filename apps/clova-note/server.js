@@ -298,12 +298,18 @@ function noteTitle({ customMeta, meta, filename }, heading = '') {
   return String(customMeta.title || meta.title || heading || path.basename(filename, '.md'));
 }
 
-function resolveExistingNote(vaultOut, filename, res) {
+function existingNoteFile(vaultOut, filename) {
   const name = String(filename || '').trim();
   if (name.endsWith('.md') && !name.endsWith('.summary.md') && !/^[.]|[\x00\\/:]/.test(name)) {
     const file = path.join(vaultOut, name);
     if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return file;
   }
+  return null;
+}
+
+function resolveExistingNote(vaultOut, filename, res) {
+  const file = existingNoteFile(vaultOut, filename);
+  if (file) return file;
   sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
   return null;
 }
@@ -314,6 +320,11 @@ function summaryPathFor(notePath) {
 
 function naverSummaryPathFor(notePath) {
   return path.join(path.dirname(notePath), '.clova-naver.' + path.basename(notePath));
+}
+
+function moveNoteToTrash(file) {
+  if (runtimeState.summarizing.has(summaryKey(file))) throw new Error('이 노트의 요약이 끝난 뒤 삭제하세요.');
+  trashVaultNote(file, [summaryPathFor(file), naverSummaryPathFor(file)]);
 }
 
 function readSummary(file) {
@@ -749,6 +760,7 @@ const server = http.createServer(async (req, res) => {
         naverSummaryAvailable: true,
         naverSummaryRunning: runtimeState.naverSummaryRunning,
         vaultTrashAvailable: true,
+        bulkNoteActionsAvailable: true,
         sessionUpdatedAt,
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
         naverIdMasked: env.NAVER_ID ? `${env.NAVER_ID.slice(0, 2)}***` : '',
@@ -888,6 +900,28 @@ const server = http.createServer(async (req, res) => {
         summarizing: runtimeState.summarizing.has(summaryKey(file)),
       });
     }
+    if (p === '/api/notes/manage' && req.method === 'POST') {
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') return sendJson(res, 415, { ok: false, error: 'JSON 요청이 필요합니다.' });
+      const { action, files, confirm } = await readJsonBody(req) || {};
+      if (!['hide', 'restore', 'trash'].includes(action) || !Array.isArray(files) || !files.length ||
+          files.some(name => typeof name !== 'string') || (action === 'trash' && confirm !== true)) {
+        return sendJson(res, 400, { ok: false, error: '노트와 작업을 확인하세요.' });
+      }
+      if (action === 'trash' && naverBusy()) return sendJson(res, 409, naverBusyError);
+      const { vaultOut } = loadAppConfig();
+      const results = [...new Set(files)].map(filename => {
+        try {
+          const file = existingNoteFile(vaultOut, filename);
+          if (!file) throw new Error('노트 파일을 찾을 수 없습니다.');
+          if (action === 'trash') moveNoteToTrash(file);
+          else saveNoteMeta(vaultOut, readNoteContext(vaultOut, file), { hiddenFromList: action === 'hide' });
+          return { filename, ok: true };
+        } catch (err) {
+          return { filename, ok: false, error: err.message };
+        }
+      });
+      return sendJson(res, 200, { ok: true, results });
+    }
     if (p === '/api/note/trash' && req.method === 'POST') {
       if (req.headers['content-type']?.split(';')[0] !== 'application/json') return sendJson(res, 415, { ok: false, error: 'JSON 요청이 필요합니다.' });
       const b = await readJsonBody(req);
@@ -896,7 +930,7 @@ const server = http.createServer(async (req, res) => {
       const file = resolveExistingNote(cfg.vaultOut, b.file, res);
       if (!file) return;
       if (naverBusy() || runtimeState.summarizing.has(summaryKey(file))) return sendJson(res, 409, naverBusyError);
-      trashVaultNote(file, [summaryPathFor(file), naverSummaryPathFor(file)]);
+      moveNoteToTrash(file);
       addLog('meta', 'Vault 휴지통 이동: ' + path.basename(file));
       return sendJson(res, 200, { ok: true });
     }

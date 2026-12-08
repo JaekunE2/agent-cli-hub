@@ -17,6 +17,9 @@ const state = {
   transcriptQuery: '',
   editingSpeakers: false,
   remoteNotes: [],
+  selecting: false,
+  checkedNotes: new Set(),
+  managingNotes: false,
 };
 
 let batchPollTimer = null;
@@ -120,14 +123,15 @@ function renderStatus() {
   badge.classList.remove('ok', 'warn');
   if (st.hasSession) {
     badge.classList.add('ok');
-    badge.innerHTML = `<span class="dot"></span><span>연결됨 · 노트 ${st.localNoteCount}건</span>`;
+    badge.innerHTML = '<span class="dot"></span><span>연결됨</span>';
   } else {
     badge.classList.add('warn');
     badge.innerHTML = '<span class="dot"></span><span>로그인 필요</span>';
   }
   $('#setupBanner').hidden = Boolean(st.hasSession);
   $('.seg-btn[data-filter="hidden"]').hidden = !st.noteVisibilityAvailable;
-  renderNoteVisibility();
+  $('#btnSelectNotes').hidden = !st.noteVisibilityAvailable;
+  $('#btnTrashSelected').hidden = !st.vaultTrashAvailable;
   $('#sumCliSelect').value = st.summaryCli || 'codex';
   renderSyncButton();
   renderCloudJobs();
@@ -168,34 +172,64 @@ function renderSyncButton() {
   const button = $('#btnSync');
   if (button.hasAttribute('aria-busy')) return;
   button.disabled = Boolean(state.status?.syncing);
-  button.textContent = button.disabled ? '동기화 중…' : '지금 동기화';
+  button.textContent = button.disabled ? '동기화 중…' : '동기화';
 }
 
-function renderNoteList() {
-  const host = $('#noteList');
+function visibleNotes() {
   const viewingHidden = state.filter === 'hidden';
   let list = state.notes.filter((n) => (n.hiddenFromList === true) === viewingHidden);
   if (state.filter === 'summary') list = list.filter((n) => n.hasSummary);
   else if (state.filter === 'unsummarized') list = list.filter((n) => !n.hasSummary);
-  const label = viewingHidden ? '숨긴 노트' : 'Vault 노트';
-  $('#listMeta').textContent = `${label} ${list.length}건${state.status?.lastSyncAt ? ` · 마지막 동기화 ${new Date(state.status.lastSyncAt).toLocaleTimeString()}` : ''}`;
+  return list;
+}
+
+function renderSelection(list = visibleNotes()) {
+  const current = new Set(list.map(note => note.filename));
+  for (const file of state.checkedNotes) if (!current.has(file)) state.checkedNotes.delete(file);
+  const count = state.checkedNotes.size;
+  const busy = state.managingNotes;
+  const toggle = $('#btnSelectNotes');
+  toggle.textContent = state.selecting ? '선택 종료' : '선택';
+  toggle.setAttribute('aria-pressed', String(state.selecting));
+  toggle.disabled = busy;
+  $('#searchInput').disabled = busy;
+  for (const check of document.querySelectorAll('.note-check')) check.disabled = busy;
+  $('#noteSelection').hidden = !state.selecting;
+  const selectAll = $('#selectVisibleNotes');
+  selectAll.checked = count > 0 && count === list.length;
+  selectAll.indeterminate = count > 0 && count < list.length;
+  selectAll.disabled = busy || !list.length;
+  $('#selectedNoteCount').textContent = count + '개 선택';
+  const hiding = state.filter !== 'hidden';
+  const visibility = $('#btnHideSelected');
+  visibility.textContent = hiding ? '숨기기' : '목록에 복원';
+  setButtonHelp(visibility, hiding ? '선택한 노트를 목록에서 숨깁니다.\n파일은 보관됩니다.' : '선택한 노트를 Vault 목록에 다시 표시합니다.');
+  visibility.disabled = $('#btnTrashSelected').disabled = busy || !count;
+}
+
+function renderNoteList() {
+  const host = $('#noteList');
+  const list = visibleNotes();
+  $('#listMeta').textContent = list.length + '개 노트';
+  renderSelection(list);
   if (!list.length) {
     host.innerHTML = '<div class="empty-state" style="padding:20px 10px"><p class="empty-sub">표시할 노트가 없습니다.</p></div>';
     return;
   }
   host.innerHTML = list.map((n) => {
-    const active = n.filename === state.selectedFile ? ' active' : '';
-    return `<button type="button" class="note-row${active}" data-file="${esc(n.filename)}" role="option" aria-selected="${Boolean(active)}">
+    const active = !state.selecting && n.filename === state.selectedFile ? ' active' : '';
+    const preview = /^(새로운 노트|새 노트|무제|\(제목 없음\))$/.test(n.title) ? n.preview : '';
+    const check = state.selecting ? `<input type="checkbox" class="note-check" data-check="${esc(n.filename)}"
+      aria-label="${esc(n.title)} 선택"${state.checkedNotes.has(n.filename) ? ' checked' : ''}${state.managingNotes ? ' disabled' : ''}>` : '';
+    return `<div class="note-entry">${check}<button type="button" class="note-row${active}" data-file="${esc(n.filename)}" aria-current="${Boolean(active)}">
       <div class="note-row-title">${esc(n.title)}</div>
+      ${preview ? `<div class="note-row-preview">${esc(preview)}</div>` : ''}
       <div class="note-row-sub">
         <span>${esc(n.date || '-')}</span>
         ${n.duration ? `<span>${esc(n.duration)}</span>` : ''}
-        ${n.speakers?.length ? `<span class="pill">화자 ${n.speakers.length}명</span>` : ''}
-        ${n.audioFile ? '<span class="pill">녹음</span>' : ''}
         ${n.hasSummary ? '<span class="pill accent">요약</span>' : ''}
-        ${n.edited ? '<span class="pill" title="수동 편집 보호됨">편집됨</span>' : ''}
       </div>
-    </button>`;
+    </button></div>`;
   }).join('');
 }
 
@@ -204,7 +238,7 @@ function renderTranscriptPanel() {
   const tHost = $('#tabTranscript');
   if (!d) return;
   if (!d.segments?.length) {
-    tHost.innerHTML = '<div class="empty-state"><p class="empty-sub">파싱된 화자 발화가 없습니다. 원본 Markdown 탭을 확인하세요.</p></div>';
+    tHost.innerHTML = '<div class="empty-state"><p class="empty-title">표시할 전사가 없습니다</p><p class="empty-sub">저장된 내용은 원본 Markdown에서 확인할 수 있습니다.</p></div>';
     return;
   }
 
@@ -331,15 +365,12 @@ function renderDetail() {
   const metaBits = [
     d.meta?.date || d.meta?.created || '',
     d.meta?.duration || '',
-    `발화 ${d.segments?.length || 0}건`,
-    d.filename,
+    d.segments?.length ? `발화 ${d.segments.length}건` : '전사 없음',
   ].filter(Boolean);
   $('#detailMeta').textContent = metaBits.join(' · ');
   const kws = Array.isArray(d.meta?.keywords) ? d.meta.keywords : [];
   $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
 
-  renderNoteVisibility();
-  $('#btnTrashNote').hidden = !state.status?.vaultTrashAvailable;
   renderSummaryButton();
 
   const audioBar = $('#detailAudioBar');
@@ -366,7 +397,7 @@ function activeSummary() {
 
 function renderSummaryPanel() {
   const d = state.detail;
-  const sHost = $('#tabSummary');
+  const sHost = $('#summaryContent');
   const summary = activeSummary();
   const native = state.summaryProvider === 'naver';
   const url = summary?.meta?.source_url || d.naverSummaryUrl;
@@ -375,21 +406,13 @@ function renderSummaryPanel() {
   const source = native ? '<a href="' + esc(naverUrl) + '" target="_blank" rel="noopener noreferrer">네이버에서 열기</a>' : '';
   if (summary?.markdown) {
     const by = native ? '네이버 클로바노트' : (summary.meta?.summarized_by || 'Hub AI');
-    sHost.innerHTML = '<div class="summary-meta">' + esc(by) + ' ' + source +
-      '</div><div class="summary-box">' + esc(summary.markdown) + '</div>';
+    sHost.innerHTML = '<div class="summary-meta">' + esc(by) + ' ' + source + '</div>';
+    sHost.append(renderSummaryMarkdown(summary.markdown));
   } else {
     const text = native
-      ? (d.naverSummaryPending ? '네이버에서 요약 중입니다. 잠시 뒤 요약 다시 확인을 누르세요.' : '네이버 요약을 누르면 클로바노트에서 요약을 만들고 Vault로 가져옵니다.')
+      ? (d.naverSummaryPending ? '네이버에서 요약 중입니다. 잠시 뒤 다시 확인하세요.' : '네이버 요약을 만들면 클로바노트 계정에도 저장됩니다.')
       : 'Hub AI 요약을 누르면 전사에서 주요 내용과 할 일을 정리합니다.';
     sHost.innerHTML = '<div class="empty-state"><p class="empty-sub">' + esc(text) + '</p>' + source + '</div>';
-  }
-}
-
-function renderNoteVisibility() {
-  const button = $('#btnNoteVisibility');
-  button.hidden = !state.status?.noteVisibilityAvailable || !state.detail;
-  if (!button.hasAttribute('aria-busy')) {
-    button.textContent = state.detail?.hiddenFromList ? '목록에 복원' : '목록에서 숨기기';
   }
 }
 
@@ -404,10 +427,12 @@ function renderSummaryButton() {
   if (button.hasAttribute('aria-busy')) return;
   if (state.summaryProvider === 'naver') {
     button.disabled = !state.status?.hasSession;
-    button.textContent = d.naverSummaryPending ? '요약 다시 확인' : (d.naverSummary ? '네이버 요약 새로고침' : '네이버 요약');
+    button.textContent = d.naverSummaryPending ? '다시 확인' : (d.naverSummary ? '새로고침' : '네이버 요약 만들기');
+    setButtonHelp(button, '네이버 계정에 요약을 저장하고 Vault로 가져옵니다.\n이미 저장된 요약은 그대로 가져옵니다.');
   } else {
     button.disabled = Boolean(d.summarizing);
     button.textContent = button.disabled ? 'Hub AI 요약 중…' : (d.summary ? 'Hub AI 요약 재생성' : 'Hub AI 요약');
+    setButtonHelp(button, '선택한 Hub AI로 요약을 만듭니다.\n결과는 Vault에 저장됩니다.');
   }
 }
 
@@ -416,10 +441,7 @@ function applyTab() {
   $('#tabTranscript').hidden = state.activeTab !== 'transcript';
   $('#tabSummary').hidden = state.activeTab !== 'summary';
   $('#tabMarkdown').hidden = state.activeTab !== 'markdown';
-  const summaryTab = state.activeTab === 'summary';
-  const download = $('#btnDownloadMd');
-  download.textContent = summaryTab ? '요약 다운로드' : 'MD 다운로드';
-  download.disabled = summaryTab && !activeSummary()?.markdown;
+  $('#btnDownloadSummary').hidden = !activeSummary()?.markdown;
 }
 
 async function loadStatus() {
@@ -436,7 +458,7 @@ async function loadNotes() {
   state.notes = r.notes || [];
   renderNoteList();
   const first = $('.note-row[data-file]');
-  if (!state.selectedFile && first) {
+  if (!state.selectedFile && first && !state.selecting) {
     await openNote(first.dataset.file);
   }
 }
@@ -572,29 +594,60 @@ $('#btnCopyVaultFolder').onclick = async () => {
   }
 };
 
-$('#btnTrashNote').onclick = () => {
-  if (!state.detail) return;
+$('#btnTrashSelected').onclick = () => {
+  if (!state.checkedNotes.size) return;
   const dialog = $('#vaultTrashModal');
-  dialog.dataset.file = state.detail.filename;
-  $('#vaultTrashName').textContent = state.detail.title;
+  $('#vaultTrashName').textContent = state.checkedNotes.size + '개 Vault 노트';
   dialog.showModal();
 };
-$('#btnConfirmVaultTrash').onclick = async (event) => {
-  const dialog = $('#vaultTrashModal');
-  const file = dialog.dataset.file;
-  try {
-    await withButtonBusy(event.currentTarget, '이동 중…', async () => {
-      await api('/api/note/trash', { method: 'POST', body: { file, confirm: true } });
-      dialog.close();
-      if (state.selectedFile === file) clearSelectedNote();
-      $('#searchInput').focus();
-      showToast('Vault 휴지통으로 이동했습니다');
-      await refreshNotes({ status: true, detail: false });
+$('#btnConfirmVaultTrash').onclick = (event) => withButtonBusy(event.currentTarget, '이동 중…', () => manageSelectedNotes('trash'));
+
+async function requestNoteChanges(action, files) {
+  if (state.status?.bulkNoteActionsAvailable) {
+    const result = await api('/api/notes/manage', {
+      method: 'POST', body: { action, files, confirm: action === 'trash' },
     });
+    return result.results;
+  }
+  const results = [];
+  for (const filename of files) {
+    const trash = action === 'trash';
+    const body = trash ? { file: filename, confirm: true } : { file: filename, hiddenFromList: action === 'hide' };
+    try {
+      await api(trash ? '/api/note/trash' : '/api/note/meta', { method: 'POST', body });
+      results.push({ filename, ok: true });
+    } catch (err) {
+      results.push({ filename, ok: false, error: err.message });
+    }
+  }
+  return results;
+}
+
+async function manageSelectedNotes(action) {
+  if (state.managingNotes || !state.checkedNotes.size) return;
+  state.managingNotes = true;
+  renderSelection();
+  try {
+    const results = await requestNoteChanges(action, [...state.checkedNotes]);
+    const done = new Set(results.filter(item => item.ok).map(item => item.filename));
+    const failures = results.filter(item => !item.ok);
+    if (action === 'trash') $('#vaultTrashModal').close();
+    for (const file of done) state.checkedNotes.delete(file);
+    if (done.has(state.selectedFile)) clearSelectedNote();
+    state.notes = state.notes.filter(note => !done.has(note.filename));
+    renderNoteList();
+    const label = { hide: '숨김', restore: '복원', trash: '휴지통으로 이동' }[action];
+    const message = [done.size + '개 ' + label, failures.length ? failures.length + '개 실패 · ' + failures[0].error : ''];
+    showToast(message.filter(Boolean).join('\n'), 5000, Boolean(failures.length));
+    await refreshNotes({ status: true, detail: false });
   } catch (err) {
     showToast(err.message, 4000, true);
+  } finally {
+    state.managingNotes = false;
+    renderSelection();
+    if (!$('#vaultTrashModal').open) $('#btnSelectNotes').focus();
   }
-};
+}
 
 $('#btnSeedLogin').onclick = () => runAuth('seed');
 $('#btnAutoLogin').onclick = () => runAuth('auto');
@@ -645,27 +698,6 @@ $('#titleEditForm').onsubmit = async (e) => {
     await refreshNotes();
   } catch (err) {
     showToast(err.message, 4000, true);
-  }
-};
-
-$('#btnNoteVisibility').onclick = async (event) => {
-  const file = state.detail?.filename;
-  if (!file || file !== state.selectedFile) return;
-  const hiddenFromList = !state.detail.hiddenFromList;
-  try {
-    await withButtonBusy(event.currentTarget, '저장 중…', async () => {
-      await api('/api/note/meta', { method: 'POST', body: { file, hiddenFromList } });
-      if (state.selectedFile === file) {
-        clearSelectedNote();
-        $('.seg-btn.active').focus();
-      }
-      await refreshNotes({ status: true, detail: false });
-      showToast(hiddenFromList ? '목록에서 숨겼습니다. 숨긴 노트에서 복원할 수 있습니다.' : 'Vault 목록에 복원했습니다');
-    });
-  } catch (err) {
-    showToast(err.message, 4000, true);
-  } finally {
-    renderNoteVisibility();
   }
 };
 
@@ -799,23 +831,53 @@ $('#btnLogs').onclick = async () => {
 let searchTimer = null;
 $('#searchInput').oninput = (e) => {
   state.query = e.target.value.trim();
+  if (state.selecting) {
+    state.checkedNotes.clear();
+    renderNoteList();
+  }
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { void loadNotes(); }, 180);
 };
 
 document.querySelectorAll('.seg-btn[data-filter]').forEach((b) => {
   b.onclick = () => {
+    if (state.managingNotes) return;
     const viewingHidden = b.dataset.filter === 'hidden';
     if (state.detail && Boolean(state.detail.hiddenFromList) !== viewingHidden) clearSelectedNote();
     state.filter = b.dataset.filter;
+    state.checkedNotes.clear();
     setActiveOption('.seg-btn[data-filter]', (button) => button === b);
     renderNoteList();
   };
 });
 
+$('#btnSelectNotes').onclick = () => {
+  state.selecting = !state.selecting;
+  state.checkedNotes.clear();
+  renderNoteList();
+};
+$('#selectVisibleNotes').onchange = (event) => {
+  state.checkedNotes = new Set(event.target.checked ? visibleNotes().map(note => note.filename) : []);
+  for (const checkbox of document.querySelectorAll('.note-check')) checkbox.checked = event.target.checked;
+  renderSelection();
+};
+$('#btnHideSelected').onclick = () => manageSelectedNotes(state.filter === 'hidden' ? 'restore' : 'hide');
+$('#noteList').onchange = (event) => {
+  const check = event.target.closest('.note-check');
+  if (!check || state.managingNotes) return;
+  if (check.checked) state.checkedNotes.add(check.dataset.check);
+  else state.checkedNotes.delete(check.dataset.check);
+  renderSelection();
+};
+
 $('#noteList').onclick = async (e) => {
   const row = e.target.closest('.note-row[data-file]');
-  if (!row || !(await openNote(row.dataset.file))) return;
+  if (!row || state.managingNotes) return;
+  if (state.selecting) {
+    $('.note-check', row.parentElement)?.click();
+    return;
+  }
+  if (!(await openNote(row.dataset.file))) return;
   $('.workspace').classList.add('show-detail');
   if (mobileLayout.matches) {
     $('.detail-pane').scrollTop = 0;
@@ -845,10 +907,9 @@ $('#btnCopyMd').onclick = async () => {
   }
 };
 
-$('#btnDownloadMd').onclick = () => {
+function downloadMarkdown(summaryTab) {
   const note = state.detail;
   if (!note) return;
-  const summaryTab = state.activeTab === 'summary';
   const markdown = summaryTab ? activeSummary()?.markdown : note.markdown;
   if (!markdown) return;
   const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
@@ -858,7 +919,9 @@ $('#btnDownloadMd').onclick = () => {
   link.download = summaryTab ? note.filename.replace(/\.md$/i, suffix) : note.filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
+}
+$('#btnDownloadMd').onclick = () => downloadMarkdown(false);
+$('#btnDownloadSummary').onclick = () => downloadMarkdown(true);
 
 $('#summaryProvider').onchange = (event) => {
   if (!state.detail) return;
