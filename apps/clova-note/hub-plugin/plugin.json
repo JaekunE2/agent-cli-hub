@@ -6,7 +6,7 @@
   "requires": { "ccd": ">=1.0.0" },
   "cli": "cli.js",
   "help": [
-    "  clova-note upload <audio...> [--wait] [--summarize]   validate audio and enqueue Clova Note transcription",
+    "  clova-note upload <audio...> [--wait] [--summarize]   enqueue transcription and optionally request NAVER summary",
     "  clova-note status [--json]                          list file progress and Vault filenames"
   ]
 }

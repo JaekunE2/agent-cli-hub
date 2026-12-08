@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, execFile } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const {
   port,
   root,
@@ -16,6 +16,7 @@ const {
 } = require('./runtime');
 const { version } = require('./app.json');
 const { createCloudUpload } = require('./cloud-upload');
+const { openVaultFolder, trashVaultNote } = require('./vault-files');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const SCRIPTS_DIR = path.join(__dirname, 'scripts');
@@ -23,6 +24,7 @@ const IMPORT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_import.py');
 const LOGIN_SCRIPT = path.join(SCRIPTS_DIR, 'clova_login.py');
 const STT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_stt.py');
 const UPLOAD_SCRIPT = path.join(SCRIPTS_DIR, 'clova_upload.py');
+const NAVER_SUMMARY_SCRIPT = path.join(SCRIPTS_DIR, 'clova_naver_summary.py');
 const HUB_CCD = path.join(process.env.HUB_DIR || path.resolve(__dirname, '..', '..', 'hub'), 'ccd.js');
 const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
@@ -310,6 +312,18 @@ function summaryPathFor(notePath) {
   return notePath.replace(/\.md$/i, '.summary.md');
 }
 
+function naverSummaryPathFor(notePath) {
+  return path.join(path.dirname(notePath), '.clova-naver.' + path.basename(notePath));
+}
+
+function readSummary(file) {
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const parsed = parseFrontmatter(fs.readFileSync(file, 'utf8'));
+  return { path: file, meta: parsed.meta, markdown: parsed.body.trim() };
+}
+
+const canSummarizeOnNaver = note => /^[a-z0-9_-]{1,128}$/i.test(note.noteId) && !note.noteId.startsWith('rec-');
+
 function recordingsDirFor(vaultOut) {
   return path.join(vaultOut, 'recordings');
 }
@@ -424,7 +438,7 @@ function listLocalNotes(vaultOut) {
     const currentHash = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
     const edited = Boolean(tracked?.note_sha256 && tracked.note_sha256 !== currentHash);
     const speakers = [...new Set(parsed.segments.map((s) => s.speaker).filter(Boolean))];
-    const sumPath = summaryPathFor(full);
+    const hasHubSummary = fs.existsSync(summaryPathFor(full));
     notes.push({
       filename: e.name,
       path: full,
@@ -438,7 +452,8 @@ function listLocalNotes(vaultOut) {
       hiddenFromList: customMeta.hiddenFromList === true,
       segmentCount: parsed.segments.length,
       preview: parsed.segments.slice(0, 2).map((s) => s.text).join(' ').slice(0, 140),
-      hasSummary: fs.existsSync(sumPath),
+      hasHubSummary,
+      hasSummary: hasHubSummary || fs.existsSync(naverSummaryPathFor(full)),
       audioFile: String(meta.audioFile || ''),
       edited,
       size: st.size,
@@ -477,6 +492,7 @@ const runtimeState = {
   syncing: false,
   authRunning: false,
   remoteListing: false,
+  naverSummaryRunning: false,
   summarizing: new Set(),
   batchSummary: { running: false, total: 0, done: 0, failed: 0, skipped: 0, current: '' },
   lastSyncAt: null,
@@ -668,7 +684,7 @@ const cloudUpload = createCloudUpload({
 });
 
 function naverBusy() {
-  return runtimeState.syncing || runtimeState.authRunning || runtimeState.remoteListing || cloudUpload.busy();
+  return runtimeState.syncing || runtimeState.authRunning || runtimeState.remoteListing || runtimeState.naverSummaryRunning || cloudUpload.busy();
 }
 const naverBusyError = { ok: false, error: '네이버 클로바노트 작업이 진행 중입니다. 현재 작업이 끝난 뒤 다시 시도하세요.' };
 
@@ -730,6 +746,9 @@ const server = http.createServer(async (req, res) => {
         cloudUploadAvailable: true,
         cloudBatchAvailable: true,
         noteVisibilityAvailable: true,
+        naverSummaryAvailable: true,
+        naverSummaryRunning: runtimeState.naverSummaryRunning,
+        vaultTrashAvailable: true,
         sessionUpdatedAt,
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
         naverIdMasked: env.NAVER_ID ? `${env.NAVER_ID.slice(0, 2)}***` : '',
@@ -747,7 +766,7 @@ const server = http.createServer(async (req, res) => {
         lastSyncAt: runtimeState.lastSyncAt,
         lastSyncError: runtimeState.lastSyncError,
         localNoteCount: localNotes.length,
-        unsummarizedCount: localNotes.filter((n) => !n.hasSummary).length,
+        unsummarizedCount: localNotes.filter((n) => !n.hasHubSummary).length,
         recentLogs: runtimeState.logs.slice(0, 20),
       });
     }
@@ -850,13 +869,6 @@ const server = http.createServer(async (req, res) => {
       const note = readNoteContext(cfg.vaultOut, file);
       const { filename, raw, meta, body, noteId, speakerMap } = note;
       const parsed = parseTranscriptBody(body);
-      const sumFile = summaryPathFor(file);
-      let summary = null;
-      if (fs.existsSync(sumFile)) {
-        const sRaw = fs.readFileSync(sumFile, 'utf8');
-        const sParsed = parseFrontmatter(sRaw);
-        summary = { path: sumFile, meta: sParsed.meta, markdown: sParsed.body.trim() };
-      }
       return sendJson(res, 200, {
         ok: true,
         id: noteId,
@@ -870,9 +882,57 @@ const server = http.createServer(async (req, res) => {
         audioFile: String(meta.audioFile || ''),
         segments: parsed.segments,
         markdown: raw,
-        summary,
+        summary: readSummary(summaryPathFor(file)),
+        naverSummary: readSummary(naverSummaryPathFor(file)),
+        naverNote: canSummarizeOnNaver(note),
         summarizing: runtimeState.summarizing.has(summaryKey(file)),
       });
+    }
+    if (p === '/api/note/trash' && req.method === 'POST') {
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') return sendJson(res, 415, { ok: false, error: 'JSON 요청이 필요합니다.' });
+      const b = await readJsonBody(req);
+      if (b?.confirm !== true) return sendJson(res, 400, { ok: false, error: 'Vault 파일 삭제 확인이 필요합니다.' });
+      const cfg = loadAppConfig();
+      const file = resolveExistingNote(cfg.vaultOut, b.file, res);
+      if (!file) return;
+      if (naverBusy() || runtimeState.summarizing.has(summaryKey(file))) return sendJson(res, 409, naverBusyError);
+      trashVaultNote(file, [summaryPathFor(file), naverSummaryPathFor(file)]);
+      addLog('meta', 'Vault 휴지통 이동: ' + path.basename(file));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/note/naver-summary' && req.method === 'POST') {
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') return sendJson(res, 415, { ok: false, error: 'JSON 요청이 필요합니다.' });
+      const cfg = loadAppConfig();
+      const b = await readJsonBody(req);
+      const file = resolveExistingNote(cfg.vaultOut, b?.file, res);
+      if (!file) return;
+      const note = readNoteContext(cfg.vaultOut, file);
+      if (!canSummarizeOnNaver(note)) return sendJson(res, 400, { ok: false, error: '네이버에서 가져온 노트에서 사용할 수 있습니다.' });
+      if (!fs.existsSync(sessionFile)) return sendJson(res, 401, { ok: false, error: '네이버 클로바노트에 먼저 로그인하세요.' });
+      if (stopping || naverBusy()) return sendJson(res, 409, naverBusyError);
+      runtimeState.naverSummaryRunning = true;
+      try {
+        const args = [NAVER_SUMMARY_SCRIPT, note.noteId];
+        if (b.generate === true) args.push('--generate');
+        const r = await runPython(args, { cfg, timeoutMs: 105000 });
+        if (!r.ok) return sendJson(res, 400, { ok: false, error: r.stderr.trim().slice(0, 350) || '네이버 요약을 가져오지 못했습니다.' });
+        const result = parseLastJsonLine(r.stdout);
+        let summary = null;
+        if (result.phase === 'done' && result.markdown?.trim()) {
+          const destination = naverSummaryPathFor(file);
+          const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
+          const header = '---\nsource_note: ' + JSON.stringify(note.filename) +
+            '\nsummarized_by: "NAVER CLOVA Note"\nsource_url: ' + JSON.stringify(result.url) + '\n---\n\n';
+          fs.writeFileSync(temporary, header + result.markdown.trim() + '\n', { encoding: 'utf8', flag: 'wx' });
+          try { fs.renameSync(temporary, destination); }
+          catch (err) { fs.unlinkSync(temporary); throw err; }
+          summary = readSummary(destination);
+          addLog('summary', '네이버 클로바노트 요약 가져오기 완료');
+        }
+        return sendJson(res, 200, { ok: true, phase: result.phase, url: result.url, summary, path: summary?.path });
+      } finally {
+        runtimeState.naverSummaryRunning = false;
+      }
     }
     if (p === '/api/note/meta' && req.method === 'POST') {
       const cfg = loadAppConfig();
@@ -906,7 +966,7 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadAppConfig();
       const cli = normalizeCli(b.cli, cfg.summaryCli);
       const maxCount = Math.max(1, Math.min(30, Number(b.limit || 10) || 10));
-      const targets = listLocalNotes(cfg.vaultOut).filter((n) => !n.hiddenFromList && !n.hasSummary).slice(0, maxCount);
+      const targets = listLocalNotes(cfg.vaultOut).filter((n) => !n.hiddenFromList && !n.hasHubSummary).slice(0, maxCount);
       if (!targets.length) return sendJson(res, 200, { ok: true, started: false, total: 0, message: '미요약 노트가 없습니다.' });
 
       runtimeState.batchSummary = { running: true, total: targets.length, done: 0, failed: 0, skipped: 0, current: targets[0].filename };
@@ -956,7 +1016,7 @@ const server = http.createServer(async (req, res) => {
       if (!file) return;
 
       const title = noteTitle(readNoteContext(cfg.vaultOut, file));
-      const sumFile = summaryPathFor(file);
+      const sumFile = b.summaryProvider === 'naver' ? naverSummaryPathFor(file) : summaryPathFor(file);
       const mode = b.mode === 'summary' && fs.existsSync(sumFile) ? 'summary' : 'transcript';
       const targetPath = mode === 'summary' ? sumFile : file;
       const userPrompt = String(b.instruction || '').trim() || '아래 클로바노트 기록을 검토하고 후속 작업이나 핵심 정리를 진행해 주세요.';
@@ -986,7 +1046,7 @@ const server = http.createServer(async (req, res) => {
       if (req.headers['x-clova-upload'] !== '1') return sendJson(res, 400, { ok: false, error: '잘못된 업로드 요청입니다.' });
       if (!fs.existsSync(sessionFile)) return sendJson(res, 401, { ok: false, error: '네이버 로그인 후 업로드하세요.' });
       const enqueue = url.searchParams.get('queue') === '1';
-      if (stopping || (runtimeState.syncing && !cloudUpload.busy()) || runtimeState.authRunning || runtimeState.remoteListing ||
+      if (stopping || (runtimeState.syncing && !cloudUpload.busy()) || runtimeState.authRunning || runtimeState.remoteListing || runtimeState.naverSummaryRunning ||
           (!enqueue && cloudUpload.busy())) return sendJson(res, 409, naverBusyError);
       try {
         const job = p.endsWith('/retry')
@@ -1120,11 +1180,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/open-vault' && req.method === 'POST') {
       const cfg = loadAppConfig();
-      fs.mkdirSync(cfg.vaultOut, { recursive: true });
-      if (process.platform === 'win32') {
-        execFile('explorer.exe', [cfg.vaultOut], { windowsHide: true }, () => {});
-      }
-      return sendJson(res, 200, { ok: true, path: cfg.vaultOut });
+      const b = await readJsonBody(req);
+      const folder = b?.trash === true ? path.join(cfg.vaultOut, '.clova-trash') : cfg.vaultOut;
+      await openVaultFolder(folder);
+      return sendJson(res, 200, { ok: true, path: folder });
     }
     // Static files
     const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');

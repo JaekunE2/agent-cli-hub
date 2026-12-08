@@ -92,6 +92,16 @@ def open_browser(pw):
     raise RuntimeError("Playwright에서 실행할 Chrome, Edge 또는 Chromium을 찾지 못했습니다.")
 
 
+def browser_context(browser, session):
+    context = browser.new_context(locale="ko-KR")
+    context.add_cookies([
+        {"name": name, "value": session["cookies"][name], "domain": ".naver.com",
+         "path": "/", "secure": True, "httpOnly": True}
+        for name in ("NID_AUT", "NID_SES") if session["cookies"].get(name)
+    ])
+    return context
+
+
 def upload(session, audio):
     try:
         from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
@@ -100,12 +110,7 @@ def upload(session, audio):
     with sync_playwright() as pw:
         browser = open_browser(pw)
         try:
-            context = browser.new_context(locale="ko-KR")
-            context.add_cookies([
-                {"name": name, "value": session["cookies"][name], "domain": ".naver.com",
-                 "path": "/", "secure": True, "httpOnly": True}
-                for name in ("NID_AUT", "NID_SES") if session["cookies"].get(name)
-            ])
+            context = browser_context(browser, session)
             page = context.new_page()
             workspace, note, headers = submit(page, audio)
             report(phase="uploading", workspaceId=workspace, noteId=note)

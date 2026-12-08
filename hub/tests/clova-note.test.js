@@ -10,6 +10,38 @@ const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 
 const APP_DIR = path.resolve(__dirname, '..', '..', 'apps', 'clova-note');
+const { trashVaultNote } = require('../../apps/clova-note/vault-files');
+
+test('Vault trash moves the note and both summaries while retaining the recording', (t) => {
+  const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-vault-trash-'));
+  t.after(() => fs.rmSync(vault, { recursive: true, force: true }));
+  const files = ['note.md', 'note.summary.md', '.clova-naver.note.md', 'audio.wav'].map(name => path.join(vault, name));
+  for (const file of files) fs.writeFileSync(file, path.basename(file));
+  const [note, hub, naver, audio] = files;
+  assert.throws(() => trashVaultNote(note, [path.join(vault, '..', 'outside.md')]), /Vault 밖/);
+  const dest = trashVaultNote(note, [hub, naver]);
+  assert.equal(path.dirname(dest), path.join(vault, '.clova-trash'));
+  for (const file of [note, hub, naver]) {
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(path.join(dest, path.basename(file)), 'utf8'), path.basename(file));
+  }
+  assert.equal(fs.readFileSync(audio, 'utf8'), 'audio.wav');
+});
+
+test('native summary renders the edited topics, tasks, and time-based details', () => {
+  const py = [
+    'import sys',
+    'sys.path.insert(0, ' + JSON.stringify(path.join(APP_DIR, 'scripts')) + ')',
+    'from clova_naver_summary import summary_markdown',
+    'data = {"annotation": {"summaryAgenda": {"agendaList": [{"text": "Draft", "updatedText": "Final topic"}]},',
+    ' "summaryRecommendedTask": {"recommendedTaskList": [{"text": "Action"}]},',
+    ' "summaryList": [{"start": 65000, "title": "Draft", "updatedTitle": "Revised", "textList": ["Old"], "updatedTextList": ["New"]}]}}',
+    'result = summary_markdown(data)',
+    'assert "Final topic" in result and "Action" in result and "01:05 Revised" in result',
+    'assert "- New" in result and "Draft" not in result and "Old" not in result',
+  ].join('\n');
+  execFileSync('python', ['-X', 'utf8', '-c', py]);
+});
 
 test('clova_import.py preserves manually edited notes and sanitizes Windows filenames', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-note-test-'));

@@ -71,13 +71,15 @@ module.exports = ({ api, die, pos, flags, settings, BASE }) => ({
       if (flags.summarize) {
         for (const job of results.filter(item => item.phase === 'done')) {
           try {
-            const summary = await request('/api/note/summarize', {
+            const summary = await request('/api/note/naver-summary', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ file: job.filename }),
+              body: JSON.stringify({ file: job.filename, generate: true }),
               signal: AbortSignal.timeout(190000),
             });
             job.summaryFile = summary.path;
+            job.summaryPhase = summary.phase;
+            job.naverUrl = summary.url;
           } catch (err) { job.summaryError = err.message; }
         }
       }
@@ -105,5 +107,6 @@ async function waitForVault(accepted, request) {
 
 function line(job) {
   return [job.name, job.phase, Number.isFinite(job.progress) ? job.progress + '%' : '',
-    job.filename, job.summaryFile, job.error || job.summaryError].filter(Boolean).join(' · ');
+    job.filename, job.summaryFile, job.summaryPhase === 'pending' ? '네이버 요약 진행 중' : '',
+    job.summaryPhase === 'pending' ? job.naverUrl : '', job.error || job.summaryError].filter(Boolean).join(' · ');
 }

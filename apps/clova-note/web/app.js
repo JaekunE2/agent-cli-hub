@@ -12,6 +12,7 @@ const state = {
   selectedFile: '',
   detail: null,
   activeTab: 'transcript',
+  summaryProvider: 'hub',
   speakerFilter: '',
   transcriptQuery: '',
   editingSpeakers: false,
@@ -143,7 +144,7 @@ function renderStatus() {
   } else {
     batchBtn.disabled = false;
     batchBtn.hidden = unsummarized <= 0;
-    batchBtn.textContent = `일괄 요약 (${unsummarized})`;
+    batchBtn.textContent = `Hub 일괄 요약 (${unsummarized})`;
   }
 }
 
@@ -338,6 +339,7 @@ function renderDetail() {
   $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
 
   renderNoteVisibility();
+  $('#btnTrashNote').hidden = !state.status?.vaultTrashAvailable;
   renderSummaryButton();
 
   const audioBar = $('#detailAudioBar');
@@ -353,19 +355,34 @@ function renderDetail() {
 
   renderTranscriptPanel();
 
-  // Summary tab
-  const sHost = $('#tabSummary');
-  if (d.summary?.markdown) {
-    const by = d.summary.meta?.summarized_by ? `생성 CLI: ${d.summary.meta.summarized_by}` : '';
-    const at = d.summary.meta?.summarized_at ? ` · ${new Date(d.summary.meta.summarized_at).toLocaleString()}` : '';
-    sHost.innerHTML = `<div class="summary-meta">${esc(by + at)}</div><div class="summary-box">${esc(d.summary.markdown)}</div>`;
-  } else {
-    sHost.innerHTML = '<div class="empty-state"><p class="empty-title">아직 AI 요약이 없습니다</p><p class="empty-sub">우측 상단의 <b>AI 요약 생성</b> 버튼을 누르면 핵심 논의·결정사항·할 일을 Markdown으로 저장합니다.</p></div>';
-  }
-
-  // Raw markdown tab
-  $('#tabMarkdown').innerHTML = `<pre class="md-box">${esc(d.markdown || '')}</pre>`;
+  renderSummaryPanel();
+  $('#tabMarkdown').innerHTML = '<pre class="md-box">' + esc(d.markdown || '') + '</pre>';
   applyTab();
+}
+
+function activeSummary() {
+  return state.summaryProvider === 'naver' ? state.detail?.naverSummary : state.detail?.summary;
+}
+
+function renderSummaryPanel() {
+  const d = state.detail;
+  const sHost = $('#tabSummary');
+  const summary = activeSummary();
+  const native = state.summaryProvider === 'naver';
+  const url = summary?.meta?.source_url || d.naverSummaryUrl;
+  const naverUrl = url && /^https:\/\/clovanote\.naver\.com\/w\/[a-z0-9_-]+\/note-detail\/[a-z0-9_-]+$/i.test(url)
+    ? url : 'https://clovanote.naver.com/';
+  const source = native ? '<a href="' + esc(naverUrl) + '" target="_blank" rel="noopener noreferrer">네이버에서 열기</a>' : '';
+  if (summary?.markdown) {
+    const by = native ? '네이버 클로바노트' : (summary.meta?.summarized_by || 'Hub AI');
+    sHost.innerHTML = '<div class="summary-meta">' + esc(by) + ' ' + source +
+      '</div><div class="summary-box">' + esc(summary.markdown) + '</div>';
+  } else {
+    const text = native
+      ? (d.naverSummaryPending ? '네이버에서 요약 중입니다. 잠시 뒤 요약 다시 확인을 누르세요.' : '네이버 요약을 누르면 클로바노트에서 요약을 만들고 Vault로 가져옵니다.')
+      : 'Hub AI 요약을 누르면 전사에서 주요 내용과 할 일을 정리합니다.';
+    sHost.innerHTML = '<div class="empty-state"><p class="empty-sub">' + esc(text) + '</p>' + source + '</div>';
+  }
 }
 
 function renderNoteVisibility() {
@@ -378,9 +395,20 @@ function renderNoteVisibility() {
 
 function renderSummaryButton() {
   const button = $('#btnSummarize');
-  if (!state.detail || button.hasAttribute('aria-busy')) return;
-  button.disabled = Boolean(state.detail.summarizing);
-  button.textContent = button.disabled ? 'AI 요약 중…' : (state.detail.summary ? 'AI 요약 재생성' : 'AI 요약 생성');
+  const d = state.detail;
+  if (!d) return;
+  const provider = $('#summaryProvider');
+  provider.hidden = !state.status?.naverSummaryAvailable || !d.naverNote;
+  provider.value = state.summaryProvider;
+  $('#sumCliSelect').hidden = state.summaryProvider === 'naver';
+  if (button.hasAttribute('aria-busy')) return;
+  if (state.summaryProvider === 'naver') {
+    button.disabled = !state.status?.hasSession;
+    button.textContent = d.naverSummaryPending ? '요약 다시 확인' : (d.naverSummary ? '네이버 요약 새로고침' : '네이버 요약');
+  } else {
+    button.disabled = Boolean(d.summarizing);
+    button.textContent = button.disabled ? 'Hub AI 요약 중…' : (d.summary ? 'Hub AI 요약 재생성' : 'Hub AI 요약');
+  }
 }
 
 function applyTab() {
@@ -391,7 +419,7 @@ function applyTab() {
   const summaryTab = state.activeTab === 'summary';
   const download = $('#btnDownloadMd');
   download.textContent = summaryTab ? '요약 다운로드' : 'MD 다운로드';
-  download.disabled = summaryTab && !state.detail?.summary?.markdown;
+  download.disabled = summaryTab && !activeSummary()?.markdown;
 }
 
 async function loadStatus() {
@@ -430,6 +458,7 @@ async function refreshNotes({ status = false, detail = true } = {}) {
 
 async function openNote(filename) {
   const request = ++noteRequest;
+  const differentNote = state.detail?.filename !== filename;
   if (state.selectedFile !== filename) {
     state.speakerFilter = '';
     state.transcriptQuery = '';
@@ -440,7 +469,12 @@ async function openNote(filename) {
   try {
     const detail = await api(`/api/note?file=${encodeURIComponent(filename)}`);
     if (request !== noteRequest) return false;
+    if (!differentNote) {
+      detail.naverSummaryPending = state.detail?.naverSummaryPending && !detail.naverSummary;
+      detail.naverSummaryUrl = state.detail?.naverSummaryUrl;
+    }
     state.detail = detail;
+    if (differentNote) state.summaryProvider = state.status?.naverSummaryAvailable && detail.naverNote ? 'naver' : 'hub';
     renderDetail();
     return true;
   } catch (err) {
@@ -504,12 +538,62 @@ $('#btnSync').onclick = triggerSync;
 $('#btnSettings').onclick = openSettings;
 $('#btnBannerSetup').onclick = openSettings;
 
+function showVaultFolder() {
+  $('#vaultFolderPath').value = state.status?.vaultOut || '';
+  $('#vaultFolderModal').showModal();
+}
+
+async function openVaultOnPc(trash = false) {
+  await api('/api/open-vault', { method: 'POST', body: { trash } });
+  showToast(trash ? 'Windows PC에서 Vault 휴지통을 열었습니다' : 'Windows PC에서 Vault 폴더를 열었습니다');
+}
+
 $('#btnVaultOpen').onclick = async () => {
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) return showVaultFolder();
   try {
-    await api('/api/open-vault', { method: 'POST' });
-    showToast('Hub가 실행 중인 Windows PC에서 폴더를 엽니다');
+    await openVaultOnPc();
+  } catch (err) {
+    showVaultFolder();
+    showToast(err.message, 4000, true);
   }
-  catch (err) { showToast(err.message, 4000, true); }
+};
+for (const [id, trash] of [['#btnOpenVaultPc', false], ['#btnOpenVaultTrash', true]]) {
+  $(id).onclick = () => openVaultOnPc(trash).catch(err => showToast(err.message, 4000, true));
+}
+$('#btnCopyVaultFolder').onclick = async () => {
+  const field = $('#vaultFolderPath');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    showToast('Vault 경로를 복사했습니다');
+  } catch {
+    field.focus();
+    field.select();
+    showToast('선택된 Vault 경로를 복사하세요');
+  }
+};
+
+$('#btnTrashNote').onclick = () => {
+  if (!state.detail) return;
+  const dialog = $('#vaultTrashModal');
+  dialog.dataset.file = state.detail.filename;
+  $('#vaultTrashName').textContent = state.detail.title;
+  dialog.showModal();
+};
+$('#btnConfirmVaultTrash').onclick = async (event) => {
+  const dialog = $('#vaultTrashModal');
+  const file = dialog.dataset.file;
+  try {
+    await withButtonBusy(event.currentTarget, '이동 중…', async () => {
+      await api('/api/note/trash', { method: 'POST', body: { file, confirm: true } });
+      dialog.close();
+      if (state.selectedFile === file) clearSelectedNote();
+      $('#searchInput').focus();
+      showToast('Vault 휴지통으로 이동했습니다');
+      await refreshNotes({ status: true, detail: false });
+    });
+  } catch (err) {
+    showToast(err.message, 4000, true);
+  }
 };
 
 $('#btnSeedLogin').onclick = () => runAuth('seed');
@@ -653,7 +737,7 @@ $('#btnSyncSelected').onclick = async () => {
 
 $('#btnSendHub').onclick = async () => {
   if (!state.detail) return;
-  $('#hubModeSelect').value = state.detail.summary ? 'summary' : 'transcript';
+  $('#hubModeSelect').value = activeSummary() ? 'summary' : 'transcript';
   const sel = $('#hubTargetSelect');
   sel.innerHTML = '<option value="new">새 Hub 작업 세션 열기</option>';
   try {
@@ -681,6 +765,7 @@ $('#hubForm').onsubmit = async (e) => {
         body: {
           file: state.detail.filename,
           mode: $('#hubModeSelect').value,
+          summaryProvider: state.summaryProvider,
           termId: target === 'new' ? '' : target,
           newKind: $('#hubNewKindSelect').value,
           instruction: $('#hubInstruction').value.trim(),
@@ -764,21 +849,49 @@ $('#btnDownloadMd').onclick = () => {
   const note = state.detail;
   if (!note) return;
   const summaryTab = state.activeTab === 'summary';
-  const markdown = summaryTab ? note.summary?.markdown : note.markdown;
+  const markdown = summaryTab ? activeSummary()?.markdown : note.markdown;
   if (!markdown) return;
   const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = summaryTab ? note.filename.replace(/\.md$/i, '.summary.md') : note.filename;
+  const suffix = state.summaryProvider === 'naver' ? '.naver.summary.md' : '.summary.md';
+  link.download = summaryTab ? note.filename.replace(/\.md$/i, suffix) : note.filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+$('#summaryProvider').onchange = (event) => {
+  if (!state.detail) return;
+  state.summaryProvider = event.target.value;
+  state.activeTab = 'summary';
+  renderSummaryButton();
+  renderSummaryPanel();
+  applyTab();
 };
 
 $('#btnSummarize').onclick = async () => {
   const file = state.detail?.filename;
   if (!file) return;
+  const native = state.summaryProvider === 'naver';
   try {
-    await withButtonBusy($('#btnSummarize'), 'AI 요약 중…', async () => {
+    await withButtonBusy($('#btnSummarize'), native ? '네이버 요약 확인 중…' : 'Hub AI 요약 중…', async () => {
+      if (native) {
+        const result = await api('/api/note/naver-summary', {
+          method: 'POST',
+          body: { file, generate: !state.detail.naverSummary && !state.detail.naverSummaryPending },
+        });
+        if (state.selectedFile === file && state.detail?.filename === file) {
+          if (result.summary) state.detail.naverSummary = result.summary;
+          state.detail.naverSummaryUrl = result.url;
+          state.detail.naverSummaryPending = result.phase === 'pending';
+          state.activeTab = 'summary';
+          renderSummaryPanel();
+          applyTab();
+        }
+        showToast(result.summary ? '네이버 요약을 Vault로 가져왔습니다' : (result.phase === 'pending' ? '네이버에서 요약 중입니다' : '네이버에 저장된 요약이 없습니다'));
+        if (result.summary) await refreshNotes({ status: true, detail: false });
+        return;
+      }
       await api('/api/note/summarize', {
         method: 'POST',
         body: { file, cli: $('#sumCliSelect').value },

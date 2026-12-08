@@ -70,6 +70,10 @@
               <div id="detailKeywords" class="kw-row"></div>
             </div>
             <div class="detail-actions">
+              <select id="summaryProvider" aria-label="요약 서비스" hidden>
+                <option value="naver">네이버 클로바노트</option>
+                <option value="hub">Hub AI</option>
+              </select>
               <select id="sumCliSelect" aria-label="AI 요약 CLI">
                 <option value="codex">Codex</option>
                 <option value="claude">Claude</option>
@@ -80,6 +84,7 @@
               <button type="button" id="btnCopyMd" class="btn sm">MD 복사</button>
               <button type="button" id="btnDownloadMd" class="btn sm">MD 다운로드</button>
               <button type="button" id="btnNoteVisibility" class="btn ghost sm" title="Hub 목록 표시만 변경합니다" hidden>목록에서 숨기기</button>
+              <button type="button" id="btnTrashNote" class="btn ghost sm" hidden>Vault 파일 삭제</button>
             </div>
           </div>
 
@@ -100,6 +105,38 @@
       </section>
     </main>
   </div>
+
+  <dialog id="vaultFolderModal" class="modal" closedby="any" aria-labelledby="vaultFolderTitle">
+    <div class="modal-head">
+      <h1 id="vaultFolderTitle">Vault 폴더</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="field" for="vaultFolderPath">Hub Windows PC의 Vault 경로
+        <input id="vaultFolderPath" type="text" readonly autofocus>
+      </label>
+      <div class="modal-foot">
+        <button type="button" id="btnCopyVaultFolder" class="btn">경로 복사</button>
+        <button type="button" id="btnOpenVaultTrash" class="btn">휴지통 열기</button>
+        <button type="button" id="btnOpenVaultPc" class="btn primary">Windows PC에서 열기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="vaultTrashModal" class="modal" aria-labelledby="vaultTrashTitle" aria-describedby="vaultTrashHelp">
+    <div class="modal-head">
+      <h1 id="vaultTrashTitle">Vault 파일 삭제</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <strong id="vaultTrashName"></strong>
+      <p id="vaultTrashHelp">이 노트의 Markdown과 저장된 요약을 Vault 휴지통으로 이동합니다. 네이버 노트와 녹음 원본은 유지됩니다.</p>
+      <div class="modal-foot">
+        <button type="button" data-close-modal class="btn" autofocus>취소</button>
+        <button type="button" id="btnConfirmVaultTrash" class="btn primary">휴지통으로 이동</button>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="settingsModal" class="modal" closedby="any" aria-labelledby="settingsTitle">
     <div class="modal-head">
