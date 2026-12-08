@@ -11,6 +11,8 @@
 //                                    ], "default": "phone" }
 //   target = the bridge as seen from the far end; socks = optional SOCKS5 (CONNECT, no auth) that reaches it,
 //   e.g. the homelink "socks" service of the server. Without "android" the route answers 404.
+//   token = optional; for an on-device app bridge (PhoneBridge) that token-gates its API, the proxy injects
+//           it as the "x-agent-token" header, e.g. { "id":"appphone","label":"폰브리지","target":"<phone-ip>:18080","token":"..." }
 //
 // URLs:  /android/                 → device picker (auto-redirects when there is only one device)
 //        /android/<id>/            → that device's control page       /android/<id>/api/…  that device's JSON API
@@ -59,9 +61,10 @@ function normalize(c) {
       id: String(d.id || `d${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '') || `d${i + 1}`,
       label: String(d.label || d.id || `기기 ${i + 1}`),
       target: String(d.target), socks: d.socks ? String(d.socks) : '',
+      token: d.token ? String(d.token) : '',
     }));
   } else if (c.target) {
-    devices = [{ id: 'device', label: String(c.label || '기기'), target: String(c.target), socks: c.socks ? String(c.socks) : '' }];
+    devices = [{ id: 'device', label: String(c.label || '기기'), target: String(c.target), socks: c.socks ? String(c.socks) : '', token: c.token ? String(c.token) : '' }];
   }
   if (!devices.length) return null;
   const defaultId = devices.find((d) => d.id === c.default)?.id || devices[0].id;
@@ -114,7 +117,7 @@ function createAndroid(getCfg) {
       const [host, port] = String(dev.target).split(':');
       if (dev.socks && agentFor !== dev.socks) { agent = new SocksAgent(dev.socks); agentFor = dev.socks; }
       const up = http.request({ host, port: Number(port), method: req.method, path: `/${fwd.map(encodeURIComponent).join('/')}${query || ''}`,
-        headers: { 'content-type': req.headers['content-type'] || 'application/octet-stream', ...(req.headers['content-length'] ? { 'content-length': req.headers['content-length'] } : {}) },
+        headers: { 'content-type': req.headers['content-type'] || 'application/octet-stream', ...(req.headers['content-length'] ? { 'content-length': req.headers['content-length'] } : {}), ...(dev.token ? { 'x-agent-token': dev.token } : {}) },
         agent: dev.socks ? agent : undefined, timeout: 200000 }, (r) => {
         const h = { 'cache-control': 'no-store', 'referrer-policy': 'same-origin', 'x-robots-tag': 'noindex' };
         for (const k of ['content-type', 'content-length']) if (r.headers[k]) h[k] = r.headers[k];
