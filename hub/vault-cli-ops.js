@@ -584,7 +584,7 @@ function createVaultCliOps(ctx) {
           : !native || !ALL_CLIS.includes(cliKey) || !supportsMcp(cliKey, cfg)
             || required.some((sk) => sk.requiredMcps.includes(name) && !selection.skills.includes(sk.name)) ? 'mcp-unsupported'
           : verified && mcpConnectionConfig(cfg) !== verified.get(name) ? 'mcp-config-changed'
-          : cfg.enabled === false && cfg.autoEnable !== true ? 'mcp-disabled' : '';
+          : cfg.enabled === false && cfg.autoEnable !== true && cfg.lazy !== true ? 'mcp-disabled' : '';
         if (reason) issues.push({ id: `mcp:${name}`, reason });
         else if (cfg.enabled === false) selection.activate.add(name);
       }
@@ -619,8 +619,14 @@ function createVaultCliOps(ctx) {
       syncToClis({ clis: [cliKey] }, selection);
       const prepared = cliKey === 'claude' ? prepareClaude(l, { resume, skills, rules, sharedText, selection }) : { synced: true };
       if (selection.activate.size) {
-        for (const name of selection.activate) mcps[name].enabled = true;
-        writeMcps(mcps);
+        let changed = false;
+        for (const name of selection.activate) {
+          if (mcps[name] && mcps[name].lazy !== true) {
+            mcps[name].enabled = true;
+            changed = true;
+          }
+        }
+        if (changed) writeMcps(mcps);
       }
       vault.applied.push(...selection.required.map((name) => `mcp:${name}`));
       return { ...result, ...prepared };

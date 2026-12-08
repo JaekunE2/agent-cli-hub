@@ -88,7 +88,7 @@ function openArtifactReviews(url, item, target) {
     if (next === signature) return;
     signature = next;
     const opened = [...list.querySelectorAll('details[open]')].map(row => row.id);
-    list.innerHTML = '';
+    list.replaceChildren();
     for (const row of items.filter(row => !['draft', 'discarded'].includes(row.state))) {
       const details = document.createElement('details');
       details.id = `review-${row.id}`;

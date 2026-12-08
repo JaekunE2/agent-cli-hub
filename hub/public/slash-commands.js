@@ -16,6 +16,9 @@ const hubSlashCommands = [
   ['skills', 'Hub 스킬 관리'],
   ['model', '현재 세션 실행 설정', /effort/],
   ['sidechat', '사이드 채팅 열기', /사이드채팅|btw/],
+  ['before', '먼저 다른 AI에 묻고 그 결과로 작업 (/before @codex 내용)', /before|선행/],
+  ['after', '현재 작업 완료 후 다른 AI로 자동 검토 (/after @claude 내용)', /after|후행/],
+  ['compare', '여러 AI에 동시 실행 후 결과 비교 (/compare @claude @codex 내용)', /compare|비교/],
   ['dot', 'ChatGPT Dot에 지시 전달 · 답장 자동 반환 (/dot 내용 또는 /dot --here 내용)', /닷|dots/],
   ['nb', 'Gemini Notebook 관리 (/nb create|add|gen|note|ask)', /노트북|notebook/],
   ['snippet', '프롬프트 스니펫 관리', /스니펫|snippets/],
@@ -35,6 +38,28 @@ const nativeSlashCommands = {
   agy: 'plan goal compact browser grill-me teamwork learn boost clear help agents permissions context',
 };
 const terminalMenuCommands = new Set('memory permissions status help agents diff'.split(' '));
+const composableHubCommands = new Set(['before', 'after']);
+const composableNativeCommands = new Set(['plan', 'goal', 'boost', 'grill-me', 'teamwork', 'browser']);
+const singleOnlyNativeCommands = new Set(['compact', 'clear', 'context', 'cost', 'review', 'memory', 'permissions', 'status', 'help', 'diff', 'agents']);
+
+function isComposableSlash(entryOrToken) {
+  if (!entryOrToken) return false;
+  if (typeof entryOrToken === 'string') {
+    const clean = entryOrToken.trim().toLowerCase();
+    if (!clean.startsWith('/')) return false;
+    const key = clean.slice(1);
+    const hub = hubSlashEntry(key);
+    if (hub) return composableHubCommands.has(hub.name);
+    if (composableNativeCommands.has(key)) return true;
+    return !singleOnlyNativeCommands.has(key);
+  }
+  if (entryOrToken.customSnippet) return true;
+  if (entryOrToken.hub) return composableHubCommands.has(entryOrToken.name);
+  if (entryOrToken.tui) return false;
+  const key = String(entryOrToken.command || '').replace(/^\//, '').toLowerCase();
+  if (composableNativeCommands.has(key)) return true;
+  return !singleOnlyNativeCommands.has(key);
+}
 
 function slashInput(value) {
   const match = /^\s*\/([\p{L}\p{N}_.:-]+)(?:\s+([\s\S]*))?$/u.exec(value);

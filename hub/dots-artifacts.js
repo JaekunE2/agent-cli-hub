@@ -35,7 +35,9 @@ async function dotsArtifacts(hub, term, body) {
   const roots = (await Promise.all([term.cwd, outputDir].filter(Boolean).map(root => fs.realpath(root).catch(() => null)))).filter(Boolean);
   const items = await hub.artifacts.list(sid, { termId });
   if (action === 'list') {
-    return { items: items.slice(0, 30).map(item => ({ id: digest(item.path), name: item.name, kind: item.kind, size: item.size })) };
+    const name = typeof body.name === 'string' ? body.name.toLowerCase() : '';
+    return { items: items.filter(item => String(item.name).toLowerCase().includes(name)).slice(0, 30)
+      .map(item => ({ id: digest(item.path), name: item.name, kind: item.kind, size: item.size })) };
   }
   const item = items.find(candidate => digest(candidate.path) === id);
   const file = item && await fs.realpath(item.path).catch(() => null);
@@ -53,4 +55,28 @@ async function dotsArtifacts(hub, term, body) {
   }
 }
 
-module.exports = { dotsArtifacts };
+async function searchDotArtifacts(hub, terms, { groups, name }) {
+  if (!Array.isArray(groups) || !groups.length || groups.length > 10 ||
+      groups.some(g => typeof g !== 'string' || !g.trim()) || typeof name !== 'string' || !name.trim() || name.length > 160) {
+    return { status: 400, error: '검색할 세션 그룹과 파일명 일부를 지정하세요.' };
+  }
+  const normalize = value => String(value).trim().toLowerCase();
+  const groupData = hub.loadSessionGroups?.();
+  const matches = (groupData?.groups || []).filter(g =>
+    groups.some(query => [g.id, g.name].some(value => normalize(value) === normalize(query))));
+  if (!matches.length) return { status: 404, error: '지정한 세션 그룹이 없습니다.' };
+  const byId = new Map(matches.map(g => [g.id, g.name || g.id]));
+  const items = [];
+  for (const term of terms) {
+    const gid = groupData.assignments?.[`term:${term.id}`] || groupData.assignments?.[`sid:${hub.termSessionId(term)}`];
+    if (!byId.has(gid)) continue;
+    const result = await dotsArtifacts(hub, term, { action: 'list', name: name.trim() });
+    for (const item of result.items) {
+      items.push({ ...item, termId: String(term.id), target: `t:${term.id}`, group: byId.get(gid) });
+      if (items.length === 30) return { items, limitReached: true };
+    }
+  }
+  return { items };
+}
+
+module.exports = { dotsArtifacts, searchDotArtifacts };

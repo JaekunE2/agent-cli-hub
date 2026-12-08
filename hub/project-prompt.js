@@ -27,4 +27,22 @@ function prepareAgyPrompt(baseDir, text, cmd) {
   return needsFile ? prepareProjectPrompt(baseDir, text, cmd, true, true) : text;
 }
 
-module.exports = { prepareProjectPrompt, prepareAgyPrompt };
+const CHAT_PROMPT_WRAPPER_RE = /^Read the entire UTF-8 file at "([^"]+)"\. Its contents are my chat message\. Respond to that message\. Do not edit the file\.$/;
+
+function unwrapChatPrompt(text) {
+  const s = String(text || '').trim();
+  const m = CHAT_PROMPT_WRAPPER_RE.exec(s);
+  if (!m) return text;
+  let p = m[1];
+  const wsl = /^\/mnt\/([a-z])\/(.+)$/i.exec(p);
+  if (wsl) p = `${wsl[1].toUpperCase()}:\\${wsl[2].replace(/\//g, '\\')}`;
+  if (!/[\\/]data[\\/]project-prompts[\\/][0-9a-f]{32,128}\.md$/i.test(p)) return text;
+  try {
+    const content = fs.readFileSync(p, 'utf8');
+    return content || text;
+  } catch {
+    return text;
+  }
+}
+
+module.exports = { prepareProjectPrompt, prepareAgyPrompt, unwrapChatPrompt };

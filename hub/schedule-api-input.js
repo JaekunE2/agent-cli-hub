@@ -34,10 +34,13 @@ async function scheduleInput(req, operation) {
   try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
   catch { throw error('INVALID_JSON', 'Invalid JSON body'); }
   const allowed = {
-    create: editable, preview: ['trigger'], update: ['revision', ...editable],
+    create: ['activate', ...editable], preview: ['trigger'], update: ['revision', ...editable],
     archive: ['revision'], pause: ['revision'], resume: ['revision'], runNow: ['revision', 'requestId'],
   }[operation];
   checkFields(input, allowed);
+  if (Object.hasOwn(input, 'activate') && typeof input.activate !== 'boolean') {
+    throw error('INVALID_INPUT', 'Activate must be true or false');
+  }
   if (allowed.includes('revision') && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
     throw error('INVALID_REVISION', 'A positive revision is required');
   }

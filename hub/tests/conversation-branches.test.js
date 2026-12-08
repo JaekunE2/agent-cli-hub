@@ -220,6 +220,14 @@ test('writeBranchContextFile writes bounded handoff markdown and createBranchSto
     assert.equal(childMeta.parentSessionId, 'parent-sid-1234');
     assert.equal(childMeta.parentTitle, 'Renamed Parent');
     assert.equal(childMeta.atIndex, 2);
+    assert.equal(childMeta.createdAt, childLin.parent.createdAt);
+
+    const nested = store.addBranch({ parentSessionId: 'child-sid-5678', childSessionId: 'nested-sid-9012', atIndex: 4 });
+    const nestedMeta = store.branchMetaFor({ sessionId: 'nested-sid-9012', lookupTitleFn: (id) => store.getTitle(id) });
+    assert.equal(nestedMeta.rootSessionId, 'parent-sid-1234');
+    assert.equal(nestedMeta.rootTitle, 'Renamed Parent');
+    assert.equal(nestedMeta.createdAt, nested.createdAt);
+    assert.deepEqual(nestedMeta.ancestorSessionIds, ['parent-sid-1234', 'child-sid-5678']);
 
     // Unlinked live terminal should still resolve branch metadata by termId before sessionId exists
     store.addBranch({

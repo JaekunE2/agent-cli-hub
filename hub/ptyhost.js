@@ -19,14 +19,32 @@ const subscribers = new Set();
 const emit = (ev) => { const s = JSON.stringify(ev); for (const ws of subscribers) try { ws.send(s); } catch {} };
 const info = (t) => ({ id: t.id, pid: t.proc.pid, exited: t.exited, cols: t.cols, rows: t.rows, meta: t.meta, startedAt: t.startedAt });
 
+function disposePtyHandle(t) {
+  if (!t || t._ptyDisposed) return;
+  t._ptyDisposed = true;
+  const agent = t.proc && t.proc._agent;
+  if (!agent) return;
+  try { agent._clearConnectionTimeout?.(); } catch {}
+  agent._pendingPtyInfo = undefined;
+  try { agent._ptyNative?.kill?.(agent._pty, agent._useConptyDll); } catch {}
+  try { agent._conoutSocketWorker?.dispose?.(); } catch {}
+  try { agent._inSocket?.destroy?.(); } catch {}
+  try { agent._outSocket?.destroy?.(); } catch {}
+}
+
 function spawnTerm({ id, cmd, args = [], cwd, env, cols = 120, rows = 32, meta = {} }) {
   if (terms.has(id)) throw new Error(`terminal ${id} exists`);
   const rawEnv = env || process.env;
   const spawnEnv = Object.fromEntries(Object.entries(rawEnv).filter(([k]) => !/^__COMPAT_LAYER$/i.test(k)));
   const proc = pty.spawn(cmd, args, { name: 'xterm-256color', cols, rows, cwd, env: spawnEnv });
-  const t = { id, proc, buf: '', exited: null, cols, rows, meta, startedAt: Date.now() };
+  const t = { id, proc, buf: '', exited: null, cols, rows, meta, startedAt: Date.now(), _ptyDisposed: false };
   proc.onData((d) => { t.buf = (t.buf + d).slice(-BUF_MAX); emit({ type: 'data', id, data: d }); });
-  proc.onExit(({ exitCode }) => { t.exited = exitCode; emit({ type: 'exit', id, code: exitCode }); });
+  proc.onExit(({ exitCode }) => {
+    t.exited = exitCode;
+    emit({ type: 'exit', id, code: exitCode });
+    // Release ConPTY handle (conhost.exe) & conout Worker thread without killing detached background children
+    disposePtyHandle(t);
+  });
   terms.set(id, t);
   emit({ type: 'spawned', term: info(t) });
   return t;
@@ -58,8 +76,23 @@ const server = http.createServer(async (req, res) => {
       if (t && t.exited === null && b.cols > 0 && b.rows > 0) { t.proc.resize(b.cols, b.rows); t.cols = b.cols; t.rows = b.rows; emit({ type: 'resize', id: t.id, cols: t.cols, rows: t.rows }); }
       return send(res, 200, { ok: !!t });
     }
-    if (p === '/kill') { if (t && t.exited === null) try { t.proc.kill(); } catch {} return send(res, 200, { ok: !!t }); }
-    if (p === '/forget') { if (t) { if (t.exited === null) try { t.proc.kill(); } catch {} terms.delete(t.id); emit({ type: 'forgot', id: t.id }); } return send(res, 200, { ok: true }); }
+    if (p === '/kill') { if (t && t.exited === null) { try { t.proc.kill(); } catch {} disposePtyHandle(t); } return send(res, 200, { ok: !!t }); }
+    if (p === '/forget') {
+      if (t) {
+        if (t.exited === null) {
+          if (b.keepChildren) {
+            try { if (t.proc?.pid) process.kill(t.proc.pid); } catch {}
+          } else {
+            try { t.proc.kill(); } catch {}
+          }
+        }
+        disposePtyHandle(t);
+        t.buf = '';
+        terms.delete(t.id);
+        emit({ type: 'forgot', id: t.id });
+      }
+      return send(res, 200, { ok: true });
+    }
     if (p === '/meta') { if (t) t.meta = { ...t.meta, ...(b.meta || {}) }; return send(res, 200, { ok: !!t }); }
     if (p === '/shutdown' || p === '/shutdown-if-idle') {
       if (p === '/shutdown-if-idle') {

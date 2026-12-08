@@ -38,7 +38,13 @@ function stripAnsi(s) {
 
 function agyStatusFromScreen(screen, { exited = null, background = false, lastOutputAt = 0, lastResizeAt = 0, spawnedAt = 0, now = Date.now() } = {}) {
   if (exited !== null) return 'exited';
-  if (background || AGY_BUSY_RE.test(String(screen || ''))) return 'busy';
+  const raw = String(screen || '');
+  const tail = raw.split(/\r?\n/).slice(-8).join('\n');
+  const hasCancel = /esc to (?:cancel|interrupt)|ctrl\+c to (?:cancel|interrupt|stop)/i.test(tail);
+  const hasPrompt = /^\s*>\s*$/m.test(tail);
+  if (background) return 'busy';
+  if (hasPrompt && !hasCancel) return 'idle';
+  if (AGY_BUSY_RE.test(raw)) return 'busy';
   const resizeQuiet = lastResizeAt && now - lastResizeAt < 2500;
   if (!resizeQuiet && lastOutputAt && now - lastOutputAt < 1800 && now - (spawnedAt || 0) > 3500) return 'busy';
   return 'idle';

@@ -216,7 +216,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     return found;
   }
 
-  const SKIP_DIRS = new Set(['node_modules', '.git', '.hub-worktrees', '__pycache__', '.venv', 'venv', 'obj', '.next', '.cache', 'preview-cache', 'agy-logs']);
+  const SKIP_DIRS = new Set(['node_modules', '.git', '.hub-worktrees', '__pycache__', '.venv', 'venv', 'obj', '.next', '.cache', 'preview-cache', 'agy-logs', 'project-prompts']);
   function scanWorkspaceModifiedFiles(cwd, sinceMs, untilMs = Infinity) {
     if (!cwd || !sinceMs || sinceMs < Date.now() - 7 * 86400e3) return [];
     if (path.resolve(cwd) === path.resolve(os.homedir())) return [];
@@ -346,6 +346,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     for (const [k, it] of seen) {
       if (hidden.has(k)) continue;
       if (/[\\/]\.(?:claude|codex)[\\/]/i.test(it.path)) continue;
+      if (/[\\/]data[\\/]project-prompts[\\/]/i.test(it.path)) continue;
       let st; try { st = fs.statSync(it.path); } catch { continue; }
       if (!st.isFile()) continue;
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();

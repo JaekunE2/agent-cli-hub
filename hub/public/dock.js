@@ -198,7 +198,7 @@
       }
 
       if (!winList.length) {
-        if (managedTerms.length) { bodyEl.innerHTML = ''; return; }
+        if (managedTerms.length) { bodyEl.replaceChildren(); return; }
         bodyEl.innerHTML = `<div class="h-empty-card win-empty" style="margin:12px auto">
           <b>이 세션에서 제어 중인 창이 없습니다</b>
         </div>`;
@@ -345,7 +345,7 @@
 
     const wsEl = document.createElement('div');
     wsEl.className = 'dock-ws';
-    hostEl.innerHTML = '';
+    hostEl.replaceChildren();
     hostEl.appendChild(wsEl);
 
     const paneEls = new Map();

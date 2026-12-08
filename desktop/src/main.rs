@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use tauri::Manager;
+
 mod backend;
 mod bridge;
 #[cfg(windows)]
@@ -11,6 +13,27 @@ mod service;
 mod tray;
 
 type Server = tauri::async_runtime::Mutex<Option<std::process::Child>>;
+
+#[cfg(windows)]
+pub(crate) fn set_webview_memory_low(wv: &tauri::WebviewWindow, low: bool) {
+    let _ = wv.with_webview(move |platform| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows::core::Interface;
+        if let Ok(core) = platform.controller().CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
 
 #[tauri::command]
 async fn connect_hub(
@@ -57,9 +80,19 @@ fn main() {
             bridge::on_window_drag_drop(window, event);
             if window.label() == "main" {
                 match event {
-                    tauri::WindowEvent::Focused(true) => notifications::clear_attention(window),
+                    tauri::WindowEvent::Focused(true) => {
+                        notifications::clear_attention(window);
+                        #[cfg(windows)]
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            set_webview_memory_low(&wv, false);
+                        }
+                    }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        #[cfg(windows)]
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            set_webview_memory_low(&wv, true);
+                        }
                         if let Err(error) = window.hide() {
                             eprintln!("Could not hide the hub window: {error}");
                         }

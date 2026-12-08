@@ -3,6 +3,10 @@ const SGRP_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#64
 let isSideDragging = false;
 let pendingSideRender = false;
 let sideDragPayload = null;
+let sideSortEntries = new Map();
+let sideSortPending = false;
+let groupBranches = state.termGroupByProject;
+try { groupBranches = (localStorage.getItem('ach-side-branches') ?? (groupBranches ? '1' : '0')) === '1'; } catch {}
 
 function getSessionGroupsData() {
   const sg = state.sessionGroups;
@@ -11,6 +15,19 @@ function getSessionGroupsData() {
     assignments: sg?.assignments && typeof sg.assignments === 'object' ? sg.assignments : {},
     groupOrders: sg?.groupOrders && typeof sg.groupOrders === 'object' ? sg.groupOrders : {},
   };
+}
+
+function sideBranchPath(branch, records) {
+  if (!branch?.parentSessionId) return [];
+  if (branch.ancestorSessionIds?.length) return branch.ancestorSessionIds.map(id => ({
+    id, title: id === branch.rootSessionId ? branch.rootTitle : id === branch.parentSessionId ? branch.parentTitle : '',
+  }));
+  const parents = new Map();
+  while (branch?.parentSessionId && !parents.has(branch.parentSessionId)) {
+    parents.set(branch.parentSessionId, { id: branch.parentSessionId, title: branch.parentTitle });
+    branch = records.get(branch.parentSessionId)?.branch;
+  }
+  return [...parents.values()].reverse();
 }
 
 function sortEntriesForBucket(entries, bucketKey, sgData, recentMap) {
@@ -75,11 +92,11 @@ function groupOfSessionKeys(keys, sg = getSessionGroupsData()) {
   return null;
 }
 
-async function mutateSessionGroups(body) {
+async function mutateSessionGroups(body, repaint = true) {
   const r = await api('/api/session-groups', { method: 'POST', body, requireOk: true });
   if (r.sessionGroups) state.sessionGroups = r.sessionGroups;
-  renderSide();
-  if (['move-session', 'assign'].includes(body.action)) {
+  if (repaint) renderSide();
+  if (repaint && ['move-session', 'assign'].includes(body.action)) {
     const target = body.bucket || body.groupId || '_ungrouped';
     const block = $(`.side-history .sgrp-block[data-sgrp-id="${CSS.escape(target)}"]`);
     if (block) {
@@ -88,6 +105,66 @@ async function mutateSessionGroups(body) {
     }
   }
   return r;
+}
+
+async function setSessionGroupHidden(id, hidden) {
+  const group = getSessionGroupsData().groups.find(g => g.id === id);
+  if (!group) return false;
+  try {
+    await mutateSessionGroups({ action: 'toggle-hidden', id, hidden });
+    toast(hidden ? `“${group.name}” 그룹을 숨겼습니다` : `“${group.name}” 그룹을 다시 표시합니다`);
+    return true;
+  } catch (error) {
+    toast(error.message, 4000, 'danger');
+    return false;
+  }
+}
+
+function applySideOrder(bucket, order) {
+  const rank = new Map(order.map((key, index) => [key, index]));
+  const selector = `.side-history .srow[data-srow-bucket="${CSS.escape(bucket)}"][data-srow-pkey]`;
+  const runs = [];
+  for (const row of document.querySelectorAll(`#side ${selector}`)) {
+    const run = runs.at(-1);
+    if (run?.at(-1).nextElementSibling === row) run.push(row);
+    else runs.push([row]);
+  }
+  for (const rows of runs) {
+    const parent = rows[0].parentElement;
+    const anchor = rows.at(-1).nextSibling;
+    rows.sort((a, b) => (rank.get(a.dataset.srowPkey) ?? Infinity) - (rank.get(b.dataset.srowPkey) ?? Infinity));
+    for (const row of rows) {
+      if (parent.moveBefore) parent.moveBefore(row, anchor);
+      else parent.insertBefore(row, anchor);
+    }
+  }
+}
+
+async function sortSidebarByActivity() {
+  if (sideSortPending || isSideDragging || !sideSortEntries.size) return;
+  const recentMap = new Map((state.recent || []).map(r => [r.sessionId, r]));
+  const orders = [...sideSortEntries].map(([bucket, entries]) => [bucket, [...new Set(
+    [...entries].sort((a, b) => entryActivityTs(b, recentMap) - entryActivityTs(a, recentMap))
+      .map(entry => sessionKeysForEntry(entry)[0]).filter(Boolean),
+  )]]);
+  sideSortPending = true;
+  try {
+    for (const [bucket, order] of orders) {
+      if (!order.length) continue;
+      await mutateSessionGroups({ action: 'move-session', keys: [order[0]], bucket, order }, false);
+      const saved = getSessionGroupsData().groupOrders[bucket] || order;
+      applySideOrder(bucket, saved);
+      if (bucket === '_ungrouped') applySideOrder('_project', saved);
+    }
+    toast('최근 활동순으로 정렬했습니다.');
+  } catch (error) {
+    toast(error.message, 4000, 'danger');
+  } finally {
+    const side = $('#side');
+    if (side) side._sidebarHTML = null;
+    sideSortPending = false;
+    if ($('#side [data-branch-family]')) renderSide();
+  }
 }
 
 function openNewSessionInGroup(groupId) {
@@ -269,12 +346,7 @@ function openSessionGroupModal(focusGroupId = '') {
         const id = b.dataset.mgrHide;
         const g = getSessionGroupsData().groups.find((x) => x.id === id);
         if (!g) return;
-        const nextHidden = !g.hidden;
-        try {
-          await mutateSessionGroups({ action: 'toggle-hidden', id, hidden: nextHidden });
-          toast(nextHidden ? `“${g.name}” 그룹을 숨겼습니다` : `“${g.name}” 그룹을 다시 표시합니다`);
-          paint();
-        } catch (er) { toast(er.message, 4000, 'danger'); }
+        if (await setSessionGroupHidden(id, !g.hidden)) paint();
       };
     });
     dlg.querySelectorAll('[data-mgr-members]').forEach((b) => {
@@ -488,6 +560,9 @@ function renderSide() {
   const prevHistoryTop = $('.side-history', side)?.scrollTop || 0;
   const focusedNav = side.contains(document.activeElement) && document.activeElement.closest('.snav-item')?.dataset.key;
   const focusedAttention = side.contains(document.activeElement) && document.activeElement.closest('[data-side-attention]')?.dataset;
+  const focusedSort = document.activeElement?.matches('#side [data-side-order]');
+  const focusedBranchToggle = document.activeElement?.matches('#side [data-branch-group]');
+  const focusedBranchFold = document.activeElement?.closest('[data-branch-family] [data-sec-fold]')?.dataset.secFold;
   const focusedControl = side.contains(document.activeElement) && document.activeElement.closest('.srow-open, .folder-badge');
   const focusedSession = focusedControl?.closest?.('[data-key]')?.dataset.key;
   const folded = sideFolded();
@@ -634,15 +709,17 @@ function renderSide() {
   </div>${favorites}`;
 
   // Unified Recent Conversations & Active Terminals
-  const showProjTerms = !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
+  const rf = state.recentFilter || '';
+  const showBranchFolders = groupBranches && rf !== 'live';
+  const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
   const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
   const allTerms = sortTermsForSide(state.terms || [])
-    .filter((t) => t.agent && !isEphemeralTerm(t))
-    .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || ''));
+    .filter((t) => t.agent && (!isEphemeralTerm(t) || ((showBranchFolders || rf === 'live') && t.branch?.parentSessionId)))
+    .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
+      showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
   const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => isProjectSubSession(t)).length;
   const cons = allCons;
-  const terms = showProjTerms ? allTerms : allTerms.filter((t) => !isProjectSubSession(t));
-  const rf = state.recentFilter || '';
+  const terms = showProjTerms ? allTerms : allTerms.filter(t => !isProjectSubSession(t) || (showBranchFolders && t.branch?.parentSessionId));
   const fbtn = (val, label, cnt = 0) => `<button data-rfilt="${val}" class="${rf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
 
   const busyCount = terms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
@@ -653,15 +730,6 @@ function renderSide() {
   });
   const activeTermCount = activeTerms.length + cons.length;
 
-  const seenSids = new Set();
-  for (const t of state.terms || []) {
-    if (t.sessionId) seenSids.add(t.sessionId);
-  }
-  for (const c of visibleConsoles()) {
-    const cs = sessionOfConsole(c);
-    if (cs?.sessionId) seenSids.add(cs.sessionId);
-  }
-
   const shownTerms = rf === 'live' ? activeTerms : terms.filter((t) => {
     if (rf === 'claude' || rf === 'codex' || rf === 'agy') return (t.agent || '') === rf;
     return true;
@@ -671,6 +739,10 @@ function renderSide() {
     const cs = sessionOfConsole(c);
     return (cs?.agent || '') === rf;
   });
+  const seenSids = new Set([
+    ...shownTerms.map(t => t.sessionId),
+    ...shownCons.map(c => sessionOfConsole(c)?.sessionId),
+  ].filter(Boolean));
   const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
   const favShownAbove = !sideFavsInList() && resolvedFavList.length > 0 && !favFolded;
   const favEntryKeys = new Set(favShownAbove ? resolvedFavList.flatMap((e) => [
@@ -684,22 +756,37 @@ function renderSide() {
     ...shownCons.map((c) => ({ kind: 'console', rank: SIDE_LIVE_RANK[consoleStateOf(c)] ?? 9, item: c })),
   ];
 
+  const lineageIds = new Set();
+  if (showBranchFolders) {
+    for (const session of [...(state.recent || []), ...Object.values(state.recentByAgent || {}).flat(), ...allTerms, ...(state.live || [])]) {
+      const branch = session.branch;
+      if (!branch?.parentSessionId) continue;
+      for (const id of [branch.parentSessionId, branch.rootSessionId, ...(branch.ancestorSessionIds || [])]) {
+        if (id) lineageIds.add(id);
+      }
+    }
+  }
+  const isBranchRelated = r => showBranchFolders && (r.branch?.parentSessionId || lineageIds.has(r.sessionId));
   const recSourceKey = (rf && rf !== 'live') ? rf : '';
   const rawRecent = (state.recentByAgent?.[recSourceKey] || state.recent)
     .filter((r) => {
       if (seenSids.has(r.sessionId)) return false;
       if (isEphemeralInternalText(r.firstPrompt || r.title)) return false;
-      if (/[\\/]\.hub-worktrees[\\/]|[\\/]hub-project-plan-[\w-]+/i.test(r.cwd || '')) return false;
-      if (!matchSide(sessionLabel(r), r.cwd || '', r.agent || '')) return false;
+      if ((!(showBranchFolders || rf === 'live') || !r.branch?.parentSessionId)
+        && /[\\/]\.hub-worktrees[\\/]|[\\/]hub-project-plan-[\w-]+/i.test(r.cwd || '')) return false;
+      if (!matchSide(sessionLabel(r), r.cwd || '', r.agent || '',
+        showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : '')) return false;
       if (rf === 'live') return liveBySid.has(r.sessionId);
       if (rf && (r.agent || 'claude') !== rf) return false;
       return true;
     });
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter((r) => isProjectSubRecent(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
+  const sgData = getSessionGroupsData();
   let ungroupedRecentCount = 0;
-  const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter((r) => !isProjectSubRecent(r)))
+  const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter(r => !isProjectSubRecent(r) || isBranchRelated(r)))
     .filter((r) => {
+      if (isBranchRelated(r)) return true;
       if (sgData.assignments?.[`sid:${r.sessionId}`]) return true;
       if (ungroupedRecentCount >= 40) return false;
       ungroupedRecentCount++;
@@ -715,9 +802,9 @@ function renderSide() {
   const liveCount = activeTermCount + (state.recent || []).filter((r) => !seenSids.has(r.sessionId) && liveBySid.has(r.sessionId) && (showProjTerms || !isProjectSubRecent(r))).length;
 
   const groupButton = `<button type="button" class="ghost icon-btn side-group-btn" data-side-group title="그룹 지정" aria-label="그룹 지정">${ICO.folder}</button>`;
-  const renderUnifiedRow = (entry, bucketKey = '_ungrouped') => {
+  const renderUnifiedRow = (entry, bucketKey = '_ungrouped', leading = '') => {
     const pkey = sessionKeysForEntry(entry)[0] || '';
-    const dragAttrs = pkey ? ` data-srow-drag="1" data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : '';
+    const dragAttrs = pkey && bucketKey ? ` data-srow-drag="1" data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : '';
     if (entry.kind === 'term') {
       const t = entry.item;
       const meta = termStatusMeta(t);
@@ -747,7 +834,7 @@ function renderSide() {
         ? ''
         : `<button type="button" class="side-close-term danger ghost icon-btn" data-close-term="${esc(t.id)}" title="${st === 'exited' ? '목록에서 제거' : '세션 종료'}" aria-label="${st === 'exited' ? '목록에서 제거' : '세션 종료'}">${ICO.trash}</button>`;
       return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, brTip].filter(Boolean).join(' · '))}">
-        ${agentIcon(kind, dot)}
+        ${leading}${agentIcon(kind, dot)}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${tags}</span></button>
         <span class="srow-end">${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
       </div>`;
@@ -757,8 +844,8 @@ function renderSide() {
       const st = consoleStateOf(c);
       const cs = sessionOfConsole(c);
       const isSel = curKind === 'console' && String(state.sel.id) === String(c.id);
-      return `<div class="srow${isSel ? ' sel' : ''}" data-key="console:${esc(c.id)}">
-        ${agentIcon(cs ? (cs.agent || 'claude') : 'shell', st === 'busy' ? 'busy' : 'idle')}
+      return `<div class="srow${isSel ? ' sel' : ''}" data-key="console:${esc(c.id)}"${pkey && bucketKey ? ` data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : ''}>
+        ${leading}${agentIcon(cs ? (cs.agent || 'claude') : 'shell', st === 'busy' ? 'busy' : 'idle')}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(consoleLabel(c))}</span><span class="srow-s">${sideLiveStateTag(st)}<span class="srow-tag con">콘솔</span></span></button>
       </div>`;
     }
@@ -781,7 +868,7 @@ function renderSide() {
       `<span>${esc(ago(r.mtime))}</span>`,
     ].filter(Boolean).join('');
     return `<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join(' · '))}">
-      ${agentIcon(ag, liveDot)}
+      ${leading}${agentIcon(ag, liveDot)}
       <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s">${subHTML}</span></button>
       <span class="srow-end">
         ${groupButton}
@@ -791,18 +878,43 @@ function renderSide() {
     </div>`;
   };
 
-  const sgData = getSessionGroupsData();
   const hasCustomGroups = sgData.groups.length > 0;
+  const branchRecords = new Map();
+  for (const item of [...(state.live || []), ...recentMap.values(), ...rawRecent, ...(state.terms || [])]) {
+    if (item.sessionId && (item.branch?.parentSessionId || !branchRecords.has(item.sessionId))) branchRecords.set(item.sessionId, item);
+  }
+  const sessionForEntry = entry => entry.kind === 'console' ? sessionOfConsole(entry.item) : entry.item;
+  const branchForEntry = entry => {
+    const session = sessionForEntry(entry);
+    return session?.branch?.parentSessionId ? session.branch : branchRecords.get(session?.sessionId)?.branch;
+  };
   const parentOf = (entry) => {
     const owner = entry.kind === 'term' && entry.item.windowParent;
     if (!owner) return null;
     return (state.terms || []).find(t => String(t.id) === owner.termId || (owner.sessionId && t.sessionId === owner.sessionId)) || owner;
   };
-  const groupForEntry = (entry) => {
+  const assignedGroupForEntry = (entry) => {
     const parent = parentOf(entry);
     return groupOfSessionKeys(sessionKeysForEntry(entry), sgData)
       || (parent && groupOfSessionKeys([parent.sessionId && `sid:${parent.sessionId}`, (parent.id || parent.termId) && `term:${parent.id || parent.termId}`].filter(Boolean), sgData));
   };
+  const projectForEntry = (entry) => {
+    const parent = parentOf(entry);
+    const project = entry.kind === 'term' ? projectOfTerm(entry.item) || (parent && (parent.id ? projectOfTerm(parent) : projectOfSession(parent.sessionId)))
+      : entry.kind === 'console' ? projectOfSession(sessionOfConsole(entry.item)?.sessionId)
+        : (state.projects || []).find((p) => p.id === entry.item.projectId)
+          || projectOfSession(entry.item.sessionId) || projectOfSession(entry.item.branch?.parentSessionId);
+    return project;
+  };
+  sideSortEntries = new Map();
+  for (const entry of unifiedEntries) {
+    // Project rows share the saved order for ungrouped sessions; their headers stay in place.
+    const group = state.termGroupByProject && projectForEntry(entry) ? null : assignedGroupForEntry(entry);
+    if (group?.hidden) continue;
+    const bucket = group?.id || '_ungrouped';
+    if (!sideSortEntries.has(bucket)) sideSortEntries.set(bucket, []);
+    sideSortEntries.get(bucket).push(entry);
+  }
   const entryBusy = (entry) => (
     entry.kind === 'term' ? termStateOf(entry.item) === 'busy'
       : entry.kind === 'console' ? consoleStateOf(entry.item) === 'busy'
@@ -822,8 +934,94 @@ function renderSide() {
         ${gFolded && gBusy ? `<span class="srow-tag busy">실행 ${gBusy}</span>` : ''}
         <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-new="${esc(g.id)}" title="그룹에서 새 세션 열기" aria-label="그룹에서 새 세션 열기">${ICO.plus}</button>
       </div>
-      ${gFolded ? '' : `<div class="sgrp-body">${orderedItems.map((it) => renderUnifiedRow(it, g.id)).join('') || '<div class="srow-empty" style="padding-left:22px">여기로 세션을 드래그하세요</div>'}</div>`}
+      ${gFolded ? '' : `<div class="sgrp-body">${renderBranchRows(g.id, orderedItems, g.id) || '<div class="srow-empty" style="padding-left:22px">여기로 세션을 드래그하세요</div>'}</div>`}
     </div>`;
+  };
+  const renderBranchRows = (scope, items, bucket) => {
+    if (!showBranchFolders) return items.map(entry => renderUnifiedRow(entry, bucket)).join('');
+    const families = new Map();
+    const bySession = new Map();
+    const groupFor = entry => assignedGroupForEntry(entry)?.id || '';
+    for (const entry of items) {
+      const sid = sessionForEntry(entry)?.sessionId;
+      if (!sid) continue;
+      if (!bySession.has(sid)) bySession.set(sid, new Map());
+      const entries = bySession.get(sid);
+      const group = groupFor(entry);
+      if (!entries.has(group)) entries.set(group, []);
+      entries.get(group).push(entry);
+    }
+    const roots = new Map();
+    const familyKey = (group, sid) => JSON.stringify([group, sid]);
+    for (const entry of items) {
+      const group = groupFor(entry);
+      const path = sideBranchPath(branchForEntry(entry), branchRecords);
+      // A different group is a boundary, even if a higher ancestor is in this group.
+      const boundary = path.findLastIndex(part => {
+        const known = bySession.get(part.id);
+        return known ? !known.has(group) : (groupOfSessionKeys([`sid:${part.id}`], sgData)?.id || '') !== group;
+      });
+      path.splice(0, boundary + 1);
+      const root = path[0];
+      if (!root) continue;
+      const family = familyKey(group, root.id);
+      roots.set(entry, family);
+      if (!families.has(family)) families.set(family, {
+        ...root, entries: bySession.get(root.id)?.get(group) || [], children: new Map(),
+      });
+      let parent = families.get(family);
+      const session = sessionForEntry(entry);
+      const leafId = session?.sessionId || `term:${entry.item.id}`;
+      const visited = new Set([root.id, leafId]);
+      for (const part of path.slice(1)) {
+        if (visited.has(part.id)) continue;
+        visited.add(part.id);
+        if (!parent.children.has(part.id)) parent.children.set(part.id, { ...part, children: new Map() });
+        parent = parent.children.get(part.id);
+      }
+      if (!parent.children.has(leafId)) parent.children.set(leafId, { id: leafId, children: new Map() });
+      const leaf = parent.children.get(leafId);
+      (leaf.entries ||= []).push(entry);
+    }
+
+    const shown = new Set();
+    return items.map(entry => {
+      const group = groupFor(entry);
+      const familyId = roots.get(entry) || familyKey(group, sessionForEntry(entry)?.sessionId);
+      const family = families.get(familyId);
+      if (!family) return renderUnifiedRow(entry, bucket);
+      if (shown.has(familyId)) return '';
+      shown.add(familyId);
+      const key = `branch:${encodeURIComponent(scope)}:${encodeURIComponent(familyId)}`;
+      const activity = new Map();
+      function newest(node) {
+        if (!activity.has(node)) {
+          const own = Math.max(0, ...(node.entries || []).map(entry => entryActivityTs(entry, recentMap)));
+          activity.set(node, Math.max(own, ...[...node.children.values()].map(newest)));
+        }
+        return activity.get(node);
+      }
+
+      function renderNode(node, depth = 0) {
+        const first = node.entries?.[0];
+        const title = first?.kind === 'term' ? termLabel(first.item)
+          : node.title || sessionLabel(branchRecords.get(node.id), node.id);
+        const foldKey = depth ? `${key}:${encodeURIComponent(node.id)}` : key;
+        const expandable = node.children.size > 0;
+        const collapsed = folded.has(foldKey) && !fTerms.length;
+        const leading = (expandable ? foldBtnHTML(foldKey, collapsed, title) : '')
+          + (depth > 3 ? `<span class="srow-meta" title="${isEnUI() ? 'Branch depth' : '분기 단계'} ${depth}">${depth}</span>` : '');
+        const row = first ? node.entries.map((entry, index) => renderUnifiedRow(entry, null, index ? '' : leading)).join('')
+          : `<div class="srow">${leading}${ICO.branch}<button type="button" class="ghost srow-main srow-open" data-branch-original="${esc(node.id)}" title="${esc(title)}"><span class="srow-t">${esc(title)}</span></button></div>`;
+        const line = `<div class="branch-tree-line" data-branch-node="${esc(node.id)}" style="--branch-depth:${Math.min(depth, 3)}">${row}</div>`;
+        if (!expandable || collapsed) return line;
+        const children = [...node.children.values()];
+        children.sort((a, b) => newest(b) - newest(a));
+        return line + children.map(child => renderNode(child, depth + 1)).join('');
+      }
+
+      return `<div class="sgrp-block" data-branch-family="${esc(family.id)}">${renderNode(family)}</div>`;
+    }).join('');
   };
 
   const recFolded = folded.has('recent') && !fTerms.length;
@@ -836,24 +1034,22 @@ function renderSide() {
       const customBuckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
       for (const entry of unifiedEntries) {
-        const parent = parentOf(entry);
-        const pj = entry.kind === 'term' ? projectOfTerm(entry.item) || (parent && (parent.id ? projectOfTerm(parent) : projectOfSession(parent.sessionId)))
-          : entry.kind === 'console' ? projectOfSession(sessionOfConsole(entry.item)?.sessionId)
-            : (state.projects || []).find((p) => p.id === entry.item.projectId)
-              || projectOfSession(entry.item.sessionId) || projectOfSession(entry.item.branch?.parentSessionId);
+        const pj = projectForEntry(entry);
+        if (showBranchFolders && assignedGroupForEntry(entry)?.hidden) continue;
         if (pj) {
           const gKey = `pj:${pj.id}`;
-          if (!pjGroups.has(gKey)) pjGroups.set(gKey, { label: pj.name, items: [] });
+          if (!pjGroups.has(gKey)) pjGroups.set(gKey, { id: pj.id, label: pj.name, items: [] });
           pjGroups.get(gKey).items.push(entry);
         } else {
-          const cg = groupForEntry(entry);
+          const cg = assignedGroupForEntry(entry);
           if (cg && customBuckets.has(cg.id)) customBuckets.get(cg.id).push(entry);
           else ungrouped.push(entry);
         }
       }
       const chunks = [];
       for (const g of pjGroups.values()) {
-        chunks.push(`<div class="sgrp-lbl"><span class="pj-dot"></span>${esc(g.label)}</div>${g.items.map((it) => renderUnifiedRow(it, '_project')).join('')}`);
+        const orderedItems = sortEntriesForBucket(g.items, '_ungrouped', sgData, recentMap);
+        chunks.push(`<div class="sgrp-lbl"><span class="pj-dot"></span>${esc(g.label)}</div>${renderBranchRows(`project:${g.id}`, orderedItems, '_project')}`);
       }
       for (const g of sgData.groups) {
         if (g.hidden) continue;
@@ -863,14 +1059,14 @@ function renderSide() {
       }
       if (ungrouped.length) {
         const orderedUngrouped = sortEntriesForBucket(ungrouped, '_ungrouped', sgData, recentMap);
-        chunks.push(`<div class="sgrp-block" data-sgrp-id="_ungrouped"><div class="sgrp-lbl">${hasCustomGroups ? '미분류' : '일반 대화 · 터미널'}</div>${orderedUngrouped.map((it) => renderUnifiedRow(it, '_ungrouped')).join('')}</div>`);
+        chunks.push(`<div class="sgrp-block" data-sgrp-id="_ungrouped"><div class="sgrp-lbl">${hasCustomGroups ? '미분류' : '일반 대화 · 터미널'}</div>${renderBranchRows('_ungrouped', orderedUngrouped, '_ungrouped')}</div>`);
       }
       recentRows = chunks.join('');
     } else if (hasCustomGroups) {
       const buckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
       for (const entry of unifiedEntries) {
-        const cg = groupForEntry(entry);
+        const cg = assignedGroupForEntry(entry);
         if (cg && buckets.has(cg.id)) buckets.get(cg.id).push(entry);
         else ungrouped.push(entry);
       }
@@ -892,13 +1088,13 @@ function renderSide() {
             <span class="srow-meta">${orderedUngrouped.length}</span>
             ${ugFolded && ugBusy ? `<span class="srow-tag busy">실행 ${ugBusy}</span>` : ''}
           </div>
-          ${ugFolded ? '' : `<div class="sgrp-body">${orderedUngrouped.map((it) => renderUnifiedRow(it, '_ungrouped')).join('') || '<div class="srow-empty" style="padding-left:22px">미분류 세션 없음</div>'}</div>`}
+          ${ugFolded ? '' : `<div class="sgrp-body">${renderBranchRows('_ungrouped', orderedUngrouped, '_ungrouped') || '<div class="srow-empty" style="padding-left:22px">미분류 세션 없음</div>'}</div>`}
         </div>`);
       }
       recentRows = chunks.join('');
     } else {
       const orderedFlat = sortEntriesForBucket(unifiedEntries, '_ungrouped', sgData, recentMap);
-      recentRows = orderedFlat.map((it) => renderUnifiedRow(it, '_ungrouped')).join('');
+      recentRows = renderBranchRows('_ungrouped', orderedFlat, '_ungrouped');
     }
     const hiddenGroupCount = sgData.groups.filter((g) => g.hidden).length;
     if (hiddenGroupCount > 0) {
@@ -916,12 +1112,12 @@ function renderSide() {
   const cleanExitedAria = '터미널 정리';
   const groupProjLbl = 'Project별 묶어보기';
   const manageGroupsLbl = '일반 세션 그룹 관리';
-  const sideOrderLbl = sideOrderMode() === 'stable' ? '순서 고정 (연 순서) · 눌러서 최근 활동순으로' : '최근 활동순 · 눌러서 순서 고정';
+  const sideOrderLbl = '최근 활동순으로 정렬';
   h += `<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('recent', recFolded, isEnUI() ? 'Sessions' : '목록')}
       <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}</span>
-      <span class="ssec-acts">${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}<button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button><button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button><button class="ghost icon-btn ssec-act${sideOrderMode() === 'stable' ? ' on' : ''}" data-side-order="1" title="${sideOrderLbl}" aria-pressed="${sideOrderMode() === 'stable'}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button><button class="ghost icon-btn ssec-act" data-rrefresh="1" title="세션 기록 새로고침" aria-label="세션 기록 새로고침">${ICO.refresh}</button><button class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button></span>
+      <span class="ssec-acts">${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}<button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button><button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button><button type="button" class="ghost icon-btn ssec-act${groupBranches ? ' on' : ''}" data-branch-group="1"${rf === 'live' ? ' disabled' : ''} title="분기 묶음" aria-label="분기 묶음" aria-pressed="${groupBranches}">${ICO.branch}</button><button class="ghost icon-btn ssec-act" type="button" data-side-order="1" title="${sideOrderLbl}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button><button class="ghost icon-btn ssec-act" data-rrefresh="1" title="세션 기록 새로고침" aria-label="세션 기록 새로고침">${ICO.refresh}</button><button class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button></span>
     </div>
     ${recFolded ? '' : `<div class="seg sm" role="tablist" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div><div class="side-history">${recentRows}</div>`}
   </div>`;
@@ -958,6 +1154,9 @@ function renderSide() {
       ?.focus({ preventScroll: true });
     if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
       ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
+    if (focusedSort) $('[data-side-order]', side)?.focus({ preventScroll: true });
+    if (focusedBranchToggle) $('[data-branch-group]', side)?.focus({ preventScroll: true });
+    if (focusedBranchFold) $(`button[data-sec-fold="${CSS.escape(focusedBranchFold)}"]`, side)?.focus({ preventScroll: true });
   }
 
   paintHubStatusBanner();
@@ -1004,7 +1203,13 @@ $('#side')?.addEventListener('contextmenu', (e) => {
   const button = header?.querySelector('[data-sgrp-new]');
   if (!button) return;
   e.preventDefault();
-  openMoreMenu(button, [{ label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(button.dataset.sgrpNew) }]);
+  const id = button.dataset.sgrpNew;
+  openMoreMenu(button, [
+    { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
+    { label: '그룹 숨기기', onClick: async () => {
+      if (await setSessionGroupHidden(id, true)) $('#side [data-sgrp-manage]')?.focus({ preventScroll: true });
+    } },
+  ]);
 });
 
 $('#side')?.addEventListener('click', async (e) => {
@@ -1020,13 +1225,9 @@ $('#side')?.addEventListener('click', async (e) => {
     if (row) openSessionGroupAssignMenu(grpBtn, row.dataset.key);
     return;
   }
-  if (e.target.closest('[data-sgrp-manage]')) {
+  if (e.target.closest('[data-sgrp-manage], [data-open-sgrp-mgr]')) {
     e.stopPropagation();
     return openSessionGroupModal();
-  }
-  if (e.target.closest('[data-open-sgrp-mgr]')) {
-    e.stopPropagation();
-    return openSessionGroupManager();
   }
   const rename = e.target.closest('[data-side-rename]');
   if (rename) return renameSidebarItem(rename.closest('[data-key]'));
@@ -1038,10 +1239,23 @@ $('#side')?.addEventListener('click', async (e) => {
     try { localStorage.setItem('ach-term-group', state.termGroupByProject ? '1' : '0'); } catch {}
     return renderSide();
   }
+  if (e.target.closest('[data-branch-group]')) {
+    e.stopPropagation();
+    groupBranches = !groupBranches;
+    try { localStorage.setItem('ach-side-branches', groupBranches ? '1' : '0'); } catch {}
+    renderSide();
+    return refreshRecent();
+  }
   if (e.target.closest('[data-side-order]')) {
     e.stopPropagation();
-    setSideOrderMode(sideOrderMode() === 'stable' ? 'activity' : 'stable');
-    return renderSide();
+    return sortSidebarByActivity();
+  }
+  const original = e.target.closest('[data-branch-original]');
+  if (original) {
+    e.stopPropagation();
+    const id = original.dataset.branchOriginal;
+    const term = state.terms.find(t => t.sessionId === id && t.exited === null);
+    return select(term ? { kind: 'term', id: term.id } : { kind: 'recent', id }, 'chat');
   }
   if (e.target.closest('[data-toggle-proj-terms]')) {
     e.stopPropagation();
@@ -1056,21 +1270,7 @@ $('#side')?.addEventListener('click', async (e) => {
   const closeTerm = e.target.closest('[data-close-term]');
   if (closeTerm) {
     e.stopPropagation();
-    const tid = closeTerm.dataset.closeTerm;
-    const t = (state.terms || []).find((x) => String(x.id) === String(tid));
-    if (!t || t.operator) return;
-    const lbl = termLabel(t);
-    if (t.exited === null && !confirm(`“${lbl}” 세션을 종료할까요?`)) return;
-    closeTerm.disabled = true;
-    try {
-      await api('/api/term/close', { method: 'POST', body: { id: t.id } });
-      if (state.sel.kind === 'term' && String(state.sel.id) === String(t.id)) select({ kind: 'home' });
-      await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
-      toast(t.exited === null ? `세션을 종료했습니다: ${lbl}` : `목록에서 제거했습니다: ${lbl}`);
-    } catch (er) {
-      closeTerm.disabled = false;
-      toast(er.message, 4000, 'danger');
-    }
+    await confirmAndCloseTerm(closeTerm.dataset.closeTerm, { triggerBtn: closeTerm });
     return;
   }
   const remove = e.target.closest('[data-hide-record]');
@@ -1211,6 +1411,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
   }, true);
 
   side.addEventListener('pointerdown', (e) => {
+    if (sideSortPending) return;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.target.closest('[data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], input, select, textarea')) return;
 
@@ -1433,3 +1634,96 @@ $('#side')?.addEventListener('dblclick', (e) => {
   window.addEventListener('pointerup', handleDrop);
   window.addEventListener('pointercancel', cleanupDrag);
 })();
+
+async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null } = {}) {
+  const tid = String(termId || '');
+  const t = (state.terms || []).find((x) => String(x.id) === tid);
+  if (!t || t.operator) return;
+  const lbl = termLabel(t);
+
+  const doClose = async ({ killChildren = true, killPids = null } = {}) => {
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await api('/api/term/close', {
+        method: 'POST',
+        body: { id: t.id, killChildren, ...(Array.isArray(killPids) ? { killPids } : {}) },
+      });
+      if (state.sel.kind === 'term' && String(state.sel.id) === tid) select({ kind: 'home' });
+      await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
+      if (typeof onClosed === 'function') onClosed();
+      toast(t.exited === null ? `세션을 종료했습니다: ${lbl}` : `목록에서 제거했습니다: ${lbl}`);
+    } catch (er) {
+      if (triggerBtn) triggerBtn.disabled = false;
+      toast(er.message, 4000, 'danger');
+    }
+  };
+
+  if (t.exited !== null) return doClose({ killChildren: false });
+
+  if (triggerBtn) triggerBtn.disabled = true;
+  let info = { children: [], groups: [] };
+  try {
+    info = await api(`/api/term/children?id=${encodeURIComponent(t.id)}`) || { children: [], groups: [] };
+  } catch {}
+  if (triggerBtn) triggerBtn.disabled = false;
+
+  const groups = Array.isArray(info.groups) ? info.groups : [];
+  if (!groups.length) {
+    if (!confirm(`“${lbl}” 세션을 종료할까요?`)) return;
+    return doClose({ killChildren: true });
+  }
+
+  const fmtRam = (b) => {
+    const n = Number(b || 0);
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${Math.max(1, Math.round(n / (1024 * 1024)))} MB`;
+  };
+  const totalCount = groups.reduce((s, g) => s + Number(g.count || 0), 0);
+  const totalBytes = groups.reduce((s, g) => s + Number(g.ramBytes || 0), 0);
+
+  const d = document.createElement('dialog');
+  d.className = 'pj-dialog';
+  d.style.width = 'min(540px, 94vw)';
+  d.setAttribute('aria-label', '세션 종료 및 백그라운드 프로세스 확인');
+  d.innerHTML = `<form style="display:flex;flex-direction:column;gap:10px">
+    <div class="dlg-head">
+      <h3>세션 종료 · ${esc(lbl)}</h3>
+      <button type="button" class="ghost icon-btn btn-sm" data-tc-cancel aria-label="닫기">${ICO.close}</button>
+    </div>
+    <div class="ums" style="margin:0">이 세션에서 실행 중인 하위/백그라운드 프로세스 <b>${totalCount}개 (${fmtRam(totalBytes)})</b>가 감지되었습니다. 함께 종료할 항목을 선택하세요.</div>
+    <div style="display:flex;flex-direction:column;gap:6px;max-height:42vh;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel2)">
+      ${groups.map((g, idx) => `<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;padding:4px 2px">
+        <input type="checkbox" name="grp" value="${idx}" checked style="margin-top:3px">
+        <div style="min-width:0;flex:1">
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+            <b>${esc(g.name)}</b>
+            <span class="badge">${g.count}개</span>
+            <span class="badge c">${fmtRam(g.ramBytes)}</span>
+          </div>
+          ${g.sampleCmd ? `<div class="ums mono" style="margin:2px 0 0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(g.sampleCmd)}">${esc(g.sampleCmd)}</div>` : ''}
+        </div>
+      </label>`).join('')}
+    </div>
+    <div class="dlg-foot">
+      <button type="button" data-tc-cancel>취소</button>
+      <button type="button" data-tc-keep>백그라운드 유지 · 터미널만 닫기</button>
+      <button type="submit" class="danger primary">선택 프로세스와 함께 종료</button>
+    </div>
+  </form>`;
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  d.querySelectorAll('[data-tc-cancel]').forEach((b) => { b.onclick = () => d.close(); });
+  d.querySelector('[data-tc-keep]').onclick = async () => {
+    d.close();
+    await doClose({ killChildren: false });
+  };
+  d.querySelector('form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const checkedIdx = [...d.querySelectorAll('input[name=grp]:checked')].map((el) => Number(el.value));
+    const killPids = checkedIdx.flatMap((i) => groups[i]?.pids || []);
+    d.close();
+    await doClose({ killChildren: killPids.length > 0, killPids });
+  };
+  d.showModal();
+}
+window.confirmAndCloseTerm = confirmAndCloseTerm;

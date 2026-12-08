@@ -24,12 +24,15 @@ test('Dots reads shared sessions and creates reusable artifacts without changing
   const sb = makeSandbox();
   try {
     const term = { id: '200', title: 'Codex', customTitle: '내부공유영상', cwd: sb.root, agent: 'codex', exited: null, meta: { spawnedAt: Date.now() } };
-    const terms = new Map([[term.id, term]]);
+    const other = { ...term, id: '240', meta: { spawnedAt: Date.now() } };
+    const terms = new Map([[term.id, term], [other.id, other]]);
     const index = { get: () => null, docs: new Map() };
     const outbound = [];
     const hub = {
       baseDir: sb.hubDir, config: {}, USAGE_DIR: sb.root, terms, index,
       termInfo: (value) => value, termSessionId: () => '',
+      loadSessionGroups: () => ({ groups: [{ id: 'video', name: '영상' }, { id: 'other', name: '다른 작업' }],
+        assignments: { 'term:200': 'video', 'term:240': 'other' } }),
       readTerm: () => ['fixture screen'],
       dots: { sendMessage: async ({ message }) => { outbound.push(message); return { ok: true }; } },
       artifacts: require('../artifacts')({ dir: sb.hubDir, index, terms, termSessionId: () => '' }),
@@ -43,9 +46,13 @@ test('Dots reads shared sessions and creates reusable artifacts without changing
       return response;
     }
     assert.equal((await call('read-session', { query: '다른 세션' })).status, 404);
+    assert.equal((await call('read-session', { termId: '200' })).status, 200);
+    assert.equal((await call('dispatch', { query: '내부공유영상', requireExisting: true, context: '검사' })).status, 409);
+    await call('artifact', { termId: '240', action: 'create', filename: '요약.md', content: '다른 보고서' });
+    await call('sessions/mode', { mode: 'ask' });
     assert.equal((await call('read-session', { termId: '200' })).status, 403);
     await call('sessions/share', { term: 't:200' });
-    assert.equal((await call('read-session', { query: '내부공유영상' })).body.screen, 'fixture screen');
+    assert.equal((await call('read-session', { query: '영상' })).body.screen, 'fixture screen');
     const artifact = (data) => call('artifact', { termId: '200', ...data });
     assert.equal((await artifact({ action: 'create', filename: '../outside.md', content: 'blocked' })).status, 400);
     assert.equal((await artifact({ action: 'create', filename: '요약.md', content: '보고서' })).status, 200);
@@ -54,6 +61,12 @@ test('Dots reads shared sessions and creates reusable artifacts without changing
     assert.equal(items.filter(item => item.name === '요약.md').length, 1);
     assert.equal((await artifact({ action: 'read', id: items.find(item => item.name === '요약.md').id })).body.content, '보고서');
     assert.equal((await artifact({ action: 'read', id: '../outside.md' })).status, 404);
+    const search = { action: 'search', groups: ['영상', '다른 작업'], name: '요약' };
+    assert.deepEqual((await call('artifact', search)).body.items.map(item => item.target), ['t:200']);
+    await call('sessions/share', { term: 't:240' });
+    const found = (await call('artifact', search)).body.items;
+    assert.deepEqual(found.map(item => item.target), ['t:200', 't:240']);
+    assert.equal((await call('artifact', { action: 'read', termId: '240', id: found[1].id })).body.content, '다른 보고서');
     await call('send', { message: '첫 요청', includeGuide: true });
     await call('send', { message: '자유로운 대화' });
     await call('send', { message: 'fixture outcome', internal: true });
@@ -67,6 +80,88 @@ test('Dots reads shared sessions and creates reusable artifacts without changing
     assert.equal(ref.body.relayingTo, '');
     assert.equal(outbound[3], '[Hub 참조 세션] t:200 · 내부공유영상\n현재 상태 확인');
     assert.equal((await call('read-session', { termId: '200' })).body.screen, 'fixture screen');
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test('Dot work restores its own CLI turn and result without resending after Hub restarts', async () => {
+  const sb = makeSandbox();
+  try {
+    const msgs = [{ role: 'assistant', text: '이전 작업 답변' }];
+    const writes = [];
+    let term = { id: '200', title: 'Codex', agent: 'codex', exited: null, status: 'idle', pid: 8200, startedAt: Date.now(),
+      write: value => writes.push(value) };
+    const doc = { sessionId: 'fixture-session', msgs };
+    const hub = { baseDir: sb.hubDir, USAGE_DIR: sb.root, terms: new Map([[term.id, term]]),
+      termInfo: t => t, termDocOf: () => doc, index: { get: id => id === doc.sessionId ? doc : null } };
+    let routes = createSystemRoutes(hub);
+    async function call(relative, data) {
+      const url = new URL('/api/dots/' + relative, 'http://localhost');
+      let response;
+      await routes.handleSystemRoutes(url.pathname, url, { method: data ? 'POST' : 'GET', headers: {} },
+        {}, async () => data, (_, status, body) => { response = body; }, () => true);
+      return response;
+    }
+    const input = { termId: term.id, context: '테스트 실행', dispatchKey: 'dot-message/0' };
+    const [first, retry] = await Promise.all([call('dispatch', input), call('dispatch', input)]);
+    assert.equal(first.job.id, retry.job.id);
+    assert.equal(writes.length, 1);
+    async function current() { return (await call('jobs?ids=' + first.job.id)).jobs[0]; }
+    assert.equal((await current()).state, 'queued');
+    term.responseKind = 'approval';
+    assert.equal((await current()).state, 'input');
+    delete term.responseKind;
+    msgs.push({ role: 'user', text: writes[0].trim() });
+    term.status = 'busy';
+    assert.equal((await current()).state, 'running');
+    term = { ...term };
+    hub.terms.set(term.id, term);
+    routes = createSystemRoutes(hub);
+    const recovered = (await call('jobs?key=' + encodeURIComponent(input.dispatchKey))).jobs[0];
+    assert.equal(recovered.id, first.job.id);
+    assert.equal(recovered.state, 'running');
+    assert.equal((await call('dispatch', input)).job.id, first.job.id);
+    assert.equal(writes.length, 1);
+    msgs.push({ role: 'assistant', text: '이번 작업 답변' });
+    assert.equal((await current()).state, 'running');
+    term.status = 'idle';
+    assert.equal((await current()).state, 'completed');
+    hub.terms.set(term.id, { ...term, pid: 8300 });
+    routes = createSystemRoutes(hub);
+    assert.deepEqual(await current(), { id: first.job.id, termId: '', key: input.dispatchKey, title: 'Codex',
+      sessionId: doc.sessionId, state: 'completed', summary: '이번 작업 답변' });
+    const persisted = fs.readFileSync(path.join(sb.hubDir, 'data', 'dot-jobs.json'), 'utf8');
+    assert.doesNotMatch(persisted, /테스트 실행|이번 작업 답변/);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test('Dot work keeps an interrupted dispatch uncertain and recovers a matching PTY queue entry', async () => {
+  const sb = makeSandbox();
+  try {
+    const { createDotJobs } = require('../dots-jobs');
+    const term = { id: '201', exited: null, startedAt: Date.now(), pid: 8201, meta: {} };
+    const hub = { baseDir: sb.hubDir, terms: new Map([[term.id, term]]), termInfo: t => t };
+    let jobs = createDotJobs(hub);
+    const key = 'dot-message/1';
+    let marker;
+    await assert.rejects(jobs.dispatch(key, (value, bind) => {
+      marker = value;
+      bind(term);
+      throw new Error('response lost after possible send');
+    }), /response lost/);
+    jobs = createDotJobs(hub);
+    const current = () => jobs.get(new Set(), () => true, new Set([key]))[0];
+    assert.equal(current().state, 'uncertain');
+    assert.equal(jobs.dispatch(key, () => assert.fail('resent')).body.job.id, current().id);
+    term.meta.queuedChat = [{ id: 'queue-id', text: marker + '\n테스트' }];
+    assert.equal(current().state, 'queued');
+    term.meta.queuedChat = [];
+    term.meta.queuedChatReceipt = { id: 'queue-id', state: 'skipped', preview: marker };
+    assert.equal(current().state, 'skipped');
+    assert.equal(createDotJobs(hub).get(new Set([current().id]), () => true)[0].state, 'skipped');
   } finally {
     fs.rmSync(sb.root, { recursive: true, force: true });
   }

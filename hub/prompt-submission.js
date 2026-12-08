@@ -184,10 +184,11 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   if (nativeSlash) {
     // A command can open an interactive menu, so a second Enter could choose an option.
     const before = view.screen;
+    const since = Date.now();
     await write('\r');
     const accepted = await waitFor(async () => {
       const next = await read();
-      return next.screen !== before && !sameDraft(composerText(next.screen, next.cursorLine));
+      return (next.screen !== before && !sameDraft(composerText(next.screen, next.cursorLine))) || await confirmed?.(since);
     }, 2500, 150);
     if (!accepted) throw new Error(UNCONFIRMED);
     return;

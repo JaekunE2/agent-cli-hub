@@ -16,7 +16,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
     if (!stripEl) return;
     if (!items.length) {
       stripEl.hidden = true;
-      stripEl.innerHTML = '';
+      stripEl.replaceChildren();
       return;
     }
     stripEl.hidden = false;
@@ -1318,7 +1318,10 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
           } catch (err) { toast(err.message, 5000, 'danger'); }
           finally { exBtn.disabled = false; }
         };
-        if (cbInput && exBtn) cbInput.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); exBtn.click(); } };
+        if (cbInput && exBtn) cbInput.onkeydown = (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return;
+          if (ev.key === 'Enter') { ev.preventDefault(); exBtn.click(); }
+        };
         const retryBtn = $('#gdRetryBtn', d);
         if (retryBtn) retryBtn.onclick = async () => {
           d.close();

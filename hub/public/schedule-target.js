@@ -60,8 +60,12 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   };
   const selectedProject = () => projects.find(item => item.id === projectId.value);
   const accounts = current => {
-    const choices = capabilities.find(item => item.id === cli.value)?.accountIds || [];
-    fill(accountId, choices.map(id => [id, id === 'default' ? '기본 계정' : id]), current);
+    const capability = capabilities.find(item => item.id === cli.value);
+    const defaultLabel = cli.value === 'agy' ? '현재 로그인 계정' : '기본 계정';
+    const choices = new Map((capability?.accountIds || ['default']).map(id => [id, id === 'default' ? defaultLabel : id]));
+    for (const item of capability?.accounts || []) choices.set(item.id, item.label);
+    if (current && !choices.has(current)) choices.set(current, '세션에 저장된 계정');
+    fill(accountId, [...choices], current || 'default');
   };
 
   // Build selectable session entries (open terminals + recent sessions)
@@ -116,7 +120,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       label: lbl,
       cwd: t.cwd || '',
       cli: t.agent || '',
-      accountId: t.account?.id || '',
+      accountId: t.account?.id || 'default',
+      accountLabel: t.account?.label || '기본 계정',
       optionText: `[${st}] ${lbl} · ${agentTag(t.agent)}${dir ? ` · ${dir}` : ''}`,
     };
   };
@@ -202,22 +207,28 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   if (cwdList) cwdList.replaceChildren(...recentCwds.map(dir => Object.assign(document.createElement('option'), { value: dir })));
   cwd.value = previous.cwd || recentCwds[0] || '';
 
+  let hasPickedSession = false;
   const applyPickedSession = (pickEl, hintEl) => {
     const picked = sessionMap.get(pickEl.value);
+    cli.disabled = Boolean(picked?.cli && supportedCliIds.has(picked.cli));
+    accountId.disabled = Boolean(picked?.termId);
     if (!picked) {
+      if (hasPickedSession) accounts('default');
+      hasPickedSession = false;
       if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
       return;
     }
+    hasPickedSession = true;
     if (mode === 'session' && picked.cwd) cwd.value = picked.cwd;
     if (picked.cli && supportedCliIds.has(picked.cli)) {
       cli.value = picked.cli;
-      accounts(picked.accountId || undefined);
+      accounts(picked.accountId || (previous.sessionId === picked.sessionId ? previous.accountId : '') || 'default');
     }
     if (hintEl) {
       hintEl.hidden = false;
-      hintEl.textContent = picked.sessionId
-        ? '선택한 기존 세션의 대화 맥락을 이어서 스케줄을 실행합니다.'
-        : '선택한 열린 세션의 작업 폴더와 설정으로 스케줄을 실행합니다.';
+      hintEl.textContent = picked.termId
+        ? `열린 세션 그대로 실행 · ${agentTag(picked.cli)} · ${picked.accountLabel || accountId.selectedOptions[0]?.text || '기본 계정'}`
+        : '기존 대화를 이어서 실행합니다. 계정을 선택할 수 있습니다.';
     }
   };
 
@@ -299,7 +310,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
         ? { projectId: projectId.value, version: version.value, taskId: taskId.value || null }
         : { cwd: cwd.value.trim() }),
       ...sessionFields,
-      cli: cli.value, accountId: accountId.value,
+      cli: cli.value, accountId: activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
       referenceDirs: referenceDirs.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean),
       model: previous.model, effort: previous.effort,
     };

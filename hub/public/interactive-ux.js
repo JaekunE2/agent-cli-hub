@@ -1203,7 +1203,7 @@ window.HUB_UX = (() => {
   const usageNumPrev = new Map();
   const usageNumRafs = new WeakMap();
   function bindUsageNumberRolling() {
-    const view = document.getElementById('view');
+    const view = typeof document?.getElementById === 'function' ? document.getElementById('view') : null;
     if (!view || typeof MutationObserver !== 'function') return;
     const roll = (el, from, to, suffix) => {
       if (usageNumRafs.has(el)) cancelAnimationFrame(usageNumRafs.get(el));
@@ -1218,7 +1218,7 @@ window.HUB_UX = (() => {
       usageNumRafs.set(el, requestAnimationFrame(tick));
     };
     const obs = new MutationObserver(() => {
-      if (prefersReducedMotion()) return;
+      if (state?.sel?.kind !== 'usage' || prefersReducedMotion()) return;
       for (const el of view.querySelectorAll('.ucard-big')) {
         const card = el.closest('.ucard');
         const key = card?.querySelector('.uh b')?.textContent?.trim();

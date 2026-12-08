@@ -114,8 +114,9 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
 
   // ---------- Google ----------
   let gState = readJson(TOKEN, null);
-  let gCache = { events: [], at: 0, error: null };
+  let gCache = { events: [], at: 0, error: null, needsReauth: false };
   let oauthNonce = null;
+  const isTokenRevoked = (msg, code = '') => code === 'invalid_grant' || /invalid_grant|expired or revoked/i.test(String(msg || ''));
   const client = () => { const j = readJson(CLIENT, null); const c = j && (j.installed || j.web); return c && c.client_id ? c : null; };
   async function accessToken() {
     if (!gState?.refresh_token) throw new Error('구글 계정이 연결되지 않았습니다');
@@ -124,7 +125,12 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
     const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: c.client_id, client_secret: c.client_secret || '', refresh_token: gState.refresh_token, grant_type: 'refresh_token' }) });
     const j = await r.json();
-    if (!r.ok) throw new Error(`토큰 갱신 실패: ${j.error_description || j.error || r.status}`);
+    if (!r.ok) {
+      const revoked = isTokenRevoked(j.error_description || j.error, j.error);
+      if (revoked) gCache.needsReauth = true;
+      throw Object.assign(new Error(`토큰 갱신 실패: ${j.error_description || j.error || r.status}`), { needsReauth: revoked });
+    }
+    gCache.needsReauth = false;
     gState = { ...gState, access_token: j.access_token, expires_at: Date.now() + j.expires_in * 1000 };
     writeJson(TOKEN, gState);
     return gState.access_token;
@@ -207,7 +213,11 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       }) };
       gState = { ...gState, lastSync: new Date().toISOString(), lastResult: { added, changed, removed } }; writeJson(TOKEN, gState);
       return { ok: true, added, changed, removed, primary: gCache.events.length };
-    })().catch((e) => { gCache.error = e.message; return { ok: false, error: e.message }; }).finally(() => { syncing = null; });
+    })().catch((e) => {
+      gCache.error = e.message;
+      gCache.needsReauth = Boolean(e.needsReauth || isTokenRevoked(e.message));
+      return { ok: false, error: e.message, needsReauth: gCache.needsReauth };
+    }).finally(() => { syncing = null; });
     return syncing;
   }
   let syncTimer = null, interval = null;
@@ -297,6 +307,8 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
     const j = await r.json();
     if (!r.ok || !j.refresh_token) return html(400, `토큰을 받지 못했습니다: ${j.error_description || j.error || r.status}`);
     gState = { refresh_token: j.refresh_token, access_token: j.access_token, expires_at: Date.now() + j.expires_in * 1000, connectedAt: new Date().toISOString() };
+    gCache.needsReauth = false;
+    gCache.error = null;
     writeJson(TOKEN, gState);
     try { const p = await gapi('GET', '/calendars/primary'); gState.account = p.id; writeJson(TOKEN, gState); } catch {}
     const s = await sync();
@@ -313,7 +325,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       return send(200, { items: [...t.items, ...loadEvents().map((e) => ({ kind: 'event', ...e })), ...gCache.events, ...srcEvents(), ...msCache.events], todoError: t.error || null,
         sources: srcList().map((s) => ({ id: s.id, label: s.label || s.id, cls: s.cls || '', ...(s.status?.() || {}) })),
         ms: { connected: !!msState?.url, label: msState?.label || 'Teams', lastSync: msState?.lastSync || null, count: msCache.events.length, error: msCache.error },
-        google: { configured: !!client(), connected: !!gState?.refresh_token, account: gState?.account || null, calendarId: gState?.calendarId || null, lastSync: gState?.lastSync || null, lastResult: gState?.lastResult || null, error: gCache.error, hint: ACCOUNT } });
+        google: { configured: !!client(), connected: !!gState?.refresh_token, needsReauth: Boolean(gCache.needsReauth || isTokenRevoked(gCache.error)), account: gState?.account || null, calendarId: gState?.calendarId || null, lastSync: gState?.lastSync || null, lastResult: gState?.lastResult || null, error: gCache.error, hint: ACCOUNT } });
     }
     if (p === '/api/calendar/event' && req.method === 'POST') { const ev = upsertEvent((await getBody()).event || {}); syncSoon(); return send(200, { ok: true, event: ev }); }
     if (p === '/api/calendar/event/delete' && req.method === 'POST') { const { id } = await getBody(); saveEvents(loadEvents().filter((x) => x.id !== id)); syncSoon(); return send(200, { ok: true }); }
@@ -327,7 +339,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       return send(200, { url: 'https://accounts.google.com/o/oauth2/v2/auth?' + q });
     }
     if (p === '/api/calendar/google/sync' && req.method === 'POST') return send(200, await sync());
-    if (p === '/api/calendar/google/disconnect' && req.method === 'POST') { gState = null; gCache = { events: [], at: 0, error: null }; try { fs.unlinkSync(TOKEN); } catch {} return send(200, { ok: true }); }
+    if (p === '/api/calendar/google/disconnect' && req.method === 'POST') { gState = null; gCache = { events: [], at: 0, error: null, needsReauth: false }; try { fs.unlinkSync(TOKEN); } catch {} return send(200, { ok: true }); }
     if (p === '/api/calendar/ms/connect' && req.method === 'POST') {
       const b = await getBody();
       const u = String(b.url || '').trim();

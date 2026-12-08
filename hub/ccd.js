@@ -44,6 +44,8 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
   codex tokens [account] [--week] [--json]   locally recorded Codex CLI tokens by account, model and effort
   gpt "prompt" [--file a,b] [--image x.png] [--model M] [--cd DIR] [--account EMAIL]
                                    ask GPT through the Codex CLI (read-only) — second opinions / cross-review; stdin is appended
+  ask <claude|codex|agy|gflow> "prompt" [--cwd DIR] [--model M] [--effort E] [--account A] [--session ID|t:N] [--json]
+                                   delegate a read-only question/task to another AI through Hub policy & approval gate
   notice "text" [--to all|t:1,t:2] [--board-only]   post a hub notice: saved on the board and typed into running Claude/Codex hub terminals
   notices [-n 20]                  the notice board (newest last)
   operator [status|start]          the operator session that looks after this hub (GPU, network, disks, accounts, notices)
@@ -272,6 +274,43 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     await ensureUp(true);
     console.log('dashboard restarted');
   },
+  async ask() {
+    const agent = String(pos[1] || '').toLowerCase();
+    if (!['claude', 'codex', 'agy', 'gflow'].includes(agent)) {
+      die('usage: ccd ask <claude|codex|agy|gflow> "prompt" [--cwd DIR] [--model M] [--effort E] [--account A] [--session ID|t:N] [--json]');
+    }
+    let question = pos.slice(2).join(' ').trim();
+    if (!process.stdin.isTTY) {
+      const chunks = [];
+      for await (const c of process.stdin) chunks.push(c);
+      const extra = Buffer.concat(chunks).toString('utf8').trim();
+      if (extra) question = [question, extra].filter(Boolean).join('\n\n');
+    }
+    if (!question) die('usage: ccd ask <claude|codex|agy|gflow> "prompt"');
+    const sessArg = String(flags.session || '').trim();
+    const termId = /^t:(\d+)$/.test(sessArg) ? sessArg.slice(2) : SELF_TERM_ID;
+    const sessionId = sessArg && !/^t:\d+$/.test(sessArg) ? sessArg : '';
+    const depth = Number(process.env.HUB_SIDECHAT_DEPTH || 0) || 0;
+    const caller = (SELF_TERM_ID || flags.ai || depth > 0) ? 'ai' : 'user';
+    const r = await api('/api/transcript/sidechat', {
+      agent,
+      question,
+      cwd: path.resolve(String(flags.cwd || flags.cd || '.')),
+      model: String(flags.model || ''),
+      effort: String(flags.effort || ''),
+      account: String(flags.account || ''),
+      termId,
+      sessionId,
+      caller,
+      depth,
+      allowReadTools: true,
+      stream: false,
+      callId: `dc-ask-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    });
+    if (r?.ok === false || r?.error) die(r.error || 'AI 호출에 실패했습니다.');
+    if (flags.json) return console.log(JSON.stringify(r, null, 2));
+    console.log(String(r.reply || '').trim());
+  },
   async gpt() {
     let cfg = {};
     try { cfg = JSON.parse(fs.readFileSync(path.join(DIR, 'config.json'), 'utf8')).gpt || {}; } catch {}
@@ -395,6 +434,28 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
       if (flags.json) return console.log(JSON.stringify(r, null, 2));
       if (!r.ok) die(r.error || 'Dot list failed');
       for (const d of r.dots || []) console.log(`${d.name} [${d.status}] ${d.preview ? '— ' + d.preview.slice(0, 80) : ''}`);
+      return;
+    }
+    if (sub === 'read' || sub === 'messages') {
+      const limit = Number(flags.n || 10);
+      const dotQuery = String(flags.dot || pos[2] || '').trim();
+      let dotId = '';
+      if (dotQuery) {
+        const listRes = await api('/api/dots/list', {});
+        const found = (listRes.dots || []).find((d) =>
+          d.id === dotQuery || String(d.name || '').toLowerCase() === dotQuery.toLowerCase());
+        if (!found) die(`Dot not found: ${dotQuery}`);
+        dotId = found.id;
+      }
+      const r = await api('/api/dots/messages', { ...(dotId ? { dotId } : {}), limit });
+      if (flags.json) return console.log(JSON.stringify(r, null, 2));
+      if (!r.ok) die(r.error || 'Dot messages read failed');
+      console.log(`== ChatGPT Dot: ${r.name || r.dotId || 'default'} ==`);
+      for (const m of r.messages || []) {
+        const who = m.from === 'dot' ? (r.name || 'Dot') : 'You';
+        const txt = String(m.text || '').replace(/\n*\[Hub (?:세션 자동 연동 안내|현재 열린 세션 목록)\][\s\S]*$/m, '').trim();
+        console.log(`\n[${who}] ${m.createdAt || ''}\n${txt}`);
+      }
       return;
     }
     if (sub === 'send' || sub === 'ask') {

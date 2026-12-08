@@ -65,6 +65,12 @@ function* transcriptEvents(row) {
     const text = outputText(row.content);
     const task = /^\[Message\][^\r\n]*sender=([\w-]+\/task-\d+)\s+[^\r\n]*content=Task id "\1" (finished|was cancel(?:l)?ed) with result:\s*([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|(?![\s\S]))/m.exec(text);
     if (task) yield { type: 'agy-task-end', id: task[1], failed: task[2] !== 'finished', text: task[3], ts };
+    else {
+      const senderM = /^\[Message\][^\r\n]*sender=([\w-]+\/task-\d+)\s+[^\r\n]*content=([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|(?![\s\S]))/m.exec(text);
+      if (senderM && !/^Background command is still running/i.test(senderM[2])) {
+        yield { type: 'agy-task-end', id: senderM[1], failed: false, text: senderM[2], ts };
+      }
+    }
     if (/^\[Message\][^\r\n]*sender=system\s+[^\r\n]*All your subagents and background tasks have been stopped due to server restart/m.test(text)) {
       yield { type: 'agy-tasks-stopped', ts };
     }

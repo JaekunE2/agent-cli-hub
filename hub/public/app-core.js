@@ -599,12 +599,13 @@ async function refreshOverview() {
   } else refreshHomeWidgets();
 }
 async function refreshRecent(fresh = false) {
-  try { state.recent = (await api(`/api/recent?n=100${fresh ? '&fresh=1' : ''}`)).sessions || []; } catch {}
+  const branches = typeof groupBranches !== 'undefined' && groupBranches ? '&branches=1' : '';
+  try { state.recent = (await api(`/api/recent?n=100${branches}${fresh ? '&fresh=1' : ''}`)).sessions || []; } catch {}
   const agent = state.recentFilter;
   if (agent && agent !== 'live') {
     try {
       state.recentByAgent ||= {};
-      state.recentByAgent[agent] = (await api(`/api/recent?n=100&agent=${encodeURIComponent(agent)}`)).sessions || [];
+      state.recentByAgent[agent] = (await api(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`)).sessions || [];
     } catch {}
   }
   renderSide();
@@ -842,14 +843,11 @@ function sortConsolesByState(list) {
 // Sidebar order. 'activity' (default): the most recently used session first, so rows move as
 // sessions get input. 'stable': rows stay where they are while sessions work; terminals in the
 // order they were opened, status changes only update badges. Set per hub with config.json
-// "sidebar": { "order": "stable" }, or per browser with the sidebar's order button.
+// "sidebar": { "order": "stable" }. Keep reading the preference saved by previous versions.
 const SIDE_ORDER_KEY = 'ach-side-order';
 function sideOrderMode() {
   try { const v = localStorage.getItem(SIDE_ORDER_KEY); if (v === 'stable' || v === 'activity') return v; } catch {}
   return state.features?.sidebar?.order === 'stable' ? 'stable' : 'activity';
-}
-function setSideOrderMode(mode) {
-  try { localStorage.setItem(SIDE_ORDER_KEY, mode); } catch {}
 }
 // Favorites also listed again under the session list? (config "sidebar": { "favoritesInList": false } hides them there)
 function sideFavsInList() {
@@ -1001,6 +999,10 @@ function branchTagHTML(br, compact = false) {
   const cls = compact ? 'srow-tag' : 'badge';
   const tip = branchTooltip(br);
   const out = [];
+  if (compact && br.isBranch && br.childCount > 0) {
+    const combinedTip = [tip, `이 대화에서 파생된 분기 ${br.childCount}개`].filter(Boolean).join(' · ');
+    return `<span class="${cls} branch" title="${esc(combinedTip)}">${ICO.branch} 분기·${br.childCount}</span>`;
+  }
   if (br.isBranch) {
     out.push(`<span class="${cls} branch"${tip ? ` title="${esc(tip)}"` : ''}>${ICO.branch} 분기</span>`);
   }

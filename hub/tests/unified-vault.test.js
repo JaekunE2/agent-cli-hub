@@ -409,3 +409,35 @@ args = ["-y", "seq-mcp"]
     fs.rmSync(env.base, { recursive: true, force: true });
   }
 });
+
+test('lazy MCP stays disabled globally in servers.json while activating for a requesting session launch', (t) => {
+  const env = makeTempEnv();
+  t.after(() => fs.rmSync(env.base, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(env.homeDir, '.claude.json'), JSON.stringify({
+    projects: { [env.base]: { hasTrustDialogAccepted: true } },
+    mcpServers: {},
+  }), 'utf8');
+  const vault = createUnifiedVault(env);
+  const st1 = vault.saveMcp({
+    name: 'sequential-thinking',
+    sessionIsolation: 'shared-isolated',
+    lazy: true,
+    enabled: false,
+    targets: ['claude', 'codex', 'agy'],
+  });
+  const saved = st1.mcps.find((m) => m.name === 'sequential-thinking');
+  assert.equal(saved.url, 'http://127.0.0.1:4789/mcp/sequential-thinking');
+  assert.equal(saved.sessionIsolation, 'shared-isolated');
+  assert.equal(saved.lazy, true);
+  assert.equal(saved.enabled, false);
+
+  vault.saveSkill({ name: 'deep-think', content: '# Deep Think\n', requiredMcps: ['sequential-thinking'], enabled: true, targets: ['claude'] });
+  const prep = vault.prepareLaunch('claude', { resume: false, requiredSkills: ['deep-think'] });
+  assert.ok(prep.vault.applied.includes('mcp:sequential-thinking'));
+  assert.equal(prep.blocked, undefined);
+
+  // Lazy MCP must remain enabled:false globally so unrelated sessions do not turn it on permanently
+  const after = vault.getState().mcps.find((m) => m.name === 'sequential-thinking');
+  assert.equal(after.enabled, false);
+  assert.equal(after.lazy, true);
+});

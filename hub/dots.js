@@ -509,14 +509,13 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
         try { return { ok: true, data: JSON.parse(r.out || 'null') }; }
         catch { return { ok: true, data: r.out }; }
       };
-      const [usage, computers, automations, envStatus, threads] = await Promise.all([
-        runJson(['usage']),
+      const [computers, automations, envStatus, threads] = await Promise.all([
         runJson(['computers', ...dotArg]),
         runJson(['automations', ...dotArg]),
         runJson(['env', ...dotArg]),
         runJson(['threads', ...dotArg]),
       ]);
-      const out = { ok: true, usage, computers, automations, envStatus, threads };
+      const out = { ok: true, computers, automations, envStatus, threads };
       _insightsCache.set(ck, { at: Date.now(), data: out });
       return out;
     });

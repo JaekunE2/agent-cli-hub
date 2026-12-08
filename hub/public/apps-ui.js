@@ -581,10 +581,10 @@
           scheduleRequest(), api('/api/projects', { requireOk: true }),
         ]);
         if (!button.isConnected) return;
-        const { apps = [], cli } = schedule.capabilities;
+        const { apps = [], cli, activateOnSave } = schedule.capabilities;
         const selected = apps.find(item => item.id === app.id);
         if (!selected) throw new Error('예약할 수 있는 실행 동작이 없습니다.');
-        openScheduleForm({ projects, capabilities: cli, apps, defaults: {
+        openScheduleForm({ projects, capabilities: cli, apps, activateOnSave, defaults: {
           name: app.name, target: { appId: app.id, actionId: selected.actions.length === 1 ? selected.actions[0].id : undefined },
           trigger: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Seoul' },
         } });

@@ -10,8 +10,8 @@ async function openProjectHarnessDrawer() {
     if (!state.projectHarness?.roles) { toast(e.message, 5000, 'danger'); return; }
   }
   const harness = state.projectHarness || { roles: {}, adapters: {} };
-  const roles = JSON.parse(JSON.stringify(harness.roles || {}));
-  const adapters = JSON.parse(JSON.stringify(harness.adapters || {}));
+  const roles = structuredClone(harness.roles || {});
+  const adapters = structuredClone(harness.adapters || {});
   const roleOrder = ['plan', 'dev', 'test', 'review', 'merge', 'ops'];
   const adapterOrder = ['codex', 'claude', 'agy'];
   const effortOpts = [

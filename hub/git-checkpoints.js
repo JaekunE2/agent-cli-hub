@@ -251,7 +251,23 @@ function createGitCheckpoints({ dataDir } = {}) {
     return { ok: true, root, file: clean, untracked: false, backup: backup.checkpoint || null };
   }
 
-  async function inspectWorktrees(cwd, { activeCwds = [], referencedNames = [] } = {}) {
+  // Each call spawns ~2 git processes per worktree, and on Windows spawn blocks the Hub's event loop.
+  // Share in-flight calls and cache briefly so repeated panel refreshes don't flood the server.
+  const worktreeCache = new Map();
+  const WORKTREE_CACHE_MS = 20_000;
+  function inspectWorktrees(cwd, opts = {}) {
+    const key = `${path.resolve(cwd || '').toLowerCase()}|${(opts.activeCwds || []).join(';').toLowerCase()}|${(opts.referencedNames || []).join(';').toLowerCase()}`;
+    const hit = worktreeCache.get(key);
+    if (hit && (hit.promise || Date.now() - hit.at < WORKTREE_CACHE_MS)) return hit.promise || Promise.resolve(hit.value);
+    const promise = inspectWorktreesUncached(cwd, opts).then(
+      (value) => { worktreeCache.set(key, { at: Date.now(), value }); return value; },
+      (err) => { worktreeCache.delete(key); throw err; },
+    );
+    worktreeCache.set(key, { promise, at: Date.now() });
+    return promise;
+  }
+
+  async function inspectWorktreesUncached(cwd, { activeCwds = [], referencedNames = [] } = {}) {
     const root = await resolveRepoRoot(cwd);
     const raw = await gitExec(root, ['worktree', 'list', '--porcelain']);
     const activeSet = new Set(activeCwds.filter(Boolean).map((p) => path.resolve(p).toLowerCase()));
@@ -332,8 +348,8 @@ function createGitCheckpoints({ dataDir } = {}) {
     };
 
     const out = [];
-    for (let i = 0; i < entries.length; i += 8) {
-      out.push(...await Promise.all(entries.slice(i, i + 8).map(inspectOne)));
+    for (let i = 0; i < entries.length; i += 3) {
+      out.push(...await Promise.all(entries.slice(i, i + 3).map(inspectOne)));
     }
 
     const counts = {
@@ -346,6 +362,7 @@ function createGitCheckpoints({ dataDir } = {}) {
   }
 
   async function removeWorktree(cwd, targetPath, { force = false, activeCwds = [], referencedNames = [] } = {}) {
+    worktreeCache.clear();
     const info = await inspectWorktrees(cwd, { activeCwds, referencedNames });
     const targetLower = path.resolve(String(targetPath || '')).toLowerCase();
     const wt = info.worktrees.find((x) => x.path.toLowerCase() === targetLower);
@@ -365,6 +382,7 @@ function createGitCheckpoints({ dataDir } = {}) {
   }
 
   async function pruneSafeWorktrees(cwd, { activeCwds = [], referencedNames = [] } = {}) {
+    worktreeCache.clear();
     const info = await inspectWorktrees(cwd, { activeCwds, referencedNames });
     const targets = info.worktrees.filter((x) => x.safety === 'safe');
     const removed = [];

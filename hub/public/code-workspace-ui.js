@@ -582,9 +582,11 @@
       if (file) appendToChat(file);
     };
     gotoIn?.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); jumpToLine(gotoIn.value); }
     });
     qIn?.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); runCodeSearch(); }
     });
 

@@ -20,9 +20,9 @@ module.exports = async language => {
       recover: id => evidence.get(id),
     },
   });
-  const cli = { id: 'codex', accountIds: ['default'], available: true };
+  const cli = { id: 'codex', accountIds: ['default'], accounts: [{ id: 'fixture-work', label: 'Fixture work account' }], available: true };
   const auth = (req, url) => req.headers['x-token'] === 'fixture' || url.searchParams.get('t') === 'fixture';
-  const routes = createScheduleRoutes(() => engine, { cli: [cli] }, assert.fail);
+  const routes = createScheduleRoutes(() => engine, { cli: [cli], activateOnSave: true }, assert.fail);
   const send = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));

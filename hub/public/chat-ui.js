@@ -302,7 +302,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     saveScStore(sideChatState);
     if (!sideChatState.open) {
       sidePop.hidden = true;
-      sidePop.innerHTML = '';
+      sidePop.replaceChildren();
       syncSideChatLayout();
       return;
     }
@@ -597,7 +597,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const tail = nonTool[nonTool.length - 1];
     const tailTs = tail?.ts ? new Date(tail.ts).getTime() : 0;
 
-    const normalize = text => String(text || '').replace(/\s+/g, ' ').trim();
+    const normalize = text => String(text || '').replace(/\\\s+/g, ' ').replace(/\\+$/g, '').replace(/\s+/g, ' ').trim();
     const pending = [...(container._liveChatHints || [])];
     (messages || []).forEach((message, i) => {
       const row = base + i;
@@ -664,7 +664,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const interactive = parseInteractivePrompt(termRead?.ok ? termRead.lines : conLines);
     const activeWorking = rawBusy || wasWorking || recent || !!interactive;
     if (!activeWorking && !hint) {
-      if (liveHost.innerHTML) liveHost.innerHTML = '';
+      if (liveHost.innerHTML) liveHost.replaceChildren();
       lastLiveMode = '';
       lastPreviewText = '';
       lastPreviewAt = 0;
@@ -896,22 +896,100 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
   };
   const bindDirectActions = (key) => {
-    for (const button of msgsHost.querySelectorAll('[data-direct-cancel], [data-direct-del], [data-direct-copy], [data-direct-quote]')) {
+    for (const button of msgsHost.querySelectorAll('[data-direct-cancel], [data-direct-del], [data-direct-copy], [data-direct-apply], [data-direct-quote]')) {
       button.onclick = async () => {
-        const { directCancel, directDel, directCopy, directQuote } = button.dataset;
+        const { directCancel, directDel, directCopy, directApply, directQuote } = button.dataset;
         if (directCancel) return window.HUB_DIRECT_CLI?.cancelCall(directCancel);
         if (directDel) {
           await window.HUB_DIRECT_CLI?.removeCall(key, directDel);
           lastSig = '';
           return tick(true);
         }
-        const item = window.HUB_DIRECT_CLI?.listCalls(key).find(c => c.id === (directCopy || directQuote));
+        const item = window.HUB_DIRECT_CLI?.listCalls(key).find(c => c.id === (directCopy || directApply || directQuote));
         if (!item?.reply) return;
         if (directCopy) return window.copyText?.(item.reply);
+        const promptText = window.HUB_DIRECT_CLI?.buildDirectApplyPrompt
+          ? window.HUB_DIRECT_CLI.buildDirectApplyPrompt(item)
+          : `[${providerName(item.agent || 'claude')} 의견]\n${item.reply.trim()}`;
+        if (directApply) {
+          const liveTerm = (state.terms || []).find((x) => x.exited === null && ((state.sel.kind === 'term' && String(x.id) === String(state.sel.id)) || (curSid && x.sessionId === curSid)));
+          if (liveTerm) {
+            button.disabled = true;
+            const prevTxt = button.textContent;
+            button.textContent = '전달 중…';
+            const pending = recordPendingChatMessage(container, { termId: liveTerm.id, text: promptText, submittedText: promptText });
+            stickyBottom = true;
+            snapToBottom();
+            try {
+              const sendRes = await api('/api/term/send', { method: 'POST', body: { id: liveTerm.id, text: promptText, submit: true } });
+              if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+              button.textContent = '전달됨 ✓';
+              toast('현재 세션에 반영 지시를 전달했습니다');
+              setTimeout(() => { if (button.isConnected) { button.textContent = prevTxt; button.disabled = false; } }, 2500);
+              void refreshOverview?.();
+              void tick(true);
+            } catch (err) {
+              removePendingChatMessage(container, pending);
+              button.textContent = prevTxt;
+              button.disabled = false;
+              toast(err.message || '세션 전달 실패', 4000, 'danger');
+            }
+            return;
+          }
+          toast('실행 중인 터미널이 없어 입력창에 넣었습니다. 전송하면 세션을 이어서 적용합니다.');
+        }
         const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
         if (!ta || ta.disabled) return;
-        const snippet = `[${providerName(item.agent || 'claude')} 의견]\n${item.reply.trim()}`;
-        ta.value = [ta.value, snippet].filter(Boolean).join('\n\n');
+        ta.value = [ta.value, promptText].filter(Boolean).join('\n\n');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        ta.focus();
+      };
+    }
+    for (const grpBtn of msgsHost.querySelectorAll('[data-direct-apply-group]')) {
+      const cmpId = grpBtn.dataset.directApplyGroup;
+      const syncBtnCount = () => {
+        const chks = [...msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]`)];
+        const n = chks.filter((c) => c.checked).length;
+        grpBtn.disabled = n === 0;
+        grpBtn.textContent = `선택 결과 통합 적용 (${n}개)`;
+      };
+      for (const chk of msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]`)) {
+        chk.onchange = syncBtnCount;
+      }
+      grpBtn.onclick = async () => {
+        const selectedIds = [...msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]:checked`)].map((c) => c.dataset.directSel);
+        const allCalls = window.HUB_DIRECT_CLI?.listCalls(key) || [];
+        const items = allCalls.filter((c) => selectedIds.includes(c.id) && c.reply);
+        if (!items.length) return toast('통합 적용할 결과를 1개 이상 선택하세요.', 3000, 'danger');
+        const promptText = window.HUB_DIRECT_CLI?.buildMultiApplyPrompt
+          ? window.HUB_DIRECT_CLI.buildMultiApplyPrompt(items)
+          : items.map((x) => `[${providerName(x.agent || 'claude')} 의견]\n${x.reply.trim()}`).join('\n\n');
+        const liveTerm = (state.terms || []).find((x) => x.exited === null && ((state.sel.kind === 'term' && String(x.id) === String(state.sel.id)) || (curSid && x.sessionId === curSid)));
+        if (liveTerm) {
+          grpBtn.disabled = true;
+          grpBtn.textContent = '전달 중…';
+          const pending = recordPendingChatMessage(container, { termId: liveTerm.id, text: promptText, submittedText: promptText });
+          stickyBottom = true;
+          snapToBottom();
+          try {
+            const sendRes = await api('/api/term/send', { method: 'POST', body: { id: liveTerm.id, text: promptText, submit: true } });
+            if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+            grpBtn.textContent = '통합 전달됨 ✓';
+            toast(`${items.map((x) => `@${x.agent}`).join(' · ')} 결과를 현재 세션에 통합 전달했습니다`);
+            setTimeout(() => { if (grpBtn.isConnected) syncBtnCount(); }, 2500);
+            void refreshOverview?.();
+            void tick(true);
+          } catch (err) {
+            removePendingChatMessage(container, pending);
+            syncBtnCount();
+            toast(err.message || '세션 전달 실패', 4000, 'danger');
+          }
+          return;
+        }
+        toast('실행 중인 터미널이 없어 입력창에 넣었습니다. 전송하면 세션을 이어서 적용합니다.');
+        const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
+        if (!ta || ta.disabled) return;
+        ta.value = [ta.value, promptText].filter(Boolean).join('\n\n');
         ta.dispatchEvent(new Event('input', { bubbles: true }));
         ta.focus();
       };
@@ -1122,15 +1200,20 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         for (const item of group) emittedDirect.add(item.id);
         parts.push(window.HUB_DIRECT_CLI.renderGroup(group));
       };
-      const emitDirectAfter = (idx) => {
+      const toMs = (v) => (typeof v === 'number' ? v : (v ? Date.parse(v) : 0)) || 0;
+      const emitDirectAfter = (idx, nextMsgTs = 0) => {
         for (const dc of directCalls) {
           if (emittedDirect.has(dc.id)) continue;
-          if (Number(dc.afterIndex ?? -1) <= idx) {
-            emitDirect(dc);
+          const ai = Number(dc.afterIndex ?? -1);
+          if (ai >= 0) {
+            if (ai <= idx) emitDirect(dc);
+          } else {
+            const dcMs = toMs(dc.ts || dc.startedAt);
+            if (nextMsgTs > 0 && dcMs > 0 && dcMs <= nextMsgTs) emitDirect(dc);
           }
         }
       };
-      emitDirectAfter(-1);
+      emitDirectAfter(-1, 0);
       d.messages.forEach((m, k) => {
         const isMetaNote = m.role === 'assistant' && /^⚙ \[(?:설정|터미널)/.test(m.text);
         const tool = m.role === 'assistant' && m.text.startsWith('⚙') && !isMetaNote;
@@ -1200,7 +1283,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           turnHasEdits = false;
           parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
         }
-        emitDirectAfter(gi);
+        const nextTs = toMs(d.messages[k + 1]?.ts);
+        emitDirectAfter(gi, nextTs);
       });
       flushTools();
       for (const dc of directCalls) {

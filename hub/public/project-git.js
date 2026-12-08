@@ -85,9 +85,9 @@ async function projectGitView(p, gen) {
         mm.render(`pg-mm-${Date.now()}`, r.mermaid).then((res) => {
           if (graphEl.isConnected) graphEl.innerHTML = res.svg;
         }).catch(() => { graphEl.innerHTML = '<div class="ums">그래프 미리보기를 표시할 수 없습니다.</div>'; });
-      }).catch(() => { if (graphEl.isConnected) graphEl.innerHTML = ''; });
+      }).catch(() => { if (graphEl.isConnected) graphEl.replaceChildren(); });
     } else if (graphEl) {
-      graphEl.innerHTML = '';
+      graphEl.replaceChildren();
     }
 
     const diffBox = $('#pgDiffBox', host);

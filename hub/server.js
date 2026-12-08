@@ -66,7 +66,7 @@ const { WorkspaceError } = require('./workspace-paths');
 const { createWorkspaceFolderRoutes, workspaceFailure } = require('./routes-workspace-folders');
 const { createScheduleEngine } = require('./schedules');
 const { createWorkerRunner } = require('./schedule-worker');
-const { createScheduleTermRunner } = require('./schedule-term-runner');
+const { createScheduleTermRunner, findScheduleTerm } = require('./schedule-term-runner');
 const { createScheduleRoutes } = require('./routes-schedules');
 const { createScheduleTransport } = require('./schedule-transport');
 const { error: scheduleError } = require('./schedule-fields');
@@ -349,10 +349,15 @@ function buildScheduleCapabilities() {
     { id: 'agy', label: 'Antigravity', referenceMode: 'context' },
   ];
   return {
+    activateOnSave: true,
     cli: specs.map(s => {
-      const cmd = detectScheduleCli(s.id);
+      const cmd = s.id === 'agy' && !AGY_ON ? null : detectScheduleCli(s.id);
       return {
         id: s.id, label: s.label, accountIds: ['default'], referenceMode: s.referenceMode,
+        get accounts() {
+          const active = s.id === 'agy' ? hub.agySwap.getFast().accounts?.find(a => a.active)?.id : '';
+          return hub.projectAccounts.list(s.id).filter(a => !a.id.startsWith('agyswap:') || a.id === active);
+        },
         available: Boolean(cmd), reason: cmd ? null : 'RUNNER_UNAVAILABLE',
       };
     }),
@@ -363,13 +368,33 @@ Object.defineProperty(scheduleCapabilities, 'apps', { enumerable: true, get: () 
 const scheduleRoutes = createScheduleRoutes(() => scheduleEngine, scheduleCapabilities, logServerError, runs => appsMod.scheduleOutputs(runs));
 const scheduleTransport = createScheduleTransport(() => scheduleEngine, logServerError);
 
-function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', cli = 'codex', accountId = 'default', referenceDirs = [] }) {
+function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', termStartedAt = 0, cli = 'codex', accountId = 'default', referenceDirs = [], model, effort }) {
   if (appId) return appsMod.scheduleAction({ appId, actionId });
   let workCwd = '';
   let taskText = '';
-  const liveTerm = termId ? hub.terms?.get(String(termId)) : null;
+  const liveTerm = findScheduleTerm(hub, { termId, sessionId, termStartedAt });
   const effectiveSessionId = String(sessionId || (liveTerm ? hub.termSessionId?.(liveTerm) : '') || '').trim();
   const sessionDoc = effectiveSessionId ? index.get(effectiveSessionId) : null;
+  if (liveTerm) {
+    const info = hub.termInfo(liveTerm);
+    cli = info.agent;
+    accountId = info.account?.id || 'default';
+  } else {
+    if ((termId || sessionId) && !sessionDoc) throw scheduleError('TARGET_MISSING', '이어갈 기존 세션을 찾을 수 없습니다.');
+    cli = sessionDoc?.agent || cli;
+    if (sessionDoc && cli === 'agy' && !require('./agy-session').hasAgyCliConversation(effectiveSessionId)) {
+      throw scheduleError('TARGET_MISSING', '이어갈 Antigravity 대화를 찾을 수 없습니다.');
+    }
+    if (sessionDoc?.file && cli === 'codex' && accountId === 'default') {
+      const home = inferCodexHomeFromFile(sessionDoc.file);
+      const original = home && CA.accounts(hub.USAGE_DIR).find(a => a.home && path.relative(a.home, home) === '');
+      if (original) accountId = original.id;
+    }
+    if (cli === 'agy' && accountId.startsWith('agyswap:') &&
+        !hub.agySwap.getFast().accounts?.some(a => a.id === accountId && a.active)) {
+      throw scheduleError('ACCOUNT_UNAVAILABLE', 'Antigravity의 현재 로그인 계정이 스케줄 계정과 다릅니다.');
+    }
+  }
 
   if (!projectId) {
     const candidateCwd = cwd || liveTerm?.cwd || sessionDoc?.cwd || '';
@@ -392,7 +417,10 @@ function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cw
     const task = taskId ? project.tasks.find(t => t.id === taskId && t.version === version) : null;
     if (task) taskText = `[Project: ${project.name} v${version} / Task: ${task.title || task.id}]\n${task.prompt || ''}`.trim();
   }
-  const cmd = detectScheduleCli(cli);
+  if (!['codex', 'claude', 'agy'].includes(cli) || (cli === 'agy' && !AGY_ON)) {
+    throw scheduleError('CAPABILITY_UNSUPPORTED', '선택한 CLI에서 스케줄을 실행할 수 없습니다.');
+  }
+  const cmd = detectScheduleCli(cli) || liveTerm?.meta?.cmd;
   if (!cmd) throw scheduleError('CAPABILITY_UNSUPPORTED', `Schedule CLI (${cli}) is unavailable`);
   const validRefs = (Array.isArray(referenceDirs) ? referenceDirs : []).filter(d => {
     try { return typeof d === 'string' && d.trim() && fs.statSync(d).isDirectory(); } catch { return false; }
@@ -401,17 +429,9 @@ function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cw
   for (const k of Object.keys(env)) {
     if (/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_)/i.test(k)) delete env[k];
   }
-  if (cli === 'codex') {
-    if (accountId && accountId !== 'default') {
-      const acc = CA.listAccounts?.().find(a => a.id === accountId);
-      if (acc?.home) env.CODEX_HOME = acc.home;
-    } else if (sessionDoc?.file) {
-      const inferredHome = inferCodexHomeFromFile(sessionDoc.file);
-      if (inferredHome) env.CODEX_HOME = inferredHome;
-    }
-  } else if (cli === 'claude' && accountId && accountId !== 'default') {
-    const acc = (CONFIG.accounts || []).find(a => a.id === accountId);
-    if (acc?.dir) env.CLAUDE_CONFIG_DIR = acc.dir;
+  if (!liveTerm && accountId !== 'default') {
+    try { Object.assign(env, hub.projectAccounts.resolve(cli, accountId).env); }
+    catch (cause) { throw scheduleError('ACCOUNT_UNAVAILABLE', cause.message); }
   }
   let args;
   if (cli === 'claude') {
@@ -425,16 +445,15 @@ function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cw
       ...(effectiveSessionId ? ['--conversation', effectiveSessionId] : []),
       '--print', '--output-format', 'json',
     ];
-    if (validRefs.length) taskText = [taskText, `[참고 폴더]\n${validRefs.join('\n')}`].filter(Boolean).join('\n\n');
   } else {
     args = effectiveSessionId
       ? ['exec', 'resume', '--json', '--skip-git-repo-check', effectiveSessionId, '-']
       : ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-'];
-    if (validRefs.length) taskText = [taskText, `[참고 폴더]\n${validRefs.join('\n')}`].filter(Boolean).join('\n\n');
   }
   return {
     cli, cwd: workCwd, cmd, args, env, taskText, referenceDirs: validRefs,
-    sessionId: effectiveSessionId, termId: liveTerm ? String(liveTerm.id) : '', accountId,
+    sessionId: effectiveSessionId, termId: liveTerm ? String(liveTerm.id) : '', accountId, model, effort,
+    termStartedAt: liveTerm ? (liveTerm.startedAt || liveTerm.meta?.spawnedAt || 0) : 0,
   };
 }
 Object.assign(hub, {
@@ -471,10 +490,14 @@ if (watchdogOn) {
       'foreach ($p in $procs) {',
       '  if ($p.Name -ne \'node.exe\') { continue }',
       '  if ($p.CommandLine -notmatch \'chrome-devtools-mcp|server-sequential-thinking|gemini-notebook\\\\mcp-server\\.js\') { continue }',
-      '  $ppid = [int]$p.ParentProcessId;',
-      '  $parent = $byId[$ppid];',
-      '  $rootDead = (-not $all.Contains($ppid)) -or ($parent -and $parent.Name -eq \'cmd.exe\' -and (-not $all.Contains([int]$parent.ParentProcessId)));',
-      '  if ($rootDead) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}; if ($parent -and $parent.Name -eq \'cmd.exe\') { try { Stop-Process -Id $parent.ProcessId -Force -ErrorAction SilentlyContinue } catch {} } }',
+      '  $chain = @([int]$p.ProcessId); $cur = [int]$p.ParentProcessId; $rootDead = $false;',
+      '  for ($d = 0; $d -lt 6; $d++) {',
+      '    if (-not $all.Contains($cur)) { $rootDead = $true; break }',
+      '    $anc = $byId[$cur];',
+      '    if ($anc -and ($anc.Name -eq \'cmd.exe\' -or ($anc.Name -eq \'node.exe\' -and $anc.CommandLine -match \'npx-cli\\.js\'))) { $chain += $cur; $cur = [int]$anc.ParentProcessId; continue }',
+      '    break',
+      '  }',
+      '  if ($rootDead) { foreach ($id in $chain) { try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch {} } }',
       '}',
     ].join(' ');
     require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000 }, () => {});
@@ -660,6 +683,7 @@ function authed(req, url) {
 
 const hubEvents = require('./hub-events').createHubEvents();
 hub.publishEvent = hubEvents.publish;
+hub.aiDelegation = require('./ai-delegation').createAiDelegation({ baseDir: __dirname, publishEvent: hub.publishEvent });
 const webhookNotifier = require('./hub-webhooks').makeWebhookNotifier(
   PORT === DEFAULT_PORT ? CONFIG.webhooks : {},
   fetch,
@@ -676,20 +700,8 @@ hub.watchEventGit = require('./hub-event-sampling').watchHubEvents({
   notify: webhookNotifier,
 });
 
-hub.writeInteractiveTerm = async (t, data) => {
-  if (!t || t.exited !== null || typeof data !== 'string' || !data || data.length > 400_000) return false;
-  // xterm replies to CLI status queries during redraws and when the view is attached.
-  if (!/^(?:\x1b\[(?:[IO]|0n|\??\d+;\d+R|[?>][\d;]+c|\??\d+;\d+\$y|8;\d+;\d+t))+$/.test(data)) {
-    t._interactiveInputSeq = (t._interactiveInputSeq || 0) + 1;
-    hub.termMonitor?.onInput(t, data);
-    if (t.meta?.projectAutoClose && t.lastInputAt === t.meta.spawnedAt) hub.touchUserInput(t);
-  }
-  const result = await t.proc.write(data);
-  if (result?.guardError) throw result.guardError;
-  if (result?.ok && data.includes('\x03')) t._subagentsInterruptedAt = Date.now();
-  if (result?.ok && /[\r\n]/.test(data)) hub.touchUserInput(t);
-  return !!result?.ok;
-};
+const { writeInteractiveTerm } = require('./interactive-term-input');
+hub.writeInteractiveTerm = (t, data) => writeInteractiveTerm(hub, t, data);
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);

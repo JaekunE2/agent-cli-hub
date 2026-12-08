@@ -27,7 +27,11 @@ pub async fn window_action(window: tauri::WebviewWindow, action: String) -> Resu
                 window.maximize().map_err(|e| e.to_string())
             }
         }
-        "close" => window.hide().map_err(|e| e.to_string()),
+        "close" => {
+            #[cfg(windows)]
+            crate::set_webview_memory_low(&window, true);
+            window.hide().map_err(|e| e.to_string())
+        }
         _ => Ok(()),
     }
 }

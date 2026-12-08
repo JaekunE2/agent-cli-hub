@@ -165,7 +165,7 @@
   function mountToolStreamBar(hostEl, { termId = '', sessionId = '', cwd = '', gen = 0 } = {}) {
     if (!hostEl) return null;
     if (!termId && !sessionId) {
-      hostEl.innerHTML = '';
+      hostEl.replaceChildren();
       hostEl.hidden = true;
       return null;
     }
@@ -208,7 +208,7 @@
       if (!folded.length) {
         barEl?.classList.add('is-empty');
         statusEl.textContent = '';
-        beatsEl.innerHTML = '';
+        beatsEl.replaceChildren();
         expandBtn.hidden = true;
         drawerEl.hidden = true;
         syncVisibility(false);

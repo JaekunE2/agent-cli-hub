@@ -1,13 +1,16 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('node:os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { parseAgyQuotaTui } = require('./agy-quota');
 const { createResetCreditsService } = require('./codex-reset-credits');
 const cliAdapters = require('./adapters');
-const { dotsArtifacts } = require('./dots-artifacts');
+const { dotsArtifacts, searchDotArtifacts } = require('./dots-artifacts');
+const { createDotJobs } = require('./dots-jobs');
 const DOT_RESULT = '[Hub 자동 작업 결과]';
+const DOT_GUIDE_VERSION = 3;
 
 /** Create system, usage, account-switching, subsystem proxy, and Unified Vault routes. */
 function createSystemRoutes(hub) {
@@ -15,6 +18,7 @@ function createSystemRoutes(hub) {
   const localDesktop = (req) => !req.headers.origin &&
     req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
   let desktopStopping = false;
+  const dotJobs = createDotJobs(hub);
   const resetCredits = createResetCreditsService({ usageDir: hub.USAGE_DIR, exe: () => hub.codexExe() });
 
   async function handleSystemRoutes(p, url, req, res, body, send, authed) {
@@ -424,10 +428,24 @@ function createSystemRoutes(hub) {
       'lines: 40',
       '```',
       '(hub-read를 출력하면 Hub가 실제 터미널 출력을 읽어 다시 전달해 줍니다.)',
+      '- Pickle 웹 작업 연동 (릴레이 앱 실행 시):',
+      '```hub-pickle',
+      'action: <add|say|show>',
+      'task: <say/show 시 P1 등 작업 ID>',
+      'title: <add 시 제목>',
+      'prompt: <Pickle에 보낼 지시>',
+      '```',
       '- 기존 산출물 목록(list), 텍스트 내용 읽기(read), 새 텍스트 산출물 등록(create)은 아래 형식의 JSON 한 개를 사용하세요. read는 목록의 id, create는 filename과 content를 추가합니다. 새 산출물 형식은 md, txt, csv, tsv, json입니다.',
       '```hub-artifact',
       '{"target":"t:ID","action":"list"}',
       '```',
+      '- 여러 그룹의 산출물 검색: hub-artifact 블록에 {"action":"search","groups":["그룹명"],"name":"파일명 일부"}를 출력하세요. groups에 복수 그룹을 지정할 수 있습니다.',
+      '- 두 산출물 비교: hub-artifact 블록에 {"action":"compare","sources":[{"target":"t:ID","id":"검색 결과 id"},{"target":"t:ID","id":"검색 결과 id"}]}를 출력하고, 받은 두 텍스트에서 차이를 비교하며 각 출처를 명시하세요. 잘린 파일은 부분 비교로 표시하세요.',
+      '- 사용자가 예약을 원하면 실제 열린 t:ID를 찾아 아래 형식으로 예약 검토 카드를 제안하세요. 요일과 시각을 확인하고 사용자가 저장하면 등록된다는 점을 안내하세요.',
+      '```hub-schedule',
+      '{"target":"t:ID","name":"예약 이름","prompt":"작업 내용","trigger":{"kind":"cron","expression":"0 9 * * 1-5","timeZone":"Asia/Seoul"}}',
+      '```',
+      '고정 간격의 trigger는 {"kind":"interval","everyMinutes":60}입니다.',
     ].join('\n');
 
     const startDotReplyRelay = async ({ replyTermId, codexHome = '', dotId = '' }) => {
@@ -521,11 +539,11 @@ function createSystemRoutes(hub) {
         try { dotsSessions.share(String(b.replyTermId), true, { by: 'user', title: tm?.title || '' }); } catch {}
       }
       if (data.ok && typeof armRelay === 'function') armRelay();
-      send(res, data.ok ? 200 : 400, { ...data, guideVersion: 2, relayingTo: data.ok && b?.replyTermId ? String(b.replyTermId) : '' });
+      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, relayingTo: data.ok && b?.replyTermId ? String(b.replyTermId) : '' });
       return true;
     }
     if (p === '/api/dots/guide' && req.method === 'GET') {
-      send(res, 200, { ok: true, guide: HUB_DOT_GUIDE });
+      send(res, 200, { ok: true, guide: HUB_DOT_GUIDE, guideVersion: DOT_GUIDE_VERSION });
       return true;
     }
     if (p === '/api/dots/sessions' && req.method === 'GET') {
@@ -603,24 +621,25 @@ function createSystemRoutes(hub) {
         if (typeof armRelay === 'function') armRelay();
       }
       const contextMode = referenceOnly ? 'reference' : (isFirst ? 'initial' : 'followup');
-      send(res, data.ok ? 200 : 400, { ...data, guideVersion: 2, contextMode, relayingTo: data.ok && shouldRelay ? String(t.id) : '' });
+      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, contextMode, relayingTo: data.ok && shouldRelay ? String(t.id) : '' });
       return true;
     }
-    async function executeDotDispatch(b = {}, reqObj = req) {
+    async function executeDotDispatch(b = {}, reqObj = req, bindJob) {
       const dotName = String(b.dotName || 'Dot').trim().slice(0, 40);
-      const context = String(b.context || '').trim().slice(0, 6000);
+      const task = String(b.context || '').trim().slice(0, 6000);
+      const context = task && b.jobMarker ? `${b.jobMarker}\n${task}` : task;
       const query = String(b.query || '').trim();
       const requestedCwd = String(b.cwd || '').trim();
       const requestedKind = b.kind === 'claude' ? 'claude' : (b.kind === 'agy' ? 'agy' : 'codex');
       const forceNew = b.forceNew === true;
-      let termId = String(b.termId || '').trim();
+      let termId = String(b.termId || '').trim().replace(/^t:/i, '');
       let sessionId = String(b.sessionId || '').trim();
       let matchedBy = termId ? 'termId' : (sessionId ? 'sessionId' : '');
 
       const liveTerms = [...(hub.terms?.values?.() || [])]
         .filter((x) => {
           const info = typeof hub.termInfo === 'function' ? hub.termInfo(x) : x;
-          return info.exited === null && info.agent && info.agent !== 'shell';
+          return info.exited === null && info.agent && info.agent !== 'shell' && !info.operator;
         });
 
       // If an explicit termId does not exist (e.g. stale/hallucinated number), fall back to name/cwd matching
@@ -631,7 +650,7 @@ function createSystemRoutes(hub) {
       }
 
       if (!forceNew && !termId && !sessionId) {
-        const probeText = `${query}\n${context}`.trim();
+        const probeText = `${query}\n${task}`.trim();
         const tidHit = /\bt:(\d+)\b/i.exec(b.requireExisting === true ? query : probeText);
         if (tidHit) {
           const hit = [...(hub.terms?.values?.() || [])].find((x) => x.exited === null && String(x.id) === tidHit[1]);
@@ -645,7 +664,7 @@ function createSystemRoutes(hub) {
           const qLower = query.toLowerCase();
           const qCompact = normCompact(query);
           const qTokens = qLower.split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 12);
-          const ctxTokens = context.toLowerCase().split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 24);
+          const ctxTokens = task.toLowerCase().split(/[\s,.;:!?()[\]{}"'`]+/).filter((w) => w.length >= 2).slice(0, 24);
           const scoreCandidate = ({ gname = '', title = '', sTitle = '', cwd = '', agent = '' }) => {
             const fields = [gname, title, sTitle].filter(Boolean);
             const hay = `${gname} ${title} ${sTitle} ${cwd} ${agent}`.toLowerCase();
@@ -657,13 +676,14 @@ function createSystemRoutes(hub) {
               for (const tok of qTokens) if (hay.includes(tok)) qScore += 4;
               if (qScore === 0) return 0;
             }
+            if (b.requireExisting === true) return qScore;
             let score = qScore;
             if (gname && probeText.toLowerCase().includes(gname.toLowerCase())) score += 8;
             if (requestedCwd && cwd && cwd.toLowerCase() === requestedCwd.toLowerCase()) score += 5;
             for (const tok of ctxTokens) if (hay.includes(tok)) score += 1;
             return score;
           };
-          let bestTerm = null, bestScore = 0;
+          let bestTerm = null, bestScore = 0, tied = false;
           for (const t of liveTerms) {
             const info = typeof hub.termInfo === 'function' ? hub.termInfo(t) : t;
             const tSid = (typeof hub.termSessionId === 'function' ? hub.termSessionId(t) : '') || info?.sessionId || t.sessionId || '';
@@ -671,13 +691,17 @@ function createSystemRoutes(hub) {
             const gname = gid ? (sgGroups.get(gid) || '') : '';
             const sTitle = [info?.customTitle, info?.sessionName, info?.liveTitle, tSid ? (hub.searchIndex?.get?.(tSid)?.title || '') : ''].filter(Boolean).join(' ');
             const score = scoreCandidate({ gname, title: t.title || '', sTitle, cwd: t.cwd || '', agent: t.agent || '' });
-            if (score > bestScore) { bestScore = score; bestTerm = t; }
+            if (score > bestScore) { bestScore = score; bestTerm = t; tied = false; }
+            else if (score > 0 && score === bestScore) tied = true;
+          }
+          if (tied && b.requireExisting === true) {
+            return { code: 409, body: { ok: false, error: '일치하는 세션이 여러 개입니다. 대상의 t:ID를 지정하세요.' } };
           }
           if (bestTerm && bestScore > 0) {
             termId = String(bestTerm.id);
             matchedBy = 'auto-term-match';
           }
-          if (!termId && !requestedCwd && hub.searchIndex?.recent) {
+          if (!termId && b.requireExisting !== true && !requestedCwd && hub.searchIndex?.recent) {
             const recents = hub.searchIndex.recent(120) || [];
             let bestRec = null, bestRecScore = 0;
             for (const r of recents) {
@@ -704,7 +728,7 @@ function createSystemRoutes(hub) {
       }
 
       if (!forceNew && !termId && !sessionId) {
-        const probeText = `${query}\n${context}`.trim();
+        const probeText = `${query}\n${task}`.trim();
         const wantsExisting = b.requireExisting === true || (
           /(?:기존|작업하던|열려\s*있는|진행\s*중인)/.test(probeText)
           && !/(?:새\s*세션|새\s*터미널|새로\s*(?:열|만들|시작))/.test(probeText)
@@ -735,17 +759,19 @@ function createSystemRoutes(hub) {
 
       if (termId) {
         const existing = hub.terms.get(termId) || [...hub.terms.values()].find((x) => String(x.id) === termId);
-        if (!existing || existing.exited !== null) {
+        if (!existing || !liveTerms.includes(existing)) {
           return { code: 404, body: { ok: false, error: '대상 Hub 세션을 찾을 수 없습니다.' } };
         }
+        let submission;
         if (context) {
+          bindJob?.(existing);
           if (localToken) {
-            await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true, queueIfBusy: true, clearDraft: true });
+            submission = await callLocal('/api/term/send', { id: Number(existing.id), text: context, submit: true, resendIfMissing: true, queueIfBusy: true });
           } else {
             existing.write?.(`${context}\r`);
           }
         }
-        return { code: 200, body: { ok: true, mode: 'existing-term', matchedBy: matchedBy || 'termId', term: hub.termInfo(existing) } };
+        return { code: 200, body: { ok: true, mode: 'existing-term', matchedBy: matchedBy || 'termId', term: hub.termInfo(existing), queueId: submission?.queueId } };
       }
 
       const dsState = dotsSessions.state();
@@ -758,8 +784,11 @@ function createSystemRoutes(hub) {
           kind,
           cwd: safeCwd,
           ...(sessionId ? { resume: sessionId } : {}),
-          ...(context ? { _rawPrompt: context } : {}),
           skipPermissions: true,
+        });
+        bindJob?.(hub.terms.get(String(created.id)) || [...hub.terms.values()].find(t => String(t.id) === String(created.id)));
+        const submission = context && await callLocal('/api/term/send', {
+          id: Number(created.id), text: context, submit: true, queueIfBusy: true, waitForReady: true,
         });
         return {
           code: 200,
@@ -768,6 +797,7 @@ function createSystemRoutes(hub) {
             mode: sessionId ? 'resumed-session' : 'new-session',
             matchedBy: matchedBy || (sessionId ? 'sessionId' : 'new'),
             term: created,
+            queueId: submission?.queueId,
           },
         };
       }
@@ -775,6 +805,7 @@ function createSystemRoutes(hub) {
       const cmd = process.platform === 'win32' ? 'cmd.exe' : kind;
       const args = process.platform === 'win32' ? ['/c', kind] : [];
       const t = hub.createTerm({ cwd: safeCwd, cmd, args, title: `${dotName} → ${kind}`, agent: kind });
+      bindJob?.(t);
       if (context) setTimeout(() => { try { t.write?.(`${context}\r`); } catch {} }, 3500).unref?.();
       return { code: 200, body: { ok: true, mode: 'new-session', matchedBy: matchedBy || 'new', term: hub.termInfo(t) } };
     }
@@ -808,6 +839,14 @@ function createSystemRoutes(hub) {
       return true;
     }
 
+    if (p === '/api/dots/jobs' && req.method === 'GET') {
+      const ids = new Set((url.searchParams.get('ids') || '').split(',').slice(0, 50));
+      const keys = new Set(url.searchParams.getAll('key').slice(0, 24));
+      const mode = dotsSessions.state().mode;
+      send(res, 200, { ok: true, jobs: dotJobs.get(ids, (tid, term) => mode === 'on' || (term && dotsSessions.isGranted(tid)), keys) });
+      return true;
+    }
+
     if ((p === '/api/dots/read-session' || p === '/api/dots/artifact') && req.method === 'POST') {
       const b = await body(req);
       const rawTid = String(b?.termId || '').replace(/^t:/i, '').trim();
@@ -819,6 +858,13 @@ function createSystemRoutes(hub) {
           return info.exited === null && info.agent && info.agent !== 'shell' && !info.operator;
         });
 
+      if (p === '/api/dots/artifact' && b?.action === 'search') {
+        const mode = dotsSessions.state().mode;
+        const { status = 200, ...result } = await searchDotArtifacts(
+          hub, liveTerms.filter(t => mode === 'on' || dotsSessions.isGranted(t.id)), b);
+        send(res, status, { ok: status === 200, ...result });
+        return true;
+      }
       const tid = rawTid || /^t:(\d+)$/i.exec(query)?.[1];
       let target = tid ? liveTerms.find((x) => String(x.id) === tid) : null;
       if (!tid && query) {
@@ -891,7 +937,10 @@ function createSystemRoutes(hub) {
       }
 
       try {
-        const resDisp = await executeDotDispatch(b || {}, req);
+        const dispatchKey = typeof b?.dispatchKey === 'string' && /^.{1,180}\/\d{1,2}$/.test(b.dispatchKey) && typeof b.context === 'string' && b.context.trim();
+        const resDisp = dispatchKey
+          ? await dotJobs.dispatch(b.dispatchKey, (jobMarker, bindJob) => executeDotDispatch({ ...b, jobMarker }, req, bindJob))
+          : await executeDotDispatch({ ...b, jobMarker: '' }, req);
         if (resDisp.code === 200 && resDisp.body?.term?.id && !isShared) {
           try { dotsSessions.share(String(resDisp.body.term.id), true, { by: forceUser ? 'user' : 'dot', title: resDisp.body.term.title || '' }); } catch {}
         }

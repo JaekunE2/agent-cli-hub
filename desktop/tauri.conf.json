@@ -28,7 +28,8 @@
         "decorations": false,
         "width": 1200,
         "height": 800,
-        "center": true
+        "center": true,
+        "additionalBrowserArgs": "--num-raster-threads=1 --renderer-process-limit=2"
       }
     ]
   },

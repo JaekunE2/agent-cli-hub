@@ -73,9 +73,12 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
   const render = () => {
     const query = openedByButton ? '' : slashDraftToken(input)?.query;
     if (query === undefined || document.activeElement !== input || composing) return show(false);
-    if (canPick && !canPick()) return show(false);
-    const matches = item => [item.command.slice(1), ...(item.aliases || []), item.description || '']
-      .some(text => text.toLowerCase().includes(query));
+    const pickMode = canPick ? canPick() : true;
+    if (!pickMode) return show(false);
+    const onlyComposable = pickMode === 'composable';
+    const matches = item => (!onlyComposable || (typeof isComposableSlash === 'function' && isComposableSlash(item)))
+      && [item.command.slice(1), ...(item.aliases || []), item.description || '']
+        .some(text => text.toLowerCase().includes(query));
     choices = catalog().filter(matches).sort((a, b) => {
       if (a.hub !== b.hub) return a.hub ? -1 : 1;
       return Number(b.command.slice(1).toLowerCase().startsWith(query)) - Number(a.command.slice(1).toLowerCase().startsWith(query));
@@ -113,6 +116,13 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
     const token = openedByButton ? null : slashDraftToken(input);
     close();
     input.focus();
+    if (entry.command === '/goal' && getContext().agent === 'codex' && onCommand) {
+      const objective = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trim() : input.value.trim();
+      input.value = `/goal ${objective}`;
+      onCommand('/goal', 'CLI');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     if (token?.inline) {
       const insertText = entry.snippet || entry.command;
       const space = /\s/.test(input.value.charAt(token.end)) ? '' : ' ';
@@ -122,9 +132,18 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
       return;
     }
     if (entry.snippet) {
-      input.value = entry.snippet;
+      const rest = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trim() : input.value.trim();
+      input.value = [entry.snippet, rest].filter(Boolean).join(' ');
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      if (!complete) submit();
+      if (!complete && !rest) submit();
+      return;
+    }
+    const pickMode = canPick ? canPick() : true;
+    if (pickMode === 'composable' && onCommand && typeof isComposableSlash === 'function' && isComposableSlash(entry)) {
+      const rest = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trimStart() : input.value.trimStart();
+      input.value = `${entry.command} ${rest}`;
+      onCommand(entry.command, entry.hub ? 'Hub' : 'CLI');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
       return;
     }
     input.value = entry.command + (complete || entry.takesArgs ? ' ' : '');

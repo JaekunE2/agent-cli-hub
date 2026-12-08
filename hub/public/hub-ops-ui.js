@@ -611,7 +611,7 @@
     document.getElementById('btnMultiMonitor')?.addEventListener('click', openMultiMonitor);
     document.getElementById('btnShortcuts')?.addEventListener('click', openShortcutsModal);
     syncInboxBadge();
-    setInterval(syncInboxBadge, 3000);
+    setInterval(() => { if (!document.hidden) syncInboxBadge(); }, 3000);
     setTimeout(mountDotsFloat, 1000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireOpsButtons);
@@ -706,6 +706,85 @@
     void load();
   }
 
+  const ACTIVE_PIPELINE_STATUSES = new Set(['pending', 'waiting-turn', 'waiting_session', 'running']);
+  const activePipelinesMap = (window.__hubActivePipelines instanceof Map)
+    ? window.__hubActivePipelines
+    : (window.__hubActivePipelines = new Map());
+
+  function upsertPipelineState(p) {
+    if (!p || !p.id) return;
+    if (ACTIVE_PIPELINE_STATUSES.has(p.status)) activePipelinesMap.set(String(p.id), p);
+    else activePipelinesMap.delete(String(p.id));
+    window.dispatchEvent(new CustomEvent('hub:pipeline-change', { detail: p }));
+  }
+
+  function replacePipelineStates(list) {
+    activePipelinesMap.clear();
+    if (Array.isArray(list)) {
+      for (const p of list) {
+        if (p?.id && ACTIVE_PIPELINE_STATUSES.has(p.status)) activePipelinesMap.set(String(p.id), p);
+      }
+    }
+    window.dispatchEvent(new CustomEvent('hub:pipeline-change', { detail: null }));
+  }
+
+  async function syncDelegationApprovals(ev = null) {
+    if (ev?.type === 'pipeline' && ev.pipeline) {
+      const p = ev.pipeline;
+      upsertPipelineState(p);
+      if (p.status === 'done') {
+        toast(`@${p.agent} 후행 검토가 완료되었습니다`);
+        document.querySelector('.chat-scroll')?._triggerPoll?.();
+      } else if (p.status === 'error') {
+        toast(`@${p.agent} 후행 검토 실패: ${p.error || '오류'}`, 5000, 'danger');
+      } else if (p.status === 'cancelled') {
+        toast(`@${p.agent} 후행 검토가 중단되었습니다`);
+      }
+    }
+    let st;
+    try { st = await api('/api/delegation/state'); } catch { return; }
+    if (Array.isArray(st?.pipelines)) replacePipelineStates(st.pipelines);
+    if (st?.config) window.__hubDelegationConfig = st.config;
+    const list = Array.isArray(st?.approvals) ? st.approvals : [];
+    let host = document.getElementById('delegationApprovalHost');
+    if (!list.length) {
+      host?.remove();
+      return;
+    }
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'delegationApprovalHost';
+      host.setAttribute('role', 'region');
+      host.setAttribute('aria-label', 'AI 호출 승인 요청');
+      host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:65;display:flex;flex-direction:column;gap:8px;width:min(380px,calc(100vw - 24px))';
+      document.body.appendChild(host);
+    }
+    host.innerHTML = list.map((a) => `<div style="background:var(--popover);border:1px solid var(--line-strong);border-radius:var(--radius-lg);padding:12px 14px;box-shadow:var(--shadow-high);display:flex;flex-direction:column;gap:8px">
+      <div class="row" style="justify-content:space-between;gap:6px;align-items:center">
+        <div class="row" style="gap:6px;align-items:center">
+          <span class="badge warn">승인 필요</span>
+          <b style="font-size:13px">${esc(a.fromLabel || 'AI 세션')} → @${esc(a.agent)}</b>
+        </div>
+      </div>
+      <div class="ums" style="margin:0;max-height:72px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(a.question || '')}</div>
+      <div class="row" style="justify-content:flex-end;gap:6px">
+        <button type="button" class="btn-sm danger" data-del-dec="reject" data-del-id="${esc(a.id)}">거절</button>
+        <button type="button" class="btn-sm primary" data-del-dec="approve" data-del-id="${esc(a.id)}">허용</button>
+      </div>
+    </div>`).join('');
+    host.onclick = async (e) => {
+      const btn = e.target.closest('[data-del-dec]');
+      if (!btn) return;
+      btn.disabled = true;
+      const approved = btn.dataset.delDec === 'approve';
+      try {
+        await api('/api/delegation/approve', { method: 'POST', body: { id: btn.dataset.delId, approved } });
+        toast(approved ? 'AI 호출을 허용했습니다' : 'AI 호출을 거절했습니다');
+      } catch (err) { toast(err.message || '처리 실패', 4000, 'danger'); }
+      void syncDelegationApprovals();
+    };
+  }
+
   window.HUB_OPS = {
     PRESETS,
     applyLayoutPreset,
@@ -715,5 +794,7 @@
     openShortcutsModal,
     openWebhookSettings,
     syncInboxBadge,
+    syncDelegationApprovals,
+    upsertPipelineState,
   };
 })();

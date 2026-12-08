@@ -11,6 +11,10 @@ function stopView() {
   for (const m of minis) { m.ws.close(); m.term.dispose(); }
   if (miniObserver) { miniObserver.disconnect(); miniObserver = null; }
   minis = [];
+  for (const fr of document.querySelectorAll('#view iframe')) {
+    try { fr.src = 'about:blank'; } catch {}
+    try { fr.remove(); } catch {}
+  }
   window.onresize = null; window.onfocus = null; document.onvisibilitychange = null;
   $('#view').onclick = null; $('#bar').onclick = null;
   setSidebarOpen(false);
@@ -1098,6 +1102,47 @@ function viewAppearance({ focusSection = '' } = {}) {
           <p class="ums" role="status" id="chbStatus" style="margin:0"></p>
         </form>
       </section>
+      <section class="settings-group" id="settingsDelegationGroup" aria-labelledby="sgDelegation">
+        <div class="settings-group-hd"><h2 id="sgDelegation">AI 간 호출 · 오케스트레이션</h2><span id="delModeBadge" class="badge">불러오는 중…</span></div>
+        <form class="settings-group-body" id="delegationSettings">
+          <p class="ums" style="margin:0">AI 세션이 <code>ccd ask</code>로 다른 AI를 호출할 때의 권한·상한을 통제합니다. 재귀 깊이는 <b>1</b>로 고정되며 무한 호출이 차단됩니다.</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <span class="ums" style="margin:0;min-width:68px">권한 모드</span>
+            <div class="seg" role="radiogroup" aria-label="AI 간 호출 권한 모드" id="delModeSeg">
+              <button type="button" data-del-mode="off">끄기 (수동 @만)</button>
+              <button type="button" data-del-mode="confirm">승인 후 실행</button>
+              <button type="button" data-del-mode="auto">자동 허용</button>
+            </div>
+          </div>
+          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+            <span class="ums" style="margin:0;min-width:68px">사용할 AI</span>
+            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="claude">Claude</label>
+            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="codex">Codex</label>
+            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="agy">Antigravity</label>
+            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="gflow">Google Flow</label>
+          </div>
+          <p class="ums" style="margin:-4px 0 0">체크한 AI CLI들이 <code>/before</code> · <code>/after</code> · <code>/compare</code> 실행 시 모두 함께 동작합니다. (명령어에 <code>@codex</code>처럼 직접 지정하면 해당 AI만 실행)</p>
+          <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel2)">
+            <div class="ums" style="margin:0">CLI별 기본 계정 · 모델 · 추론 성능</div>
+            ${[['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'Antigravity'], ['gflow', 'Google Flow']].map(([ag, lbl]) => `
+            <div style="display:grid;grid-template-columns:88px repeat(3,minmax(0,1fr));gap:6px;align-items:center">
+              <strong style="font-size:12px">${lbl}</strong>
+              <select data-del-acc="${ag}" aria-label="${lbl} 계정"><option value="">자동 / 기본</option></select>
+              <select data-del-model="${ag}" aria-label="${lbl} 모델"><option value="">자동 기본 모델</option></select>
+              <select data-del-effort="${ag}" aria-label="${lbl} 추론 성능"><option value="">기본</option></select>
+            </div>`).join('')}
+          </div>
+          <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
+            <label class="row" style="gap:6px">세션당 상한 <input id="delMaxSess" type="number" min="1" max="20" value="3" style="width:64px"></label>
+            <label class="row" style="gap:6px">일일 상한 <input id="delMaxDay" type="number" min="1" max="500" value="30" style="width:72px"></label>
+            <label class="row" style="gap:5px"><input id="delRedact" type="checkbox" checked>시크릿·토큰 자동 마스킹</label>
+          </div>
+          <div class="row" style="gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+            <button type="submit" class="btn-sm primary" id="delSaveBtn">정책 저장</button>
+            <span class="ums" id="delStatus" role="status" style="margin:0"></span>
+          </div>
+        </form>
+      </section>
       <section class="settings-group" id="settingsOperatorGroup" aria-labelledby="sgOperator">
         <div class="settings-group-hd"><h2 id="sgOperator">관제 세션</h2><span id="opStatusBadgeSlot"></span></div>
         <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
@@ -1110,6 +1155,109 @@ function viewAppearance({ focusSection = '' } = {}) {
         $('#settingsOperatorGroup', view)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
+  }
+  const delForm = $('#delegationSettings', view);
+  if (delForm) {
+    let curDelMode = 'confirm';
+    const modeLabels = { off: '끄기', confirm: '승인 후 실행', auto: '자동 허용' };
+    const modeTone = { off: '', confirm: 'warn', auto: 'ok' };
+    const paintDelMode = (m) => {
+      curDelMode = ['off', 'confirm', 'auto'].includes(m) ? m : 'confirm';
+      for (const b of delForm.querySelectorAll('[data-del-mode]')) {
+        b.classList.toggle('on', b.dataset.delMode === curDelMode);
+      }
+      const badge = $('#delModeBadge', view);
+      if (badge) {
+        badge.textContent = modeLabels[curDelMode] || curDelMode;
+        badge.className = `badge ${modeTone[curDelMode] || ''}`.trim();
+      }
+    };
+    delForm.querySelectorAll('[data-del-mode]').forEach((b) => {
+      b.onclick = () => paintDelMode(b.dataset.delMode);
+    });
+    Promise.all([
+      api('/api/delegation/config').catch(() => null),
+      window.HUB_DIRECT_CLI?.getCandidates ? window.HUB_DIRECT_CLI.getCandidates().catch(() => []) : Promise.resolve([]),
+      window.HUB_DIRECT_CLI?.getCliOptions ? window.HUB_DIRECT_CLI.getCliOptions().catch(() => ({})) : Promise.resolve({}),
+    ]).then(([r, cands, cliOpts]) => {
+      const c = r?.config;
+      if (!c || !delForm.isConnected) return;
+      window.__hubDelegationConfig = c;
+      paintDelMode(c.mode);
+      const allowed = new Set(c.allowedAgents || []);
+      delForm.querySelectorAll('input[name="delAgent"]').forEach((chk) => { chk.checked = allowed.has(chk.value); });
+      const ms = $('#delMaxSess', delForm); if (ms) ms.value = String(c.maxCallsPerSession ?? 3);
+      const md = $('#delMaxDay', delForm); if (md) md.value = String(c.maxCallsPerDay ?? 30);
+      const rd = $('#delRedact', delForm); if (rd) rd.checked = c.redactSecrets !== false;
+      const accs = c.accounts || {};
+      const mods = c.models || {};
+      const effs = c.efforts || {};
+      for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
+        const aEl = delForm.querySelector(`[data-del-acc="${ag}"]`);
+        if (aEl && window.HUB_DIRECT_CLI?.buildAccountOptionsHTML) {
+          const curA = accs[ag] || 'auto';
+          aEl.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands || [], curA);
+          aEl.value = curA;
+        }
+        const mEl = delForm.querySelector(`[data-del-model="${ag}"]`);
+        if (mEl && window.HUB_DIRECT_CLI?.buildModelOptionsHTML) {
+          const curM = mods[ag] || '';
+          mEl.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts || {}, curM);
+          mEl.value = curM;
+        }
+        const eEl = delForm.querySelector(`[data-del-effort="${ag}"]`);
+        if (eEl && window.HUB_DIRECT_CLI?.buildEffortOptionsHTML) {
+          const curE = effs[ag] || (ag === 'gflow' ? '16:9' : 'medium');
+          eEl.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(curE, ag, cliOpts || {});
+          eEl.value = curE;
+        }
+      }
+    }).catch(() => {});
+    delForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const allowedAgents = [...delForm.querySelectorAll('input[name="delAgent"]:checked')].map((x) => x.value);
+      const stEl = $('#delStatus', delForm);
+      const accounts = {}, models = {}, efforts = {};
+      for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
+        const av = delForm.querySelector(`[data-del-acc="${ag}"]`)?.value || '';
+        accounts[ag] = av === 'auto' ? '' : av;
+        models[ag] = delForm.querySelector(`[data-del-model="${ag}"]`)?.value || '';
+        efforts[ag] = delForm.querySelector(`[data-del-effort="${ag}"]`)?.value || '';
+      }
+      try {
+        const res = await api('/api/delegation/config', {
+          method: 'POST',
+          body: {
+            mode: curDelMode,
+            allowedAgents,
+            maxCallsPerSession: Number($('#delMaxSess', delForm)?.value || 3),
+            maxCallsPerDay: Number($('#delMaxDay', delForm)?.value || 30),
+            redactSecrets: !!$('#delRedact', delForm)?.checked,
+            accounts,
+            models,
+            efforts,
+          },
+        });
+        if (res?.config) {
+          window.__hubDelegationConfig = res.config;
+          if (window.HUB_DIRECT_CLI?.setPref) {
+            for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
+              window.HUB_DIRECT_CLI.setPref(ag, {
+                account: res.config.accounts?.[ag] || 'auto',
+                model: res.config.models?.[ag] || '',
+                ...(res.config.efforts?.[ag] ? { effort: res.config.efforts[ag] } : {}),
+              });
+            }
+          }
+          paintDelMode(res.config.mode);
+        }
+        if (stEl) stEl.textContent = '저장했습니다.';
+        toast('AI 간 호출 정책을 저장했습니다');
+      } catch (er) {
+        if (stEl) stEl.textContent = er.message || '저장 실패';
+        toast(er.message || '저장 실패', 4000, 'danger');
+      }
+    };
   }
   const chbForm = $('#chbookSettings', view);
   if (chbForm) {
@@ -1426,12 +1574,14 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
 
 (async () => {
   await Promise.all([refreshOverview(), refreshRecent(), refreshProjects()]);
-  setInterval(whenShown(loadCalendar), 60000);
+  setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) void loadCalendar(); }), 60000);
   booted = true;
   bootedAt = Date.now();
   window.HUB_OPS?.syncInboxBadge?.();
-  setInterval(whenShown(refreshResearch), 10000);
-  setInterval(whenShown(refreshUsage), 120000);
+  api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
+  window.HUB_OPS?.syncDelegationApprovals?.();
+  setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshResearch(); }), 10000);
+  setInterval(whenShown(() => { if (['home', 'usage'].includes(state.sel.kind)) void refreshUsage(); }), 120000);
   const open = qs.get('open') || '';
   if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
   else if (/^c:\d+$/.test(open)) select({ kind: 'console', id: open.slice(2) }, qs.get('tab') || undefined);
@@ -1469,10 +1619,16 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     if (restored) select(restored.sel, restored.tab);
     else select({ kind: 'home' });
   }
-  if (state.sel.kind !== 'calendar') void loadCalendar();
-  void refreshUsage();
+  if (state.sel.kind === 'home') {
+    void loadCalendar();
+    void refreshUsage();
+    void refreshGpu();
+  } else if (state.sel.kind === 'usage') {
+    void refreshUsage();
+  } else if (state.sel.kind === 'gpu') {
+    void refreshGpu();
+  }
   void refreshResearch();
-  void refreshGpu();
   const eventsOnline = window.startHubEvents({
     ready: () => {
       if (document.hidden) return;
@@ -1496,6 +1652,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       window.HUB_UX?.invalidateGit?.(event.cwd);
       if (!document.hidden) $('.chat-comp-host')?._syncWorkspaceState?.(event.cwd);
     },
+    delegation: (event) => {
+      window.HUB_OPS?.syncDelegationApprovals?.(event);
+    },
   });
   const pollOverview = async () => {
     try {
@@ -1507,5 +1666,5 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   };
   setTimeout(pollOverview, state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
   setInterval(whenShown(() => { if (!eventsOnline()) void refreshRecent(); }), 10000);
-  setInterval(whenShown(() => { if (!eventsOnline()) void refreshGpu(); }), 5000);
+  setInterval(whenShown(() => { if (!eventsOnline() && ['home', 'gpu'].includes(state.sel.kind)) void refreshGpu(); }), 5000);
 })();

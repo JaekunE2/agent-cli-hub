@@ -1,7 +1,7 @@
 'use strict';
 
 // Pickle-style session control & guardrails for ChatGPT Dots:
-// - mode: 'off' | 'ask' (default) | 'on'
+// - mode: 'off' | 'ask' | 'on' (default)
 // - grants: explicitly shared sessions (t:N) or sessions opened/approved for Dot
 // - reqs: pending/completed dispatch requests (D1, D2, ...) awaiting user approval in 'ask' mode
 
@@ -29,8 +29,8 @@ function createDotsSessions({ dataFile, defaultCwd = process.cwd() }) {
         grants: Array.isArray(raw?.grants) ? raw.grants : [],
         reqs: Array.isArray(raw?.reqs) ? raw.reqs : [],
       };
-    } catch {
-      return { mode: 'ask', cwd: defaultCwd, seq: 0, grants: [], reqs: [] };
+    } catch (error) {
+      return { mode: error.code === 'ENOENT' ? 'on' : 'ask', cwd: defaultCwd, seq: 0, grants: [], reqs: [] };
     }
   }
 

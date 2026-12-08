@@ -72,6 +72,30 @@ async function activate(engine, overrides = {}) {
   return (await engine.resume(item.id, item.revision)).item;
 }
 
+test('save and activate binds the verified session and schedules the first future slot', async t => {
+  const f = fixture(t);
+  const engine = f.open({
+    resolveTarget: target => ({
+      cwd: path.dirname(f.file), cmd: process.execPath, args: [],
+      cli: 'agy', accountId: 'fixture-account', sessionId: 'stable-session', termId: target.termId, termStartedAt: 123,
+    }),
+  });
+  const { item } = await engine.create({ ...spec, target: { termId: '42' }, activate: true });
+  assert.equal(item.state, 'active');
+  assert.equal(item.nextRunAt, at(5));
+  assert.equal(item.target.cli, 'agy');
+  assert.equal(item.target.accountId, 'fixture-account');
+  assert.equal(item.target.sessionId, 'stable-session');
+  assert.equal(item.target.termStartedAt, 123);
+  await engine.tick();
+  assert.equal(f.started.length, 0);
+  f.set(5);
+  await engine.tick();
+  assert.equal(f.started.length, 1);
+  assert.equal(f.started[0].accountId, 'fixture-account');
+  assert.equal(f.started[0].sessionId, 'stable-session');
+});
+
 test('interval uses UTC elapsed time and slots strictly after the anchor and cursor', () => {
   const interval = { ...spec.trigger, anchorAt: at(0) };
   assert.equal(nextSlot(interval, NOW - MINUTE), NOW + 5 * MINUTE);

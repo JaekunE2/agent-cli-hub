@@ -1,12 +1,12 @@
 'use strict';
 
 // Collects real per-session-group PC resource usage (CPU, RAM, GPU VRAM, Disk I/O, Network connections/ports)
-// strictly scoped to each session group's terminal PIDs and their descendant process trees.
+// from terminal process trees and resources explicitly linked to their group.
 
 const os = require('node:os');
 const { execFile } = require('node:child_process');
 
-const CACHE_TTL_MS = 4000;
+const CACHE_TTL_MS = 10_000;
 const CPU_CORES = Math.max(1, (os.cpus() || []).length);
 
 let _cache = { at: 0, data: null };
@@ -24,31 +24,48 @@ function runExec(file, args, timeoutMs = 6000) {
   });
 }
 
+function parseNetstatTcp(text) {
+  const conns = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const parts = raw.trim().split(/\s+/);
+    if (parts.length < 5 || parts[0].toUpperCase() !== 'TCP') continue;
+    const stateStr = parts[3].toUpperCase();
+    const st = stateStr === 'LISTENING' ? 2 : stateStr === 'ESTABLISHED' ? 5 : 0;
+    if (!st) continue;
+    const pid = Number(parts[4]);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    const localAddr = parts[1];
+    const remoteAddr = parts[2];
+    const lColon = localAddr.lastIndexOf(':');
+    const lp = lColon >= 0 ? Number(localAddr.slice(lColon + 1)) : 0;
+    const rColon = remoteAddr.lastIndexOf(':');
+    const ra = (rColon >= 0 ? remoteAddr.slice(0, rColon) : remoteAddr).replace(/^\[|\]$/g, '');
+    conns.push({ p: pid, lp: Number.isFinite(lp) ? lp : 0, ra, st });
+  }
+  return conns;
+}
+
 async function sampleWindowsSystem() {
   const psScript = [
     '$ErrorActionPreference="SilentlyContinue"',
     '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
-    '$procs = @(Get-CimInstance Win32_Process | ForEach-Object {',
+    '@(Get-CimInstance Win32_Process | ForEach-Object {',
     '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; ep=$_.ExecutablePath; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(260,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize; kt=[int64]$_.KernelModeTime; ut=[int64]$_.UserModeTime; rb=[int64]$_.ReadTransferCount; wb=[int64]$_.WriteTransferCount }',
-    '})',
-    '$conns = @(Get-NetTCPConnection | Where-Object { $_.State -eq 2 -or $_.State -eq 5 } | ForEach-Object {',
-    '  [pscustomobject]@{ p=[int]$_.OwningProcess; lp=[int]$_.LocalPort; ra=$_.RemoteAddress; st=[int]$_.State }',
-    '})',
-    '[pscustomobject]@{ procs=$procs; conns=$conns } | ConvertTo-Json -Compress -Depth 3',
+    '}) | ConvertTo-Json -Compress -Depth 2',
   ].join('; ');
 
-  const [psOut, gpuOut] = await Promise.all([
+  const [psOut, netOut, gpuOut] = await Promise.all([
     runExec('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], 7000),
+    runExec('netstat', ['-ano', '-p', 'tcp'], 3500),
     runExec('nvidia-smi', ['--query-compute-apps=pid,used_memory', '--format=csv,noheader,nounits'], 3500),
   ]);
 
   let procs = [];
-  let conns = [];
   try {
-    const parsed = JSON.parse(psOut.trim() || '{}');
-    procs = Array.isArray(parsed.procs) ? parsed.procs : (parsed.procs ? [parsed.procs] : []);
-    conns = Array.isArray(parsed.conns) ? parsed.conns : (parsed.conns ? [parsed.conns] : []);
+    const parsed = JSON.parse(psOut.trim() || '[]');
+    procs = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
   } catch {}
+  const conns = parseNetstatTcp(netOut);
 
   const gpuByPid = new Map(); // pid -> { memMb, count }
   for (const line of gpuOut.split(/\r?\n/)) {
@@ -64,6 +81,24 @@ async function sampleWindowsSystem() {
   }
 
   return { procs, conns, gpuByPid };
+}
+
+function isPlaywrightCmd(cmdLow) {
+  return cmdLow.includes('playwright_chromiumdev_profile')
+    || cmdLow.includes('playwright\\driver')
+    || cmdLow.includes('playwright/driver')
+    || (cmdLow.includes('playwright') && (cmdLow.includes('--remote-debugging') || cmdLow.includes('--user-data-dir')));
+}
+
+function classifyProcessGroup(pr) {
+  const nameLow = String(pr?.n || '').toLowerCase();
+  const cmdLow = String(pr?.cmd || '').toLowerCase();
+  if (isPlaywrightCmd(cmdLow)) {
+    if (nameLow === 'msedge.exe') return 'Playwright/Edge';
+    if (nameLow === 'chrome.exe' || nameLow === 'chromium.exe') return 'Playwright/Chrome';
+    if (nameLow === 'node.exe') return 'Playwright/Driver';
+  }
+  return String(pr?.n || 'proc').replace(/\.exe$/i, '') || 'proc';
 }
 
 function collectDescendantPids(rootPids, childrenByParent) {
@@ -105,19 +140,14 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     }
   }
 
-  // Map active non-operator terminal PIDs and unique project folders per group (+ __other__ for unassigned normal terminals)
+  // Map active non-operator terminal PIDs to their groups.
   const OTHER_ID = '__other__';
   const activeTerms = [...terms].filter((t) => t && t.exited === null && !t.operator);
   const operatorPids = [...terms].filter((t) => t && t.exited === null && t.operator).map((t) => Number(t.pid || 0)).filter((p) => p > 0);
   const groupRootPids = new Map();
-  const groupCwds = new Map();
   const groupResPatterns = new Map(); // local linked resource path/program keywords per group
-  const groupText = new Map();        // combined recent terminal I/O text per group for dynamic attribution
-  const homeNorm = os.homedir().replace(/\\/g, '/').toLowerCase();
   for (const g of groups) {
     groupRootPids.set(g.id, []);
-    groupCwds.set(g.id, new Set());
-    groupText.set(g.id, '');
     const pats = new Set();
     for (const r of (Array.isArray(g.resources) ? g.resources : [])) {
       if (r.hostId && r.hostId !== 'local') continue;
@@ -127,39 +157,13 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     groupResPatterns.set(g.id, pats);
   }
   groupRootPids.set(OTHER_ID, []);
-  groupCwds.set(OTHER_ID, new Set());
   groupResPatterns.set(OTHER_ID, new Set());
-  groupText.set(OTHER_ID, '');
-
-  // Collect explicit group cwds first so unassigned shells opened inside a group's unique project folder can also be recognized if needed
-  for (const t of activeTerms) {
-    const rawGid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
-    if (rawGid && groupRootPids.has(rawGid)) {
-      const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-      if (cwdNorm && cwdNorm !== homeNorm && !cwdNorm.endsWith('/operator') && cwdNorm.split('/').length >= 3) {
-        groupCwds.get(rawGid).add(cwdNorm);
-      }
-    }
-  }
 
   for (const t of activeTerms) {
     const rawGid = assignments[`term:${t.id}`] || (t.sessionId ? assignments[`sid:${t.sessionId}`] : '');
-    let gid = (rawGid && groupRootPids.has(rawGid)) ? rawGid : OTHER_ID;
-    // If an unassigned plain shell (no agent) runs inside a group's unique project folder, attribute its child work (e.g. ssh to remote server) to that group
-    if (gid === OTHER_ID && !t.agent) {
-      const cwdNorm = String(t.cwd || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-      if (cwdNorm) {
-        for (const g of groups) {
-          if (groupCwds.get(g.id)?.has(cwdNorm)) { gid = g.id; break; }
-        }
-      }
-    }
+    const gid = groupRootPids.has(rawGid) ? rawGid : OTHER_ID;
     const pid = Number(t.pid || 0);
     if (pid > 0) groupRootPids.get(gid).push(pid);
-    if (t.recentText) {
-      const prev = groupText.get(gid) || '';
-      if (prev.length < 180000) groupText.set(gid, `${prev}\n${String(t.recentText).toLowerCase()}`);
-    }
   }
 
   if (process.platform !== 'win32') {
@@ -212,7 +216,7 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     for (const p of pids) claimedPids.add(p);
   }
 
-  // Second pass: attach detached background dev processes & explicitly linked local resources (e.g. Windows services / installed apps)
+  // Include detached processes only when the user linked their resource explicitly.
   for (const pr of procs) {
     const pid = Number(pr.p || 0);
     if (pid <= 0 || claimedPids.has(pid)) continue;
@@ -229,14 +233,6 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
           bestGid = g.id;
         }
       }
-      if (!bestGid) {
-        for (const cwd of groupCwds.get(g.id) || []) {
-          if (cwd.length > bestLen && cmdLow.includes(cwd)) {
-            bestLen = cwd.length;
-            bestGid = g.id;
-          }
-        }
-      }
     }
     if (bestGid) {
       const extra = collectDescendantPids([pid], childrenByParent);
@@ -245,91 +241,6 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
         if (!claimedPids.has(ep)) {
           claimedPids.add(ep);
           targetSet.add(ep);
-        }
-      }
-    }
-  }
-
-  // Third pass: dynamic attribution of Windows services & external desktop apps launched/tested by a session group
-  // Matches non-OS processes whose unique executable name or listening service port appears in that group's recent terminal buffer
-  const GENERIC_PROCS = new Set([
-    'system', 'registry', 'idle', 'smss', 'csrss', 'wininit', 'services', 'lsass', 'winlogon', 'dwm', 'svchost',
-    'explorer', 'taskhostw', 'sihost', 'ctfmon', 'runtimebroker', 'searchindexer', 'spoolsv', 'fontdrvhost',
-    'chrome', 'msedge', 'msedgewebview2', 'firefox', 'brave', 'code', 'cursor', 'powershell', 'pwsh', 'cmd',
-    'conhost', 'openconsole', 'windowsterminal', 'node', 'python', 'pythonw', 'codex', 'claude', 'agy', 'git',
-    'ssh', 'sshd', 'tailscaled', 'teamviewer_service', 'onedrive', 'onedrive.sync.service', 'msiexec',
-  ]);
-  const attributedAppDirs = new Map(); // normalized install root dir -> gid
-
-  for (const pr of procs) {
-    const pid = Number(pr.p || 0);
-    if (pid <= 4 || claimedPids.has(pid)) continue;
-    const epLow = String(pr.ep || '').replace(/\\/g, '/').toLowerCase();
-    const cmdLow = String(pr.cmd || '').replace(/\\/g, '/').toLowerCase();
-    if (epLow.startsWith('c:/windows/') || /hub\/(?:server|ptyhost)\.js\b/.test(cmdLow)) continue;
-    const baseName = String(pr.n || '').replace(/\.exe$/i, '').toLowerCase();
-    if (!baseName || GENERIC_PROCS.has(baseName)) continue;
-
-    // Collect this process's own listening service ports (1024..49151)
-    const pListenPorts = [];
-    for (const c of (connsByPid.get(pid) || [])) {
-      if (c.st === 2 && c.lp >= 1024 && c.lp < 49152) pListenPorts.push(c.lp);
-    }
-
-    let matchedGid = '';
-    let bestScore = 0;
-    const epTokens = new Set(
-      `${epLow} ${baseName}`.split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !['program', 'files', 'users', 'appdata', 'local', 'roaming', 'windows', 'system32', 'console', 'agent', 'service', 'servicehost', 'server', 'client', 'common'].includes(w))
-    );
-    for (const g of groups) {
-      let score = 0;
-      const txt = groupText.get(g.id) || '';
-      const gCwds = [...(groupCwds.get(g.id) || [])];
-      const cwdMatch = gCwds.some((c) => {
-        const lastParts = c.split('/').slice(-2).join(' ');
-        return [...epTokens].some((tk) => lastParts.includes(tk));
-      });
-      if (cwdMatch) score += 100;
-      if (txt && baseName.length >= 7 && txt.includes(baseName)) score += 10;
-      if (txt && pListenPorts.some((port) => new RegExp(`(?:[:/\\s]|\\b)${port}\\b`).test(txt))) score += 20;
-      // Only attribute if the process was actually invoked/referenced in terminal OR directly matches a unique project token (and not a generic OS proc)
-      if (score >= 10 && score > bestScore) {
-        bestScore = score;
-        matchedGid = g.id;
-      }
-    }
-    if (matchedGid) {
-      const extra = collectDescendantPids([pid], childrenByParent);
-      const targetSet = pidsByGroup.get(matchedGid);
-      for (const ep of extra) {
-        if (!claimedPids.has(ep)) {
-          claimedPids.add(ep);
-          targetSet.add(ep);
-        }
-      }
-      // Remember app package install folder (e.g. c:/program files/surro/dfc) to also include companion console/UI processes
-      const mDir = epLow.match(/^(c:\/program files(?: \(x86\))?\/[^/]+\/[^/]+)\//);
-      if (mDir && !attributedAppDirs.has(mDir[1])) attributedAppDirs.set(mDir[1], matchedGid);
-    }
-  }
-
-  // Companion processes under the same attributed app package folder (e.g. Surro.Dfc.Console + its WebView2 under C:\Program Files\Surro\DFC\)
-  if (attributedAppDirs.size) {
-    for (const pr of procs) {
-      const pid = Number(pr.p || 0);
-      if (pid <= 4 || claimedPids.has(pid)) continue;
-      const epLow = String(pr.ep || '').replace(/\\/g, '/').toLowerCase();
-      for (const [dirPrefix, gid] of attributedAppDirs) {
-        if (epLow.startsWith(`${dirPrefix}/`)) {
-          const extra = collectDescendantPids([pid], childrenByParent);
-          const targetSet = pidsByGroup.get(gid);
-          for (const ep of extra) {
-            if (!claimedPids.has(ep)) {
-              claimedPids.add(ep);
-              targetSet.add(ep);
-            }
-          }
-          break;
         }
       }
     }
@@ -348,12 +259,25 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     let netEstablished = 0;
     const listenPorts = new Set();
     const remoteHosts = new Set();
+    const byProcName = new Map();
+    let playwrightProcs = 0;
+    let playwrightRamBytes = 0;
 
     for (const pid of pids) {
       const pr = procByPid.get(pid);
       if (pr) {
         procCount++;
-        ramBytes += Math.max(0, Number(pr.ws || 0));
+        const wsBytes = Math.max(0, Number(pr.ws || 0));
+        ramBytes += wsBytes;
+        const pLabel = classifyProcessGroup(pr);
+        const curBucket = byProcName.get(pLabel) || { name: pLabel, count: 0, ramBytes: 0 };
+        curBucket.count += 1;
+        curBucket.ramBytes += wsBytes;
+        byProcName.set(pLabel, curBucket);
+        if (pLabel.startsWith('Playwright/')) {
+          playwrightProcs += 1;
+          playwrightRamBytes += wsBytes;
+        }
         const curCpu = nextCpuByPid.get(pid) || 0;
         const curIo = nextIoByPid.get(pid) || 0;
         diskBytes += Math.max(0, curIo);
@@ -395,6 +319,10 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
       : 0;
     const diskBps = dtSec > 0 ? Math.round(diskDeltaBytes / dtSec) : 0;
     groupsRamBytes += ramBytes;
+    const topProcs = [...byProcName.values()]
+      .filter((x) => x.ramBytes > 0)
+      .sort((a, b) => b.ramBytes - a.ramBytes)
+      .slice(0, 3);
 
     byGroup[gid] = {
       procCount,
@@ -407,7 +335,27 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
       netEstablished,
       netListenPorts: [...listenPorts].sort((a, b) => a - b).slice(0, 6),
       remoteHosts: [...remoteHosts],
+      topProcs,
+      playwrightProcs,
+      playwrightRamBytes,
     };
+  }
+
+  // Detect detached/orphan Playwright browser trees not owned by any live terminal group
+  const orphanPlaywrightPids = new Set();
+  for (const pr of procs) {
+    const pid = Number(pr.p || 0);
+    if (pid <= 0 || claimedPids.has(pid) || orphanPlaywrightPids.has(pid)) continue;
+    if (isPlaywrightCmd(String(pr.cmd || '').toLowerCase())) {
+      for (const dp of collectDescendantPids([pid], childrenByParent)) {
+        if (!claimedPids.has(dp)) orphanPlaywrightPids.add(dp);
+      }
+    }
+  }
+  let orphanPlaywrightRamBytes = 0;
+  for (const pid of orphanPlaywrightPids) {
+    const pr = procByPid.get(pid);
+    if (pr) orphanPlaywrightRamBytes += Math.max(0, Number(pr.ws || 0));
   }
 
   // Also compute Hub core (server.js + ptyhost.js + operator) vs total PC memory for transparent overview
@@ -433,7 +381,15 @@ async function computeMetrics({ terms = [], sessionGroups = { groups: [], assign
     at: now,
     cores: CPU_CORES,
     totalRamBytes,
-    summary: { totalRamBytes, usedRamBytes, groupsRamBytes, hubCoreRamBytes, externalRamBytes },
+    summary: {
+      totalRamBytes,
+      usedRamBytes,
+      groupsRamBytes,
+      hubCoreRamBytes,
+      externalRamBytes,
+      orphanPlaywrightProcs: orphanPlaywrightPids.size,
+      orphanPlaywrightRamBytes,
+    },
     byGroup,
   };
 }
@@ -450,4 +406,72 @@ async function getSessionGroupMetrics(ctx, { force = false } = {}) {
   return _inflight;
 }
 
-module.exports = { getSessionGroupMetrics };
+async function listTermChildProcesses(rootPid) {
+  const rpid = Number(rootPid || 0);
+  if (process.platform !== 'win32' || !Number.isFinite(rpid) || rpid <= 0) {
+    return { children: [], groups: [] };
+  }
+  const psScript = [
+    '$ErrorActionPreference="SilentlyContinue"',
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
+    '@(Get-CimInstance Win32_Process | ForEach-Object {',
+    '  [pscustomobject]@{ p=[int]$_.ProcessId; pp=[int]$_.ParentProcessId; n=$_.Name; cmd=if($_.CommandLine){$_.CommandLine.Substring(0,[math]::Min(220,$_.CommandLine.Length))}else{""}; ws=[int64]$_.WorkingSetSize }',
+    '}) | ConvertTo-Json -Compress -Depth 2',
+  ].join('; ');
+  const psOut = await runExec('powershell', ['-NoProfile', '-NonInteractive', '-Command', psScript], 7000);
+  let procs = [];
+  try {
+    const parsed = JSON.parse(psOut.trim() || '[]');
+    procs = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+  } catch {}
+  const procByPid = new Map();
+  const childrenByParent = new Map();
+  for (const pr of procs) {
+    const pid = Number(pr.p || 0);
+    const ppid = Number(pr.pp || 0);
+    if (pid <= 0) continue;
+    procByPid.set(pid, pr);
+    if (ppid > 0 && ppid !== pid) {
+      let arr = childrenByParent.get(ppid);
+      if (!arr) { arr = []; childrenByParent.set(ppid, arr); }
+      arr.push(pid);
+    }
+  }
+  const desc = collectDescendantPids([rpid], childrenByParent);
+  desc.delete(rpid);
+  const children = [];
+  const byGroup = new Map();
+  for (const pid of desc) {
+    const pr = procByPid.get(pid);
+    if (!pr) continue;
+    const nameLow = String(pr.n || '').toLowerCase();
+    if (nameLow === 'conhost.exe') continue;
+    const group = classifyProcessGroup(pr);
+    const wsBytes = Math.max(0, Number(pr.ws || 0));
+    const cmd = String(pr.cmd || '').trim();
+    children.push({ pid, name: String(pr.n || ''), group, wsBytes, cmd });
+    const g = byGroup.get(group) || { name: group, count: 0, ramBytes: 0, pids: [], sampleCmd: '' };
+    g.count += 1;
+    g.ramBytes += wsBytes;
+    g.pids.push(pid);
+    if (!g.sampleCmd && cmd) g.sampleCmd = cmd;
+    byGroup.set(group, g);
+  }
+  const groups = [...byGroup.values()].sort((a, b) => b.ramBytes - a.ramBytes || b.count - a.count);
+  children.sort((a, b) => b.wsBytes - a.wsBytes);
+  return { children, groups };
+}
+
+async function killProcessTrees(pids = [], { protectedPids = [] } = {}) {
+  if (process.platform !== 'win32') return 0;
+  const blocked = new Set(protectedPids.map(Number).filter((n) => Number.isFinite(n) && n > 0));
+  const targets = [...new Set((Array.isArray(pids) ? pids : []).map(Number).filter((n) => Number.isFinite(n) && n > 0 && !blocked.has(n)))];
+  let killed = 0;
+  await Promise.all(targets.map(async (pid) => {
+    await runExec('taskkill', ['/PID', String(pid), '/T', '/F'], 4000);
+    killed++;
+  }));
+  return killed;
+}
+
+module.exports = { getSessionGroupMetrics, isPlaywrightCmd, classifyProcessGroup, parseNetstatTcp, listTermChildProcesses, killProcessTrees };

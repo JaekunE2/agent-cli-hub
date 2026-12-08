@@ -19,6 +19,7 @@ const { WorkspaceError } = require('./workspace-paths');
 const cliAdapters = require('./adapters');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSourceOnScreen } = require('./codex-resume');
 const { chatQueueState } = require('./chat-queue-state');
+const { isCodexGoalCommand, codexGoalContext } = require('./codex-goal');
 
 const SESSION_ENV = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|SESSION_ATTENDED|MESSAGING_SOCKET|MESSAGING_TOKEN|ENTRYPOINT|EXECPATH))$/;
 const CODEX_BUSY = /esc to interrupt|esc to cancel/i;
@@ -116,9 +117,10 @@ async function resumeCodexHookStartup(hub, term, screen) {
   return true;
 }
 
-async function writeProjectTerm(hub, term, data) {
+async function writeProjectTerm(hub, term, data, beforeWrite) {
   if (term.exited !== null || hub.terms && !hub.terms.has(term.id)) throw new Error('터미널 입력을 확인하지 못했습니다.');
   await hub.workspaceExecution?.guardTerm(term);
+  beforeWrite?.();
   const result = await hub.ptyPost(term.id, '/write', { id: term.id, data });
   if (!result?.ok || term.exited !== null) throw new Error(result?.error || '터미널 입력을 확인하지 못했습니다.');
 }
@@ -224,7 +226,8 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
   let attemptedSubmit = false;
   try {
     cli ||= hub.agentOf?.(term) || (hub.isCodexTerm?.(term) === false ? 'claude' : 'codex');
-    const inputAt = term.lastInputAt;
+    const goalCommand = cli === 'codex' && isCodexGoalCommand(text);
+    nativeSlash ||= goalCommand;
     const inputSeq = term._interactiveInputSeq;
     const read = () => {
       const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
@@ -248,12 +251,14 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
         if (file) await hub.index.updateFile?.(file);
       } catch {}
       const turn = sessionTurn(sid);
+      const recorded = goalCommand ? codexGoalContext(turn?.text)?.command || turn?.text : turn?.text;
+      const expected = goalCommand ? text.replace(/^\/goal +/i, '/goal ') : text;
       return !!(turn && turn !== priorTurn && Number(new Date(turn.ts)) >= since
-        && turn.text?.replace(/\r\n?/g, '\n').trim() === text.trim());
+        && recorded?.replace(/\r\n?/g, '\n').trim() === expected.trim());
     };
     await repairRestoredTerminalInput(hub, term);
     const initial = read();
-    if (nativeSlash && initial.busy) throw new Error('CLI가 대기 상태일 때 명령어를 실행하세요.');
+    if (nativeSlash && initial.busy && !goalCommand) throw new Error('CLI가 대기 상태일 때 명령어를 실행하세요.');
     const initialBlock = sessionStartupBlock(initial.screen);
     if (initialBlock === 'conversation-lock') throw new Error(terminalConfirmationMessage(initialBlock));
     if (cli === 'codex' && term.restoredAt && await resumeCodexHookStartup(hub, term, initial.screen)) {
@@ -270,7 +275,8 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       if (resumeError) throw Object.assign(new Error(resumeError), { code: MISSING_SOURCE });
       const message = submissionBlockMessage(screen);
       if (message) throw new Error(message);
-      if (term.exited !== null || term.lastInputAt !== inputAt || term._interactiveInputSeq !== inputSeq
+      // The activity timestamp may advance when an earlier write is acknowledged.
+      if (term.exited !== null || term._interactiveInputSeq !== inputSeq
         || codexHistorySearchActive(screen.split('\n'))) throw new Error('전송 중 터미널 입력 상태가 바뀌었습니다.');
     };
     text = text.replace(/\r\n?/g, '\n');
@@ -290,10 +296,11 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
         return (cli === 'codex' && await widenHeadlessCodex(hub, term)) || await redrawTerminalInput(hub, term);
       } : undefined,
       write: async (data) => {
-        guard(read());
-        hub.termMonitor?.onInput(term, data);
-        if (data === '\r' || data === '\t') attemptedSubmit = true;
-        await writeProjectTerm(hub, term, data);
+        await writeProjectTerm(hub, term, data, () => {
+          guard(read());
+          hub.termMonitor?.onInput(term, data);
+          if (data === '\r' || data === '\t') attemptedSubmit = true;
+        });
         if (!nativeSlash && term.meta?.projectAutoClose && !term.meta.projectSubmitted && (data === '\r' || data === '\t')) {
           term.meta.projectSubmitted = true;
           hub.ptyPost(term.id, '/meta', { id: term.id, meta: { projectSubmitted: true } });
@@ -301,7 +308,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       },
       queueKey: ({ busy, screen }) => immediate && cli === 'codex' && busy && /tab to (?:queue|steer)/i.test(screen) ? '\t' : '',
       flushQueue: immediate && cli === 'agy' ? flushNewAgyQueue : undefined,
-      confirmed: confirmRecorded,
+      confirmed: !nativeSlash || goalCommand ? confirmRecorded : undefined,
       started: (view, baseline) => {
         if (cli === 'agy' && agyQueuedPromptAdded(view.screen, baseline.screen, text)) return true;
         if (!baseline.busy && view.busy && view.screen !== baseline.screen) return true;
@@ -906,8 +913,8 @@ function createTermManager(hub) {
     return true;
   }
 
-  function forgetTerm(t) {
-    ptyPost(t.id, '/forget', { id: t.id });
+  function forgetTerm(t, opts = {}) {
+    ptyPost(t.id, '/forget', { id: t.id, ...(opts?.keepChildren ? { keepChildren: true } : {}) });
     terms.delete(t.id);
     for (const ws of t.clients) ws.close();
   }

@@ -48,6 +48,8 @@
   box-shadow: var(--shadow-low);
 }
 .schedule-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.schedule-form label.schedule-activate { display: flex; align-items: center; gap: var(--sp-2); }
+.schedule-form .schedule-activate input { width: auto; }
 .schedule-card h3 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -0.015em; overflow-wrap: anywhere; }
 .schedule-target { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .schedule-card dl { margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-8); padding: 10px 12px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--panel2) 38%, var(--bg)); border: 1px solid var(--line); }

@@ -56,11 +56,26 @@ function createScheduleEngine({
         throw error('SCHEDULE_LIMIT', 'Schedule limit reached');
       }
       const values = fields(input, item, now);
-      await resolveTarget(structuredClone(values.target));
+      const target = values.target;
+      if (target.termId && target.termId === item?.target.termId && item.target.termStartedAt) {
+        target.termStartedAt = item.target.termStartedAt;
+      }
+      const resolved = await resolveTarget(structuredClone(target));
+      if (resolved.termId) {
+        target.termId = resolved.termId;
+        if (resolved.termStartedAt) target.termStartedAt = resolved.termStartedAt;
+        if (resolved.sessionId) target.sessionId = resolved.sessionId;
+      }
+      if (target.sessionId || target.termId) {
+        target.cli = resolved.cli || target.cli;
+        target.accountId = resolved.accountId || target.accountId;
+      }
+      const state = item?.state ?? (input.activate === true ? 'active' : 'paused');
       const next = {
         id: item?.id ?? randomUUID(), ...values,
-        revision: (item?.revision ?? 0) + 1, state: item?.state ?? 'paused',
-        nextRunAt: item?.nextRunAt ?? null, lastConsumedAt: item?.lastConsumedAt ?? null,
+        revision: (item?.revision ?? 0) + 1, state,
+        nextRunAt: item ? item.nextRunAt : state === 'active' ? iso(nextSlot(values.trigger, now)) : null,
+        lastConsumedAt: item?.lastConsumedAt ?? null,
         createdAt: item?.createdAt ?? iso(now), updatedAt: iso(now),
       };
       if (item) {
@@ -167,9 +182,17 @@ function createScheduleEngine({
     } else if (evidence.state === 'uncertain') {
       if (current.reason !== 'WORKER_UNCERTAIN') finish(current, 'interrupted', 'WORKER_UNCERTAIN', now);
       for (const run of data.runs) if (run.status === 'queued') run.reason = 'WORKER_UNCERTAIN';
-    } else if (evidence.state === 'running' && current.status === 'starting') {
-      current.status = 'running';
-      current.startedAt = evidence.startedAt || iso(now);
+    } else if (evidence.state === 'running') {
+      if (current.status === 'starting') {
+        current.status = 'running';
+        current.startedAt = evidence.startedAt || iso(now);
+      }
+      if (evidence.termId && current.targetSnapshot && !current.targetSnapshot.termId) {
+        current.targetSnapshot.termId = String(evidence.termId);
+      }
+      if (evidence.sessionId && !current.sessionId) {
+        current.sessionId = evidence.sessionId;
+      }
     }
   }
 
@@ -204,19 +227,28 @@ function createScheduleEngine({
         runId: run.id, cli: resolved.cli || item.target.cli || 'codex',
         cwd: resolved.cwd, cmd: resolved.cmd, args: resolved.args, env: resolved.env ?? {},
         stdinText, timeoutMs: item.timeoutSec * 1000,
+        sessionId: resolved.sessionId ?? item.target.sessionId ?? '',
+        termId: resolved.termId ?? item.target.termId ?? '',
+        termStartedAt: resolved.termStartedAt || item.target.termStartedAt,
+        accountId: resolved.accountId ?? item.target.accountId ?? 'default',
+        model: resolved.model ?? item.target.model,
+        effort: resolved.effort ?? item.target.effort,
+        referenceDirs: resolved.referenceDirs ?? item.target.referenceDirs ?? [],
         sensitive: [item.prompt, resolved.taskText, ...item.target.referenceDirs].filter(Boolean),
       };
-      const { projectId, taskId, version, sessionId, termId, sessionLabel, cli, accountId, referenceDirs } = item.target;
+      const { projectId, taskId, version, sessionLabel, referenceDirs } = item.target;
+      const { sessionId: effectiveSessionId, termId: effectiveTermId, cli, accountId } = spec;
       run.targetSnapshot = {
         projectId, taskId, version,
-        ...(sessionId ? { sessionId } : {}),
-        ...(termId ? { termId } : {}),
+        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+        ...(effectiveTermId ? { termId: effectiveTermId } : {}),
         ...(sessionLabel ? { sessionLabel } : {}),
         cli, accountId,
         primaryCwd: spec.cwd, referenceDirs: resolved.referenceDirs ?? referenceDirs,
       };
+      if (effectiveSessionId && !run.sessionId) run.sessionId = effectiveSessionId;
     } catch (cause) {
-      const known = ['TARGET_MISSING', 'INPUT_TOO_LARGE', 'CAPABILITY_UNSUPPORTED'].includes(cause.code);
+      const known = ['TARGET_MISSING', 'INPUT_TOO_LARGE', 'CAPABILITY_UNSUPPORTED', 'ACCOUNT_UNAVAILABLE'].includes(cause.code);
       finish(run, 'failed', known ? cause.code : 'TARGET_RESOLUTION_FAILED', now, { errorSummary: cause.message }, [item.prompt]);
       commit(data);
       if (!known) onError(cause);

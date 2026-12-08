@@ -12,7 +12,7 @@ const operations = {
 };
 const statusFor = new Map([
   ...['INVALID_JSON', 'INVALID_INPUT', 'INVALID_REVISION', 'INVALID_SCHEDULE', 'INVALID_TARGET',
-    'INVALID_TRIGGER', 'INVALID_REQUEST_ID', 'INVALID_LIMIT', 'INVALID_CURSOR', 'CAPABILITY_UNSUPPORTED']
+    'INVALID_TRIGGER', 'INVALID_REQUEST_ID', 'INVALID_LIMIT', 'INVALID_CURSOR', 'CAPABILITY_UNSUPPORTED', 'ACCOUNT_UNAVAILABLE']
     .map(code => [code, 400]),
   ['UNAUTHORIZED', 401], ['LOCAL_REQUIRED', 403], ['SCHEDULE_MISSING', 404], ['TARGET_MISSING', 404],
   ['METHOD_NOT_ALLOWED', 405], ['SCHEDULE_CONFLICT', 409], ['SCHEDULE_LIMIT', 409],
@@ -88,7 +88,9 @@ function sendRead(send, res, operation, data, id, query, local, capabilities, sc
     const items = schedules.filter(item => item.state !== 'archived').map(item => ({
       ...scheduleView(item, local), lastRun: runView(last.get(item.id), local),
     }));
-    send(res, 200, { items, seq, capabilities: { ...capabilities, ...(!local && { apps: undefined }) } });
+    const cli = local ? capabilities.cli : capabilities.cli.map(({ id, label, available, reason, accountIds, referenceMode }) =>
+      ({ id, label, available, reason, accountIds, referenceMode }));
+    send(res, 200, { items, seq, capabilities: { ...capabilities, cli, ...(!local && { apps: undefined }) } });
   } else {
     const item = itemFor(data, id);
     if (operation === 'get') sendItem(send, res, 200, { item, seq }, local);

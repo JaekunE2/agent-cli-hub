@@ -58,6 +58,10 @@ function openScheduleHistory(item, onClose) {
 function scheduleRunRow(run) {
   const summary = [run.outputSummary, run.errorSummary].filter(Boolean)
     .map(text => `<pre>${esc(text)}</pre>`).join('');
+  const termId = run.targetSnapshot?.termId ? String(run.targetSnapshot.termId) : '';
+  const liveTerm = termId && (state.terms || []).find(t => String(t.id) === termId && t.exited === null);
+  const termLink = liveTerm
+    ? `<a href="#term:${encodeURIComponent(termId)}" data-schedule-term="${esc(termId)}">세션 보기</a>` : '';
   const sessionLink = run.sessionId
     ? `<a href="#recent:${encodeURIComponent(run.sessionId)}:chat" data-schedule-session="${esc(run.sessionId)}" data-schedule-cli="${esc(run.targetSnapshot?.cli || '')}">대화 열기</a>` : '';
   const resultLink = run.hasAppOutput
@@ -67,7 +71,7 @@ function scheduleRunRow(run) {
   return `<li><div class="schedule-row">
     <strong>${run.trigger === 'manual' ? '즉시 실행' : '예약 실행'}</strong>
     ${scheduleRunBadge(run)} <time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>
-    </div>${run.reason ? `<p><code>${esc(run.reason)}</code></p>` : ''}${summary}${sessionLink || resultLink ? `<div class="schedule-row">${sessionLink}${resultLink}</div>` : ''}</li>`;
+    </div>${run.reason ? `<p><code>${esc(run.reason)}</code></p>` : ''}${summary}${termLink || sessionLink || resultLink ? `<div class="schedule-row">${termLink}${sessionLink}${resultLink}</div>` : ''}</li>`;
 }
 
 document.addEventListener('click', event => {
@@ -75,6 +79,12 @@ document.addEventListener('click', event => {
   if (result && window.isTauriHost?.() && window.openExternalUrl) {
     event.preventDefault();
     void window.openExternalUrl(result.href);
+    return;
+  }
+  const termLink = event.target.closest('[data-schedule-term]');
+  if (termLink && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    select({ kind: 'term', id: Number(termLink.dataset.scheduleTerm) });
     return;
   }
   const link = event.target.closest('[data-schedule-session]');

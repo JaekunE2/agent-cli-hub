@@ -168,6 +168,7 @@ function openFolderPickerDialog(initialPath, onPick) {
   upBtn.onclick = () => { if (upBtn.dataset.parent) loadDir(upBtn.dataset.parent); };
   $('#fpGoBtn', d).onclick = () => { if (pathIn.value.trim()) loadDir(pathIn.value.trim()); };
   pathIn.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); if (pathIn.value.trim()) loadDir(pathIn.value.trim()); }
   });
   $('#fpMkdirBtn', d).onclick = async () => {

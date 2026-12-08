@@ -8,19 +8,25 @@ function agyBackgroundTasks(file, sessionId) {
   let state = sessions.get(file);
   if (!state || state.sessionId !== sessionId) {
     if (sessions.size >= 128 && !sessions.has(file)) sessions.delete(sessions.keys().next().value);
-    state = { sessionId, cursor: {}, tasks: new Map(), commands: new Map() };
+    state = { sessionId, cursor: {}, tasks: new Map(), commands: new Map(), lastTool: '' };
     sessions.set(file, state);
   }
   const { tasks, commands } = state;
   readEvents(file, state.cursor, event => {
     const { type, id, ts } = event;
-    if (type === 'call' && toolName(event.tool) === 'run_command') {
-      const command = decode(event.input?.CommandLine);
-      if (typeof command === 'string') commands.set(command.trim(), {
-        daemon: decode(event.input?.IsDaemon) === true,
-        name: decode(event.input?.toolSummary),
-      });
-      if (commands.size > 100) commands.delete(commands.keys().next().value);
+    if (type === 'call') {
+      const tname = toolName(event.tool);
+      state.lastTool = tname;
+      if (tname === 'run_command' || tname === 'schedule') {
+        const command = tname === 'schedule'
+          ? decode(event.input?.Prompt)
+          : decode(event.input?.CommandLine);
+        if (typeof command === 'string') commands.set(command.trim(), {
+          daemon: tname === 'schedule' || decode(event.input?.IsDaemon) === true,
+          name: decode(event.input?.toolSummary) || (tname === 'schedule' ? 'schedule' : ''),
+        });
+        if (commands.size > 100) commands.delete(commands.keys().next().value);
+      }
     }
     if (type === 'agy-tasks-stopped') for (const task of tasks.values()) {
       if (task.status === 'running') Object.assign(task, { status: 'stopped', finishedAt: ts });
@@ -28,10 +34,11 @@ function agyBackgroundTasks(file, sessionId) {
     if (typeof id !== 'string' || !id.startsWith(sessionId + '/task-')) return;
     const key = 'agy-task:' + id.split('/').at(-1);
     if (type === 'agy-task-start' && !tasks.has(key)) {
-      const command = commands.get(event.command);
+      const command = event.command ? commands.get(event.command) : null;
+      const isScheduleTask = !event.command && state.lastTool === 'schedule';
       tasks.set(key, {
-        id: key, agent: 'agy', tool: 'run_command', name: command?.name || id.split('/').at(-1),
-        description: '', status: 'running', startedAt: ts, finishedAt: null, daemon: Boolean(command?.daemon),
+        id: key, agent: 'agy', tool: isScheduleTask ? 'schedule' : 'run_command', name: command?.name || id.split('/').at(-1),
+        description: '', status: 'running', startedAt: ts, finishedAt: null, daemon: isScheduleTask || Boolean(command?.daemon),
       });
     }
     if (type === 'agy-task-end' && tasks.has(key)) {

@@ -101,3 +101,42 @@ test('custom slash snippets and /snippet Hub command work across CLIs and needs-
   assert.equal(context.enSnippetCmd, 'snippet');
   assert.ok(context.catalog.some(item => item.command === '/테스트커밋' && item.snippet === 'npm test'));
 });
+
+test('composable slash classification and order-independent /before /after /plan parsing', async () => {
+  const slashSrc = await fs.readFile(path.join(__dirname, '../public/slash-commands.js'), 'utf8');
+  const ccSrc = await fs.readFile(path.join(__dirname, '../public/chat-composer.js'), 'utf8');
+  const start = ccSrc.indexOf('function parseChatDirectRequest(');
+  const end = ccSrc.indexOf('\nfunction mountChatComposer(');
+  const ctx = vm.createContext({
+    document: { documentElement: { lang: 'ko' } },
+    window: { __hubDelegationConfig: { allowedAgents: ['codex', 'agy'] } },
+  });
+  vm.runInContext(slashSrc, ctx);
+  vm.runInContext(ccSrc.slice(start, end), ctx);
+
+  assert.equal(ctx.isComposableSlash('/before'), true);
+  assert.equal(ctx.isComposableSlash('/after'), true);
+  assert.equal(ctx.isComposableSlash('/plan'), true);
+  assert.equal(ctx.isComposableSlash('/clear'), false);
+  assert.equal(ctx.isComposableSlash('/usage'), false);
+  assert.equal(ctx.isComposableSlash('/compare'), false);
+
+  const both = ctx.parseChatDirectRequest('/before @codex /after @claude 인증 리팩토링', 'agy');
+  assert.equal(both.pipeline, 'before-after');
+  assert.equal(JSON.stringify(both.targets), JSON.stringify(['codex']));
+  assert.equal(JSON.stringify(both.afterTargets), JSON.stringify(['claude']));
+  assert.equal(both.question, '인증 리팩토링');
+
+  const planFirst = ctx.parseChatDirectRequest('/plan /before 캐시 구조 설계', 'claude');
+  assert.equal(planFirst.pipeline, 'before');
+  assert.equal(planFirst.question, '캐시 구조 설계');
+  assert.equal(planFirst.sessionQuestion, '/plan 캐시 구조 설계');
+
+  const beforeFirst = ctx.parseChatDirectRequest('/before /plan 캐시 구조 설계', 'claude');
+  assert.equal(beforeFirst.pipeline, 'before');
+  assert.equal(beforeFirst.question, '캐시 구조 설계');
+  assert.equal(beforeFirst.sessionQuestion, '/plan 캐시 구조 설계');
+
+  const badMix = ctx.parseChatDirectRequest('/usage /before 작업', 'claude');
+  assert.equal(badMix.invalid, true);
+});

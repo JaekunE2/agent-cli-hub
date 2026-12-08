@@ -387,34 +387,42 @@ window.HUB_DIRECT_CLI = (() => {
       : entry.status === 'running'
         ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
         : renderDirectBody(entry.reply || '');
+    const isCompare = Boolean(entry.compareId);
+    const metaParts = [entry.model, entry.effort ? effortLabel(entry.effort) : '', sec].filter(Boolean).join(' · ');
+    const accTip = entry.accountLabel ? `계정: ${entry.accountLabel}` : '';
+    const applyCls = isCompare ? 'btn-sm' : 'btn-sm primary';
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
-        : `${entry.reply ? `<button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button><button type="button" class="btn-sm" data-direct-quote="${esc(entry.id)}">${entry.compareId ? '현재 세션에 반영' : '입력창에 인용'}</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
+      : `${entry.reply ? `<button type="button" class="${applyCls}" data-direct-apply="${esc(entry.id)}" title="현재 실행 중인 세션에 바로 반영 지시를 전달합니다">${isCompare ? '바로 적용' : '세션에 바로 적용'}</button><button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 넣기</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
     return `<div class="msg user msg-direct-q" data-direct-id="${esc(entry.id)}">
       <div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">@${esc(entry.agent)}</span>${esc(entry.question)}</div></div>
       <div class="msg-meta">${when ? `<span>${esc(when)}</span>` : ''}</div>
     </div>
-    <div class="msg assistant msg-direct-a${entry.status === 'running' ? ' msg-live' : ''}" data-direct-id="${esc(entry.id)}">
-      <div class="msg-av">${agentIcon(entry.agent || 'claude')}</div>
+    <div class="msg assistant msg-direct-a${entry.status === 'running' ? ' msg-live' : ''}${isCompare ? ' is-compare-card' : ''}" data-direct-id="${esc(entry.id)}">
+      ${isCompare ? '' : `<div class="msg-av">${agentIcon(entry.agent || 'claude')}</div>`}
       <div class="msg-col">
-        <div class="msg-hd">
-          <span class="w-role">${esc(agLabel)} 직접 호출</span>
+        <div class="msg-hd direct-card-hd"${accTip ? ` title="${esc(accTip)}"` : ''}>
+          ${isCompare && entry.status === 'done' && entry.reply ? `<input type="checkbox" data-direct-sel="${esc(entry.id)}" data-direct-grp="${esc(entry.compareId)}" checked aria-label="${esc(agLabel)} 결과 통합 적용에 포함" title="통합 적용에 포함">` : ''}
+          ${isCompare ? `<span class="direct-card-av">${agentIcon(entry.agent || 'claude')}</span>` : ''}
+          <span class="w-role">${esc(agLabel)}</span>
           ${entry.status === 'running' ? '<span class="chat-working-pill">실행 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}
-          ${entry.accountLabel ? `<span class="badge" data-direct-acc-lbl="${esc(entry.id)}">${esc(entry.accountLabel)}</span>` : ''}
-          ${entry.model ? `<span class="badge">${esc(entry.model)}</span>` : ''}
-          ${entry.effort ? `<span class="badge">${esc(effortLabel(entry.effort))}</span>` : ''}
-          ${sec ? `<span class="w-ts" data-direct-time="${esc(entry.id)}" style="font-variant-numeric:tabular-nums">${esc(sec)}</span>` : ''}
-          <span style="flex:1"></span>
-          <span class="row" style="gap:4px">${actions}</span>
+          ${metaParts ? `<span class="direct-card-meta" data-direct-time="${esc(entry.id)}">${esc(metaParts)}</span>` : ''}
         </div>
-        <div class="msg-bubble">${bodyContent}</div>
+        <div class="msg-bubble">${bodyContent}${actions ? `<div class="direct-card-foot">${actions}</div>` : ''}</div>
       </div>
     </div>`;
   }
   function renderGroup(entries) {
     if (!entries[0]?.compareId) return entries.map(renderCallHTML).join('');
-    const html = entries.map(entry => `<div>${renderCallHTML(entry)}</div>`).join('');
-    return `<section class="direct-comparison" aria-label="모델 비교"><p>${esc(entries[0].question)}</p><div class="direct-comparison-grid">${html}</div></section>`;
+    const cmpId = entries[0].compareId;
+    const doneCount = entries.filter((e) => e.status === 'done' && e.reply).length;
+    const agentsLabel = entries.map((e) => `@${e.agent}`).join(' · ');
+    const html = entries.map(entry => `<div class="direct-compare-col">${renderCallHTML(entry)}</div>`).join('');
+    const qBubble = `<div class="msg user msg-direct-q"><div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">비교 · ${esc(agentsLabel)}</span>${esc(entries[0].question)}</div></div></div>`;
+    const footBar = doneCount >= 2
+      ? `<div class="direct-compare-bar"><span class="ums" style="margin:0">체크한 결과를 한 번에 현재 세션에 반영할 수 있습니다</span><button type="button" class="btn-sm primary" data-direct-apply-group="${esc(cmpId)}">선택 결과 통합 적용 (${doneCount}개)</button></div>`
+      : '';
+    return `<section class="direct-comparison" data-compare-group="${esc(cmpId)}" aria-label="모델 비교">${qBubble}<div class="direct-comparison-grid">${html}</div>${footBar}</section>`;
   }
   function renderGroups(entries) {
     const groups = new Map();
@@ -426,6 +434,61 @@ window.HUB_DIRECT_CLI = (() => {
     return [...groups.values()].map(renderGroup).join('');
   }
 
+  function extractMediaPaths(reply) {
+    const out = [];
+    const seen = new Set();
+    const push = (p) => {
+      const clean = String(p || '').trim().replace(/^<|>$/g, '');
+      if (!clean || seen.has(clean)) return;
+      if (/\.(?:png|jpe?g|webp|gif|svg|mp4|webm)$/i.test(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    };
+    const txt = String(reply || '');
+    for (const m of txt.matchAll(/!\[[^\]]*\]\(([^)\n]+)\)/g)) push(m[1]);
+    for (const m of txt.matchAll(/(?:[a-zA-Z]:[\\/][^\s"'`<>|)\]]+\.(?:png|jpe?g|webp|gif|svg|mp4|webm))/gi)) push(m[0]);
+    return out;
+  }
+
+  function buildDirectApplyPrompt(item, { extraRequest = '' } = {}) {
+    const ag = String(item?.agent || 'claude');
+    const agName = typeof providerName === 'function' ? providerName(ag) : ag;
+    const reply = String(item?.reply || '').trim().slice(0, 8000);
+    const mediaPaths = extractMediaPaths(reply);
+    const parts = [
+      `[다른 AI(@${ag} · ${agName}) 결과 반영 요청]`,
+      reply,
+    ];
+    if (mediaPaths.length) {
+      parts.push(`[첨부 이미지/미디어 파일 경로]\n${mediaPaths.map((p) => `- ${p}`).join('\n')}`);
+    }
+    if (extraRequest) {
+      parts.push(`[원래 사용자 요청]\n${extraRequest}`);
+    }
+    parts.push('위 내용(분석·제안 코드·첨부 이미지 포함)을 현재 워크스페이스와 기존 대화 맥락에 대조해, 실제로 유효한 부분만 반영하고 변경된 파일과 검증 결과를 요약해 주세요. 선택이 필요한 대안이 여러 개라면 적용 전에 먼저 물어봐 주세요.');
+    return parts.filter(Boolean).join('\n\n');
+  }
+
+  function buildMultiApplyPrompt(items) {
+    const list = (Array.isArray(items) ? items : []).filter((x) => x?.reply);
+    if (list.length === 1) return buildDirectApplyPrompt(list[0]);
+    const mediaPaths = [...new Set(list.flatMap((x) => extractMediaPaths(x.reply)))];
+    const parts = [
+      `[여러 AI(${list.map((x) => `@${x.agent}`).join(' · ')}) 결과 통합 반영 요청]`,
+      ...list.map((x) => {
+        const ag = String(x.agent || 'claude');
+        const agName = typeof providerName === 'function' ? providerName(ag) : ag;
+        return `[다른 AI(@${ag} · ${agName}) 결과]\n${String(x.reply).trim().slice(0, 4500)}`;
+      }),
+    ];
+    if (mediaPaths.length) {
+      parts.push(`[첨부 이미지/미디어 파일 경로]\n${mediaPaths.map((p) => `- ${p}`).join('\n')}`);
+    }
+    parts.push('위 선택된 여러 AI의 결과(분석·제안 코드·첨부 이미지 포함)를 현재 워크스페이스와 기존 대화 맥락에 대조해 공통·유효한 부분만 종합 반영하고, 변경된 파일과 검증 결과를 요약해 주세요. 서로 상충하거나 선택이 필요한 대안이 있으면 적용 전에 먼저 물어봐 주세요.');
+    return parts.join('\n\n');
+  }
+
   return {
     getPref, setPref, getCandidates, getCliOptions,
     buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel,
@@ -434,6 +497,7 @@ window.HUB_DIRECT_CLI = (() => {
     hasRunning, notifyStatusChange,
     registerController: (id, ac) => activeControllers.set(id, ac),
     clearController: (id) => activeControllers.delete(id),
+    extractMediaPaths, buildDirectApplyPrompt, buildMultiApplyPrompt,
   };
 })();
 
@@ -502,17 +566,11 @@ function setSessionBar(identity, views, actions, subagents, folders) {
           ]);
           if (!d.isConnected) return;
           if (ins?.ok) {
-            const u = unwrap(ins.usage?.data) || {};
-            const plan = u.plan_type ? String(u.plan_type).toUpperCase() : 'ChatGPT';
-            const rl = u.rate_limit || {};
-            const p5 = rl.primary_window?.used_percent;
             const comps = unwrap(ins.computers?.data);
             const compArr = Array.isArray(comps) ? comps : (comps?.items || comps?.computers || comps?.data || []);
             const autos = unwrap(ins.automations?.data);
             const autoArr = Array.isArray(autos) ? autos : (autos?.items || autos?.automations || autos?.data || []);
-            const rem5 = p5 != null ? Math.max(0, Math.min(100, Math.round(100 - Number(p5)))) : null;
             insBox.innerHTML = `
-              <div><div class="ums" style="margin:0;font-size:11px">플랜 · 사용 가능량</div><b>${esc(plan)}${rem5 != null ? ` · 5h ${rem5}% 남음` : ''}</b></div>
               <div><div class="ums" style="margin:0;font-size:11px">연결 PC</div><b>${Array.isArray(compArr) ? compArr.length : 0}대</b></div>
               <div><div class="ums" style="margin:0;font-size:11px">자동화</div><b>${Array.isArray(autoArr) ? autoArr.length : 0}개</b></div>`;
           } else {
@@ -977,22 +1035,173 @@ async function sendAreaReviewInChat(text, target) {
   await composer._sendAreaReview(text);
 }
 
+// Active /before · /after pipelines & deferred messages per session/term key
+const chatPipelineLocks = new Map();
+const chatPipelineQueues = new Map();
+
+function formatPipelineAgents(targets) {
+  const arr = Array.isArray(targets) ? targets : String(targets || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return arr.length ? arr.map((a) => `@${a.replace(/^@/, '')}`).join(' · ') : '@AI';
+}
+
+function resolveActivePipelineLock({ sid = '', termId = '', term = null } = {}) {
+  const keys = [termId ? `term:${termId}` : '', sid || ''].filter(Boolean);
+  for (const key of keys) {
+    const local = chatPipelineLocks.get(key);
+    if (!local) continue;
+    if (local.kind === 'before-session') {
+      const st = term ? termStateOf(term) : '';
+      const stillWorking = st === 'busy' || Boolean(term?.needsInput);
+      if (stillWorking) local.seenBusy = true;
+      const done = (local.seenBusy && !stillWorking) || (!local.seenBusy && (Date.now() - local.startedAt > 12000));
+      if (done) {
+        chatPipelineLocks.delete(key);
+        continue;
+      }
+      return {
+        source: 'local',
+        key,
+        kind: 'before-session',
+        status: 'running',
+        label: `사전 검토(${formatPipelineAgents(local.targets)}) 반영 · 본 작업 완료 대기 중`,
+        targets: local.targets,
+      };
+    }
+    const label = local.kind === 'after-submitting'
+      ? `후행 검토(${formatPipelineAgents(local.targets)}) 예약 중…`
+      : `사전 검토 진행 중 (${formatPipelineAgents(local.targets)}) · 입력 시 완료 후 자동 전송됩니다`;
+    return {
+      source: 'local',
+      key,
+      kind: local.kind,
+      status: 'running',
+      label,
+      targets: local.targets,
+      callIds: local.callIds || [],
+    };
+  }
+  const serverMap = window.__hubActivePipelines;
+  if (serverMap instanceof Map && serverMap.size) {
+    for (const p of serverMap.values()) {
+      if (!p || !['pending', 'waiting-turn', 'waiting_session', 'running'].includes(p.status)) continue;
+      const matchTerm = termId && p.termId && String(p.termId) === String(termId);
+      const matchSid = sid && p.sessionId && String(p.sessionId) === String(sid);
+      if (!matchTerm && !matchSid) continue;
+      const who = formatPipelineAgents(p.agent);
+      const label = p.status === 'running'
+        ? `후행 검토 진행 중 (${who}) · 입력 시 완료 후 자동 전송됩니다`
+        : `본 작업 완료 대기 중 · 완료 후 ${who} 자동 검토 (입력 시 완료 후 자동 전송)`;
+      return {
+        source: 'server',
+        id: p.id,
+        kind: p.kind || 'after',
+        status: p.status,
+        label,
+        targets: String(p.agent || '').split(',').filter(Boolean),
+      };
+    }
+  }
+  return null;
+}
+
 function parseChatDirectRequest(text, currentAgent) {
-  const explicit = /^@compare\s+@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(text);
-  const pair = !explicit && /^@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(text);
-  const compare = /^@compare(?:\s|$)/i.test(text);
+  const configured = Array.isArray(window.__hubDelegationConfig?.allowedAgents)
+    ? window.__hubDelegationConfig.allowedAgents.filter((a) => ['claude', 'codex', 'agy'].includes(a))
+    : [];
+  const selectedTargets = configured.length ? configured : ['claude', 'codex'];
+
+  // Parse composable leading /before, /after, and CLI mode tokens (/plan, /goal, /boost, etc.) in ANY order
+  let rest = String(text || '').trimStart();
+  let beforeTargets = null;
+  let afterTargets = null;
+  const cliModes = [];
+  let sawPipeline = false;
+  let invalidMix = false;
+  for (let i = 0; i < 6; i++) {
+    const bm = /^\/(?:before|선행)(?:\s+@(claude|codex|agy|gflow))?(?=\s|$)/i.exec(rest);
+    if (bm && !beforeTargets) {
+      sawPipeline = true;
+      beforeTargets = bm[1] ? [bm[1].toLowerCase()] : selectedTargets;
+      rest = rest.slice(bm[0].length).trimStart();
+      continue;
+    }
+    const am = /^\/(?:after|후행)(?:\s+@(claude|codex|agy|gflow))?(?=\s|$)/i.exec(rest);
+    if (am && !afterTargets) {
+      sawPipeline = true;
+      afterTargets = am[1] ? [am[1].toLowerCase()] : selectedTargets;
+      rest = rest.slice(am[0].length).trimStart();
+      continue;
+    }
+    const cm = /^\/([\p{L}\p{N}_.:-]+)(?=\s|$)/u.exec(rest);
+    if (cm) {
+      const tok = `/${cm[1]}`;
+      const canCompose = typeof isComposableSlash === 'function' ? isComposableSlash(tok) : false;
+      if (canCompose) {
+        cliModes.push(tok);
+        rest = rest.slice(cm[0].length).trimStart();
+        continue;
+      }
+      // Single-only command followed by /before or /after (pasted invalid mix)
+      if (/\/(?:before|after|선행|후행)(?:\s|$)/i.test(rest.slice(cm[0].length))) {
+        invalidMix = true;
+      }
+    }
+    break;
+  }
+  if (invalidMix) {
+    return { invalid: true, hint: '단독 명령어와 /before · /after는 함께 사용할 수 없습니다.' };
+  }
+  if (sawPipeline) {
+    if (!rest.trim()) {
+      return {
+        invalid: true,
+        hint: beforeTargets && afterTargets
+          ? '형식: /before /after [@ai] 작업 내용'
+          : beforeTargets
+            ? '형식: /before [@ai] 먼저 검토받고 작업할 내용'
+            : '형식: /after [@ai] 작업 후 검토할 내용',
+      };
+    }
+    const cleanQ = rest.trim();
+    const sessionQ = cliModes.length ? `${cliModes.join(' ')} ${cleanQ}` : cleanQ;
+    if (beforeTargets && afterTargets) {
+      return {
+        pipeline: 'before-after',
+        targets: beforeTargets,
+        afterTargets,
+        cliModes,
+        question: cleanQ,
+        sessionQuestion: sessionQ,
+        compare: beforeTargets.length > 1,
+      };
+    }
+    if (beforeTargets) {
+      return { pipeline: 'before', targets: beforeTargets, cliModes, question: cleanQ, sessionQuestion: sessionQ, compare: beforeTargets.length > 1 };
+    }
+    return { pipeline: 'after', targets: afterTargets, cliModes, question: cleanQ, sessionQuestion: sessionQ, compare: afterTargets.length > 1 };
+  }
+
+  const normText = /^\/(?:compare|비교)(?:\s|$)/i.test(text) ? text.replace(/^\/(?:compare|비교)/i, '@compare') : text;
+  const explicit = /^@compare\s+@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(normText);
+  const pair = !explicit && /^@(claude|codex|agy)\s+@(claude|codex|agy)\s+([\s\S]+)$/i.exec(normText);
+  const compare = /^@compare(?:\s|$)/i.test(normText);
   if (explicit || pair) {
     const [, first, second, question] = explicit || pair;
     const targets = [first.toLowerCase(), second.toLowerCase()];
     return targets[0] !== targets[1] ? { targets, question: question.trim(), compare: true } : compare ? { invalid: true } : null;
   }
   if (compare) {
-    const question = text.slice('@compare'.length).trim();
+    const question = normText.slice('@compare'.length).trim();
     if (!question || /^@(claude|codex|agy)(?:\s|$)/i.test(question)) return { invalid: true };
-    const targets = ['claude', 'codex', 'agy'].filter(agent => agent !== String(currentAgent || '').toLowerCase()).slice(0, 2);
+    if (Array.isArray(window.__hubDelegationConfig?.allowedAgents) && configured.length < 2) {
+      return { invalid: true, hint: '설정에서 비교할 AI(Claude·Codex·Antigravity)를 2개 이상 체크하거나 /compare @ai1 @ai2 로 지정하세요.' };
+    }
+    const targets = selectedTargets.length >= 2
+      ? selectedTargets
+      : ['claude', 'codex', 'agy'].filter(agent => agent !== String(currentAgent || '').toLowerCase()).slice(0, 2);
     return { targets, question, compare: true };
   }
-  const mention = /^@(claude|codex|agy|gflow)\s+([\s\S]+)$/i.exec(text);
+  const mention = /^@(claude|codex|agy|gflow)\s+([\s\S]+)$/i.exec(normText);
   return mention ? { targets: [mention[1].toLowerCase()], question: mention[2].trim(), compare: false } : null;
 }
 
@@ -1064,6 +1273,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         <small class="muted">적용 명령</small><span data-chat-command-badges></span>
       </div>
     </div>
+    <div class="chat-quote-bar chat-pipeline-lock" data-chat-pipeline-lock hidden>
+      <span style="display:flex;align-items:center;gap:7px;min-width:0;flex:1">
+        <span class="dot busy" style="width:7px;height:7px;flex:none"></span>
+        <span class="chat-quote-lbl" data-chat-pipeline-txt role="status"></span>
+      </span>
+      <button type="button" class="ghost btn-sm" data-chat-pipeline-cancel>중단</button>
+    </div>
+    <div class="chat-queue-host" data-chat-pipeline-queue hidden></div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" data-chat-prompt aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
@@ -1084,6 +1301,169 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const requestDraft = () => commandDraft.length ? `${commandDraft.map(({ label }) => label).join(' ')} ${repIn.value}` : repIn.value;
   const clearRequestDraft = () => { commandDraft = []; repIn.value = ''; };
   const repBtn = $('.chat-reply-in button.primary', barHost);
+  const pipelineLockBar = $('[data-chat-pipeline-lock]', barHost);
+  const pipelineLockTxt = $('[data-chat-pipeline-txt]', barHost);
+  const pipelineLockCancel = $('[data-chat-pipeline-cancel]', barHost);
+  const pipelineQueueHost = $('[data-chat-pipeline-queue]', barHost);
+  const getPipelineQueueKey = () => {
+    const lt = findLiveTerm();
+    const curTid = lt?.id ? String(lt.id) : activeTermId;
+    const curS = resolveTermSessionId(lt) || sid || '';
+    return curTid ? `term:${curTid}` : (curS || recoveryKey);
+  };
+  const getPipelineQueue = () => {
+    const k = getPipelineQueueKey();
+    let list = chatPipelineQueues.get(k);
+    if (!list) {
+      list = [];
+      chatPipelineQueues.set(k, list);
+    }
+    return list;
+  };
+  const getActivePipelineLock = () => {
+    const lt = findLiveTerm();
+    const curTid = lt?.id ? String(lt.id) : activeTermId;
+    const curS = resolveTermSessionId(lt) || sid || '';
+    return resolveActivePipelineLock({ sid: curS, termId: curTid, term: lt });
+  };
+  let wasPipelineLocked = false;
+  let flushingPipelineQueue = false;
+  let suppressAutoFlush = false;
+  const renderPipelineQueue = (locked = Boolean(getActivePipelineLock())) => {
+    if (!pipelineQueueHost) return;
+    const items = getPipelineQueue();
+    pipelineQueueHost.hidden = !items.length;
+    if (!items.length) {
+      pipelineQueueHost.innerHTML = '';
+      return;
+    }
+    pipelineQueueHost.innerHTML = `<section class="chat-queue-panel" aria-label="파이프라인 완료 후 전송 대기열">
+      <ol class="chat-queue-list">${items.map((item) => {
+        const time = item.at ? new Date(item.at).toLocaleTimeString() : '';
+        const attNote = item.attachments?.length ? ` · 첨부 ${item.attachments.length}개` : '';
+        return `<li data-pq-id="${esc(item.id)}">
+          <div class="chat-queue-row">
+            <span class="ums">${locked ? '완료 후 자동 전송 대기' : '전송 대기'}${time ? ` · ${esc(time)}` : ''}${attNote}</span>
+            <span class="row" style="gap:4px">
+              ${!locked ? '<button type="button" class="btn-sm" data-pq-action="send-now">지금 보내기</button>' : ''}
+              <button type="button" class="ghost btn-sm" data-pq-action="remove">제거</button>
+            </span>
+          </div>
+          <div class="chat-queue-text">${esc(item.text || '(첨부 파일)')}</div>
+        </li>`;
+      }).join('')}</ol>
+    </section>`;
+  };
+  const dispatchQueuedPipelineItem = async (item) => {
+    if (!item || !barHost.isConnected) return;
+    const prevDraft = repIn?.value || '';
+    const prevCmds = commandDraft.slice();
+    const prevQuote = quotedMsg;
+    commandDraft = [];
+    if (repIn) repIn.value = item.text || '';
+    if (item.attachments?.length) chatAttCtl.addPaths(item.attachments);
+    if (item.quote) setQuotedMsg(item.quote);
+    try {
+      await sendReply(false);
+    } finally {
+      if (prevDraft && repIn && !repIn.value) {
+        commandDraft = prevCmds;
+        repIn.value = prevDraft;
+        if (prevQuote && !quotedMsg) setQuotedMsg(prevQuote);
+        fitRep();
+      }
+    }
+  };
+  const flushPipelineQueue = async () => {
+    if (flushingPipelineQueue || !barHost.isConnected) return;
+    if (getActivePipelineLock()) return;
+    const items = getPipelineQueue();
+    if (!items.length) return;
+    flushingPipelineQueue = true;
+    try {
+      while (items.length && barHost.isConnected && !getActivePipelineLock()) {
+        const next = items.shift();
+        renderPipelineQueue(false);
+        await dispatchQueuedPipelineItem(next);
+        if (getActivePipelineLock()) break;
+      }
+    } finally {
+      flushingPipelineQueue = false;
+      renderPipelineQueue();
+    }
+  };
+  if (pipelineQueueHost) {
+    pipelineQueueHost.onclick = async (ev) => {
+      const btn = ev.target.closest('[data-pq-action]');
+      if (!btn) return;
+      const row = btn.closest('[data-pq-id]');
+      const id = row?.dataset.pqId;
+      if (!id) return;
+      const items = getPipelineQueue();
+      const idx = items.findIndex((x) => x.id === id);
+      if (idx < 0) return;
+      if (btn.dataset.pqAction === 'remove') {
+        items.splice(idx, 1);
+        renderPipelineQueue();
+      } else if (btn.dataset.pqAction === 'send-now' && !getActivePipelineLock()) {
+        const [item] = items.splice(idx, 1);
+        renderPipelineQueue(false);
+        await dispatchQueuedPipelineItem(item);
+      }
+    };
+  }
+  const syncPipelineLock = () => {
+    const lock = getActivePipelineLock();
+    const locked = Boolean(lock);
+    if (pipelineLockBar) pipelineLockBar.hidden = !locked;
+    if (pipelineLockTxt) pipelineLockTxt.textContent = lock ? lock.label : '';
+    if (repIn) {
+      repIn.disabled = false;
+      repIn.placeholder = locked ? '진행 중 · 지금 입력하면 완료 후 자동 전송 대기열에 등록됩니다' : '메시지 입력';
+    }
+    renderPipelineQueue(locked);
+    if (wasPipelineLocked !== locked) {
+      updateSendAvailability();
+      if (!locked && !suppressAutoFlush && getPipelineQueue().length) {
+        void flushPipelineQueue();
+      }
+    }
+    suppressAutoFlush = false;
+    wasPipelineLocked = locked;
+    return lock;
+  };
+  if (pipelineLockCancel) {
+    pipelineLockCancel.onclick = async () => {
+      const lock = getActivePipelineLock();
+      if (!lock) return syncPipelineLock();
+      pipelineLockCancel.disabled = true;
+      suppressAutoFlush = true;
+      try {
+        if (lock.source === 'server' && lock.id) {
+          await api('/api/delegation/pipeline/cancel', { method: 'POST', body: { id: lock.id } }).catch(() => {});
+          window.HUB_OPS?.upsertPipelineState?.({ id: lock.id, status: 'cancelled' });
+          toast('후행 검토 대기를 중단했습니다');
+        } else if (lock.source === 'local') {
+          const entry = chatPipelineLocks.get(lock.key);
+          if (entry) entry.cancelled = true;
+          for (const cid of (lock.callIds || [])) window.HUB_DIRECT_CLI?.cancelCall?.(cid);
+          chatPipelineLocks.delete(lock.key);
+          toast(lock.kind === 'before-session' ? '대기 상태를 해제했습니다' : '사전 검토를 중단했습니다');
+        }
+      } finally {
+        pipelineLockCancel.disabled = false;
+        syncPipelineLock();
+      }
+    };
+  }
+  const onPipelineEvent = () => {
+    if (!barHost.isConnected) {
+      window.removeEventListener('hub:pipeline-change', onPipelineEvent);
+      return;
+    }
+    syncPipelineLock();
+  };
+  window.addEventListener('hub:pipeline-change', onPipelineEvent);
   const sendError = $('[data-chat-send-error]', barHost);
   const sendNote = $('[data-chat-send-note]', barHost);
   const settingsBtn = $('[data-chat-settings]', barHost);
@@ -1281,6 +1661,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (!lt && !activeConsolePid && !directRunning) connEl.title = connEl.textContent.trim();
     connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid && !directRunning);
     syncApplyBtn();
+    syncPipelineLock();
     const isBusyNow = !!(lt && termStateOf(lt) === 'busy') || !!directRunning;
     const curCwd = lt?.cwd || cwd || '';
     const hasTyped = !!requestDraft().trim();
@@ -1365,6 +1746,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     directAgentShown = ag;
     if (directBadge) directBadge.textContent = ag === 'gflow' ? '@gflow 이미지 · 영상 생성' : `@${providerName(ag)} 직접 호출`;
     const pref = window.HUB_DIRECT_CLI.getPref(ag);
+    const delCfg = window.__hubDelegationConfig || {};
+    const initAcc = delCfg.accounts?.[ag] || pref.account;
+    const initModel = delCfg.models?.[ag] || pref.model;
+    const initEff = delCfg.efforts?.[ag] || pref.effort;
     const [cands, cliOpts] = await Promise.all([
       window.HUB_DIRECT_CLI.getCandidates(),
       window.HUB_DIRECT_CLI.getCliOptions(),
@@ -1375,10 +1760,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       directAgentShown = '';
       return;
     }
-    if (directAccSel) directAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands, pref.account);
-    if (directModelSel) directModelSel.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts, pref.model);
+    if (directAccSel) directAccSel.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands, initAcc);
+    if (directModelSel) directModelSel.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts, initModel);
     if (directEffSel) {
-      directEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(pref.effort, ag, cliOpts);
+      directEffSel.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(initEff, ag, cliOpts);
       window.HUB_DIRECT_CLI.setPref(ag, { effort: directEffSel.value });
     }
   };
@@ -1579,6 +1964,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const sendToTerm = async (id, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null,
     firstSend = false } = {}) => {
     const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || text.trim() !== nativeCommand.command));
+    const isCodexGoal = nativeCommand?.command === '/goal' &&
+      (state.terms.find(t => String(t.id) === String(id))?.agent || getConfig().agent) === 'codex';
     const cursor = chatSendCursor(chatHost);
     const optimistic = (!nativeCommand || isPromptSlash) ? recordPendingChatMessage(chatHost, {
       termId: id ? String(id) : '',
@@ -1588,7 +1975,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     let result;
     try {
       result = await api('/api/term/send', { method: 'POST', body: { id, text, submit: true, waitForReady,
-        resendIfMissing, clearDraft: true, nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: (!nativeCommand || isPromptSlash) && !firstSend } });
+        resendIfMissing, clearDraft: true, nativeSlash: isCodexGoal || Boolean(nativeCommand && !isPromptSlash),
+        queueIfBusy: !isCodexGoal && (!nativeCommand || isPromptSlash) && !firstSend } });
     } catch (err) {
       removePendingChatMessage(chatHost, optimistic);
       throw err;
@@ -1739,9 +2127,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   let attachmentReady = false, attachmentsLoading = false;
   const loadingSessionRefs = new Set();
   function updateSendAvailability() {
+    const lock = getActivePipelineLock();
     const reason = attachmentsLoading || loadingSessionRefs.size ? '첨부 파일을 준비 중입니다.' : !requestDraft().trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
     repBtn.setAttribute('aria-disabled', String(Boolean(reason)));
-    repBtn.title = reason || '대화 전송 (Enter)';
+    repBtn.title = reason || (lock ? '완료 후 자동 전송 대기열에 추가 (Enter)' : '대화 전송 (Enter)');
   }
   const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd, (ready, loading) => {
     attachmentReady = ready;
@@ -1883,6 +2272,32 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   $('[data-chat-retry]', barHost).onclick = () => sendReply(true);
   let resolvingArtifact = false;
   const sendReply = async (retry = false, areaReview = '') => {
+    const activeLock = getActivePipelineLock();
+    if (activeLock && !retry) {
+      const queuedText = (areaReview || requestDraft()).trim();
+      const queuedAtts = chatAttCtl.snapshot();
+      if (!queuedText && !queuedAtts.length) return;
+      if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+      const items = getPipelineQueue();
+      items.push({
+        id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        text: queuedText,
+        attachments: queuedAtts.map((a) => ({ path: a.path, name: a.name })),
+        quote: quotedMsg ? { ...quotedMsg } : null,
+        at: Date.now(),
+      });
+      if (!areaReview) {
+        clearRequestDraft();
+        showRequestCommands();
+        if (queuedAtts.length) chatAttCtl.discard(queuedAtts);
+        if (quotedMsg) setQuotedMsg(null);
+        window.HUB_UX?.drafts?.clear?.(draftKey);
+        fitRep();
+      }
+      renderPipelineQueue(true);
+      toast('진행 중인 작업이 완료되면 자동으로 전송합니다');
+      return;
+    }
     const previous = chatSendRecovery.get(recoveryKey);
     if (sendingReply || resolvingArtifact || repBtn.disabled || previous?.sending) {
       if (areaReview) throw Object.assign(new Error('메시지를 전송하는 중입니다.'), { delivery: 'not-sent' });
@@ -1895,12 +2310,48 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (retry && previous?.areaReview) areaReview = previous.typed;
     if (!areaReview && previous?.areaReview) return toast('이전 전송 오류를 먼저 확인해 주세요.');
     if (previous?.uncertain && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
-    if (!areaReview && slash?.dispatch(requestDraft, clearRequestDraft)) return;
+    const rawTyped = areaReview || requestDraft().trim();
+    const preDirect = areaReview ? null : parseChatDirectRequest(rawTyped, findLiveTerm()?.agent || getConfig().agent);
+    if (!preDirect && !areaReview && slash?.dispatch(requestDraft, clearRequestDraft)) return;
     if (!areaReview) slash?.close();
-    const typed = areaReview || requestDraft().trim();
-    const direct = areaReview ? null : parseChatDirectRequest(typed, findLiveTerm()?.agent || getConfig().agent);
-    if (direct?.invalid || (retry && direct?.compare && /^@compare(?:\s|$)/i.test(typed))) {
-      return toast('형식: @compare @claude @codex 질문 (서로 다른 CLI 2개)');
+    const typed = rawTyped;
+    const direct = preDirect;
+    if (direct?.invalid || (retry && direct?.compare && /^[@/](?:compare|비교)(?:\s|$)/i.test(typed))) {
+      return toast(direct?.hint || '형식: /compare @claude @codex 질문 (서로 다른 CLI 2개)');
+    }
+    if (direct?.pipeline === 'after' && !retry) {
+      const targetAgents = direct.targets;
+      const curTerm = findLiveTerm();
+      const curTermId = curTerm?.id ? String(curTerm.id) : '';
+      const callSid = resolveTermSessionId(curTerm) || sid || '';
+      if (!curTermId) return toast('먼저 실행 중인 터미널 세션에서 /after를 사용해 주세요.', 4000, 'danger');
+      clearRequestDraft(); showRequestCommands(); fitRep();
+      const mainText = direct.sessionQuestion || direct.question;
+      const lockKey = `term:${curTermId}`;
+      chatPipelineLocks.set(lockKey, { kind: 'after-submitting', targets: targetAgents, startedAt: Date.now() });
+      syncPipelineLock();
+      const pending = chatHost ? recordPendingChatMessage(chatHost, { termId: curTermId, text: mainText, submittedText: mainText }) : null;
+      try {
+        const isCodexGoal = (curTerm?.agent === 'codex') && /^\/goal(?:\s|$)/i.test(mainText.trim());
+        const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, text: mainText, submit: true, clearDraft: true, nativeSlash: isCodexGoal } });
+        if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+        const afterRes = await api('/api/delegation/after', {
+          method: 'POST',
+          body: { termId: curTermId, sessionId: callSid, cwd, agents: targetAgents, question: `방금 세션에서 완료된 작업 결과를 검토하고 문제점·개선점을 간결히 알려주세요.\n\n[원래 작업 지시]\n${direct.question}` },
+        });
+        if (afterRes?.ok === false || afterRes?.error) throw new Error(afterRes.error || '후행 검토 예약 실패');
+        chatPipelineLocks.delete(lockKey);
+        if (afterRes?.pipeline) window.HUB_OPS?.upsertPipelineState?.(afterRes.pipeline);
+        syncPipelineLock();
+        void refreshOverview?.();
+        toast(`작업을 전달했습니다. 완료 후 ${targetAgents.map((a) => `@${a}`).join(' · ')}가 결과를 자동 검토합니다`);
+      } catch (err) {
+        chatPipelineLocks.delete(lockKey);
+        syncPipelineLock();
+        if (pending && typeof removePendingChatMessage === 'function') removePendingChatMessage(chatHost, pending);
+        toast(err.message || '/after 실행 실패', 4000, 'danger');
+      }
+      return;
     }
     if (direct && !retry) {
       const { targets, question } = direct;
@@ -1925,13 +2376,24 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
       const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
       const directAttachments = flowImages.map(item => item.path);
+      const isBeforePipe = direct.pipeline === 'before' || direct.pipeline === 'before-after';
+      const beforeLockKey = curTermId ? `term:${curTermId}` : sessionKey;
+      const beforeLock = isBeforePipe ? { kind: direct.pipeline, targets, callIds: [], startedAt: Date.now() } : null;
+      if (beforeLock) {
+        chatPipelineLocks.set(beforeLockKey, beforeLock);
+        syncPipelineLock();
+      }
       const runDirect = async (targetAg) => {
         const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
-        const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : pref.account;
-        const chosenModel = (directAgentShown === targetAg && directModelSel) ? directModelSel.value : (pref.model || '');
-        const chosenEff = (directAgentShown === targetAg && directEffSel) ? directEffSel.value : pref.effort;
+        const cfgAcc = window.__hubDelegationConfig?.accounts?.[targetAg] || '';
+        const cfgModel = window.__hubDelegationConfig?.models?.[targetAg] || '';
+        const cfgEff = window.__hubDelegationConfig?.efforts?.[targetAg] || '';
+        const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : (cfgAcc || pref.account);
+        const chosenModel = (directAgentShown === targetAg && directModelSel) ? directModelSel.value : (cfgModel || pref.model || '');
+        const chosenEff = (directAgentShown === targetAg && directEffSel) ? directEffSel.value : (cfgEff || pref.effort);
         window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
         const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+        if (beforeLock) beforeLock.callIds.push(callId);
         const ac = new AbortController();
         window.HUB_DIRECT_CLI.registerController(callId, ac);
         const startedAt = Date.now();
@@ -1985,7 +2447,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             model: chosenModel,
             effort: chosenEff,
             fast: chosenEff === 'low',
-            allowReadTools: !compareId,
+            allowReadTools: true,
             ...(targetAg === 'gflow' && directAttachments.length ? { attachments: directAttachments } : {}),
           }, {
             signal: ac.signal,
@@ -2008,30 +2470,79 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
           if (targetAg === 'gflow') chatAttCtl.discard(flowImages);
+          const finalReply = r.reply || streamed || '';
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'done',
-            reply: r.reply || streamed || '',
+            reply: finalReply,
             accountLabel: r.accountLabel || undefined,
             ms: r.ms || (Date.now() - startedAt),
           });
           syncConn();
           window.HUB_DIRECT_CLI.notifyStatusChange();
           chatHost?._triggerPoll?.();
+          return { id: callId, agent: targetAg, status: 'done', reply: finalReply };
         } catch (err) {
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
           if (targetAg === 'gflow' && !repIn.value) { repIn.value = typed; fitRep(); }
+          const errMsg = err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패');
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'error',
-            error: err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패'),
+            error: errMsg,
             ms: err?.ms || (Date.now() - startedAt),
           });
           syncConn();
           window.HUB_DIRECT_CLI.notifyStatusChange();
           chatHost?._triggerPoll?.();
+          return { id: callId, agent: targetAg, status: 'error', reply: '', error: errMsg };
         }
       };
-      await Promise.all(targets.map(runDirect));
+      const results = await Promise.all(targets.map(runDirect));
+      if (isBeforePipe) {
+        const doneList = results.filter((x) => x?.status === 'done' && x.reply);
+        if (beforeLock?.cancelled || !doneList.length || !curTermId) {
+          chatPipelineLocks.delete(beforeLockKey);
+          syncPipelineLock();
+          if (!beforeLock?.cancelled && doneList.length && !curTermId) {
+            toast('사전 검토가 완료되었습니다. 실행 중인 터미널이 없어 자동 전달은 건너뛰었습니다.', 5000);
+          }
+        } else {
+          const reqForSession = direct.sessionQuestion || question;
+          const handoff = doneList.length === 1
+            ? window.HUB_DIRECT_CLI.buildDirectApplyPrompt(doneList[0], { extraRequest: reqForSession })
+            : [
+                ...doneList.map((item) => `[다른 AI(@${item.agent}) 사전 응답]\n${String(item.reply).trim().slice(0, 4500)}`),
+                `[원래 사용자 요청]\n${reqForSession}`,
+                '위 여러 AI의 사전 응답을 현재 워크스페이스와 대화 맥락에 대조해 유효한 부분을 종합 반영하고, 변경된 파일과 검증 결과를 요약해 주세요. 선택이 필요한 대안이 있으면 먼저 물어봐 주세요.',
+              ].join('\n\n');
+          const pending = chatHost ? recordPendingChatMessage(chatHost, { termId: curTermId, text: handoff, submittedText: handoff }) : null;
+          try {
+            const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, text: handoff, submit: true, clearDraft: true } });
+            if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+            void refreshOverview?.();
+            if (direct.pipeline === 'before-after' && Array.isArray(direct.afterTargets) && direct.afterTargets.length) {
+              const afterRes = await api('/api/delegation/after', {
+                method: 'POST',
+                body: { termId: curTermId, sessionId: callSid, cwd, agents: direct.afterTargets, question: `방금 세션에서 완료된 작업 결과를 검토하고 문제점·개선점을 간결히 알려주세요.\n\n[원래 작업 지시]\n${question}` },
+              });
+              if (afterRes?.ok === false || afterRes?.error) throw new Error(afterRes.error || '후행 검토 예약 실패');
+              chatPipelineLocks.delete(beforeLockKey);
+              if (afterRes?.pipeline) window.HUB_OPS?.upsertPipelineState?.(afterRes.pipeline);
+              syncPipelineLock();
+              toast(`사전(${doneList.map((x) => `@${x.agent}`).join('·')}) 결과를 전달했습니다. 작업 완료 후 ${direct.afterTargets.map((a) => `@${a}`).join('·')}가 자동 검토합니다`);
+            } else {
+              chatPipelineLocks.set(beforeLockKey, { kind: 'before-session', targets: doneList.map((x) => x.agent), startedAt: Date.now(), seenBusy: false });
+              syncPipelineLock();
+              toast(`${doneList.map((x) => `@${x.agent}`).join(' · ')} 결과를 현재 세션에 전달해 본 작업을 시작했습니다`);
+            }
+          } catch (err) {
+            chatPipelineLocks.delete(beforeLockKey);
+            syncPipelineLock();
+            if (pending && typeof removePendingChatMessage === 'function') removePendingChatMessage(chatHost, pending);
+            toast(`사전 응답 완료 (세션 자동 전달 실패: ${err.message})`, 4000, 'danger');
+          }
+        }
+      }
       return;
     }
     const nativeCommand = areaReview ? null : slash?.native(typed);
@@ -2186,19 +2697,28 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   barHost._sendAreaReview = text => sendReply(false, text);
   const commandStatus = $('[data-chat-command-status]', barHost);
   const commandBadges = $('[data-chat-command-badges]', commandStatus);
+  const canComposeMore = () => commandDraft.length > 0 && typeof isComposableSlash === 'function' && commandDraft.every((c) => isComposableSlash(c.label));
   const showRequestCommands = (command, kind) => {
-    if (!commandDraft.length && !sendingReply) {
+    if (!sendingReply) {
       const raw = repIn.value.trimStart();
       const typed = raw.trimEnd();
-      const direct = parseChatDirectRequest(typed, findLiveTerm()?.agent || getConfig().agent);
-      // Wait for a delimiter so typing a path such as /goal/results can't activate /goal halfway through.
-      if (command && /^\S+\s/.test(raw)) {
-        commandDraft = [{ kind, label: command }];
+      if (!commandDraft.length) {
+        const direct = parseChatDirectRequest(typed, findLiveTerm()?.agent || getConfig().agent);
+        // Wait for a delimiter so typing a path such as /goal/results can't activate /goal halfway through.
+        if (command && /^\S+\s/.test(raw)) {
+          commandDraft = [{ kind, label: command }];
+          repIn.value = raw.replace(/^\S+\s+/, '');
+        } else if (direct?.targets && !direct.pipeline && !/^@\S*$/.test(direct.question)) {
+          commandDraft = direct.targets.map(target => ({ label: `@${target}` }));
+          if (direct.compare && /^@compare\s/i.test(typed)) commandDraft.unshift({ label: '@compare' });
+          repIn.value = direct.question;
+        }
+      } else if (command && /^\S+\s/.test(raw) && canComposeMore() && isComposableSlash(command)) {
+        const norm = command.toLowerCase();
+        if (!commandDraft.some((c) => String(c.label || '').toLowerCase() === norm)) {
+          commandDraft.push({ kind, label: command });
+        }
         repIn.value = raw.replace(/^\S+\s+/, '');
-      } else if (direct?.targets && !/^@\S*$/.test(direct.question)) {
-        commandDraft = direct.targets.map(target => ({ label: `@${target}` }));
-        if (direct.compare && /^@compare\s/i.test(typed)) commandDraft.unshift({ label: '@compare' });
-        repIn.value = direct.question;
       }
       if (commandDraft.length) {
         repIn.setSelectionRange(repIn.value.length, repIn.value.length);
@@ -2227,7 +2747,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       accountId: userEditedSettings ? cfg.account : term?.account?.id || cfg.account,
       openChatAction: (action, args) => openSlashChatAction(action, args, barHost, chatHost),
     };
-  }, sendReply, { showButton: false, onCommand: showRequestCommands, canPick: () => !commandDraft.length }) : null;
+  }, sendReply, { showButton: false, onCommand: showRequestCommands, canPick: () => (!commandDraft.length ? 'all' : canComposeMore() ? 'composable' : false) }) : null;
   slash?.syncCommand(true);
   const histKey = sid || resolveTermSessionId(state.terms.find((x) => String(x.id) === String(termId)))
     || (termId ? `term:${termId}` : consolePid ? `con:${consolePid}` : '');

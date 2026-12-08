@@ -434,6 +434,9 @@ function createBranchStore(filePath) {
       }
       if (dirty) save();
     },
+    linkedSessionIds() {
+      return new Set(state.branches.flatMap(b => [b.parentSessionId, b.childSessionId]).filter(Boolean));
+    },
     lineageFor(sessionId, lookupTitleFn = () => null) {
       const parentRec = sessionId ? (state.branches.find((b) => b.childSessionId === sessionId) || null) : null;
       const children = sessionId
@@ -459,10 +462,25 @@ function createBranchStore(filePath) {
       const fallbackTitle = parentRec
         ? (parentRec.branchTitle || (parentRec.editedText ? `(분기) ${String(parentRec.editedText).split('\n')[0].slice(0, 36)}` : null))
         : null;
+      let root = parentRec;
+      const seen = new Set();
+      while (root?.parentSessionId && !seen.has(root.parentSessionId)) {
+        seen.add(root.parentSessionId);
+        const ancestor = state.branches.find(b => b.childSessionId === root.parentSessionId);
+        if (!ancestor || seen.has(ancestor.parentSessionId)) break;
+        root = ancestor;
+      }
+      const parentTitle = parentRec ? lookupTitleFn(parentRec.parentSessionId) : null;
       return {
         isBranch: !!parentRec,
         parentSessionId: parentRec?.parentSessionId || null,
-        parentTitle: parentRec ? lookupTitleFn(parentRec.parentSessionId) : null,
+        parentTitle,
+        ...(parentRec && {
+          createdAt: parentRec.createdAt,
+          rootSessionId: root.parentSessionId,
+          rootTitle: root === parentRec ? parentTitle : lookupTitleFn(root.parentSessionId),
+          ancestorSessionIds: [...seen].reverse(),
+        }),
         branchTitle: fallbackTitle,
         atIndex: parentRec?.atIndex ?? null,
         mode: parentRec?.mode || null,

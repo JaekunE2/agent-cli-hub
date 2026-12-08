@@ -218,10 +218,20 @@
     const isHttp = existing?.transport === 'http' || !!existing?.url;
     const envLines = Object.entries(existing?.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
     const hdrLines = Object.entries(existing?.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+    const curIso = existing?.sessionIsolation || (isHttp ? 'shared' : 'per-session');
     d.innerHTML = `<form style="display:flex;flex-direction:column;gap:10px">
       <div class="dlg-head"><h3>${existing ? `MCP 수정 · ${esc(existing.name)}` : '새 공통 MCP 서버 추가'}</h3><button type="button" class="ghost icon-btn btn-sm" data-m-close aria-label="닫기">${UI_ICO.close}</button></div>
       <label>MCP 이름<input name="name" value="${esc(existing?.name || '')}" ${existing ? 'readonly' : ''} placeholder="예: context7, sequential-thinking" required></label>
       <label><input type="checkbox" name="autoEnable" ${existing?.autoEnable ? 'checked' : ''}> 필요한 작업이 시작될 때 자동 활성화 허용</label>
+      <label><input type="checkbox" name="lazy" id="vMcpLazy" ${existing?.lazy ? 'checked' : ''}> Lazy 활성화 (요청 · 호출 시에만 세션 할당, 전역 자동 ON 방지)</label>
+      <div class="ums" style="margin:-4px 0 0">OFF + Lazy: 해당 스킬이 필요한 세션 시작 시에만 일시 활성화 · ON + 공용 세션 격리형: 모든 실행 중 세션에서 즉시 호출 가능(미사용 세션 메모리 0B).</div>
+      <label>실행 · 세션 격리 모드
+        <select name="sessionIsolation" id="vMcpIsolation">
+          <option value="per-session"${curIso === 'per-session' ? ' selected' : ''}>세션별 독립 실행 (Stdio · 프로세스 개별 기동)</option>
+          <option value="shared-isolated"${curIso === 'shared-isolated' ? ' selected' : ''}>공용 단일 서버 · 세션 격리형 (HTTP · Mcp-Session-Id 분리)</option>
+          <option value="shared"${curIso === 'shared' ? ' selected' : ''}>공용 단일 서버 · 상태 공유 (Stateless HTTP)</option>
+        </select>
+      </label>
       <label>전송 방식
         <select name="transport" id="vMcpTransport">
           <option value="stdio"${!isHttp ? ' selected' : ''}>Stdio (로컬 실행 명령)</option>
@@ -246,10 +256,22 @@
     document.body.append(d);
     d.onclose = () => d.remove();
     d.querySelectorAll('[data-m-close]').forEach((b) => (b.onclick = () => d.close()));
-    $('#vMcpTransport', d).onchange = (e) => {
-      const h = e.target.value === 'http';
-      $('#vMcpStdio', d).hidden = h;
-      $('#vMcpHttp', d).hidden = !h;
+    const syncTransportUi = (isH) => {
+      $('#vMcpStdio', d).hidden = isH;
+      $('#vMcpHttp', d).hidden = !isH;
+    };
+    $('#vMcpTransport', d).onchange = (e) => syncTransportUi(e.target.value === 'http');
+    $('#vMcpIsolation', d).onchange = (e) => {
+      const mode = e.target.value;
+      const isH = mode === 'shared-isolated' || mode === 'shared';
+      $('#vMcpTransport', d).value = isH ? 'http' : 'stdio';
+      syncTransportUi(isH);
+      const urlIn = $('input[name=url]', d);
+      const nameVal = String($('input[name=name]', d)?.value || '').trim();
+      if (mode === 'shared-isolated' && urlIn && !urlIn.value.trim()) {
+        if (nameVal === 'sequential-thinking') urlIn.value = 'http://127.0.0.1:4789/mcp/sequential-thinking';
+        else if (nameVal === 'chatgpt-dot') urlIn.value = 'http://127.0.0.1:4789/mcp';
+      }
     };
     const parseKv = (txt) => {
       const out = {};
@@ -276,6 +298,8 @@
             env: isH ? null : parseKv(fd.get('env')),
             headers: isH ? parseKv(fd.get('headers')) : null,
             autoEnable: fd.has('autoEnable'),
+            lazy: fd.has('lazy'),
+            sessionIsolation: String(fd.get('sessionIsolation') || (isH ? 'shared' : 'per-session')),
             enabled: existing ? existing.enabled : true,
             targets: existing ? existing.targets : ['claude', 'codex', 'agy'],
             sync: vaultState?.autoLoad !== false,
@@ -641,6 +665,8 @@
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <b>${esc(m.name)}</b>
             <span class="badge">${esc(m.transport.toUpperCase())}</span>
+            ${m.sessionIsolation === 'shared-isolated' ? '<span class="badge ok">세션 격리형</span>' : m.sessionIsolation === 'shared' ? '<span class="badge c">공용 HTTP</span>' : ''}
+            ${m.lazy ? '<span class="badge">Lazy</span>' : ''}
             ${m.source ? `<span class="badge">${esc(m.source)}</span>` : ''}
             ${m.cliOnly ? `<span class="badge lim">전용</span>` : ''}
           </div>

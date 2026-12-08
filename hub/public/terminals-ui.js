@@ -401,7 +401,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 3000, theme: { background: '#0e0e11' } });
+  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: { background: '#0e0e11' } });
   if (!embedded) xterm = screen;
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
@@ -1068,12 +1068,7 @@ function viewTerm() {
           label: '터미널 종료',
           icon: ICO.trash,
           tone: 'danger',
-          onClick: async () => {
-            if (!confirm('이 터미널의 프로세스를 종료하고 닫을까요?')) return;
-            await api('/api/term/close', { method: 'POST', body: { id: state.sel.id } });
-            await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
-            select({ kind: 'home' });
-          },
+          onClick: () => confirmAndCloseTerm(state.sel.id),
         },
       ]);
     }

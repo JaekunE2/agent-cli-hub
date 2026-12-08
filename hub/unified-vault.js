@@ -217,6 +217,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       source: cfg.source || 'vault',
       cliOnly: !!cfg.cliOnly,
       autoEnable: cfg.autoEnable === true,
+      lazy: cfg.lazy === true,
+      sessionIsolation: cfg.sessionIsolation || (cfg.url ? 'shared' : 'per-session'),
     })).sort((a, b) => a.name.localeCompare(b.name));
   };
 
@@ -287,10 +289,18 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     return getState();
   };
 
-  const saveMcp = ({ name, command = '', args = [], url = '', env = null, headers = null, bearer_token = '', enabled = true, targets = ALL_CLIS, autoEnable }) => {
+  const saveMcp = ({ name, command = '', args = [], url = '', env = null, headers = null, bearer_token = '', enabled = true, targets = ALL_CLIS, autoEnable, lazy, sessionIsolation }) => {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new Error('MCP 서버 이름을 입력하세요.');
-    if (!String(command || '').trim() && !String(url || '').trim()) {
+    const isoMode = ['per-session', 'shared-isolated', 'shared'].includes(String(sessionIsolation || ''))
+      ? String(sessionIsolation)
+      : (String(url || '').trim() ? 'shared' : 'per-session');
+    let finalUrl = String(url || '').trim();
+    if (!finalUrl && isoMode === 'shared-isolated') {
+      if (clean === 'sequential-thinking') finalUrl = 'http://127.0.0.1:4789/mcp/sequential-thinking';
+      else if (clean === 'chatgpt-dot') finalUrl = 'http://127.0.0.1:4789/mcp';
+    }
+    if (!String(command || '').trim() && !finalUrl) {
       throw new Error('실행 명령(command) 또는 URL 중 하나를 입력하세요.');
     }
     const mcps = readMcps();
@@ -309,11 +319,13 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     const nextEnv = mergePairs(prev.env, env);
     const nextHeaders = mergePairs(prev.headers, headers);
     mcps[clean] = {
-      ...(String(url || '').trim()
-        ? { url: String(url).trim(), ...(nextHeaders ? { headers: nextHeaders } : {}), ...(bearer_token ? { bearer_token: String(bearer_token) } : (prev.bearer_token ? { bearer_token: prev.bearer_token } : {})) }
+      ...(finalUrl
+        ? { url: finalUrl, ...(nextHeaders ? { headers: nextHeaders } : {}), ...(bearer_token ? { bearer_token: String(bearer_token) } : (prev.bearer_token ? { bearer_token: prev.bearer_token } : {})) }
         : { command: String(command).trim(), args: Array.isArray(args) ? args.map(String) : String(args || '').split(/\s+/).filter(Boolean), ...(nextEnv ? { env: nextEnv } : {}) }),
       enabled: enabled !== false,
       autoEnable: (autoEnable ?? prev.autoEnable) === true,
+      lazy: (lazy ?? prev.lazy) === true,
+      sessionIsolation: isoMode,
       targets: Array.isArray(targets) ? targets.filter((x) => ALL_CLIS.includes(x)) : [...ALL_CLIS],
       source: prev.source || 'vault',
       managed: true,

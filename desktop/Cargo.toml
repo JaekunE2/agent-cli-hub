@@ -15,4 +15,5 @@ tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["net", "time"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

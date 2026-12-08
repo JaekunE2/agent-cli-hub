@@ -139,6 +139,15 @@ function paintCalendar() {
       <details class="cal-upcoming" data-day="${esc(selected)}"${(upcomingOpen ?? !selectedItems.length) ? ' open' : ''}><summary>다가오는 일정</summary>${agenda}</details></div></div></div></div>`;
 }
 
+const isGoogleTokenError = (r) => Boolean(r?.needsReauth) || /invalid_grant|expired or revoked|토큰 갱신 실패/i.test(String(r?.error || ''));
+async function startGoogleCalendarAuth(reason = '') {
+  const r = await api('/api/calendar/google/auth').catch((er) => ({ error: er.message }));
+  if (r.error) { toast(r.error, 8000, 'danger'); return false; }
+  if (reason) toast(reason, 6000);
+  window.open(r.url, '_blank');
+  return true;
+}
+
 async function calSyncAll() {
   const g = CAL.data?.google || {}, ms = CAL.data?.ms || {};
   const msgs = [];
@@ -148,6 +157,12 @@ async function calSyncAll() {
   }
   if (g.connected) {
     const r = await api('/api/calendar/google/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
+    if (!r.ok && isGoogleTokenError(r)) {
+      await startGoogleCalendarAuth('구글 토큰이 만료되어 재인증 창을 열었습니다. 인증을 완료해 주세요.');
+      await loadCalendar();
+      paintCalendar();
+      return;
+    }
     msgs.push(r.ok ? `구글 ${r.primary}건` : `구글 실패: ${r.error}`);
   }
   toast(msgs.length ? `동기화 완료 · ${msgs.join(' · ')}` : '연결된 캘린더 없음', 6000);
@@ -244,10 +259,16 @@ function calIntegrationsDrawer() {
       </div>
     </div>
     <div class="rcard">
-      <div class="uh"><b>Google 캘린더</b><span class="badge">${g.connected ? '연결됨' : g.configured ? '인증 대기' : '미설정'}</span></div>
-      <div class="empty" style="padding:0">${g.connected ? `${esc(g.account || '')} · 마지막 동기화 ${g.lastSync ? new Date(g.lastSync).toLocaleString(calLoc) : '없음'}` : 'OAuth 클라이언트 설정 후 허브 일정과 Google 캘린더를 동기화합니다.'}</div>
-      <div class="row" style="margin-top:4px">
-        ${!g.configured ? '<button data-ci="gsetup">연결 안내</button>' : !g.connected ? '<button class="primary" data-ci="gauth">구글 계정 연결</button>' : `<button data-ci="gsync">${ico.refresh || ''} 지금 동기화</button>`}
+      <div class="uh"><b>Google 캘린더</b><span class="badge${isGoogleTokenError(g) ? ' warn' : ''}">${isGoogleTokenError(g) ? '재인증 필요' : g.connected ? '연결됨' : g.configured ? '인증 대기' : '미설정'}</span></div>
+      <div class="empty" style="padding:0">${isGoogleTokenError(g) ? `토큰이 만료되거나 취소되었습니다. 다시 인증하면 즉시 복구됩니다.${g.error ? ` (${esc(g.error)})` : ''}` : g.connected ? `${esc(g.account || '')} · 마지막 동기화 ${g.lastSync ? new Date(g.lastSync).toLocaleString(calLoc) : '없음'}` : 'OAuth 클라이언트 설정 후 허브 일정과 Google 캘린더를 동기화합니다.'}</div>
+      <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
+        ${!g.configured
+          ? '<button data-ci="gsetup">연결 안내</button>'
+          : !g.connected
+            ? '<button class="primary" data-ci="gauth">구글 계정 연결</button>'
+            : isGoogleTokenError(g)
+              ? `<button class="primary" data-ci="gauth">구글 다시 인증</button><button data-ci="gsync">${ico.refresh || ''} 다시 시도</button>`
+              : `<button data-ci="gsync">${ico.refresh || ''} 지금 동기화</button><button class="ghost" data-ci="gauth">다시 인증</button>`}
       </div>
     </div>`;
   const d = openDrawer({ title: '외부 캘린더 연동 관리', bodyHTML: body, width: 460 });
@@ -262,13 +283,16 @@ function calIntegrationsDrawer() {
     }
     if (ci === 'gsync') {
       const r = await api('/api/calendar/google/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
+      if (!r.ok && isGoogleTokenError(r)) {
+        d.close();
+        await startGoogleCalendarAuth('구글 토큰이 만료되어 재인증 창을 열었습니다. 인증을 완료해 주세요.');
+        await loadCalendar(); return paintCalendar();
+      }
       toast(r.ok ? `구글 동기화 완료 (${r.primary}건)` : `실패: ${r.error}`, 6000);
       d.close(); await loadCalendar(); return paintCalendar();
     }
     if (ci === 'gauth') {
-      const r = await api('/api/calendar/google/auth').catch((er) => ({ error: er.message }));
-      if (r.error) return toast(r.error, 8000, 'danger');
-      d.close(); return void window.open(r.url, '_blank');
+      d.close(); return void startGoogleCalendarAuth();
     }
   });
 }

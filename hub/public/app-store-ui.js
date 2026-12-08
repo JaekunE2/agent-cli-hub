@@ -406,7 +406,7 @@
     catch (err) {
       $('#astCta', box).innerHTML = `<span class="ast-badge warn" role="alert">${esc(err.message)}</span>`;
       $('#astMain', box).innerHTML = `<div class="ast-empty">${art('error')}<p>패키지를 확인하지 못했습니다.</p></div>`;
-      $('#astSide', box).innerHTML = '';
+      $('#astSide', box).replaceChildren();
       return;
     }
     if (!box.isConnected) return;
@@ -595,7 +595,7 @@
     let timer = null;
     const check = async () => {
       const repo = input.value.trim();
-      if (!repo) { out.innerHTML = ''; return; }
+      if (!repo) { out.replaceChildren(); return; }
       out.innerHTML = '<div class="ast-skel ast-skel-line" style="width:40%"></div><div class="ast-skel ast-skel-line" style="width:55%"></div><div class="ast-skel ast-skel-line" style="width:35%"></div>';
       const r = await api('/api/apps-store/inspect', { method: 'POST', body: { repo } }).catch((e) => ({ checks: [{ label: '검사', pass: false, detail: e.message }] }));
       if (input.value.trim() !== repo) return;

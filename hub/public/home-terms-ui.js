@@ -430,9 +430,18 @@ function homeGroupResourcesHTML() {
     const statusTxt = busyN ? `작업 중 ${busyN}` : inputN ? `입력 대기 ${inputN}` : terms.length ? `대기 ${terms.length}` : '세션 없음';
     const cliTxt = cliCounts.size ? [...cliCounts.entries()].map(([k, n]) => `${k} ${n}`).join(' · ') : '';
     const procTxt = m && m.procCount > 0 ? `프로세스 ${m.procCount}` : '';
+    const topProcTxt = m && Array.isArray(m.topProcs) && m.topProcs.length
+      ? m.topProcs.map((tp) => `${tp.name} ${fmtMemBytes(tp.ramBytes)}${tp.count > 1 ? `(${tp.count})` : ''}`).join(' · ')
+      : '';
     const subParts = [statusTxt, cliTxt, procTxt].filter(Boolean).join(' · ');
 
     const extraParts = [];
+    if (m && m.playwrightProcs > 0) {
+      extraParts.push(`<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:3px 0;border-top:1px dashed var(--line);font-size:12px">
+        <span class="badge warn">Playwright 브라우저</span>
+        <span class="ums" style="margin:0;font-variant-numeric:tabular-nums">${m.playwrightProcs}개 프로세스 · ${fmtMemBytes(m.playwrightRamBytes)} (그룹 메모리에 포함)</span>
+      </div>`);
+    }
     // Show remote server(s) actually used by or linked to this session group (auto-detected via SSH/TCP + manual links + GPU jobs)
     const usedRemoteIds = new Set(hostIds);
     for (const rid of (m?.remoteHosts || [])) {
@@ -486,6 +495,7 @@ function homeGroupResourcesHTML() {
             ${busyN ? '<span class="badge ok" style="font-size:10.5px;padding:1px 6px">실행 중</span>' : ''}
           </div>
           <div class="grp-res-sub">${esc(subParts)}</div>
+          ${topProcTxt ? `<div class="grp-res-sub" style="opacity:.85">${esc(topProcTxt)}</div>` : ''}
         </div>
         <div class="grp-res-cell" data-label="CPU">${cpuCell}</div>
         <div class="grp-res-cell" data-label="메모리">${ramCell}</div>
@@ -506,14 +516,25 @@ function homeGroupResourcesHTML() {
     ...(unassignedTerms.length ? [renderLocalRow({ id: '__other__', name: '기타 (미배정 터미널)', color: 'var(--muted)', resources: [] }, unassignedTerms, { isOther: true })] : []),
   ].join('');
 
+  const orphanPwN = Number(state.groupMetricsSummary?.orphanPlaywrightProcs || 0);
+  const orphanPwBytes = Number(state.groupMetricsSummary?.orphanPlaywrightRamBytes || 0);
+  const orphanPwBanner = orphanPwN > 0
+    ? `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--panel2);font-size:12px">
+        <div class="row" style="gap:6px;align-items:center">
+          <span class="badge lim">고아 Playwright</span>
+          <span>종료된 세션에서 남은 브라우저 ${orphanPwN}개 · ${fmtMemBytes(orphanPwBytes)}</span>
+        </div>
+      </div>`
+    : '';
+
   const bodyHtml = cards
     ? `<div class="grp-res-list">
         <div class="grp-res-hd">
           <span>세션 그룹 (로컬)</span><span>CPU</span><span>메모리</span><span>GPU</span><span>디스크 I/O</span><span>네트워크</span><span style="text-align:right">리소스</span>
         </div>
         ${cards}
-      </div>`
-    : '<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 리소스를 한눈에 볼 수 있습니다.</div>';
+      </div>${orphanPwBanner}`
+    : `<div class="empty" style="padding:16px">생성된 세션 그룹이 없습니다. 우측 “그룹 관리”에서 세션 그룹을 만들면 그룹별 리소스를 한눈에 볼 수 있습니다.</div>${orphanPwBanner}`;
 
   return `<section class="sheet" style="margin-top:14px">
     <div class="sheet-hd">
@@ -1015,9 +1036,7 @@ function viewTerms() {
     const closeBtn = e.target.closest('[data-term-close]');
     if (closeBtn) {
       e.stopPropagation();
-      await api('/api/term/close', { method: 'POST', body: { id: closeBtn.dataset.termClose } });
-      await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
-      return viewTerms();
+      return confirmAndCloseTerm(closeBtn.dataset.termClose, { triggerBtn: closeBtn, onClosed: () => { if (state.sel.kind === 'terms') viewTerms(); } });
     }
     const rrBtn = e.target.closest('[data-rrefresh]');
     if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; paintTermsBody(); }); return; }

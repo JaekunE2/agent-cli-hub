@@ -10,6 +10,7 @@ const CACHE_FILE = path.join(__dirname, '.search-cache.json.gz');
 const { counters: codexCounters } = require('./codex-token-events');
 const CACHE_VER = 11;
 const { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork } = require('./chat-work-result');
+const { unwrapChatPrompt } = require('./project-prompt');
 
 const emptyTokens = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
 function normalizeTokens(t) {
@@ -267,7 +268,29 @@ class SearchIndex {
   load() {
     try {
       const j = JSON.parse(zlib.gunzipSync(fs.readFileSync(CACHE_FILE)).toString('utf8'));
-      if (j.v === CACHE_VER) for (const d of j.docs) this.docs.set(d.id, d);
+      if (j.v === CACHE_VER) {
+        for (const d of j.docs) {
+          if (Array.isArray(d.msgs)) {
+            for (const m of d.msgs) {
+              if (m?.role === 'user' && typeof m.text === 'string' && m.text.startsWith('Read the entire UTF-8 file at "')) {
+                const unwrapped = unwrapChatPrompt(m.text);
+                if (unwrapped !== m.text) {
+                  m.text = unwrapped.slice(0, 24000);
+                  this.dirty = true;
+                }
+              }
+            }
+          }
+          if (typeof d.firstPrompt === 'string' && d.firstPrompt.startsWith('Read the entire UTF-8 file at "')) {
+            const firstUser = d.msgs?.find((m) => m?.role === 'user' && m.text);
+            if (firstUser) {
+              d.firstPrompt = cleanPromptTitle(firstUser.text);
+              this.dirty = true;
+            }
+          }
+          this.docs.set(d.id, d);
+        }
+      }
     } catch {}
   }
 
@@ -378,7 +401,8 @@ class SearchIndex {
       const stream = fs.createReadStream(file, { start: doc.offset, end: end - 1 });
       let rest = Buffer.alloc(0), consumed = doc.offset;
       const pushMsg = (msg) => {
-        const text = String(msg.text || '').slice(0, 24000);
+        const raw = msg.role === 'user' ? unwrapChatPrompt(msg.text) : msg.text;
+        const text = String(raw || '').slice(0, 24000);
         const last = doc.msgs[doc.msgs.length - 1];
         if (last && last.role === 'assistant' && msg.role === 'assistant' && last.text === text) return;
         doc.msgs.push({ ...msg, text });
@@ -427,7 +451,7 @@ class SearchIndex {
         if (!r.msg) return;
         if (r.msg.role === 'assistant' && !r.msg.text.startsWith('⚙')) doc.limit = null;
         if (r.msg.role === 'user' && !doc.firstPrompt) {
-          const clean = cleanPromptTitle(r.msg.text);
+          const clean = cleanPromptTitle(unwrapChatPrompt(r.msg.text));
           if (clean && !codexNoise(clean)) doc.firstPrompt = clean;
         }
         const next = doc.msgs.length;
@@ -488,7 +512,7 @@ class SearchIndex {
           doc._agyWorkAnswer = null;
           doc._agyWorkReason = '';
         }
-        if (r.msg.role === 'user' && !doc.firstPrompt) doc.firstPrompt = cleanPromptTitle(r.msg.text);
+        if (r.msg.role === 'user' && !doc.firstPrompt) doc.firstPrompt = cleanPromptTitle(unwrapChatPrompt(r.msg.text));
         pushMsg(r.msg);
         if (doc._work && r.msg.role === 'assistant' && doc.msgs.at(-1)?.role === 'assistant') {
           const result = finishWork(doc._work, consumed);
@@ -546,7 +570,7 @@ class SearchIndex {
           if (cmdNote) doc.msgs.push({ role: 'assistant', text: cmdNote, ts: e.timestamp });
           return;
         }
-        if (e.type === 'user' && !doc.firstPrompt && !e.isCompactSummary && !text.startsWith('This session is being continued') && !text.startsWith('⚙')) { const c = cleanPromptTitle(text); if (c && !isNoise(c)) doc.firstPrompt = c; }
+        if (e.type === 'user' && !doc.firstPrompt && !e.isCompactSummary && !text.startsWith('This session is being continued') && !text.startsWith('⚙')) { const c = cleanPromptTitle(unwrapChatPrompt(text)); if (c && !isNoise(c)) doc.firstPrompt = c; }
         if (e.type === 'user' && !e.isCompactSummary) doc._work = workState();
         pushMsg({ role: e.type, text, ts: e.timestamp });
         if (e.type === 'assistant' && e.message?.stop_reason === 'end_turn' && !e.isApiErrorMessage) {

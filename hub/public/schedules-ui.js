@@ -14,7 +14,7 @@ function viewSchedules() {
   const notice = $('[data-schedule-note]', view);
   const error = $('[data-schedule-error]', view);
   const create = $('[data-schedule-create]', $('#bar'));
-  let items = [], capabilities = [], apps = [];
+  let items = [], capabilities = [], apps = [], activateOnSave = false;
   let requestedHistory = state.sel.id;
   let history, editor, stopped, busy, refreshTask, queued;
   let filterState = 'all', filterQuery = '';
@@ -82,6 +82,7 @@ function viewSchedules() {
           if (stopped) break;
           items = result.items;
           capabilities = result.capabilities.cli;
+          activateOnSave = result.capabilities.activateOnSave === true;
           apps = result.capabilities.apps || [];
           create.disabled = !local || !(capabilities.length || apps.length) || Boolean(busy);
           notice.textContent = !local ? '원격 접속에서는 스케줄과 이력을 볼 수 있습니다.'
@@ -109,7 +110,7 @@ function viewSchedules() {
       if (stopped) return;
       editor?.close();
       history?.close();
-      editor = openScheduleForm({ item, projects, capabilities, apps, onSaved: refresh, onClose: () => { editor = null; } });
+      editor = openScheduleForm({ item, projects, capabilities, apps, activateOnSave, onSaved: refresh, onClose: () => { editor = null; } });
     } catch (cause) { if (!stopped) error.textContent = cause.message; }
   };
 
@@ -234,6 +235,10 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
       : (sessName ? `${sessName}${item.target.cwd ? ` (${base(item.target.cwd)})` : ''}` : (base(item.target.cwd) || '일반 세션'));
     const cadence = formatScheduleCadence(item.trigger);
     const summary = [target, item.target.cli && !isApp ? providerName(item.target.cli) : '', cadence].filter(Boolean).join(' · ');
+    const lastTermId = item.lastRun?.targetSnapshot?.termId ? String(item.lastRun.targetSnapshot.termId) : '';
+    const liveLastTerm = lastTermId && (state.terms || []).find(t => String(t.id) === lastTermId && t.exited === null);
+    const liveTermLink = liveLastTerm
+      ? `<a href="#term:${encodeURIComponent(lastTermId)}" class="btn-sm" data-schedule-term="${esc(lastTermId)}" style="text-decoration:none;border:1px solid var(--line);padding:3px 9px;border-radius:6px">세션 보기 ↗</a>` : '';
     return `<li class="schedule-card">
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
         <span class="schedule-badge ${active ? 'ok' : 'warn'}">${active ? '활성' : '일시정지됨'}</span></div>
@@ -247,6 +252,7 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
           + button(active ? 'pause' : 'resume', active ? '일시정지' : '재개', Boolean(busy) || (!active && !runner), '', !active ? noRunnerTip : '')
           + button('run', '즉시 실행', Boolean(busy) || !runner, '', noRunnerTip) : ''}
         ${button('history', '실행 이력')}
+        ${liveTermLink}
         ${local && typeof item.prompt === 'string' ? button('delete', '삭제', Boolean(busy), 'danger ghost sch-del-btn') : ''}
       </div></li>`;
   }).join('')}</ul>`;

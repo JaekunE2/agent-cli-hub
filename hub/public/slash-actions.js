@@ -16,7 +16,7 @@ function slashCalendarFields(input) {
   return { date, tokens };
 }
 
-async function openSlashSchedule(args, ctx, isCurrent) {
+async function openSlashSchedule(args, ctx, isCurrent, proposal) {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
     throw new Error('스케줄 등록은 Hub가 실행 중인 PC에서 사용할 수 있습니다.');
   }
@@ -27,12 +27,14 @@ async function openSlashSchedule(args, ctx, isCurrent) {
     || (ctx.term && p.termIds?.some(id => String(id) === String(ctx.term.id))));
   const projectTask = project?.tasks?.find(t => t.id === task?.taskId);
   const capabilities = schedules.capabilities.cli;
-  const accountIds = capabilities.find(cli => cli.id === ctx.agent)?.accountIds || [];
+  if (proposal && !capabilities.some(cli => cli.id === ctx.agent)) {
+    throw new Error('이 세션의 CLI는 스케줄을 지원하지 않습니다.');
+  }
   openScheduleForm({
-    projects, capabilities, defaults: {
-      prompt: args, target: {
+    projects, capabilities, activateOnSave: schedules.capabilities.activateOnSave, defaults: {
+      name: (proposal?.name || args.trim().split('\n')[0]).slice(0, 120), prompt: args, trigger: proposal?.trigger, target: {
         cwd: ctx.cwd, cli: capabilities.some(cli => cli.id === ctx.agent) ? ctx.agent : undefined,
-        accountId: accountIds.includes(ctx.accountId) ? ctx.accountId : undefined,
+        accountId: ctx.accountId || undefined,
         sessionId: ctx.sid, termId: ctx.term?.exited === null ? ctx.term.id : '',
         sessionLabel: ctx.term ? termLabel(ctx.term) : ctx.sid ? sessionLabel(recentSession(ctx.sid) || { sessionId: ctx.sid }) : '',
         projectId: project?.id, version: projectTask?.version ?? project?.versions?.at(-1)?.number, taskId: projectTask?.id,
@@ -40,6 +42,21 @@ async function openSlashSchedule(args, ctx, isCurrent) {
     },
   });
 }
+
+window.openDotScheduleProposal = async function (proposal) {
+  const id = /^t:(\d+)$/i.exec(proposal.target)?.[1];
+  if (!id || typeof proposal.prompt !== 'string' || !proposal.prompt.trim() || proposal.prompt.length > 16000 ||
+      typeof proposal.name !== 'string' || !proposal.name.trim() || !proposal.trigger) {
+    throw new Error('예약 초안의 실행 세션, 이름, 작업 내용과 주기를 확인하세요.');
+  }
+  const { terms } = await api('/api/overview', { requireOk: true });
+  const term = terms?.find(t => String(t.id) === id && t.exited === null && !t.operator);
+  if (!term) throw new Error('예약하려는 세션이 열려 있지 않습니다.');
+  await scheduleRequest('/preview', { method: 'POST', body: { trigger: proposal.trigger } });
+  await openSlashSchedule(proposal.prompt, {
+    term, cwd: term.cwd, agent: term.agent, sid: term.sessionId, accountId: term.account?.id || 'default',
+  }, () => true, proposal);
+};
 
 async function runHubSlash(entry, args, ctx, isCurrent) {
   switch (entry.name) {

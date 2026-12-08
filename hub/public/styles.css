@@ -322,11 +322,11 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
 .srow-open .srow-t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 .srow-t { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; color: var(--text); }
 .srow.sel .srow-t { font-weight: 650; color: var(--accent); }
-.srow-s { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; display: flex; align-items: center; gap: 4px; }
-.srow-tag { font-size: 11.5px; font-weight: 600; padding: 1px 6px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--panel) 70%, var(--panel2)); color: var(--muted); border: 1px solid var(--line); line-height: 17px; flex: none; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+.srow-s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; display: flex; align-items: center; gap: 3px; }
+.srow-tag { font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--panel) 70%, var(--panel2)); color: var(--muted); border: 1px solid var(--line); line-height: 16px; flex: none; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
 .srow-tag.proj { color: var(--muted); background: color-mix(in srgb, var(--text) 6%, transparent); border-color: var(--line-strong); }
 .srow-tag.busy { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); border-color: color-mix(in srgb, var(--warn) 28%, transparent); }
-.srow-status { gap: 4px; padding-inline: 6px; font-weight: 700; }
+.srow-status { gap: 4px; padding-inline: 5px; font-weight: 700; }
 .srow-status::before { content: ''; width: 7px; height: 7px; flex: none; }
 .srow-status.busy::before { background: currentColor; clip-path: polygon(10% 0, 100% 50%, 10% 100%); }
 .srow-status.waiting { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-color: color-mix(in srgb, var(--ok) 32%, transparent); }
@@ -359,6 +359,9 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .sgrp-name { font-size: 11.5px; font-weight: 650; color: var(--text); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; user-select: none; }
 .sgrp-act { width: 22px; height: 22px; min-height: 22px; padding: 0; color: var(--muted); margin-inline-start: auto; flex: none; }
 .sgrp-body { padding-left: 8px; border-left: 1px solid color-mix(in srgb, var(--line-strong) 75%, transparent); margin-left: 11px; display: flex; flex-direction: column; gap: 2px; }
+.branch-tree-line { padding-inline-start: calc(var(--branch-depth) * 8px); }
+.branch-tree-line .srow-s { flex-wrap: wrap; }
+.branch-tree-line .srow-s > * { flex: none; }
 .side-group-btn { width: 24px; height: 24px; min-height: 0; padding: 0; color: var(--muted); }
 .sgrp-swatches { display: inline-flex; gap: 6px; align-items: center; }
 .sgrp-swatch { width: 18px; height: 18px; min-height: 18px; padding: 0; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
@@ -375,6 +378,7 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .sgrp-assign-main small { font-size: 11px; color: var(--muted); }
 .ssec-act.on { color: var(--accent); background: var(--sel); }
 .srow-end { display: flex; align-items: center; gap: 3px; flex: none; }
+.srow:not(:hover):not(:focus-within) .srow-end > :is(.side-group-btn, .side-close-term, .side-rename, .record-delete, .fav:not(.on)) { display: none; }
 .srow-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .srow .fav, .srow .record-delete, .srow .side-rename, .srow .side-group-btn, .srow .side-close-term { opacity: 0; transition: opacity .12s; }
 .srow:hover .fav, .srow:focus-within .fav, .srow .fav.on,
@@ -522,7 +526,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 @keyframes hub-card-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* Command Palette Modal */
-.cmdk-backdrop { position: fixed; inset: 0; background: rgba(9, 11, 16, .48); backdrop-filter: blur(3px); z-index: 75; display: flex; justify-content: center; align-items: flex-start; padding-top: min(14vh, 110px); }
+.cmdk-backdrop { position: fixed; inset: 0; background: rgba(9, 11, 16, .52); z-index: 75; display: flex; justify-content: center; align-items: flex-start; padding-top: min(14vh, 110px); }
 .cmdk-box { width: min(588px, 92vw); max-height: 70vh; background: var(--popover); border: 1px solid var(--line-strong); border-radius: var(--radius-xl); box-shadow: var(--shadow-high); display: flex; flex-direction: column; overflow: hidden; }
 .cmdk-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .cmdk-top input { flex: 1; border: 0; background: transparent; font-size: 14.5px; min-height: 30px; padding: 0; outline: none; box-shadow: none !important; }
@@ -564,7 +568,6 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 .chat-scroll::-webkit-scrollbar { display: none; }
 .chat-scroll > .chat { width: 100%; max-width: min(100%, 1360px); margin-inline: auto; }
 .chat :is(#chatMsgsHost, #chatLiveHost) > :is(.msg, .toolgrp, .chat-day, .chat-unread-divider, .chat-lineage, .h-empty-card, .empty) { width: 100%; max-width: 880px; margin-inline: auto; }
-.chat :is(#chatMsgsHost, #chatLiveHost) > .msg.assistant:has(.codeblk, .mdtw, .mermaid-card, .chat-result-previews, .chat-work-card) { max-width: 100%; }
 .chat-reply-bar { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 10px clamp(12px, 2vw, 24px) 12px; }
 .chat-reply-bar.compact { padding: 8px 12px 10px; }
 .is-session-drop-target .chat-reply-in { outline: 2px solid var(--accent); outline-offset: 2px; transform: scale(1.008); }

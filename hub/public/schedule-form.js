@@ -1,4 +1,4 @@
-function openScheduleForm({ item, projects, capabilities, defaults, apps = [], onSaved = () => {}, onClose }) {
+function openScheduleForm({ item, projects, capabilities, defaults, apps = [], activateOnSave = false, onSaved = () => {}, onClose }) {
   const drawer = openDrawer({
     title: item ? '스케줄 편집' : '스케줄 만들기',
     width: 640,
@@ -6,8 +6,8 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], o
     onClose,
     bodyHTML: `<form class="schedule-form">
       <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || defaults?.name || '')}"></label>
-      ${scheduleTriggerFields()}
       ${scheduleTargetFields()}
+      ${scheduleTriggerFields()}
       <label>프롬프트 <textarea name="prompt" required maxlength="16000" rows="4" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
       <details class="sch-advanced">
         <summary>고급 옵션 (참조 폴더 · 동시 실행 · 제한 시간)</summary>
@@ -22,9 +22,10 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], o
             </select></label>
             <label>제한 시간 (초) <input name="timeoutSec" type="number" required min="30" max="3600" value="${item?.timeoutSec ?? 900}"></label>
           </div>
-          <p class="sch-help">동시 실행: 이전 작업이 안 끝났을 때의 동작 · 놓친 실행(Misfire): PC 절전/종료로 예약 시각을 놓쳤을 때의 동작입니다.</p>
+          <p class="sch-help">이전 작업이 끝나지 않았거나 PC 절전 등으로 예약 시각을 놓쳤을 때의 동작을 정합니다.</p>
         </div>
       </details>
+      ${!item && activateOnSave ? '<label class="schedule-activate"><input type="checkbox" name="activate"> 저장 후 다음 예약부터 실행</label>' : ''}
       <p role="status" data-form-error></p>
     </form>`,
     footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-schedule-save>저장</button>',
@@ -47,6 +48,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], o
       misfire: fields.misfire.value, timeoutSec: fields.timeoutSec.valueAsNumber,
     };
     if (body.target.appId) delete body.prompt;
+    if (fields.activate?.checked) body.activate = true;
     if (!body.name || (!body.target.appId && !body.prompt.trim())) {
       error.textContent = '이름과 프롬프트를 입력하세요.';
       return;
@@ -60,7 +62,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], o
     try {
       await scheduleRequest(item ? schedulePath(item.id) : '', { method: item ? 'PATCH' : 'POST', body });
       drawer.close();
-      if (!item) toast('스케줄을 저장했습니다 (일시정지 상태 · 실행하려면 재개를 누르세요)');
+      if (!item) toast(body.activate ? '활성 스케줄을 저장했습니다.' : '스케줄을 일시정지 상태로 저장했습니다.');
       onSaved();
     } catch (cause) {
       error.textContent = cause.message;

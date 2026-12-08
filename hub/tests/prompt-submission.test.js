@@ -4,6 +4,8 @@ const { createSessionRoutes } = require('../routes-sessions');
 const { dispatchTerminalPrompt } = require('../term-manager');
 const { PTY_KEYS } = require('../immediate-send');
 const { prepareAgyPrompt } = require('../project-prompt');
+const { codexGoalContext } = require('../codex-goal');
+const { writeInteractiveTerm } = require('../interactive-term-input');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -16,19 +18,22 @@ const hook = ['SessionStart hooks', 'space/enter toggle · esc back'];
 const unknown = ['Do you want to use this API key?', '  Yes', '❯ No (recommended)', 'Enter to confirm · Esc to cancel'];
 
 async function replay(target, frames, { resend = false, cli = 'codex', text = message, immediate = false,
-  resendFrames, beforeReady = [], baseDir } = {}) {
+  resendFrames, beforeReady = [], baseDir, recordedOnEnter } = {}) {
   const writes = [];
+  const msgs = [];
   const term = { id: '1', exited: null, meta: { projectTask: {} } };
   let offset = 0;
   const read = () => beforeReady.shift() || frames[Math.min(writes.length - offset, frames.length - 1)];
   const write = (data) => {
     writes.push(data.replace(/^\x1b\[200~|\x1b\[201~$/g, ''));
+    if (data === PTY_KEYS.enter && recordedOnEnter) msgs.push({ role: 'user', text: recordedOnEnter, ts: new Date().toISOString() });
     return { ok: true };
   };
   term.proc = { write };
   const status = () => read().includes(running[0]) ? 'busy' : 'idle';
   const hub = {
     baseDir,
+    ...(recordedOnEnter && { index: { get: () => ({ msgs }) }, termSessionId: () => 'goal-fixture' }),
     PTY_KEYS, terms: new Map([[term.id, term]]), agentOf: () => cli, isCodexTerm: () => cli === 'codex',
     readTerm: read, touchUserInput() {}, codexStatus: status, claudeStatus: status, agyStatus: status,
     waitFor: async (check) => check(), sleep: async () => {}, consoleSubmitDelay: () => 0, consoleInputAt: new Map(),
@@ -53,6 +58,97 @@ async function replay(target, frames, { resend = false, cli = 'codex', text = me
   }
   return { ok, writes };
 }
+
+test('Codex confirms a busy /goal from its recorded objective without sending a second Enter', async () => {
+  const value = '검토 내용을 "다섯 번" 확인하고 C:\\fixture 결과를 요약합니다.';
+  const text = '/goal ' + value;
+  const event = objective => `<codex_internal_context source="user_goal">\nUser set the goal: ${JSON.stringify(objective)}\nUser set goal status: "active".\n</codex_internal_context>`;
+  const pending = [running[0], `› ${text}`];
+  const frames = [running, pending, pending];
+  assert.deepEqual(codexGoalContext(event(value)), { command: text });
+  assert.deepEqual(await replay('term', frames, { text, recordedOnEnter: event(value) }),
+    { ok: true, writes: [text, PTY_KEYS.enter] });
+  assert.deepEqual(await replay('term', frames, { text, recordedOnEnter: event('다른 목표') }),
+    { ok: false, writes: [text, PTY_KEYS.enter] });
+  assert.deepEqual(await replay('console', [running, pending, [running[0], 'Goal active. Objective: ' + value, ...ready]], { text }),
+    { ok: true, writes: [text, PTY_KEYS.enter] });
+});
+
+test('Codex completes chat submission after xterm replies and a late activity update, but stops for actual typing', async () => {
+  const reports = '\x1b]11;rgb:0000/0000/0000\x1b\\\x1bP1$r2 q\x1b\\\x1b[1;1R';
+  for (const typeDuringSubmit of [false, true]) {
+    const writes = [];
+    const userInputs = [];
+    const term = { id: '1', exited: null, lastInputAt: 100, proc: { write: async data => {
+      writes.push(data);
+      return { ok: true };
+    } } };
+    let frame = ready;
+    const hub = {
+      terms: new Map([[term.id, term]]),
+      readTerm: () => frame, codexStatus: () => frame === running ? 'busy' : 'idle',
+      termMonitor: { onInput: (_term, data) => userInputs.push(data.replace(/^\x1b\[200~|\x1b\[201~$/g, '')) },
+      touchUserInput: () => { term.lastInputAt = 200; },
+      sleep: async () => {}, waitFor: async check => check(),
+      workspaceExecution: { guardTerm: async () => {
+        if (typeDuringSubmit && frame === draft) await writeInteractiveTerm(hub, term, 'x');
+      } },
+      ptyPost: async (_id, _op, { data }) => {
+        data = data.replace(/^\x1b\[200~|\x1b\[201~$/g, '');
+        writes.push(data);
+        if (data === message) {
+          frame = draft;
+          await writeInteractiveTerm(hub, term, reports);
+          hub.touchUserInput(term);
+        } else if (data === PTY_KEYS.enter) frame = running;
+        return { ok: true };
+      },
+    };
+    const result = dispatchTerminalPrompt(hub, term, message, { cli: 'codex' });
+    if (typeDuringSubmit) {
+      await assert.rejects(result, error => error.delivery === 'not-sent' && /입력 상태가 바뀌었습니다/.test(error.message));
+      assert.deepEqual(writes, [message, reports, 'x']);
+      assert.deepEqual(userInputs, [message, 'x']);
+    } else {
+      await result;
+      assert.deepEqual(writes, [message, reports, PTY_KEYS.enter]);
+      assert.deepEqual(userInputs, [message, PTY_KEYS.enter]);
+    }
+  }
+});
+
+test('terminal replies batched with a real newline or input still count as a user edit', async () => {
+  const report = '\x1b]10;rgb:ffff/ffff/ffff\x1b\\';
+  const term = { exited: null, proc: { write: async () => ({ ok: true }) } };
+  let touches = 0;
+  const hub = { touchUserInput: () => touches++ };
+  await writeInteractiveTerm(hub, term, report);
+  assert.equal(term._interactiveInputSeq, undefined);
+  await writeInteractiveTerm(hub, term, report + '\n');
+  await writeInteractiveTerm(hub, term, report + '실제 입력');
+  assert.equal(term._interactiveInputSeq, 2);
+  assert.equal(touches, 1);
+});
+
+test('Codex chat presents recorded goal commands without altering the source transcript', async () => {
+  const wrap = body => `<codex_internal_context source="user_goal">\n${body}\n</codex_internal_context>`;
+  const raw = wrap(`User set the goal: ${JSON.stringify('검토 "다섯 번"')}\nUser set goal status: "active".`);
+  const doc = { agent: 'codex', msgs: [
+    { role: 'user', text: raw },
+    { role: 'user', text: wrap('User set goal status: "paused".') },
+    { role: 'user', text: wrap('User cleared the goal.') },
+  ] };
+  const hub = { index: { get: () => doc, updateFile: async () => {} }, terms: new Map(), sessionDisplayTitle: () => 'Fixture',
+    projects: { hidden: () => new Set() }, validSessionId: id => id === 'goal-fixture',
+    conversationBranches: { resolveLinks() {}, getMsgEdits: () => ({}), rev: () => 0, lineageFor: () => ({}) } };
+  const { handleSessionRoutes } = createSessionRoutes(hub);
+  let response;
+  const url = new URL('/api/transcript?id=goal-fixture', 'http://localhost');
+  await handleSessionRoutes(url.pathname, url, { method: 'GET' }, {}, async () => ({}),
+    (_res, _code, payload) => { response = payload; }, () => true);
+  assert.deepEqual(response.messages.map(message => message.text), ['/goal 검토 "다섯 번"', '/goal pause', '/goal clear']);
+  assert.equal(doc.msgs[0].text, raw);
+});
 
 test('Windows AGY submits a UTF-8 file reference when PTY paste would lose punctuation', { skip: process.platform !== 'win32' }, async (t) => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-agy-prompt-'));

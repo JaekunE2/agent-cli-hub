@@ -18,9 +18,10 @@ function finish(run, status, reason, now, result = {}, sensitive = []) {
   const finishedAt = result.finishedAt || iso(now);
   Object.assign(run, {
     status, reason, startedAt, finishedAt, durationMs: startedAt ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)) : null,
-    exitCode: result.exitCode ?? null, sessionId: result.sessionId ?? null,
+    exitCode: result.exitCode ?? null, sessionId: result.sessionId ?? run.sessionId ?? null,
     outputSummary: summarize(result.outputSummary, sensitive), errorSummary: summarize(result.errorSummary, sensitive),
   });
+  if (result.termId && run.targetSnapshot) run.targetSnapshot.termId = String(result.termId);
   delete run.cancelRequestedAt;
   if (status === 'succeeded' && result.appOutput && run.targetSnapshot?.appId) run.appOutput = result.appOutput;
 }
