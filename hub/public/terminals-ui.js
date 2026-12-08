@@ -758,6 +758,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || screen.hasSelection())) { copyText(screen.getSelection()); screen.clearSelection(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'v') { pasteWithShift = !!e.shiftKey; return false; }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && k === 'j') return false;
+    if ((e.altKey || e.ctrlKey) && !e.metaKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return false;
     return true;
   });
   wrapEl.addEventListener('contextmenu', (e) => { if (screen?.hasSelection()) { e.preventDefault(); copyText(screen.getSelection()); screen.clearSelection(); } });

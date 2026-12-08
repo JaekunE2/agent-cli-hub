@@ -539,14 +539,16 @@ document.addEventListener('keydown', e => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || !e.altKey || e.ctrlKey || e.metaKey ||
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.metaKey ||
       $('dialog[open], .drw-backdrop, .dlg, .modal-bg')) return;
-  if (!e.shiftKey && e.code === 'KeyO') {
+  const altOnly = e.altKey && !e.ctrlKey;
+  const ctrlOnly = e.ctrlKey && !e.altKey;
+  if (altOnly && !e.shiftKey && e.code === 'KeyO') {
     if (!['term', 'recent', 'console'].includes(state.sel.kind)) return;
     if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
     if (!window.ACH_PREVIEW?.hasActive()) return;
     window.ACH_PREVIEW.togglePanel('refs');
-  } else if (e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+  } else if ((altOnly || ctrlOnly) && e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row =>
       /^(term|recent|console):/.test(row.dataset.key) && !row.closest('[hidden]'));
     const keys = [...new Set(rows.map(row => row.dataset.key))];
@@ -558,7 +560,7 @@ document.addEventListener('keydown', e => {
       e.stopPropagation();
       return;
     }
-    rows.find(row => row.dataset.key === keys[next]).click();
+    rows.find(row => row.dataset.key === keys[next])?.click();
   } else return;
   e.preventDefault();
   e.stopPropagation();
