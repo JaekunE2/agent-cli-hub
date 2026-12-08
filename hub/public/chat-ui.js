@@ -592,7 +592,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
     const hasNarrowCodexSpinner = (lines) => {
       if (!Array.isArray(lines) || !lines.length) return false;
-      const tail = lines.slice(-10);
+      const tail = lines.slice(-15);
       for (let i = tail.length - 1; i >= 0; i--) {
         const line = String(tail[i] ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
         if (/^\s*Worked for\b/i.test(line)) return false;
@@ -603,6 +603,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const procBusy = liveProc?.status === 'busy';
     const hasFreshTermStatus = !!(termRead?.ok && termRead?.status);
     const narrowBusy = !!(termRead?.ok && hasNarrowCodexSpinner(termRead.lines));
+    if (lt && narrowBusy && lt.status !== 'busy') {
+      lt.status = 'busy';
+      if (typeof renderSide === 'function') renderSide();
+    }
     const termBusy = (hasFreshTermStatus ? (termRead.status === 'busy') : !!(lt && lt.status === 'busy')) || narrowBusy;
     const rawBusy = (hasFreshTermStatus ? termBusy : !!(termBusy || procBusy)) || narrowBusy;
     const nonTool = (messages || []).filter((m) => !(m.role === 'assistant' && String(m.text || '').startsWith('⚙')));
