@@ -143,8 +143,19 @@ const isGoogleTokenError = (r) => Boolean(r?.needsReauth) || /invalid_grant|expi
 async function startGoogleCalendarAuth(reason = '') {
   const r = await api('/api/calendar/google/auth').catch((er) => ({ error: er.message }));
   if (r.error) { toast(r.error, 8000, 'danger'); return false; }
+  const opened = window.openExternalUrl
+    ? await window.openExternalUrl(r.url)
+    : Boolean(window.open(r.url, '_blank', 'noopener,noreferrer'));
+  if (!opened) {
+    openDrawer({
+      title: 'Google 캘린더 인증',
+      width: 440,
+      bodyHTML: `<div class="empty" style="padding:0;line-height:1.5">브라우저 팝업이 차단되어 자동으로 열지 못했습니다. 아래 버튼을 눌러 구글 인증을 진행하세요.</div>
+        <div class="row" style="margin-top:10px;gap:8px"><a class="btnlike primary" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">구글 인증 페이지 열기</a></div>`,
+    });
+    return false;
+  }
   if (reason) toast(reason, 6000);
-  window.open(r.url, '_blank');
   return true;
 }
 
