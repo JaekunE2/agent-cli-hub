@@ -237,10 +237,11 @@
       <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
     </div>
     <form id="cloudUploadForm" class="modal-body" aria-labelledby="cloudUploadTitle">
-      <label class="field" for="cloudAudioFile">
-        <span>오디오 파일</span>
+      <div id="cloudDropZone" class="field cloud-drop-zone">
+        <label for="cloudAudioFile">오디오 파일</label>
+        <span class="hint cloud-drop-hint">파일을 이 영역에 끌어다 놓으세요.</span>
         <input id="cloudAudioFile" type="file" accept=".m4a,.mp3,.aac,.amr,.wav" required autofocus aria-describedby="cloudUploadHelp">
-      </label>
+      </div>
       <p id="cloudUploadHelp" class="hint">M4A, MP3, AAC, AMR, WAV · 파일당 최대 300MB. 연결된 네이버 계정에서 전사가 완료되면 Vault로 가져옵니다.</p>
       <p id="cloudUploadStatus" class="hint" role="status"></p>
       <progress id="cloudUploadProgress" max="100" aria-label="현재 업로드 또는 전사 단계의 진행률" hidden></progress>

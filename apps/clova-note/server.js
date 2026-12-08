@@ -251,15 +251,32 @@ function parseTranscriptBody(body) {
   const segments = [];
   let speaker = '';
   let title = '';
+  let inTranscript = false;
+  let current = null;
   for (const rawLine of String(body || '').split(/\r?\n/)) {
+    if (current && rawLine.startsWith('  ')) {
+      current.text += '\n' + rawLine.slice(2);
+      continue;
+    }
     const line = rawLine.trim();
-    if (!line) continue;
-    if (!title && line.startsWith('# ')) { title = line.slice(2).trim(); continue; }
+    if (!line) { current = null; continue; }
+    if (/^#{1,6}\s/.test(line)) {
+      if (!title && line.startsWith('# ')) title = line.slice(2).trim();
+      inTranscript = line === '## 전사';
+      current = null;
+      continue;
+    }
     const sp = /^\*\*화자\s+(.+?)\*\*$/.exec(line);
-    if (sp) { speaker = sp[1].trim(); continue; }
+    if (sp) { speaker = sp[1].trim(); current = null; continue; }
     const seg = /^-\s+`([0-9:]+)`\s+(.+)$/.exec(line);
     if (seg) {
-      segments.push({ speaker, clock: seg[1], text: seg[2] });
+      current = { speaker, clock: seg[1], text: seg[2] };
+      segments.push(current);
+    } else if (inTranscript && current && !/^[-*+]\s/.test(line)) {
+      // Legacy Clova imports left continuation lines unindented.
+      current.text += '\n' + line;
+    } else {
+      current = null;
     }
   }
   return { title, segments };

@@ -148,6 +148,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .spk-c3 { color: #c78ce8; }
 .spk-c4 { color: #e5a93c; }
 .seg-line { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; padding: 3px 0; font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.seg-line > :last-child { white-space: pre-wrap; }
 .seg-clock { font-family: var(--mono); font-size: 11.5px; color: var(--muted); padding-top: 2px; font-variant-numeric: tabular-nums; }
 
 .md-box {
@@ -251,6 +252,16 @@ mark.hl { background: rgba(224, 130, 95, 0.35); color: var(--text); padding: 0 2
 .log-row.warn { background: rgba(229, 169, 60, 0.12); color: var(--warn); }
 .log-time { font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .log-tag { font-weight: 700; color: var(--accent); text-transform: uppercase; font-size: 11px; }
+
+.cloud-drop-zone {
+  padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--bg);
+}
+.cloud-drop-zone.is-dragging { border-color: var(--accent); background: var(--accent-bg); }
+.cloud-drop-zone input { min-width: 0; max-width: 100%; }
+.cloud-drop-hint { display: none; }
+@media (any-pointer: fine) {
+  .cloud-drop-hint { display: block; }
+}
 
 #cloudUploadProgress { inline-size: 100%; accent-color: var(--accent); }
 #cloudUploadStatus { overflow-wrap: anywhere; }

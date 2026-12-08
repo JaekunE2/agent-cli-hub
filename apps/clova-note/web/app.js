@@ -815,12 +815,51 @@ $('#btnCloudUpload').onclick = () => {
   if (!cloudSending) void checkCloudJob();
 };
 
+const cloudDropZone = $('#cloudDropZone');
+const cloudFileInput = $('#cloudAudioFile');
+const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+
+for (const name of ['dragover', 'drop']) {
+  $('#cloudUploadModal').addEventListener(name, (event) => {
+    if (isFileDrag(event)) event.preventDefault();
+  });
+}
+cloudDropZone.addEventListener('dragover', (event) => {
+  if (!isFileDrag(event)) return;
+  const allowed = !cloudFileInput.disabled;
+  event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+  cloudDropZone.classList.toggle('is-dragging', allowed);
+});
+cloudDropZone.addEventListener('dragleave', (event) => {
+  if (!cloudDropZone.contains(event.relatedTarget)) cloudDropZone.classList.remove('is-dragging');
+});
+cloudDropZone.addEventListener('drop', (event) => {
+  if (!isFileDrag(event)) return;
+  cloudDropZone.classList.remove('is-dragging');
+  if (cloudFileInput.disabled) return;
+  const files = event.dataTransfer.files;
+  if (files.length !== 1) {
+    renderCloudJob(cloudJob, '한 번에 오디오 파일 한 개를 놓아주세요.');
+    return;
+  }
+  if (!validCloudFile(files[0])) {
+    renderCloudJob(cloudJob, '지원 형식의 300MB 이하 파일을 선택하세요.');
+    return;
+  }
+  cloudFileInput.files = files;
+  renderCloudJob(cloudJob, '선택한 파일: ' + files[0].name);
+});
+
+function validCloudFile(file) {
+  return file.size <= 300 * 1024 * 1024 && /\.(m4a|mp3|aac|amr|wav)$/i.test(file.name);
+}
+
 $('#cloudUploadForm').onsubmit = async (event) => {
   event.preventDefault();
   const input = $('#cloudAudioFile');
   const file = input.files[0];
   if (!file || cloudSending || cloudActive()) return;
-  if (file.size > 300 * 1024 * 1024 || !/\.(m4a|mp3|aac|amr|wav)$/i.test(file.name)) {
+  if (!validCloudFile(file)) {
     renderCloudJob(cloudJob, '지원 형식의 300MB 이하 파일을 선택하세요.');
     return;
   }

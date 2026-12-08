@@ -309,7 +309,9 @@ def render_markdown(note_id: str, info: dict, script: dict) -> tuple[str, str]:
         if spk != prev_spk:
             body.append(f"\n**화자 {spk}**" if spk else "")
             prev_spk = spk
-        body.append(f"- `{clock}` {text}")
+        first, *continuation = text.splitlines()
+        body.append(f"- `{clock}` {first}")
+        body.extend(f"  {line}" for line in continuation)
     body.append("")
 
     filename = f"{date}-{_slug(name)}-{note_id[:8]}.md"

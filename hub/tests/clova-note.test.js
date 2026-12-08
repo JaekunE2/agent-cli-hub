@@ -20,9 +20,10 @@ test('clova_import.py preserves manually edited notes and sanitizes Windows file
       'import clova_import as ci',
       `ci.VAULT_OUT = ${JSON.stringify(tmp)}`,
       'info = {"noteName": "팀 회의: Q4/계획?", "createdDate": "2026-12-08T10:00:00Z", "audioDuration": 95000}',
-      'script = {"keywordList": [{"text": "배포"}, {"text": "일정"}], "script": {"blockList": [{"speakerId": "1", "start": 1000, "text": "안녕하세요"}]}}',
+      'script = {"keywordList": [{"text": "배포"}, {"text": "일정"}], "blockList": [{"speakerId": "1", "start": 1000, "text": "안녕하세요\\n이어서 설명합니다."}]}',
       'p1, s1 = ci.write_note("abcdef1234567890", info, script)',
       'assert s1 == "saved", s1',
+      'assert "\\n  이어서 설명합니다." in open(p1, encoding="utf-8").read()',
       'assert not any(c in os.path.basename(p1) for c in \':<>|?*\\\\/\'), os.path.basename(p1)',
       'p2, s2 = ci.write_note("abcdef1234567890", info, script)',
       'assert s2 == "unchanged", s2',
@@ -95,11 +96,18 @@ test('Clova server resolves note metadata, serializes summaries, and sends to Hu
     '',
     '# 주간 개발 회의',
     '',
+    '## 전사',
+    '',
     '**화자 1**',
     '- `00:01` 오늘 배포 일정 확인하겠습니다.',
+    '배포 대상을 이어서 확인합니다.',
     '',
     '**화자 2**',
     '- `00:12` 테스트 전부 통과했습니다.',
+    '  - `00:11` 은 메모 안에 나온 시각입니다.',
+    '',
+    '## 후속 메모',
+    '이 줄은 전사가 아닙니다.',
     '',
   ].join('\n');
   fs.writeFileSync(path.join(vault, '2026-12-08-sample-12345678.md'), sample, 'utf8');
@@ -174,7 +182,9 @@ test('Clova server resolves note metadata, serializes summaries, and sends to Hu
     const detail = await (await fetch(`${base}/api/note?file=2026-12-08-sample-12345678.md`)).json();
     assert.equal(detail.id, 'note-abc-123');
     assert.equal(detail.segments.length, 2);
+    assert.equal(detail.segments[0].text, '오늘 배포 일정 확인하겠습니다.\n배포 대상을 이어서 확인합니다.');
     assert.equal(detail.segments[1].speaker, '2');
+    assert.equal(detail.segments[1].text, '테스트 전부 통과했습니다.\n- `00:11` 은 메모 안에 나온 시각입니다.');
 
     // Save custom title & speaker mapping
     const metaRes = await (await fetch(`${base}/api/note/meta`, {
