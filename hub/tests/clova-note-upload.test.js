@@ -10,8 +10,10 @@ const { execFileSync } = require('node:child_process');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createCloudUpload } = require('../../apps/clova-note/cloud-upload');
 
-function request() {
-  return Object.assign(Readable.from([Buffer.from('test audio')]), { headers: { 'content-length': '10' } });
+const wave = Buffer.from('RIFF\x20\x00\x00\x00WAVEfmt ');
+
+function request(bytes = wave) {
+  return Object.assign(Readable.from([bytes]), { headers: { 'content-length': String(bytes.length) } });
 }
 
 async function waitForPhase(upload, phase) {
@@ -33,13 +35,13 @@ test('audio upload publishes progress and retries by original note ID without re
   const upload = createCloudUpload({
     root,
     read: () => null,
-    save: (_file, job) => history.push(job),
+    save: (_file, jobs) => history.push(jobs.at(-1)),
     log: () => {},
     async runWorker(args, onLine) {
       workerCalls.push(args);
       if (args[0] === '--audio') {
         assert.equal(path.basename(args[1]), 'meeting.wav');
-        assert.equal(fs.readFileSync(args[1], 'utf8'), 'test audio');
+        assert.deepEqual(fs.readFileSync(args[1]), wave);
         onLine(JSON.stringify({ phase: 'uploading', noteId: 'note-a', workspaceId: 'workspace-b' }));
         onLine(JSON.stringify({ phase: 'transcribing', progress: 42 }));
         await paused;
@@ -70,6 +72,55 @@ test('audio upload publishes progress and retries by original note ID without re
   assert.ok(history.some(job => job.phase === 'importing'));
   assert.equal(workerCalls.length, 2);
   assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('queued uploads stay sequential and survive restart without duplicating known notes', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-queue-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let snapshot = null;
+  const observed = [];
+  let releaseFirst;
+  const blocked = new Promise(resolve => { releaseFirst = resolve; });
+  const warm = createCloudUpload({
+    root, read: () => null, save: (_file, jobs) => { snapshot = jobs; }, log: () => {},
+    async runWorker(args, emit) {
+      observed.push(path.basename(args[1]));
+      emit(JSON.stringify({ phase: 'transcribing', noteId: 'saved-a', workspaceId: 'work' }));
+      await blocked;
+      return { ok: true };
+    },
+    async importNote() { return 'a.md'; },
+  });
+  await assert.rejects(warm.start(request(Buffer.from('not a recording')), 'bad.wav', { enqueue: true }), { statusCode: 400 });
+  const first = await warm.start(request(), 'first.wav', { enqueue: true });
+  const second = await warm.start(request(), 'second.wav', { enqueue: true });
+  assert.equal(second.phase, 'queued');
+  assert.deepEqual(observed, ['first.wav']);
+  const recoveryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-recover-test-'));
+  t.after(() => fs.rmSync(recoveryRoot, { recursive: true, force: true }));
+  fs.cpSync(root, recoveryRoot, { recursive: true });
+  const before = snapshot;
+  releaseFirst();
+  await waitForPhase(warm, 'done');
+  assert.deepEqual(observed, ['first.wav', 'second.wav']);
+
+  const recoveredCalls = [];
+  const recovered = createCloudUpload({
+    root: recoveryRoot, read: () => before, save: () => {}, log: () => {},
+    async runWorker(args, emit) {
+      recoveredCalls.push(args[0] === '--wait' ? args : [args[0], path.basename(args[1])]);
+      if (args[0] === '--audio') {
+        assert.deepEqual(fs.readFileSync(args[1]), wave);
+        emit(JSON.stringify({ phase: 'transcribing', noteId: 'saved-b', workspaceId: 'work' }));
+      }
+      return { ok: true };
+    },
+    async importNote(note) { return note + '.md'; },
+  });
+  recovered.resume();
+  await waitForPhase(recovered, 'done');
+  assert.deepEqual(recoveredCalls, [['--wait', 'work', 'saved-a'], ['--audio', 'second.wav']]);
+  assert.deepEqual(recovered.history().filter(j => j.phase === 'done').map(j => j.id), [first.id, second.id]);
 });
 
 test('upload checks transcription with its browser session and refreshes the workspace on retry', () => {

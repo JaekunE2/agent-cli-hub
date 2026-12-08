@@ -2,12 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { EXTENSIONS, MAX_BYTES, inspectAudio } = require('./hub-plugin/audio-format');
 
-const MAX_BYTES = 300 * 1024 * 1024;
-const EXTENSIONS = new Set(['.m4a', '.mp3', '.aac', '.amr', '.wav']);
-const ACTIVE = new Set(['receiving', 'uploading', 'transcribing', 'importing']);
+const ACTIVE = new Set(['receiving', 'queued', 'uploading', 'transcribing', 'importing']);
+const MAX_PENDING = 10;
+const HISTORY = 40;
 const REMOTE_ID = /^[a-z0-9_-]{1,128}$/i;
 
 function fail(message, statusCode = 400) {
@@ -36,16 +38,31 @@ async function receiveAudio(req, file) {
 
 function createCloudUpload({ root, read, save, runWorker, importNote, log }) {
   const stateFile = path.join(root, 'cloud-upload.json');
-  let job = read(stateFile, null);
-  let running = false;
-  const set = patch => {
-    const next = { ...job, ...patch };
-    save(stateFile, next);
-    job = next;
+  const saved = read(stateFile, null);
+  let jobs = Array.isArray(saved) ? saved : (saved ? [{ ...saved, id: randomUUID() }] : []);
+  let working = false;
+  const pending = () => jobs.filter(job => ACTIVE.has(job.phase)).length;
+  const hasReceipt = job => REMOTE_ID.test(job.noteId || '') && REMOTE_ID.test(job.workspaceId || '');
+  const find = id => jobs.find(job => job.id === id);
+  const publicJob = job => {
+    if (!job) return null;
+    const { staged, ...value } = job;
+    return value;
   };
-  const hasReceipt = () => REMOTE_ID.test(job?.noteId || '') && REMOTE_ID.test(job?.workspaceId || '');
+  const fileFor = job => path.join(root, 'clova-audio-' + job.id, audioName(job.name));
 
-  function onLine(line) {
+  function set(id, patch) {
+    let next = jobs.map(job => job.id === id ? { ...job, ...patch } : job);
+    if (!find(id)) next.push({ id, ...patch });
+    while (next.length > HISTORY) {
+      next.splice(next.findIndex(job => !ACTIVE.has(job.phase)), 1);
+    }
+    save(stateFile, next);
+    jobs = next;
+    return find(id);
+  }
+
+  function onLine(id, line) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (!event || !['uploading', 'transcribing'].includes(event.phase)) return;
@@ -56,26 +73,31 @@ function createCloudUpload({ root, read, save, runWorker, importNote, log }) {
       next.noteId = event.noteId;
       next.workspaceId = event.workspaceId;
     }
-    set(next);
+    set(id, next);
   }
 
-  async function execute(tempFile) {
+  async function execute(job) {
+    const { id } = job;
+    const file = job.staged ? fileFor(job) : null;
+    let final;
     try {
-      const args = tempFile ? ['--audio', tempFile] : ['--wait', job.workspaceId, job.noteId];
-      const result = await runWorker(args, onLine);
-      if (!result.ok) throw new Error(result.stderr.trim() || '네이버 업로드 또는 전사를 확인하지 못했습니다.');
-      if (!hasReceipt()) throw new Error('네이버 노트 ID를 확인하지 못했습니다.');
-      set({ phase: 'importing', progress: null });
-      const filename = await importNote(job.noteId, job.workspaceId);
-      set({ phase: 'done', filename });
+      set(id, { phase: file ? 'uploading' : 'transcribing', progress: null });
+      const args = file ? ['--audio', file] : ['--wait', job.workspaceId, job.noteId];
+      const result = await runWorker(args, line => onLine(id, line));
+      if (!result.ok) throw new Error(result.stderr?.trim() || '네이버 업로드 또는 전사를 확인하지 못했습니다.');
+      const receipt = find(id);
+      if (!hasReceipt(receipt)) throw new Error('네이버 노트 ID를 확인하지 못했습니다.');
+      set(id, { phase: 'importing', progress: null });
+      const filename = await importNote(receipt.noteId, receipt.workspaceId);
+      final = { phase: 'done', filename };
       log('네이버 전사 Vault 저장 완료');
     } catch (err) {
-      set({ phase: 'failed', progress: null, error: err.message.slice(0, 400) });
-      log(job.error, 'error');
+      final = { phase: 'failed', error: err.message.slice(0, 400) };
+      log(final.error, 'error');
     } finally {
-      if (tempFile) await cleanup(tempFile);
-      running = false;
+      if (file) await cleanup(file);
     }
+    set(id, { ...final, progress: null, staged: false });
   }
 
   async function cleanup(file) {
@@ -83,49 +105,61 @@ function createCloudUpload({ root, read, save, runWorker, importNote, log }) {
     await fs.promises.rmdir(path.dirname(file)).catch(() => {});
   }
 
-  function startBackground(file) {
-    void execute(file).catch(err => log(err.message, 'error'));
-    return job;
+  function pump() {
+    const job = jobs.find(item => item.phase === 'queued');
+    if (working || !job) return;
+    working = true;
+    void execute(job).then(() => {
+      working = false;
+      pump();
+    }, err => {
+      working = false;
+      log(err.message, 'error');
+    });
   }
 
-  async function start(req, filename) {
-    if (running) throw fail('이미 음성 파일을 처리 중입니다.', 409);
+  async function start(req, filename, { enqueue = false } = {}) {
+    if ((!enqueue && pending()) || pending() >= MAX_PENDING) throw fail('음성 파일 처리 대기열이 가득 찼습니다.', 409);
     const length = Number(req.headers['content-length']);
     if (length > MAX_BYTES) throw fail('파일 크기는 최대 300MB입니다.', 413);
     const name = audioName(filename);
-    running = true;
-    let file;
+    const id = randomUUID();
+    const job = set(id, { phase: 'receiving', name, progress: null, staged: true });
+    const file = fileFor(job);
     try {
-      const stage = await fs.promises.mkdtemp(path.join(root, 'clova-audio-'));
-      file = path.join(stage, name);
-      job = null;
-      set({ phase: 'receiving', name, progress: null });
+      await fs.promises.mkdir(path.dirname(file), { mode: 0o700 });
       await receiveAudio(req, file);
-      set({ phase: 'uploading' });
+      await inspectAudio(file).catch(err => { throw fail(err.message, err.statusCode || 400); });
+      set(id, { phase: 'queued' });
     } catch (err) {
-      if (file) await cleanup(file);
-      running = false;
-      if (job?.phase === 'receiving') set({ phase: 'failed', error: err.message });
+      await cleanup(file);
+      set(id, { phase: 'failed', error: err.message, staged: false });
       throw err;
     }
-    return startBackground(file);
+    pump();
+    return publicJob(find(id));
   }
 
-  function retry() {
-    if (running) throw fail('이미 네이버 전사를 확인 중입니다.', 409);
-    if (!hasReceipt()) throw fail('확인할 네이버 노트가 없습니다.');
-    set({ phase: 'transcribing', progress: null, error: '' });
-    running = true;
-    return startBackground();
+  function retry(id) {
+    const job = id ? find(id) : jobs.at(-1);
+    if (!job || job.phase !== 'failed' || !hasReceipt(job)) throw fail('다시 확인할 네이버 노트가 없습니다.');
+    if (pending() >= MAX_PENDING) throw fail('음성 파일 처리 대기열이 가득 찼습니다.', 409);
+    set(job.id, { phase: 'queued', progress: null, error: '', staged: false });
+    pump();
+    return publicJob(find(job.id));
   }
 
   function resume() {
-    if (!ACTIVE.has(job?.phase)) return;
-    if (hasReceipt()) return retry();
-    set({ phase: 'failed', error: '서버가 재시작되었습니다. 네이버 원격 목록을 확인한 뒤 다시 업로드하세요.' });
+    for (const job of jobs) {
+      if (!ACTIVE.has(job.phase) || job.phase === 'queued') continue;
+      if (job.staged) void cleanup(fileFor(job));
+      if (hasReceipt(job)) set(job.id, { phase: 'queued', staged: false });
+      else set(job.id, { phase: 'failed', staged: false, error: '서버가 재시작되었습니다. 네이버 원격 목록을 확인한 뒤 다시 업로드하세요.' });
+    }
+    pump();
   }
 
-  return { start, retry, resume, status: () => job, busy: () => running };
+  return { start, retry, resume, status: () => publicJob(jobs.at(-1)), history: () => jobs.map(publicJob), busy: () => pending() > 0 };
 }
 
 module.exports = { createCloudUpload };

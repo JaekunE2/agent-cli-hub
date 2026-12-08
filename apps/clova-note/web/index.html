@@ -78,6 +78,7 @@
               <button type="button" id="btnSummarize" class="btn primary sm">AI 요약 생성</button>
               <button type="button" id="btnSendHub" class="btn sm">Hub 전달</button>
               <button type="button" id="btnCopyMd" class="btn sm">MD 복사</button>
+              <button type="button" id="btnDownloadMd" class="btn sm">MD 다운로드</button>
               <button type="button" id="btnNoteVisibility" class="btn ghost sm" title="Hub 목록 표시만 변경합니다" hidden>목록에서 숨기기</button>
             </div>
           </div>
@@ -242,16 +243,15 @@
       <div id="cloudDropZone" class="field cloud-drop-zone">
         <label for="cloudAudioFile">오디오 파일</label>
         <span class="hint cloud-drop-hint">파일을 이 영역에 끌어다 놓으세요.</span>
-        <input id="cloudAudioFile" type="file" accept=".m4a,.mp3,.aac,.amr,.wav" required autofocus aria-describedby="cloudUploadHelp">
+        <input id="cloudAudioFile" type="file" accept=".m4a,.mp3,.aac,.amr,.wav" required disabled autofocus aria-describedby="cloudUploadHelp">
       </div>
-      <p id="cloudUploadHelp" class="hint">M4A, MP3, AAC, AMR, WAV · 파일당 최대 300MB. 연결된 네이버 계정에서 전사가 완료되면 Vault로 가져옵니다.</p>
+      <p id="cloudUploadHelp" class="hint">M4A, MP3, AAC, AMR, WAV · 파일당 최대 300MB. 전사가 끝나면 파일별 Vault 노트가 생성됩니다.</p>
       <p id="cloudUploadStatus" class="hint" role="status"></p>
       <progress id="cloudUploadProgress" max="100" aria-label="현재 업로드 또는 전사 단계의 진행률" hidden></progress>
+      <ul id="cloudUploadJobs" aria-label="파일별 처리 상태" hidden></ul>
       <div class="modal-foot cloud-upload-actions">
-        <button type="button" id="btnOpenCloudNote" class="btn primary" hidden>Vault 노트 열기</button>
-        <button type="button" id="btnRetryCloudNote" class="btn" hidden>전사 다시 확인</button>
         <button type="button" class="btn ghost" data-close-modal>닫기</button>
-        <button type="submit" id="btnCloudUploadSubmit" class="btn primary">네이버로 업로드</button>
+        <button type="submit" id="btnCloudUploadSubmit" class="btn primary" disabled>네이버로 업로드</button>
       </div>
     </form>
   </dialog>

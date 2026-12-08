@@ -129,6 +129,7 @@ function renderStatus() {
   renderNoteVisibility();
   $('#sumCliSelect').value = st.summaryCli || 'codex';
   renderSyncButton();
+  renderCloudJobs();
 
   const batchBtn = $('#btnBatchSum');
   const bs = st.batchSummary || {};
@@ -387,6 +388,10 @@ function applyTab() {
   $('#tabTranscript').hidden = state.activeTab !== 'transcript';
   $('#tabSummary').hidden = state.activeTab !== 'summary';
   $('#tabMarkdown').hidden = state.activeTab !== 'markdown';
+  const summaryTab = state.activeTab === 'summary';
+  const download = $('#btnDownloadMd');
+  download.textContent = summaryTab ? '요약 다운로드' : 'MD 다운로드';
+  download.disabled = summaryTab && !state.detail?.summary?.markdown;
 }
 
 async function loadStatus() {
@@ -755,6 +760,20 @@ $('#btnCopyMd').onclick = async () => {
   }
 };
 
+$('#btnDownloadMd').onclick = () => {
+  const note = state.detail;
+  if (!note) return;
+  const summaryTab = state.activeTab === 'summary';
+  const markdown = summaryTab ? note.summary?.markdown : note.markdown;
+  if (!markdown) return;
+  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = summaryTab ? note.filename.replace(/\.md$/i, '.summary.md') : note.filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 $('#btnSummarize').onclick = async () => {
   const file = state.detail?.filename;
   if (!file) return;
@@ -776,170 +795,221 @@ $('#btnSummarize').onclick = async () => {
 };
 
 const cloudLabels = {
-  receiving: 'Hub로 파일 전송 중',
-  uploading: '네이버 클로바노트에 업로드 중',
-  transcribing: '네이버에서 음성을 전사 중',
-  importing: '전사 결과를 Vault에 저장 중',
+  receiving: 'Hub로 전송 중',
+  queued: '전사 대기',
+  uploading: '네이버 업로드 중',
+  transcribing: '네이버 전사 중',
+  importing: 'Vault 저장 중',
   done: 'Vault 저장 완료',
-  failed: '처리를 완료하지 못했습니다',
+  failed: '처리 실패',
 };
-let cloudJob = null;
+const cloudDropZone = $('#cloudDropZone');
+const cloudFileInput = $('#cloudAudioFile');
+const cloudUploadJobs = $('#cloudUploadJobs');
+let cloudJobs = [];
 let cloudTimer = null;
 let cloudSending = false;
+let cloudMessage = '';
+let cloudTransfer = null;
+let cloudPollRequest = 0;
 
-function cloudActive(job = cloudJob) {
-  return ['receiving', 'uploading', 'transcribing', 'importing'].includes(job?.phase);
+const cloudActive = job => ['receiving', 'queued', 'uploading', 'transcribing', 'importing'].includes(job.phase);
+const cloudLocked = () => cloudSending || (!state.status?.cloudBatchAvailable && cloudJobs.some(cloudActive));
+const isFileDrag = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+
+function cloudJobLabel(job) {
+  return [job.name, cloudLabels[job.phase], Number.isFinite(job.progress) ? job.progress + '%' : '', job.error]
+    .filter(Boolean).join(' · ');
 }
 
-function renderCloudJob(job, message = '') {
-  const active = cloudSending || cloudActive(job);
-  const label = cloudLabels[job?.phase];
-  const progress = job?.progress;
-  const percent = Number.isFinite(progress) ? ` ${progress}%` : '';
-  $('#cloudUploadStatus').textContent = message || (job ? [job.name, label && label + percent, job.error].filter(Boolean).join(' · ') : '');
+function renderCloudJobs() {
+  const unlocked = !cloudLocked();
+  const ready = state.status?.cloudUploadAvailable && state.status?.hasSession;
+  cloudFileInput.multiple = Boolean(state.status?.cloudBatchAvailable);
+  cloudFileInput.disabled = !unlocked || !state.status?.cloudUploadAvailable;
+  $('#btnCloudUploadSubmit').disabled = !unlocked || !ready;
+  const active = cloudTransfer || cloudJobs.find(job => cloudActive(job) && job.phase !== 'queued');
   const bar = $('#cloudUploadProgress');
   bar.hidden = !active;
-  if (percent) bar.value = progress;
+  if (Number.isFinite(active?.progress)) bar.value = active.progress;
   else bar.removeAttribute('value');
-  $('#cloudAudioFile').disabled = active;
-  $('#btnCloudUploadSubmit').disabled = active || !state.status?.cloudUploadAvailable || !state.status?.hasSession;
-  $('#btnOpenCloudNote').hidden = job?.phase !== 'done' || !job.filename;
-  $('#btnRetryCloudNote').hidden = job?.phase !== 'failed' || !job.noteId;
-  $('#btnCloudUpload').textContent = active ? '오디오 처리 상태' : '오디오 업로드';
-}
+  $('#cloudUploadStatus').textContent = cloudTransfer ? cloudJobLabel(cloudTransfer) : cloudMessage ||
+    (!state.status ? '서버 연결 확인 중…' : !ready ? '로그인 · 설정에서 네이버 계정을 연결하세요.' : '');
+  const queued = cloudJobs.filter(cloudActive).length;
+  $('#btnCloudUpload').textContent = queued ? '오디오 처리 중 (' + queued + ')' : '오디오 업로드';
 
-function updateCloudJob(job) {
-  const wasActive = cloudActive();
-  cloudJob = job;
-  renderCloudJob(job);
-  if (wasActive && job?.phase === 'done') {
-    void refreshNotes({ status: true }).catch(() => {});
-    if (!$('#cloudUploadModal').open) showToast('네이버 전사를 Vault에 저장했습니다');
+  const rows = cloudJobs.map(job => {
+    const id = esc(job.id || 'latest');
+    const action = job.phase === 'done' && job.filename
+      ? ' data-cloud-open="' + id + '">노트 열기'
+      : job.phase === 'failed' && job.noteId
+        ? ' data-cloud-retry="' + id + '">다시 확인'
+        : '';
+    return '<li><span>' + esc(cloudJobLabel(job)) + '</span>' +
+      (action ? '<button type="button" class="btn sm"' + action + '</button>' : '') + '</li>';
+  }).join('');
+  cloudUploadJobs.hidden = !rows;
+  if (cloudUploadJobs.dataset.rows !== rows) {
+    const focus = document.activeElement?.dataset;
+    cloudUploadJobs.innerHTML = rows;
+    cloudUploadJobs.dataset.rows = rows;
+    if (focus?.cloudOpen || focus?.cloudRetry) {
+      Array.from(cloudUploadJobs.querySelectorAll('button')).find(button =>
+        (focus.cloudOpen && button.dataset.cloudOpen === focus.cloudOpen) ||
+        (focus.cloudRetry && button.dataset.cloudRetry === focus.cloudRetry))?.focus({ preventScroll: true });
+    }
   }
-  clearTimeout(cloudTimer);
-  cloudTimer = cloudActive() ? setTimeout(checkCloudJob, 2500) : null;
 }
 
 async function checkCloudJob() {
-  if (cloudSending) return;
+  clearTimeout(cloudTimer);
+  if (!state.status) return;
+  const request = ++cloudPollRequest;
   if (!state.status?.cloudUploadAvailable) {
-    renderCloudJob(null, '오디오 업로드를 사용하려면 Clova Note Vault 서버를 최신 버전으로 시작하세요.');
+    cloudMessage = '오디오 업로드를 사용하려면 Clova Note Vault 서버를 최신 버전으로 시작하세요.';
+    renderCloudJobs();
     return;
   }
   try {
     const r = await api('/api/cloud-upload');
-    if (!cloudSending) {
-      updateCloudJob(r.job);
-      if (!r.job && !state.status.hasSession) renderCloudJob(null, '로그인 · 설정에서 네이버 클로바노트 계정을 먼저 연결하세요.');
+    if (request !== cloudPollRequest) return;
+    const previous = new Set(cloudJobs.filter(job => job.phase === 'done').map(job => job.filename));
+    cloudJobs = (r.jobs || (r.job ? [r.job] : [])).slice().reverse();
+    if (cloudJobs.some(job => job.phase === 'done' && !previous.has(job.filename))) {
+      void refreshNotes({ status: true }).catch(() => {});
     }
+    renderCloudJobs();
   } catch (err) {
-    renderCloudJob(cloudJob, err.message);
-    if (cloudActive()) cloudTimer = setTimeout(checkCloudJob, 5000);
+    if (!cloudSending && request === cloudPollRequest) $('#cloudUploadStatus').textContent = err.message;
+  } finally {
+    if (request === cloudPollRequest && (cloudSending || cloudJobs.some(cloudActive))) cloudTimer = setTimeout(checkCloudJob, 2500);
   }
 }
 
 function transferAudio(file) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open('POST', `/api/cloud-upload?filename=${encodeURIComponent(file.name)}`);
+    const qs = new URLSearchParams({ filename: file.name });
+    if (state.status?.cloudBatchAvailable) qs.set('queue', '1');
+    request.open('POST', '/api/cloud-upload?' + qs);
     request.setRequestHeader('x-clova-upload', '1');
     request.responseType = 'json';
-    request.upload.onprogress = (e) => {
+    request.upload.onprogress = e => {
       const progress = e.lengthComputable ? Math.round(100 * e.loaded / e.total) : null;
-      renderCloudJob({ name: file.name, phase: 'receiving', progress });
+      cloudTransfer = { name: file.name, phase: 'receiving', progress };
+      renderCloudJobs();
     };
     request.onload = () => {
       const result = request.response;
       if (request.status === 202 && result?.ok) resolve(result.job);
-      else reject(new Error(result?.error || `파일 전송에 실패했습니다 (HTTP ${request.status}).`));
+      else reject(new Error(result?.error || '전송 실패 (HTTP ' + request.status + ')'));
     };
-    request.onerror = () => reject(new Error('연결을 잃었습니다. 원격 목록에서 처리 여부를 확인하세요.'));
+    request.onerror = () => reject(new Error('연결이 끊겼습니다. 다시 전송하기 전에 처리 목록을 확인하세요.'));
     request.send(file);
   });
 }
 
 $('#btnCloudUpload').onclick = () => {
   $('#cloudUploadModal').showModal();
+  renderCloudJobs();
   if (!cloudSending) void checkCloudJob();
 };
 
-const cloudDropZone = $('#cloudDropZone');
-const cloudFileInput = $('#cloudAudioFile');
-const isFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
-
 for (const name of ['dragover', 'drop']) {
-  $('#cloudUploadModal').addEventListener(name, (event) => {
+  $('#cloudUploadModal').addEventListener(name, event => {
     if (isFileDrag(event)) event.preventDefault();
   });
 }
-cloudDropZone.addEventListener('dragover', (event) => {
+cloudDropZone.addEventListener('dragover', event => {
   if (!isFileDrag(event)) return;
   const allowed = !cloudFileInput.disabled;
   event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
   cloudDropZone.classList.toggle('is-dragging', allowed);
 });
-cloudDropZone.addEventListener('dragleave', (event) => {
+cloudDropZone.addEventListener('dragleave', event => {
   if (!cloudDropZone.contains(event.relatedTarget)) cloudDropZone.classList.remove('is-dragging');
 });
-cloudDropZone.addEventListener('drop', (event) => {
+cloudDropZone.addEventListener('drop', event => {
   if (!isFileDrag(event)) return;
   cloudDropZone.classList.remove('is-dragging');
   if (cloudFileInput.disabled) return;
   const files = event.dataTransfer.files;
-  if (files.length !== 1) {
-    renderCloudJob(cloudJob, '한 번에 오디오 파일 한 개를 놓아주세요.');
-    return;
+  if (!files.length) return;
+  if (!cloudFileInput.multiple && files.length > 1) {
+    cloudMessage = '이 서버 버전에서는 파일 하나를 선택하세요.';
+  } else {
+    cloudFileInput.files = files;
+    cloudFileInput.dispatchEvent(new Event('change'));
   }
-  if (!validCloudFile(files[0])) {
-    renderCloudJob(cloudJob, '지원 형식의 300MB 이하 파일을 선택하세요.');
-    return;
-  }
-  cloudFileInput.files = files;
-  renderCloudJob(cloudJob, '선택한 파일: ' + files[0].name);
+  renderCloudJobs();
+});
+cloudFileInput.addEventListener('change', () => {
+  cloudFileInput.removeAttribute('aria-invalid');
+  const count = cloudFileInput.files.length;
+  cloudMessage = count ? '선택한 파일 ' + count + '개' : '';
+  renderCloudJobs();
 });
 
-function validCloudFile(file) {
-  return file.size <= 300 * 1024 * 1024 && /\.(m4a|mp3|aac|amr|wav)$/i.test(file.name);
-}
-
-$('#cloudUploadForm').onsubmit = async (event) => {
+$('#cloudUploadForm').onsubmit = async event => {
   event.preventDefault();
-  const input = $('#cloudAudioFile');
-  const file = input.files[0];
-  if (!file || cloudSending || cloudActive()) return;
-  if (!validCloudFile(file)) {
-    renderCloudJob(cloudJob, '지원 형식의 300MB 이하 파일을 선택하세요.');
+  if (cloudLocked()) return;
+  const files = Array.from(cloudFileInput.files);
+  if (!files.length) return;
+  if (files.length > 10) {
+    cloudMessage = '한 번에 최대 10개 파일을 선택하세요.';
+    cloudFileInput.setAttribute('aria-invalid', 'true');
+    cloudFileInput.focus();
+    renderCloudJobs();
     return;
   }
   cloudSending = true;
-  clearTimeout(cloudTimer);
-  renderCloudJob({ name: file.name, phase: 'receiving', progress: 0 });
+  void checkCloudJob();
+  const errors = [];
+  let accepted = 0;
   try {
-    const job = await transferAudio(file);
-    input.value = '';
+    for (const file of files) {
+      if (!file.size || file.size > 300 * 1024 * 1024 || !/\.(m4a|mp3|aac|amr|wav)$/i.test(file.name)) {
+        errors.push(file.name + ' · 지원 형식의 300MB 이하 오디오를 선택하세요.');
+        continue;
+      }
+      cloudTransfer = { name: file.name, phase: 'receiving' };
+      renderCloudJobs();
+      try {
+        const job = await transferAudio(file);
+        cloudJobs = [job, ...cloudJobs.filter(item => job.id && item.id !== job.id)];
+        accepted += 1;
+      } catch (err) { errors.push(file.name + ' · ' + err.message); }
+    }
+    if (accepted) cloudFileInput.value = '';
+    cloudMessage = [accepted ? accepted + '개 접수 완료' : '', ...errors].filter(Boolean).join('\n');
+  } finally {
     cloudSending = false;
-    updateCloudJob(job);
-  } catch (err) {
-    cloudSending = false;
-    renderCloudJob(cloudJob, err.message);
+    cloudTransfer = null;
+    renderCloudJobs();
+    void checkCloudJob();
   }
 };
 
-$('#btnRetryCloudNote').onclick = async () => {
-  try {
-    await withButtonBusy($('#btnRetryCloudNote'), '확인 중…', async () => {
-      const res = await fetch('/api/cloud-upload/retry', { method: 'POST', headers: { 'x-clova-upload': '1' } });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '전사 상태를 확인하지 못했습니다.');
-      updateCloudJob(data.job);
-    });
-  } catch (err) {
-    renderCloudJob(cloudJob, err.message);
-  }
-};
-
-$('#btnOpenCloudNote').onclick = async () => {
-  if (cloudJob?.filename && await openNote(cloudJob.filename)) {
+cloudUploadJobs.addEventListener('click', async event => {
+  const action = event.target.closest('button');
+  const id = action?.dataset.cloudOpen || action?.dataset.cloudRetry;
+  if (!id) return;
+  const job = cloudJobs.find(item => (item.id || 'latest') === id);
+  if (!job) return;
+  if (action.dataset.cloudRetry) {
+    try {
+      await withButtonBusy(action, '확인 중…', async () => {
+        const qs = id === 'latest' ? '' : '?' + new URLSearchParams({ queue: '1', id });
+        const res = await fetch('/api/cloud-upload/retry' + qs, { method: 'POST', headers: { 'x-clova-upload': '1' } });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '전사 상태를 확인하지 못했습니다.');
+        await checkCloudJob();
+      });
+    } catch (err) {
+      cloudMessage = err.message;
+      renderCloudJobs();
+    }
+  } else if (job.filename && await openNote(job.filename)) {
     $('#cloudUploadModal').close();
     $('.workspace').classList.add('show-detail');
     if (mobileLayout.matches) {
@@ -947,7 +1017,7 @@ $('#btnOpenCloudNote').onclick = async () => {
       $('#btnBackToNotes').focus({ preventScroll: true });
     }
   }
-};
+});
 
 $('#btnRetranscribe').onclick = async () => {
   const file = state.detail?.filename;

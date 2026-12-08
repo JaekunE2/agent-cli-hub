@@ -1,0 +1,12 @@
+{
+  "id": "clova-note",
+  "name": "Clova Note Vault CLI",
+  "description": "파일을 확인해 네이버 클로바노트 전사를 접수하고 Vault 결과를 조회합니다.",
+  "apiVersion": 1,
+  "requires": { "ccd": ">=1.0.0" },
+  "cli": "cli.js",
+  "help": [
+    "  clova-note upload <audio...> [--wait] [--summarize]   validate audio and enqueue Clova Note transcription",
+    "  clova-note status [--json]                          list file progress and Vault filenames"
+  ]
+}
