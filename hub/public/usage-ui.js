@@ -1,7 +1,8 @@
 // ---------- AI usage (relayed from ai-usage-dashboard :4777) ----------
 let agyPollTimer = null;
 async function refreshUsage(force) {
-  // Decouple slow /api/agy/benefits (gflow credits list can take ~20s) so usage cards paint immediately
+  // Decouple slow /api/agy/benefits (~19s) and /api/agy/quota?force=1 (~6s CLI probe)
+  // so Claude/Codex usage cards paint in <500ms instead of blocking on AGY/Flow probes.
   if (state.features?.agy !== false) {
     api('/api/agy/benefits' + (force ? '?force=1' : '')).then((bVal) => {
       if (bVal?.accounts) {
@@ -10,42 +11,54 @@ async function refreshUsage(force) {
         if (state.sel.kind === 'usage') paintUsage();
       }
     }).catch(() => {});
+    if (force) {
+      state.agyRefreshing = true;
+      if (state.sel.kind === 'usage') paintUsage();
+    }
+    api('/api/agy/quota' + (force ? '?force=1' : '')).then((aVal) => {
+      if (!aVal) return;
+      if (aVal.quota) state.agyQuota = aVal.quota;
+      state.agySwapAvailable = !!aVal.swapAvailable;
+      if (Array.isArray(aVal.swapAccounts)) state.agySwapAccounts = aVal.swapAccounts;
+      state.agySwapRefreshing = !!aVal.swapRefreshing;
+      state.agySwapError = aVal.swapError || null;
+      state.agyRefreshing = !!aVal.refreshing;
+      state.agyError = aVal.ok === false ? (aVal.error || '조회 실패') : (aVal.lastError || null);
+      if (force && aVal.ok === false && aVal.error) {
+        toast(`Antigravity 조회 실패: ${aVal.error}`, 5000, 'danger');
+      }
+      if (!force && (aVal.refreshing || aVal.swapRefreshing)) {
+        clearTimeout(agyPollTimer);
+        agyPollTimer = setTimeout(async () => {
+          try {
+            const next = await api('/api/agy/quota');
+            if (next?.quota) state.agyQuota = next.quota;
+            state.agySwapAvailable = !!next?.swapAvailable;
+            if (Array.isArray(next?.swapAccounts)) state.agySwapAccounts = next.swapAccounts;
+            state.agySwapRefreshing = !!next?.swapRefreshing;
+            state.agyRefreshing = !!next?.refreshing;
+            state.agyError = next?.lastError || null;
+            renderSide();
+            refreshHomeWidgets();
+            if (state.sel.kind === 'usage') paintUsage();
+          } catch {}
+        }, 4500);
+      }
+      paintBrandStatus();
+      renderSide();
+      refreshHomeWidgets();
+      if (state.sel.kind === 'usage') paintUsage();
+    }).catch(() => {
+      state.agyRefreshing = false;
+      if (state.sel.kind === 'usage') paintUsage();
+    });
   }
-  const [uRes, aRes] = await Promise.allSettled([
-    api('/api/usage' + (force ? '?force=1' : '')),
-    state.features?.agy === false ? Promise.resolve(null) : api('/api/agy/quota' + (force ? '?force=1' : '')),
-  ]);
-  state.usage = uRes.status === 'fulfilled' ? uRes.value : { available: false, error: uRes.reason?.message || '오류' };
+  try {
+    state.usage = await api('/api/usage' + (force ? '?force=1' : ''));
+  } catch (err) {
+    state.usage = { available: false, error: err?.message || '오류' };
+  }
   if (state.usage?.accounts) state.usage.accounts = state.usage.accounts.filter((a) => a.id !== 'agy-cli');
-  if (aRes.status === 'fulfilled' && aRes.value) {
-    if (aRes.value.quota) state.agyQuota = aRes.value.quota;
-    state.agySwapAvailable = !!aRes.value.swapAvailable;
-    if (Array.isArray(aRes.value.swapAccounts)) state.agySwapAccounts = aRes.value.swapAccounts;
-    state.agySwapRefreshing = !!aRes.value.swapRefreshing;
-    state.agySwapError = aRes.value.swapError || null;
-    state.agyRefreshing = !!aRes.value.refreshing;
-    state.agyError = aRes.value.ok === false ? (aRes.value.error || '조회 실패') : (aRes.value.lastError || null);
-    if (force && aRes.value.ok === false && aRes.value.error) {
-      toast(`Antigravity 조회 실패: ${aRes.value.error}`, 5000, 'danger');
-    }
-    if (!force && (aRes.value.refreshing || aRes.value.swapRefreshing)) {
-      clearTimeout(agyPollTimer);
-      agyPollTimer = setTimeout(async () => {
-        try {
-          const next = await api('/api/agy/quota');
-          if (next?.quota) state.agyQuota = next.quota;
-          state.agySwapAvailable = !!next?.swapAvailable;
-          if (Array.isArray(next?.swapAccounts)) state.agySwapAccounts = next.swapAccounts;
-          state.agySwapRefreshing = !!next?.swapRefreshing;
-          state.agyRefreshing = !!next?.refreshing;
-          state.agyError = next?.lastError || null;
-          renderSide();
-          refreshHomeWidgets();
-          if (state.sel.kind === 'usage') paintUsage();
-        } catch {}
-      }, 4500);
-    }
-  }
   paintBrandStatus();
   renderSide();
   refreshHomeWidgets();
