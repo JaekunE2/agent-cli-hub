@@ -184,6 +184,7 @@ function renderNoteList() {
         <span>${esc(n.date || '-')}</span>
         ${n.duration ? `<span>${esc(n.duration)}</span>` : ''}
         ${n.speakers?.length ? `<span class="pill">화자 ${n.speakers.length}명</span>` : ''}
+        ${n.audioFile ? '<span class="pill">녹음</span>' : ''}
         ${n.hasSummary ? '<span class="pill accent">요약</span>' : ''}
         ${n.edited ? '<span class="pill" title="수동 편집 보호됨">편집됨</span>' : ''}
       </div>
@@ -331,6 +332,17 @@ function renderDetail() {
   $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
 
   renderSummaryButton();
+
+  const audioBar = $('#detailAudioBar');
+  const audioEl = $('#detailAudio');
+  if (d.audioFile) {
+    const src = `/api/recording?file=${encodeURIComponent(d.audioFile)}`;
+    if (audioEl.getAttribute('src') !== src) audioEl.setAttribute('src', src);
+    audioBar.hidden = false;
+  } else {
+    audioEl.removeAttribute('src');
+    audioBar.hidden = true;
+  }
 
   renderTranscriptPanel();
 
@@ -712,6 +724,226 @@ $('#btnSummarize').onclick = async () => {
     showToast(err.message, 5000, true);
   } finally {
     renderSummaryButton();
+  }
+};
+
+// Direct microphone recording & Vault ingest
+const rec = {
+  recorder: null,
+  stream: null,
+  chunks: [],
+  timerId: null,
+  meterRaf: 0,
+  audioCtx: null,
+  elapsedSec: 0,
+  paused: false,
+  discarded: false,
+  mimeType: '',
+};
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function updateRecordUi(mode) {
+  const active = mode === 'recording' || mode === 'paused';
+  const btnTop = $('#btnRecord');
+  btnTop.classList.toggle('recording', active);
+  btnTop.querySelector('span:last-child').textContent = active ? fmtClock(rec.elapsedSec) : '녹음';
+  $('#recTimer').textContent = fmtClock(rec.elapsedSec);
+
+  const badge = $('#recStateBadge');
+  badge.classList.remove('ok', 'warn');
+  if (mode === 'recording') {
+    badge.classList.add('warn');
+    badge.innerHTML = '<span class="dot"></span><span>녹음 중</span>';
+  } else if (mode === 'paused') {
+    badge.innerHTML = '<span class="dot"></span><span>일시정지</span>';
+  } else if (mode === 'uploading') {
+    badge.classList.add('ok');
+    badge.innerHTML = '<span class="dot"></span><span>저장 · 전사 중…</span>';
+  } else {
+    badge.innerHTML = '<span class="dot"></span><span>대기 중</span>';
+  }
+
+  $('#btnStartRecord').hidden = active || mode === 'uploading';
+  $('#btnPauseRecord').hidden = !active;
+  $('#btnPauseRecord').textContent = mode === 'paused' ? '재개' : '일시정지';
+  $('#btnStopRecord').hidden = !active;
+  $('#btnStopRecord').disabled = mode === 'uploading';
+  if (!active) $('#recMeterFill').style.width = '0%';
+}
+
+function cleanupRecordStreams() {
+  clearInterval(rec.timerId);
+  rec.timerId = null;
+  if (rec.meterRaf) cancelAnimationFrame(rec.meterRaf);
+  rec.meterRaf = 0;
+  if (rec.audioCtx) { try { void rec.audioCtx.close(); } catch {} rec.audioCtx = null; }
+  if (rec.stream) { rec.stream.getTracks().forEach((t) => t.stop()); rec.stream = null; }
+  rec.recorder = null;
+}
+
+function pickAudioMime() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+
+async function startRecording() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    showToast('이 브라우저/환경은 마이크 녹음을 지원하지 않습니다.', 5000, true);
+    return;
+  }
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    const msg = err.name === 'NotAllowedError'
+      ? '마이크 권한이 거부되었습니다. 브라우저/Windows 설정에서 마이크 권한을 허용하세요.'
+      : (err.name === 'NotFoundError' ? '연결된 마이크 장치를 찾을 수 없습니다.' : `마이크 오류: ${err.message}`);
+    showToast(msg, 6000, true);
+    return;
+  }
+
+  rec.chunks = [];
+  rec.elapsedSec = 0;
+  rec.paused = false;
+  rec.discarded = false;
+  rec.mimeType = pickAudioMime();
+  rec.recorder = rec.mimeType ? new MediaRecorder(rec.stream, { mimeType: rec.mimeType }) : new MediaRecorder(rec.stream);
+  rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) rec.chunks.push(e.data); };
+  rec.recorder.onstop = async () => {
+    const chunks = rec.chunks;
+    const durationSec = rec.elapsedSec;
+    const mime = rec.recorder?.mimeType || rec.mimeType || 'audio/webm';
+    const discarded = rec.discarded;
+    cleanupRecordStreams();
+    if (discarded || !chunks.length) {
+      updateRecordUi('idle');
+      return;
+    }
+    updateRecordUi('uploading');
+    try {
+      const blob = new Blob(chunks, { type: mime });
+      const title = $('#recTitleInput').value.trim();
+      const qs = new URLSearchParams({
+        title,
+        durationSec: String(durationSec),
+        mime,
+      });
+      const res = await fetch(`/api/record/upload?${qs.toString()}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: blob,
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok || data.ok === false) throw new Error(data.error || '녹음 적재 실패');
+
+      $('#recordModal').hidden = true;
+      $('#recTitleInput').value = '';
+      updateRecordUi('idle');
+      showToast(data.sttAvailable
+        ? `녹음 적재 및 전사 완료 (발화 ${data.segmentCount}건)`
+        : '녹음 오디오와 노트를 Vault에 적재했습니다');
+      state.selectedFile = data.filename;
+      await refreshNotes({ status: true });
+    } catch (err) {
+      updateRecordUi('idle');
+      showToast(err.message, 6000, true);
+    }
+  };
+
+  // Live microphone level meter
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      rec.audioCtx = new AC();
+      const src = rec.audioCtx.createMediaStreamSource(rec.stream);
+      const analyser = rec.audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!rec.recorder || rec.recorder.state === 'inactive') return;
+        if (!rec.paused) {
+          analyser.getByteTimeDomainData(buf);
+          let peak = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const v = Math.abs(buf[i] - 128) / 128;
+            if (v > peak) peak = v;
+          }
+          $('#recMeterFill').style.width = `${Math.min(100, Math.round(peak * 220))}%`;
+        } else {
+          $('#recMeterFill').style.width = '0%';
+        }
+        rec.meterRaf = requestAnimationFrame(tick);
+      };
+      rec.meterRaf = requestAnimationFrame(tick);
+    }
+  } catch {}
+
+  rec.recorder.start(1000);
+  rec.timerId = setInterval(() => {
+    if (!rec.paused) {
+      rec.elapsedSec += 1;
+      updateRecordUi('recording');
+    }
+  }, 1000);
+  updateRecordUi('recording');
+}
+
+function closeRecordModal() {
+  if (rec.recorder && rec.recorder.state !== 'inactive') {
+    rec.discarded = true;
+    try { rec.recorder.stop(); } catch { cleanupRecordStreams(); }
+  }
+  $('#recordModal').hidden = true;
+  updateRecordUi('idle');
+}
+
+$('#btnRecord').onclick = () => {
+  if (!rec.recorder || rec.recorder.state === 'inactive') updateRecordUi('idle');
+  $('#recordModal').hidden = false;
+};
+$('#btnCloseRecord').onclick = closeRecordModal;
+$('#btnCancelRecord').onclick = closeRecordModal;
+$('#recordModal').onclick = (e) => { if (e.target.id === 'recordModal' && (!rec.recorder || rec.recorder.state === 'inactive')) closeRecordModal(); };
+$('#btnStartRecord').onclick = startRecording;
+$('#btnPauseRecord').onclick = () => {
+  if (!rec.recorder || rec.recorder.state === 'inactive') return;
+  if (rec.paused) {
+    rec.recorder.resume();
+    rec.paused = false;
+    updateRecordUi('recording');
+  } else {
+    rec.recorder.pause();
+    rec.paused = true;
+    updateRecordUi('paused');
+  }
+};
+$('#btnStopRecord').onclick = () => {
+  if (rec.recorder && rec.recorder.state !== 'inactive') {
+    rec.discarded = false;
+    rec.recorder.stop();
+  }
+};
+
+$('#btnRetranscribe').onclick = async () => {
+  const file = state.detail?.filename;
+  if (!file) return;
+  try {
+    await withButtonBusy($('#btnRetranscribe'), '재전사 중…', async () => {
+      const r = await api('/api/note/transcribe', { method: 'POST', body: { file } });
+      showToast(`로컬 재전사 완료 (발화 ${r.segmentCount}건)`);
+      await refreshNotes();
+    });
+  } catch (err) {
+    showToast(err.message, 5000, true);
   }
 };
 

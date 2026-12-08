@@ -268,6 +268,29 @@ test('Clova server resolves note metadata, serializes summaries, and sends to Hu
 
     const failure = (await (await api('/api/logs')).json()).logs.find((log) => log.level === 'error');
     assert.match(failure.message, /테스트 요약 실패/);
+
+    // Recording upload -> Vault ingest & audio streaming
+    const fakeAudio = Buffer.from('WEBM_TEST_AUDIO_BYTES_1234567890');
+    const recRes = await (await fetch(`${base}/api/record/upload?title=${encodeURIComponent('테스트 현장 녹음')}&durationSec=15&mime=audio/webm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: fakeAudio,
+    })).json();
+    assert.equal(recRes.ok, true);
+    assert.ok(recRes.filename.endsWith('.md'));
+    assert.ok(recRes.audioFile.endsWith('.webm'));
+    assert.ok(fs.existsSync(path.join(vault, recRes.filename)));
+    assert.ok(fs.existsSync(path.join(vault, 'recordings', recRes.audioFile)));
+
+    const recDetail = await (await api(`/api/note?file=${encodeURIComponent(recRes.filename)}`)).json();
+    assert.equal(recDetail.audioFile, recRes.audioFile);
+
+    const recAudio = await fetch(`${base}/api/recording?file=${encodeURIComponent(recRes.audioFile)}`);
+    assert.equal(recAudio.status, 200);
+    assert.equal(Buffer.from(await recAudio.arrayBuffer()).toString(), fakeAudio.toString());
+
+    const badRec = await fetch(`${base}/api/recording?file=..%5C..%5C.env`);
+    assert.equal(badRec.status, 404);
   } finally {
     for (const resolve of pending.values()) resolve({ ok: false, error: 'test teardown' });
     try {
