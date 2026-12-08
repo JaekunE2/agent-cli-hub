@@ -18,9 +18,9 @@
         <button type="button" id="btnVaultOpen" class="btn ghost sm" title="Hub가 실행 중인 Windows PC에서 Vault 폴더 열기">폴더 열기</button>
         <button type="button" id="btnBatchSum" class="btn sm" hidden>일괄 요약</button>
         <button type="button" id="btnRemoteSync" class="btn sm">원격 선택</button>
-        <button type="button" id="btnRecord" class="btn record-btn sm"><span class="rec-dot"></span><span>녹음</span></button>
+        <button type="button" id="btnCloudUpload" class="btn primary sm">오디오 업로드</button>
         <button type="button" id="btnSettings" class="btn sm">로그인 · 설정</button>
-        <button type="button" id="btnSync" class="btn primary sm">지금 동기화</button>
+        <button type="button" id="btnSync" class="btn sm">지금 동기화</button>
       </div>
     </header>
 
@@ -48,7 +48,7 @@
 
       <section class="detail-pane" aria-label="노트 상세">
         <div id="detailEmpty" class="empty-state">
-          <p class="empty-title">노트를 선택하거나 지금 동기화하세요</p>
+          <p class="empty-title">오디오를 업로드하거나 기존 노트를 동기화하세요</p>
           <p class="empty-sub">클로바노트의 화자별 전사 기록이 Markdown Vault에 자동 저장되며, 수동으로 수정한 노트는 해시 검증으로 덮어쓰지 않습니다.</p>
         </div>
 
@@ -231,31 +231,26 @@
     </div>
   </dialog>
 
-  <dialog id="recordModal" class="modal" aria-labelledby="recordTitle">
-      <div class="modal-head">
-        <h2 id="recordTitle">직접 녹음 → Vault 적재</h2>
-        <button type="button" id="btnCloseRecord" class="btn ghost sm" aria-label="닫기" title="닫기" autofocus>✕</button>
+  <dialog id="cloudUploadModal" class="modal" aria-labelledby="cloudUploadTitle">
+    <div class="modal-head">
+      <h1 id="cloudUploadTitle">네이버 클로바노트에 오디오 업로드</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <form id="cloudUploadForm" class="modal-body" aria-labelledby="cloudUploadTitle">
+      <label class="field" for="cloudAudioFile">
+        <span>오디오 파일</span>
+        <input id="cloudAudioFile" type="file" accept=".m4a,.mp3,.aac,.amr,.wav" required autofocus aria-describedby="cloudUploadHelp">
+      </label>
+      <p id="cloudUploadHelp" class="hint">M4A, MP3, AAC, AMR, WAV · 파일당 최대 300MB. 연결된 네이버 계정에서 전사가 완료되면 Vault로 가져옵니다.</p>
+      <p id="cloudUploadStatus" class="hint" role="status"></p>
+      <progress id="cloudUploadProgress" max="100" aria-label="현재 업로드 또는 전사 단계의 진행률" hidden></progress>
+      <div class="modal-foot cloud-upload-actions">
+        <button type="button" id="btnOpenCloudNote" class="btn primary" hidden>Vault 노트 열기</button>
+        <button type="button" id="btnRetryCloudNote" class="btn" hidden>전사 다시 확인</button>
+        <button type="button" class="btn ghost" data-close-modal>닫기</button>
+        <button type="submit" id="btnCloudUploadSubmit" class="btn primary">네이버로 업로드</button>
       </div>
-      <div class="modal-body">
-        <label class="field">
-          <span>노트 제목 (선택 · 비우면 날짜/시간으로 자동 지정)</span>
-          <input id="recTitleInput" type="text" placeholder="예: 오후 기획 미팅">
-        </label>
-        <div class="rec-panel">
-          <div class="rec-timer-row">
-            <span id="recStateBadge" class="badge"><span class="dot"></span><span>대기 중</span></span>
-            <span id="recTimer" class="rec-timer">00:00</span>
-          </div>
-          <div class="rec-meter" aria-hidden="true"><div id="recMeterFill" class="rec-meter-fill"></div></div>
-          <p id="recHint" class="hint" role="status">마이크 권한을 허용한 뒤 [녹음 시작]을 누르세요. 완료 시 오디오와 Markdown 노트를 Vault에 저장합니다.</p>
-        </div>
-        <div class="modal-foot">
-          <button type="button" id="btnCancelRecord" class="btn ghost">닫기</button>
-          <button type="button" id="btnPauseRecord" class="btn" hidden>일시정지</button>
-          <button type="button" id="btnStartRecord" class="btn primary">녹음 시작</button>
-          <button type="button" id="btnStopRecord" class="btn record-btn" hidden>완료 및 적재</button>
-        </div>
-      </div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

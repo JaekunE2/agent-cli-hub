@@ -445,7 +445,13 @@ def cmd_show(args):
 
 def cmd_import(args):
     s = _require_session()
-    wsid = resolve_workspace(s)
+    wsid = args.workspace
+    if wsid:
+        if not args.note_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", wsid):
+            raise RuntimeError("--workspace는 유효한 ID와 --note-id가 함께 필요합니다.")
+        ensure_note_session(s, wsid)
+    else:
+        wsid = resolve_workspace(s)
     ids = [args.note_id] if getattr(args, "note_id", None) else list_note_ids(s, wsid)
     if not getattr(args, "note_id", None) and not args.all:
         ids = ids[: args.limit]
@@ -495,6 +501,7 @@ def main():
     p.add_argument("--all", action="store_true", help="전체 노트 (기본은 최신 --limit 건)")
     p.add_argument("--limit", type=int, default=10, help="--all 아닐 때 적재할 최신 노트 수 (기본 10)")
     p.add_argument("--note-id", dest="note_id", default="", help="특정 노트 ID만 적재")
+    p.add_argument("--workspace", default="", help="특정 노트의 워크스페이스")
     p.add_argument("--force", action="store_true", help="수동 편집된 노트도 강제 덮어쓰기")
     p.add_argument("--json", action="store_true", help="JSON 형식으로 출력")
     p.set_defaults(func=cmd_import)

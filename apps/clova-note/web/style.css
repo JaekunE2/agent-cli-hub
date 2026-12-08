@@ -252,21 +252,9 @@ mark.hl { background: rgba(224, 130, 95, 0.35); color: var(--text); padding: 0 2
 .log-time { font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .log-tag { font-weight: 700; color: var(--accent); text-transform: uppercase; font-size: 11px; }
 
-.record-btn { border-color: rgba(226, 107, 107, 0.5); color: var(--danger); }
-.record-btn:hover:not(:disabled) { border-color: var(--danger); background: rgba(226, 107, 107, 0.12); }
-.record-btn.recording { background: var(--danger); border-color: var(--danger); color: #fff; }
-.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); display: inline-block; }
-.record-btn.recording .rec-dot { background: #fff; animation: pulse 1.1s infinite; }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-
-.rec-panel {
-  display: flex; flex-direction: column; gap: 10px; padding: 14px;
-  border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg);
-}
-.rec-timer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.rec-timer { font-family: var(--mono); font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.rec-meter { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--line); }
-.rec-meter-fill { height: 100%; width: 0%; background: var(--danger); transition: width 80ms linear; }
+#cloudUploadProgress { inline-size: 100%; accent-color: var(--accent); }
+#cloudUploadStatus { overflow-wrap: anywhere; }
+.cloud-upload-actions { flex-wrap: wrap; }
 
 .audio-bar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;

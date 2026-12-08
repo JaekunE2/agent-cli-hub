@@ -727,239 +727,138 @@ $('#btnSummarize').onclick = async () => {
   }
 };
 
-// Direct microphone recording & Vault ingest
-const rec = {
-  recorder: null,
-  stream: null,
-  chunks: [],
-  timerId: null,
-  meterRaf: 0,
-  audioCtx: null,
-  elapsedSec: 0,
-  paused: false,
-  discarded: false,
-  mimeType: '',
-  starting: false,
-  saving: false,
-  pending: null,
+const cloudLabels = {
+  receiving: 'Hub로 파일 전송 중',
+  uploading: '네이버 클로바노트에 업로드 중',
+  transcribing: '네이버에서 음성을 전사 중',
+  importing: '전사 결과를 Vault에 저장 중',
+  done: 'Vault 저장 완료',
+  failed: '처리를 완료하지 못했습니다',
 };
+let cloudJob = null;
+let cloudTimer = null;
+let cloudSending = false;
 
-function fmtClock(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+function cloudActive(job = cloudJob) {
+  return ['receiving', 'uploading', 'transcribing', 'importing'].includes(job?.phase);
 }
 
-function updateRecordUi(mode) {
-  const active = mode === 'recording' || mode === 'paused';
-  const btnTop = $('#btnRecord');
-  btnTop.classList.toggle('recording', active);
-  btnTop.querySelector('span:last-child').textContent = active ? fmtClock(rec.elapsedSec) : '녹음';
-  $('#recTimer').textContent = fmtClock(rec.elapsedSec);
+function renderCloudJob(job, message = '') {
+  const active = cloudSending || cloudActive(job);
+  const label = cloudLabels[job?.phase];
+  const progress = job?.progress;
+  const percent = Number.isFinite(progress) ? ` ${progress}%` : '';
+  $('#cloudUploadStatus').textContent = message || (job ? [job.name, label && label + percent, job.error].filter(Boolean).join(' · ') : '');
+  const bar = $('#cloudUploadProgress');
+  bar.hidden = !active;
+  if (percent) bar.value = progress;
+  else bar.removeAttribute('value');
+  $('#cloudAudioFile').disabled = active;
+  $('#btnCloudUploadSubmit').disabled = active || !state.status?.cloudUploadAvailable || !state.status?.hasSession;
+  $('#btnOpenCloudNote').hidden = job?.phase !== 'done' || !job.filename;
+  $('#btnRetryCloudNote').hidden = job?.phase !== 'failed' || !job.noteId;
+  $('#btnCloudUpload').textContent = active ? '오디오 처리 상태' : '오디오 업로드';
+}
 
-  const badge = $('#recStateBadge');
-  badge.classList.remove('ok', 'warn');
-  if (mode === 'recording') {
-    badge.classList.add('warn');
-    badge.innerHTML = '<span class="dot"></span><span>녹음 중</span>';
-  } else if (mode === 'paused') {
-    badge.innerHTML = '<span class="dot"></span><span>일시정지</span>';
-  } else if (mode === 'uploading') {
-    badge.classList.add('ok');
-    badge.innerHTML = '<span class="dot"></span><span>저장 · 전사 중…</span>';
-  } else {
-    badge.innerHTML = '<span class="dot"></span><span>대기 중</span>';
+function updateCloudJob(job) {
+  const wasActive = cloudActive();
+  cloudJob = job;
+  renderCloudJob(job);
+  if (wasActive && job?.phase === 'done') {
+    void refreshNotes({ status: true }).catch(() => {});
+    if (!$('#cloudUploadModal').open) showToast('네이버 전사를 Vault에 저장했습니다');
   }
-
-  const start = $('#btnStartRecord');
-  const reason = recordingBlockReason();
-  $('#recHint').textContent = mode === 'retry' ? '저장하지 못했습니다. 녹음이 남아 있으니 다시 저장하세요.'
-    : (reason || '마이크 권한을 허용한 뒤 녹음을 시작하세요. 완료 시 Vault에 저장합니다.');
-  start.hidden = active || mode === 'uploading' || mode === 'retry';
-  start.disabled = rec.starting || Boolean(reason);
-  $('#btnPauseRecord').hidden = !active;
-  $('#btnPauseRecord').textContent = mode === 'paused' ? '재개' : '일시정지';
-  $('#btnStopRecord').hidden = !active && mode !== 'retry';
-  $('#btnStopRecord').disabled = mode === 'uploading';
-  $('#btnStopRecord').textContent = mode === 'retry' ? '다시 저장' : '완료 및 적재';
-  if (!active) $('#recMeterFill').style.width = '0%';
+  clearTimeout(cloudTimer);
+  cloudTimer = cloudActive() ? setTimeout(checkCloudJob, 2500) : null;
 }
 
-function cleanupRecordStreams() {
-  clearInterval(rec.timerId);
-  rec.timerId = null;
-  if (rec.meterRaf) cancelAnimationFrame(rec.meterRaf);
-  rec.meterRaf = 0;
-  if (rec.audioCtx) { try { void rec.audioCtx.close(); } catch {} rec.audioCtx = null; }
-  if (rec.stream) { rec.stream.getTracks().forEach((t) => t.stop()); rec.stream = null; }
-  rec.recorder = null;
-}
-
-function pickAudioMime() {
-  if (typeof MediaRecorder === 'undefined') return '';
-  for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
-    if (MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return '';
-}
-
-function recordingBlockReason() {
-  if (!window.isSecureContext) return '휴대폰 마이크를 사용하려면 Hub의 HTTPS 주소로 다시 열어주세요.';
-  if (!state.status?.recordingAvailable) return '녹음이 지원되는 Clova Note Vault 서버를 시작한 후 화면을 새로고침하세요.';
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-    return '이 브라우저는 마이크 녹음을 지원하지 않습니다.';
-  }
-  return '';
-}
-
-async function startRecording() {
-  if (recordingBlockReason() || rec.starting || rec.recorder || rec.pending) return;
-  rec.starting = true;
-  $('#btnStartRecord').disabled = true;
-  try {
-    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!$('#recordModal').open) {
-      cleanupRecordStreams();
-      return;
-    }
-    rec.mimeType = pickAudioMime();
-    rec.recorder = rec.mimeType ? new MediaRecorder(rec.stream, { mimeType: rec.mimeType }) : new MediaRecorder(rec.stream);
-    rec.recorder.start(1000);
-  } catch (err) {
-    cleanupRecordStreams();
-    const msg = err.name === 'NotAllowedError'
-      ? '브라우저의 사이트 설정에서 이 Hub의 마이크 권한을 허용하세요.'
-      : (err.name === 'NotFoundError' ? '연결된 마이크 장치를 찾을 수 없습니다.' : `마이크 오류: ${err.message}`);
-    showToast(msg, 6000, true);
+async function checkCloudJob() {
+  if (cloudSending) return;
+  if (!state.status?.cloudUploadAvailable) {
+    renderCloudJob(null, '오디오 업로드를 사용하려면 Clova Note Vault 서버를 최신 버전으로 시작하세요.');
     return;
-  } finally {
-    rec.starting = false;
-    $('#btnStartRecord').disabled = false;
   }
-
-  rec.chunks = [];
-  rec.elapsedSec = 0;
-  rec.paused = false;
-  rec.discarded = false;
-  rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) rec.chunks.push(e.data); };
-  rec.recorder.onstop = async () => {
-    const chunks = rec.chunks;
-    const durationSec = rec.elapsedSec;
-    const mime = rec.recorder?.mimeType || rec.mimeType || 'audio/webm';
-    const discarded = rec.discarded;
-    cleanupRecordStreams();
-    if (discarded || !chunks.length) {
-      updateRecordUi('idle');
-      return;
-    }
-    rec.pending = { blob: new Blob(chunks, { type: mime }), durationSec, mime };
-    rec.chunks = [];
-    await saveRecording();
-  };
-
-  // Live microphone level meter
   try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) {
-      rec.audioCtx = new AC();
-      const src = rec.audioCtx.createMediaStreamSource(rec.stream);
-      const analyser = rec.audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      src.connect(analyser);
-      const buf = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (!rec.recorder || rec.recorder.state === 'inactive') return;
-        if (!rec.paused) {
-          analyser.getByteTimeDomainData(buf);
-          let peak = 0;
-          for (let i = 0; i < buf.length; i++) {
-            const v = Math.abs(buf[i] - 128) / 128;
-            if (v > peak) peak = v;
-          }
-          $('#recMeterFill').style.width = `${Math.min(100, Math.round(peak * 220))}%`;
-        } else {
-          $('#recMeterFill').style.width = '0%';
-        }
-        rec.meterRaf = requestAnimationFrame(tick);
-      };
-      rec.meterRaf = requestAnimationFrame(tick);
+    const r = await api('/api/cloud-upload');
+    if (!cloudSending) {
+      updateCloudJob(r.job);
+      if (!r.job && !state.status.hasSession) renderCloudJob(null, '로그인 · 설정에서 네이버 클로바노트 계정을 먼저 연결하세요.');
     }
-  } catch {}
-
-  rec.timerId = setInterval(() => {
-    if (!rec.paused) {
-      rec.elapsedSec += 1;
-      updateRecordUi('recording');
-    }
-  }, 1000);
-  updateRecordUi('recording');
-}
-
-async function saveRecording() {
-  if (!rec.pending || rec.saving) return;
-  rec.saving = true;
-  updateRecordUi('uploading');
-  try {
-    const { blob, mime, durationSec } = rec.pending;
-    const qs = new URLSearchParams({ title: $('#recTitleInput').value.trim(), durationSec: String(durationSec), mime });
-    const res = await fetch(`api/record/upload?${qs}`, { method: 'POST', headers: { 'content-type': mime }, body: blob });
-    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-    if (!res.ok || data.ok === false) throw new Error(data.error || '녹음 적재 실패');
-    rec.pending = null;
-    $('#recordModal').close();
-    $('#recTitleInput').value = '';
-    showToast(data.sttAvailable
-      ? `녹음 및 전사 완료 (발화 ${data.segmentCount}건)`
-      : '녹음 오디오와 노트를 Vault에 저장했습니다');
-    state.selectedFile = data.filename;
-    await refreshNotes({ status: true });
-    $('.workspace').classList.add('show-detail');
   } catch (err) {
-    showToast(err.message, 6000, true);
-  } finally {
-    rec.saving = false;
-    updateRecordUi(rec.pending ? 'retry' : 'idle');
+    renderCloudJob(cloudJob, err.message);
+    if (cloudActive()) cloudTimer = setTimeout(checkCloudJob, 5000);
   }
 }
 
-function closeRecordModal() {
-  if (rec.saving) return;
-  if ((rec.recorder || rec.pending) && !window.confirm('저장하지 않은 녹음을 버리시겠습니까?')) return;
-  if (rec.recorder && rec.recorder.state !== 'inactive') {
-    rec.discarded = true;
-    rec.recorder.stop();
-  }
-  rec.pending = null;
-  $('#recordModal').close();
-  updateRecordUi('idle');
+function transferAudio(file) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/cloud-upload?filename=${encodeURIComponent(file.name)}`);
+    request.setRequestHeader('x-clova-upload', '1');
+    request.responseType = 'json';
+    request.upload.onprogress = (e) => {
+      const progress = e.lengthComputable ? Math.round(100 * e.loaded / e.total) : null;
+      renderCloudJob({ name: file.name, phase: 'receiving', progress });
+    };
+    request.onload = () => {
+      const result = request.response;
+      if (request.status === 202 && result?.ok) resolve(result.job);
+      else reject(new Error(result?.error || `파일 전송에 실패했습니다 (HTTP ${request.status}).`));
+    };
+    request.onerror = () => reject(new Error('연결을 잃었습니다. 원격 목록에서 처리 여부를 확인하세요.'));
+    request.send(file);
+  });
 }
 
-$('#btnRecord').onclick = () => {
-  updateRecordUi(rec.pending ? 'retry' : 'idle');
-  $('#recordModal').showModal();
+$('#btnCloudUpload').onclick = () => {
+  $('#cloudUploadModal').showModal();
+  if (!cloudSending) void checkCloudJob();
 };
-$('#btnCloseRecord').onclick = closeRecordModal;
-$('#btnCancelRecord').onclick = closeRecordModal;
-$('#recordModal').addEventListener('cancel', (e) => { e.preventDefault(); closeRecordModal(); });
-$('#btnStartRecord').onclick = startRecording;
-$('#btnPauseRecord').onclick = () => {
-  if (!rec.recorder || rec.recorder.state === 'inactive') return;
-  if (rec.paused) {
-    rec.recorder.resume();
-    rec.paused = false;
-    updateRecordUi('recording');
-  } else {
-    rec.recorder.pause();
-    rec.paused = true;
-    updateRecordUi('paused');
+
+$('#cloudUploadForm').onsubmit = async (event) => {
+  event.preventDefault();
+  const input = $('#cloudAudioFile');
+  const file = input.files[0];
+  if (!file || cloudSending || cloudActive()) return;
+  if (file.size > 300 * 1024 * 1024 || !/\.(m4a|mp3|aac|amr|wav)$/i.test(file.name)) {
+    renderCloudJob(cloudJob, '지원 형식의 300MB 이하 파일을 선택하세요.');
+    return;
+  }
+  cloudSending = true;
+  clearTimeout(cloudTimer);
+  renderCloudJob({ name: file.name, phase: 'receiving', progress: 0 });
+  try {
+    const job = await transferAudio(file);
+    input.value = '';
+    cloudSending = false;
+    updateCloudJob(job);
+  } catch (err) {
+    cloudSending = false;
+    renderCloudJob(cloudJob, err.message);
   }
 };
-$('#btnStopRecord').onclick = () => {
-  if (rec.pending) return void saveRecording();
-  if (rec.recorder && rec.recorder.state !== 'inactive') {
-    rec.discarded = false;
-    rec.recorder.stop();
+
+$('#btnRetryCloudNote').onclick = async () => {
+  try {
+    await withButtonBusy($('#btnRetryCloudNote'), '확인 중…', async () => {
+      const res = await fetch('/api/cloud-upload/retry', { method: 'POST', headers: { 'x-clova-upload': '1' } });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '전사 상태를 확인하지 못했습니다.');
+      updateCloudJob(data.job);
+    });
+  } catch (err) {
+    renderCloudJob(cloudJob, err.message);
+  }
+};
+
+$('#btnOpenCloudNote').onclick = async () => {
+  if (cloudJob?.filename && await openNote(cloudJob.filename)) {
+    $('#cloudUploadModal').close();
+    $('.workspace').classList.add('show-detail');
+    if (mobileLayout.matches) {
+      $('.detail-pane').scrollTop = 0;
+      $('#btnBackToNotes').focus({ preventScroll: true });
+    }
   }
 };
 
@@ -981,6 +880,7 @@ $('#btnRetranscribe').onclick = async () => {
   try {
     await loadStatus();
     await loadNotes();
+    if (state.status?.cloudUploadAvailable) void checkCloudJob();
   } catch (err) {
     showToast(err.message || '초기화 실패', 5000, true);
   }

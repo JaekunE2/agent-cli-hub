@@ -15,12 +15,14 @@ const {
   sessionFile,
 } = require('./runtime');
 const { version } = require('./app.json');
+const { createCloudUpload } = require('./cloud-upload');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const SCRIPTS_DIR = path.join(__dirname, 'scripts');
 const IMPORT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_import.py');
 const LOGIN_SCRIPT = path.join(SCRIPTS_DIR, 'clova_login.py');
 const STT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_stt.py');
+const UPLOAD_SCRIPT = path.join(SCRIPTS_DIR, 'clova_upload.py');
 const HUB_CCD = path.join(process.env.HUB_DIR || path.resolve(__dirname, '..', '..', 'hub'), 'ccd.js');
 const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
@@ -175,7 +177,7 @@ function buildPyEnv(cfg) {
   };
 }
 
-function runPython(args, { cfg, timeoutMs = 120000, visible = false } = {}) {
+function runPython(args, { cfg, timeoutMs = 120000, visible = false, onLine } = {}) {
   return new Promise((resolve) => {
     const child = spawn(cfg.pythonExe, ['-X', 'utf8', ...args], {
       cwd: __dirname,
@@ -184,13 +186,22 @@ function runPython(args, { cfg, timeoutMs = 120000, visible = false } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
+    let currentLine = '';
     let stderr = '';
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try { child.kill(); } catch {}
     }, timeoutMs);
-    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk;
+      if (!onLine) return;
+      const lines = (currentLine + chunk).split(/\r?\n/);
+      currentLine = lines.pop();
+      for (const line of lines) {
+        try { onLine(line); } catch (err) { stderr += err.message + '\n'; }
+      }
+    });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -490,7 +501,7 @@ function parseLastJsonLine(stdout) {
   return JSON.parse(line);
 }
 
-async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], force = false } = {}) {
+async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], force = false, workspaceId = '' } = {}) {
   if (runtimeState.syncing) return { ok: false, error: '이미 동기화가 진행 중입니다.' };
   runtimeState.syncing = true;
   runtimeState.lastSyncError = '';
@@ -506,6 +517,7 @@ async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], for
       else if (all) args.push('--all');
       else args.push('--limit', String(Math.max(1, Math.min(200, Number(limit) || 10))));
       if (force) args.push('--force');
+      if (workspaceId) args.push('--workspace', workspaceId);
       const r = await runSyncOnce(args, cfg);
       const logPrefix = targetIds.length ? `선택 동기화 실패 (${id})` : '동기화 실패';
       try {
@@ -614,6 +626,25 @@ async function runSummary(vaultOut, notePath, cli) {
   return { path: outPath, cli, summary: text, summarizedAt };
 }
 
+const cloudUpload = createCloudUpload({
+  root,
+  read: readJsonSafe,
+  save: writeJsonAtomic,
+  runWorker: (args, onLine) => runPython([UPLOAD_SCRIPT, ...args], { cfg: loadAppConfig(), timeoutMs: 540000, onLine }),
+  async importNote(noteId, workspaceId) {
+    for (let i = 0; runtimeState.syncing && i < 12; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+    const output = await runSync({ noteId, workspaceId });
+    const row = output.results?.find(item => item.id === noteId);
+    if (!output.ok || !row?.ok || !row.filename) {
+      throw new Error(row?.error || output.error || 'Vault에 노트를 저장하지 못했습니다.');
+    }
+    return row.filename;
+  },
+  log: (message, level) => addLog('upload', message, level),
+});
+
 let autoSyncTimer = null;
 function scheduleAutoSync() {
   if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
@@ -666,6 +697,7 @@ const server = http.createServer(async (req, res) => {
         platform: process.platform,
         hasSession,
         recordingAvailable: true,
+        cloudUploadAvailable: true,
         sessionUpdatedAt,
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
         naverIdMasked: env.NAVER_ID ? `${env.NAVER_ID.slice(0, 2)}***` : '',
@@ -905,6 +937,19 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/logs' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, logs: runtimeState.logs });
     }
+    if (p === '/api/cloud-upload' && req.method === 'GET') {
+      return sendJson(res, 200, { ok: true, job: cloudUpload.status() });
+    }
+    if ((p === '/api/cloud-upload' || p === '/api/cloud-upload/retry') && req.method === 'POST') {
+      if (req.headers['x-clova-upload'] !== '1') return sendJson(res, 400, { ok: false, error: '잘못된 업로드 요청입니다.' });
+      if (!fs.existsSync(sessionFile)) return sendJson(res, 401, { ok: false, error: '네이버 로그인 후 업로드하세요.' });
+      try {
+        const job = p.endsWith('/retry') ? cloudUpload.retry() : await cloudUpload.start(req, url.searchParams.get('filename'));
+        return sendJson(res, 202, { ok: true, job });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+      }
+    }
     if (p === '/api/record/upload' && req.method === 'POST') {
       const cfg = loadAppConfig();
       const buf = await readBinaryBody(req);
@@ -1053,4 +1098,5 @@ scheduleAutoSync();
 server.listen(port, '127.0.0.1', () => {
   fs.writeFileSync(controlFile, controlToken, { encoding: 'utf8', mode: 0o600 });
   console.log(`[clova-note] listening on http://127.0.0.1:${server.address().port}`);
+  try { cloudUpload.resume(); } catch (err) { addLog('upload', err.message, 'error'); }
 });
