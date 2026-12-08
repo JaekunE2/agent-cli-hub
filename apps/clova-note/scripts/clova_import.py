@@ -123,7 +123,7 @@ def _headers(session: dict) -> dict:
         "accept": "application/json, text/plain, */*",
         "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
         "note-client-type": "WEB",
-        "note-client-version": NOTE_CLIENT_VERSION,
+        "note-client-version": session.get("client_version") or NOTE_CLIENT_VERSION,
         "note-device-id": session.get("device_id", NOTE_DEVICE_ID),
         "note-session-id": session.get("session_id", NOTE_SESSION_ID),
         "note-request-id": rid,

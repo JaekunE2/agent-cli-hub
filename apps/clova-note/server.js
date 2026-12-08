@@ -458,6 +458,7 @@ function sendJson(res, code, data) {
 const runtimeState = {
   syncing: false,
   authRunning: false,
+  remoteListing: false,
   summarizing: new Set(),
   batchSummary: { running: false, total: 0, done: 0, failed: 0, skipped: 0, current: '' },
   lastSyncAt: null,
@@ -645,13 +646,18 @@ const cloudUpload = createCloudUpload({
   log: (message, level) => addLog('upload', message, level),
 });
 
+function naverBusy() {
+  return runtimeState.syncing || runtimeState.authRunning || runtimeState.remoteListing || cloudUpload.busy();
+}
+const naverBusyError = { ok: false, error: '네이버 클로바노트 작업이 진행 중입니다. 현재 작업이 끝난 뒤 다시 시도하세요.' };
+
 let autoSyncTimer = null;
 function scheduleAutoSync() {
   if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
   const cfg = loadAppConfig();
   if (!cfg.autoSyncMin) return;
   autoSyncTimer = setInterval(() => {
-    if (!fs.existsSync(sessionFile) || runtimeState.syncing || runtimeState.authRunning) return;
+    if (!fs.existsSync(sessionFile) || naverBusy()) return;
     void runSync({ limit: 10 });
   }, cfg.autoSyncMin * 60 * 1000);
   autoSyncTimer.unref?.();
@@ -739,7 +745,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, config: next });
     }
     if ((p === '/api/auth/seed' || p === '/api/auth/auto') && req.method === 'POST') {
-      if (runtimeState.authRunning) return sendJson(res, 409, { ok: false, error: '로그인 절차가 이미 실행 중입니다.' });
+      if (naverBusy()) return sendJson(res, 409, naverBusyError);
       const cfg = loadAppConfig();
       const isSeed = p === '/api/auth/seed';
       runtimeState.authRunning = true;
@@ -773,27 +779,34 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, vaultOut: cfg.vaultOut, notes });
     }
     if (p === '/api/notes/remote' && req.method === 'GET') {
-      const cfg = loadAppConfig();
-      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 30) || 30));
-      const r = await runPython([IMPORT_SCRIPT, 'list', '--limit', String(limit), '--json'], { cfg, timeoutMs: 60000 });
-      if (!r.ok) {
-        return sendJson(res, 400, { ok: false, error: (r.stderr || r.stdout || '원격 목록 조회 실패').trim().slice(0, 400) });
-      }
+      if (naverBusy()) return sendJson(res, 409, naverBusyError);
+      runtimeState.remoteListing = true;
       try {
-        const data = parseLastJsonLine(r.stdout);
-        const localById = new Map(listLocalNotes(cfg.vaultOut).filter((n) => n.id).map((n) => [n.id, n.filename]));
-        const notes = Array.isArray(data.notes) ? data.notes.map((n) => ({
-          ...n,
-          synced: localById.has(String(n.id || '')),
-          localFilename: localById.get(String(n.id || '')) || '',
-        })) : [];
-        return sendJson(res, 200, { ...data, notes });
-      } catch {
-        return sendJson(res, 500, { ok: false, error: '원격 목록 응답을 해석하지 못했습니다.' });
+        const cfg = loadAppConfig();
+        const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 30) || 30));
+        const r = await runPython([IMPORT_SCRIPT, 'list', '--limit', String(limit), '--json'], { cfg, timeoutMs: 60000 });
+        if (!r.ok) {
+          return sendJson(res, 400, { ok: false, error: (r.stderr || r.stdout || '원격 목록 조회 실패').trim().slice(0, 400) });
+        }
+        try {
+          const data = parseLastJsonLine(r.stdout);
+          const localById = new Map(listLocalNotes(cfg.vaultOut).filter((n) => n.id).map((n) => [n.id, n.filename]));
+          const notes = Array.isArray(data.notes) ? data.notes.map((n) => ({
+            ...n,
+            synced: localById.has(String(n.id || '')),
+            localFilename: localById.get(String(n.id || '')) || '',
+          })) : [];
+          return sendJson(res, 200, { ...data, notes });
+        } catch {
+          return sendJson(res, 500, { ok: false, error: '원격 목록 응답을 해석하지 못했습니다.' });
+        }
+      } finally {
+        runtimeState.remoteListing = false;
       }
     }
     if (p === '/api/sync' && req.method === 'POST') {
       const b = await readJsonBody(req);
+      if (naverBusy()) return sendJson(res, 409, naverBusyError);
       const out = await runSync({
         all: Boolean(b.all),
         limit: b.limit,
@@ -943,6 +956,7 @@ const server = http.createServer(async (req, res) => {
     if ((p === '/api/cloud-upload' || p === '/api/cloud-upload/retry') && req.method === 'POST') {
       if (req.headers['x-clova-upload'] !== '1') return sendJson(res, 400, { ok: false, error: '잘못된 업로드 요청입니다.' });
       if (!fs.existsSync(sessionFile)) return sendJson(res, 401, { ok: false, error: '네이버 로그인 후 업로드하세요.' });
+      if (naverBusy()) return sendJson(res, 409, naverBusyError);
       try {
         const job = p.endsWith('/retry') ? cloudUpload.retry() : await cloudUpload.start(req, url.searchParams.get('filename'));
         return sendJson(res, 202, { ok: true, job });

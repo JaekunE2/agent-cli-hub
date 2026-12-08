@@ -7,7 +7,7 @@ import time
 from urllib.parse import urlsplit
 
 from clova_common import init_utf8_stdio
-from clova_import import SessionExpired, api_get, load_session
+from clova_import import SessionExpired, api_get, ensure_note_session, load_session
 
 HOME = "https://clovanote.naver.com/"
 CREATE_PATH = re.compile(r"/v2/w/([A-Za-z0-9_-]+)/notes/?")
@@ -43,7 +43,14 @@ def submit(page, audio):
     note_id = contents.get("noteId") or note_info.get("noteId")
     if not isinstance(note_id, str) or not REMOTE_ID.fullmatch(note_id):
         raise RuntimeError("생성된 네이버 노트 ID를 확인하지 못했습니다.")
-    return workspace_id, note_id
+    return workspace_id, note_id, response.request.headers
+
+
+def upload_session(saved, headers):
+    if not headers.get("note-session-id") or not headers.get("note-device-id"):
+        raise RuntimeError("네이버 웹 업로드 세션을 확인하지 못했습니다.")
+    return {**saved, "session_id": headers["note-session-id"],
+            "device_id": headers["note-device-id"], "client_version": headers.get("note-client-version")}
 
 
 def wait_ready(session, workspace_id, note_id, pause=time.sleep):
@@ -100,10 +107,11 @@ def upload(session, audio):
                 for name in ("NID_AUT", "NID_SES") if session["cookies"].get(name)
             ])
             page = context.new_page()
-            workspace, note = submit(page, audio)
+            workspace, note, headers = submit(page, audio)
             report(phase="uploading", workspaceId=workspace, noteId=note)
-            # Keep the page running while the browser completes its upload.
-            wait_ready(session, workspace, note, lambda seconds: page.wait_for_timeout(seconds * 1000))
+            # The web form opens a new workspace session. Poll with that session while its upload is in flight.
+            live_session = upload_session(session, headers)
+            wait_ready(live_session, workspace, note, lambda seconds: page.wait_for_timeout(seconds * 1000))
         except BrowserTimeout as err:
             raise RuntimeError("네이버 업로드 화면 또는 저장 결과를 확인하지 못했습니다. 원격 목록을 확인하세요.") from err
         finally:
@@ -124,6 +132,7 @@ def main():
         if args.wait:
             if not all(REMOTE_ID.fullmatch(value) for value in args.wait):
                 raise RuntimeError("저장된 네이버 노트 식별자가 올바르지 않습니다.")
+            ensure_note_session(session, args.wait[0])
             wait_ready(session, *args.wait)
         else:
             upload(session, args.audio)

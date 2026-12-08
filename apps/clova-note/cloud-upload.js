@@ -125,7 +125,7 @@ function createCloudUpload({ root, read, save, runWorker, importNote, log }) {
     set({ phase: 'failed', error: '서버가 재시작되었습니다. 네이버 원격 목록을 확인한 뒤 다시 업로드하세요.' });
   }
 
-  return { start, retry, resume, status: () => job };
+  return { start, retry, resume, status: () => job, busy: () => running };
 }
 
 module.exports = { createCloudUpload };
