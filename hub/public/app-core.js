@@ -65,6 +65,13 @@ let activeBuildId = null;
 let updateNoticeShown = false;
 const initialBusyTerms = new Set();
 const termBusySince = new Map();
+const termPendingDone = new Map();
+const TERM_DONE_SETTLE_MS = 3500;
+function clearPendingTermDone(id) {
+  const key = String(id);
+  const timer = termPendingDone.get(key);
+  if (timer) { clearTimeout(timer); termPendingDone.delete(key); }
+}
 const state = {
   sel: { kind: 'home' }, tab: 'screen', showHidden: false, favs: new Set(), sessionGroups: { version: 1, groups: [], assignments: {}, groupOrders: {} }, showDesktop: (() => { try { return !!localStorage.getItem('ccd-show-desktop'); } catch { return false; } })(),
   live: [], consoles: [], terms: [], recent: [], projects: [], err: null,
@@ -528,20 +535,43 @@ async function refreshOverview() {
       }
       if (!booted && cur === 'busy') initialBusyTerms.add(id);
       if (resyncQuiet) {
+        clearPendingTermDone(id);
         if (cur === 'busy') termBusySince.set(id, { at: now, polls: 1 });
         else termBusySince.delete(id);
         prevTermStates.set(id, cur);
         continue;
       }
       if (cur === 'busy') {
+        clearPendingTermDone(id);
         state.justDoneTerms.delete(id);
         const info = termBusySince.get(id);
         if (info) info.polls += 1;
         else termBusySince.set(id, { at: now, polls: 1 });
       } else {
         const busyInfo = termBusySince.get(id) || null;
-        if (booted && prev === 'busy' && (cur === 'idle' || cur === 'exited') && !startup && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
-          fireTermDoneNotice(t, cur);
+        if (cur === 'exited') {
+          clearPendingTermDone(id);
+          if (booted && prev === 'busy' && !startup && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
+            fireTermDoneNotice(t, cur);
+          }
+        } else if (booted && prev === 'busy' && cur === 'idle' && !startup && !t.needsInput && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
+          if (!termPendingDone.has(id)) {
+            const timer = setTimeout(() => {
+              termPendingDone.delete(id);
+              const latest = state.terms.find((x) => String(x.id) === id);
+              if (!latest) return;
+              const latestState = termStateOf(latest);
+              const latestStartup = terminalStartupLabel(latest);
+              if (latestState === 'idle' && !latestStartup && !latest.needsInput) {
+                fireTermDoneNotice(latest, 'idle');
+                renderSide?.();
+                paintActiveTermStatus?.();
+              }
+            }, TERM_DONE_SETTLE_MS);
+            termPendingDone.set(id, timer);
+          }
+        } else if (startup || t.needsInput) {
+          clearPendingTermDone(id);
         }
         termBusySince.delete(id);
       }
@@ -549,6 +579,7 @@ async function refreshOverview() {
     }
     for (const id of [...prevTermStates.keys()]) {
       if (!aliveIds.has(id)) {
+        clearPendingTermDone(id);
         prevTermStates.delete(id);
         termBusySince.delete(id);
         initialBusyTerms.delete(id);
@@ -744,6 +775,7 @@ function termStatusMeta(t, now = Date.now()) {
   if (st === 'busy') return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb'].includes(t.startupBlock) || !!t.needsInput;
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
+  if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 입력·출력 활동 없음' };
   return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
 }

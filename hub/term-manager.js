@@ -618,8 +618,14 @@ function createTermManager(hub) {
     if (t.exited !== null) return 'exited';
     if (t.restoring) return 'idle';
     try {
-      const lines = readTerm(t, 12);
-      return (CODEX_BUSY.test(lines.join('\n')) || hasNarrowCodexSpinner(lines)) ? 'busy' : 'idle';
+      const lines = readTerm(t, 20);
+      const joined = lines.join('\n');
+      if (CODEX_BUSY.test(joined) || hasNarrowCodexSpinner(lines)) return 'busy';
+      // Keep busy while output is actively streaming unless a completion/prompt line is visible
+      const tail = lines.slice(-5).join('\n');
+      const hasDoneOrPrompt = /\bWorked for\b|^\s*[›❯]\s*$/m.test(tail);
+      if (!hasDoneOrPrompt && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
+      return 'idle';
     } catch { return null; }
   }
 
