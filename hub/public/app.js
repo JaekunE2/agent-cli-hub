@@ -548,6 +548,24 @@ document.addEventListener('keydown', e => {
     if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
     if (!window.ACH_PREVIEW?.hasActive()) return;
     window.ACH_PREVIEW.togglePanel('refs');
+  } else if (ctrlOnly && e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
+    const navMap = { Digit1: 'home', Digit2: 'calendar', Digit3: 'system', Digit4: 'apps' };
+    const key = navMap[e.code];
+    const btn = key && document.querySelector(`#side .snav-item[data-key="${key}"]`);
+    if (btn) btn.click();
+    else if (key) select({ kind: key });
+  } else if ((altOnly || ctrlOnly) && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+    const idx = Number(e.code.slice(5)) - 1;
+    const favRows = [...document.querySelectorAll('#side [data-side-favs] .srow[data-key]')];
+    if (favRows[idx]) {
+      favRows[idx].click();
+    } else if (typeof resolvedFavs === 'function') {
+      const entry = resolvedFavs()[idx];
+      if (!entry) return;
+      if (entry.kind === 'proj') select({ kind: 'projects', id: entry.item.id });
+      else if (entry.kind === 'term') select({ kind: 'term', id: entry.item.id });
+      else if (entry.kind === 'sid') select({ kind: 'recent', id: entry.sid });
+    } else return;
   } else if ((altOnly || ctrlOnly) && e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row =>
       /^(term|recent|console):/.test(row.dataset.key) && !row.closest('[hidden]'));

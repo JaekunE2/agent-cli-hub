@@ -586,11 +586,11 @@ function renderSide() {
       <button type="button" class="snav-search-btn" data-key="cmdk" aria-haspopup="dialog" title="빠른 이동 · 검색 (Ctrl+K)">${ICO.search}<span class="snav-lbl">검색…</span><span class="snav-kbd">Ctrl K</span></button>
       <button type="button" class="snav-search-file" data-key="file-search" aria-haspopup="dialog" aria-label="파일 검색 (Ctrl+P)" title="파일 검색 (Ctrl+P)">${ICO.folder}</button>
     </div>
-    <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home">${ICO.home}<span class="snav-lbl">홈</span></button>
-    <button type="button" class="snav-item${isPlan ? ' sel' : ''}" data-key="calendar">${ICO.calendar}<span class="snav-lbl">일정</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}</button>
-    <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}</button>
+    <button type="button" class="snav-item${curKind === 'home' ? ' sel' : ''}" data-key="home" title="홈 (Ctrl+Shift+1)">${ICO.home}<span class="snav-lbl">홈</span><span class="snav-kbd">^⇧1</span></button>
+    <button type="button" class="snav-item${isPlan ? ' sel' : ''}" data-key="calendar" title="일정 (Ctrl+Shift+2)">${ICO.calendar}<span class="snav-lbl">일정</span>${overN ? '<span class="snav-dot danger" title="기한 지난 할 일 있음"></span>' : ''}<span class="snav-kbd">^⇧2</span></button>
+    <button type="button" class="snav-item${isSys ? ' sel' : ''}" data-key="system" title="설정 (Ctrl+Shift+3)">${ICO.settings}<span class="snav-lbl">설정</span>${sysAlert ? '<span class="snav-dot danger" title="확인할 항목 있음"></span>' : ''}<span class="snav-kbd">^⇧3</span></button>
     <div class="snav-apps-row">
-      <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps">${ICO.grid}<span class="snav-lbl">Apps</span></button>
+      <button type="button" class="snav-item${curKind === 'apps' && !state.sel?.id ? ' sel' : ''}" data-key="apps" title="Apps (Ctrl+Shift+4)">${ICO.grid}<span class="snav-lbl">Apps</span><span class="snav-kbd">^⇧4</span></button>
       <button type="button" class="ghost icon-btn ssec-fold snav-apps-fold" data-apps-fold="1" aria-label="Apps 하위 목록 접기/펼치기" aria-expanded="${!appsFolded}" title="Apps 하위 목록 접기/펼치기">${appsFolded ? ICO.chevRight : ICO.chevDown}</button>
     </div>
     <div class="snav-sublist" data-snav-chips="1" aria-label="Apps 하위 메뉴"${appsFolded ? ' hidden' : ''}></div>
@@ -648,7 +648,7 @@ function renderSide() {
   let favorites = '';
   if (resolvedFavList.length) {
     const favCountLabel = fTerms.length && !favFolded ? `${favRowsArr.length}/${resolvedFavList.length}` : String(resolvedFavList.length);
-    favorites = `<div class="ssec">
+    favorites = `<div class="ssec" data-side-favs="1">
       <div class="ssec-hd">
         ${foldBtnHTML('favs', favFolded, '즐겨찾기')}
         <span class="ssec-title" data-key="terms-favs"><span style="color:var(--star);display:inline-flex">${ICO.starFill}</span> 즐겨찾기 <span class="srow-meta">${favCountLabel}</span></span>
