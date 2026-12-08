@@ -1048,9 +1048,10 @@ function createSystemRoutes(hub) {
       ].filter(Boolean);
       const force = url.searchParams.has('force');
       const fast = !force ? gb.getFast?.() : null;
-      if (fast && fast.fetchedAt) {
-        gb.refresh(emails, { force: false, plansByEmail }).catch(() => {});
-        send(res, 200, { ok: true, ...fast, stale: true });
+      if (fast) {
+        const stale = !fast.fetchedAt || (Date.now() - fast.fetchedAt > 120_000);
+        if (stale) gb.refresh(emails, { force: false, plansByEmail }).catch(() => {});
+        send(res, 200, { ok: true, ...fast, stale: true, refreshing: !fast.fetchedAt });
         return true;
       }
       const data = await gb.refresh(emails, { force, plansByEmail });

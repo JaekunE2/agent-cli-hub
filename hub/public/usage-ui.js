@@ -1,7 +1,9 @@
 // ---------- AI usage (relayed from ai-usage-dashboard :4777) ----------
 let agyPollTimer = null;
+let agyBenefitsPollTimer = null;
 async function refreshUsage(force) {
-  // Decouple slow /api/agy/benefits (~19s) and /api/agy/quota?force=1 (~6s CLI probe)
+  if (state.sel.kind === 'usage' && !state.usage) paintUsage();
+  // Decouple slow /api/agy/benefits (~6-19s) and /api/agy/quota?force=1 (~6s CLI probe)
   // so Claude/Codex usage cards paint in <500ms instead of blocking on AGY/Flow probes.
   if (state.features?.agy !== false) {
     api('/api/agy/benefits' + (force ? '?force=1' : '')).then((bVal) => {
@@ -9,6 +11,19 @@ async function refreshUsage(force) {
         state.agyBenefits = bVal.accounts;
         state.agyBenefitsCli = bVal.cli || null;
         if (state.sel.kind === 'usage') paintUsage();
+      }
+      if (!force && bVal?.refreshing) {
+        clearTimeout(agyBenefitsPollTimer);
+        agyBenefitsPollTimer = setTimeout(async () => {
+          try {
+            const nextB = await api('/api/agy/benefits');
+            if (nextB?.accounts) {
+              state.agyBenefits = nextB.accounts;
+              state.agyBenefitsCli = nextB.cli || null;
+              if (state.sel.kind === 'usage') paintUsage();
+            }
+          } catch {}
+        }, 5000);
       }
     }).catch(() => {});
     if (force) {

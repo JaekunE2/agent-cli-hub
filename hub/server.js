@@ -902,6 +902,17 @@ server.listen(PORT, HOST, () => {
     } catch (cause) {
       logServerError('schedules-engine', cause);
     }
+    // Pre-warm AI usage & Google benefits caches in background so initial UI load is instant
+    setTimeout(() => {
+      hub.aiUsage?.(false).catch(() => {});
+      const gb = hub.googleBenefits;
+      if (gb) {
+        const swapList = hub.agySwap?.getFast?.().accounts || [];
+        const plansByEmail = Object.fromEntries(swapList.filter((a) => a.email && a.plan).map((a) => [a.email.toLowerCase(), a.plan]));
+        const emails = [...swapList.map((a) => a.email), hub.agyQuota?.get?.()?.account].filter(Boolean);
+        gb.refresh(emails, { force: false, plansByEmail }).catch(() => {});
+      }
+    }, 500).unref?.();
   }
   const u = `http://${HOST}:${PORT}/?t=${TOKEN}`;
   fs.writeFileSync(path.join(__dirname, 'url.txt'), u + '\n');
