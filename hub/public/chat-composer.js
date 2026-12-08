@@ -2702,16 +2702,19 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (!sendingReply) {
       const raw = repIn.value.trimStart();
       const typed = raw.trimEnd();
+      let changed = false;
       if (!commandDraft.length) {
         const direct = parseChatDirectRequest(typed, findLiveTerm()?.agent || getConfig().agent);
         // Wait for a delimiter so typing a path such as /goal/results can't activate /goal halfway through.
         if (command && /^\S+\s/.test(raw)) {
           commandDraft = [{ kind, label: command }];
           repIn.value = raw.replace(/^\S+\s+/, '');
+          changed = true;
         } else if (direct?.targets && !direct.pipeline && !/^@\S*$/.test(direct.question)) {
           commandDraft = direct.targets.map(target => ({ label: `@${target}` }));
           if (direct.compare && /^@compare\s/i.test(typed)) commandDraft.unshift({ label: '@compare' });
           repIn.value = direct.question;
+          changed = true;
         }
       } else if (command && /^\S+\s/.test(raw) && canComposeMore() && isComposableSlash(command)) {
         const norm = command.toLowerCase();
@@ -2719,8 +2722,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           commandDraft.push({ kind, label: command });
         }
         repIn.value = raw.replace(/^\S+\s+/, '');
+        changed = true;
       }
-      if (commandDraft.length) {
+      if (changed) {
         repIn.setSelectionRange(repIn.value.length, repIn.value.length);
         fitRep();
       }
