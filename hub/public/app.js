@@ -1573,7 +1573,12 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
 });
 
 (async () => {
-  await Promise.all([refreshOverview(), refreshRecent(), refreshProjects()]);
+  await refreshOverview();
+  const open = qs.get('open') || '';
+  if (open.startsWith('session:')) await refreshRecent();
+  else void refreshRecent();
+  if (open === 'projects' || open.startsWith('research:')) await refreshProjects();
+  else void refreshProjects();
   setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) void loadCalendar(); }), 60000);
   booted = true;
   bootedAt = Date.now();
@@ -1582,7 +1587,6 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   window.HUB_OPS?.syncDelegationApprovals?.();
   setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshResearch(); }), 10000);
   setInterval(whenShown(() => { if (['home', 'usage'].includes(state.sel.kind)) void refreshUsage(); }), 120000);
-  const open = qs.get('open') || '';
   if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
   else if (/^c:\d+$/.test(open)) select({ kind: 'console', id: open.slice(2) }, qs.get('tab') || undefined);
   else if (open.startsWith('session:')) select({ kind: 'recent', id: open.slice(8) }, qs.get('tab') || undefined);
