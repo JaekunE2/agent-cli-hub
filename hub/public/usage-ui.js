@@ -832,6 +832,7 @@ function viewUsage() {
     }
   };
   paintUsage();
+  if (!state.usage || !state.agyQuota) void refreshUsage();
   void refreshCodexTokenCards();
 }
 function paintUsage() {

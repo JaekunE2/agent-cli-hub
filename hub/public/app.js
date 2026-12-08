@@ -1631,6 +1631,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     void refreshUsage();
   } else if (state.sel.kind === 'gpu') {
     void refreshGpu();
+  } else {
+    // Pre-warm AI usage state in background even when starting in a terminal/project view
+    setTimeout(() => { void refreshUsage(); }, 150);
   }
   void refreshResearch();
   const eventsOnline = window.startHubEvents({
