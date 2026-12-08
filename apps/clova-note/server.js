@@ -20,6 +20,7 @@ const WEB_DIR = path.join(__dirname, 'web');
 const SCRIPTS_DIR = path.join(__dirname, 'scripts');
 const IMPORT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_import.py');
 const LOGIN_SCRIPT = path.join(SCRIPTS_DIR, 'clova_login.py');
+const STT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_stt.py');
 const HUB_CCD = path.join(process.env.HUB_DIR || path.resolve(__dirname, '..', '..', 'hub'), 'ccd.js');
 const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
@@ -29,6 +30,12 @@ const MIME = {
   '.js': 'application/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
+  '.webm': 'audio/webm',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'audio/mp4',
 };
 
 function readJsonSafe(file, fallback) {
@@ -275,6 +282,100 @@ function summaryPathFor(notePath) {
   return notePath.replace(/\.md$/i, '.summary.md');
 }
 
+function recordingsDirFor(vaultOut) {
+  return path.join(vaultOut, 'recordings');
+}
+
+function resolveExistingRecording(vaultOut, filename) {
+  const name = String(filename || '').trim();
+  if (!name || /^[.]|[\x00\\/:]/.test(name) || !/\.(webm|ogg|wav|mp3|m4a|mp4)$/i.test(name)) return null;
+  const full = path.join(recordingsDirFor(vaultOut), name);
+  return fs.lstatSync(full, { throwIfNoEntry: false })?.isFile() ? full : null;
+}
+
+function formatDurationSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function sanitizeSlug(text, fallback = 'recording') {
+  const s = String(text || '').trim().replace(/[\s/\\]+/g, '-').replace(/[^\w가-힣.\-]/g, '').slice(0, 48);
+  return s || fallback;
+}
+
+function extFromMime(mime) {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return '.m4a';
+  if (m.includes('ogg')) return '.ogg';
+  if (m.includes('wav')) return '.wav';
+  if (m.includes('mpeg') || m.includes('mp3')) return '.mp3';
+  return '.webm';
+}
+
+function buildRecordingMarkdown({ noteId, title, date, createdIso, duration, audioFilename, segments = [], sttNote = '' }) {
+  const fm = [
+    '---',
+    `title: ${JSON.stringify(title)}`,
+    `date: ${JSON.stringify(date)}`,
+    'type: clova-note-recording',
+    'source: "Hub 브라우저 직접 녹음"',
+    `noteId: ${JSON.stringify(noteId)}`,
+    `created: ${JSON.stringify(createdIso)}`,
+    `duration: ${JSON.stringify(duration)}`,
+    `audioFile: ${JSON.stringify(audioFilename)}`,
+    '---',
+  ];
+  const body = [
+    `# ${title}`,
+    '',
+    `녹음일 ${date} · 길이 ${duration} · 오디오 \`recordings/${audioFilename}\``,
+    '',
+    '## 전사',
+    '',
+  ];
+  if (segments.length) {
+    let prevSpk = null;
+    for (const seg of segments) {
+      const spk = String(seg.speaker || '1');
+      if (spk !== prevSpk) {
+        body.push('', `**화자 ${spk}**`);
+        prevSpk = spk;
+      }
+      body.push(`- \`${seg.clock || '00:00'}\` ${seg.text}`);
+    }
+  } else {
+    body.push(sttNote || '_(전사 텍스트 없음 — 상단 오디오 플레이어로 듣거나 로컬 faster-whisper 설치 후 재전사할 수 있습니다.)_');
+  }
+  body.push('');
+  return `${fm.join('\n')}\n\n${body.join('\n')}\n`;
+}
+
+function readBinaryBody(req, maxBytes = 200 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > maxBytes) { req.destroy(); reject(new Error('녹음 파일이 200MB를 초과했습니다.')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function runLocalStt(audioPath, cfg) {
+  if (!fs.existsSync(STT_SCRIPT)) return { ok: true, available: false, segments: [], message: '' };
+  const r = await runPython([STT_SCRIPT, audioPath], { cfg, timeoutMs: 300000 });
+  if (!r.ok) {
+    return { ok: false, available: false, segments: [], message: (r.stderr || r.stdout || '전사 실패').trim().slice(0, 300) };
+  }
+  return parseLastJsonLine(r.stdout, { ok: true, available: false, segments: [] });
+}
+
 function listLocalNotes(vaultOut) {
   if (!fs.existsSync(vaultOut)) return [];
   const syncState = readJsonSafe(path.join(vaultOut, '.clova-sync-state.json'), {});
@@ -308,6 +409,7 @@ function listLocalNotes(vaultOut) {
       segmentCount: parsed.segments.length,
       preview: parsed.segments.slice(0, 2).map((s) => s.text).join(' ').slice(0, 140),
       hasSummary: fs.existsSync(sumPath),
+      audioFile: String(meta.audioFile || ''),
       edited,
       size: st.size,
       mtimeMs: st.mtimeMs,
@@ -690,6 +792,7 @@ const server = http.createServer(async (req, res) => {
         rawTitle: String(meta.title || parsed.title || path.basename(file, '.md')),
         title: noteTitle(note, parsed.title),
         speakerMap,
+        audioFile: String(meta.audioFile || ''),
         segments: parsed.segments,
         markdown: raw,
         summary,
@@ -799,6 +902,127 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/logs' && req.method === 'GET') {
       return sendJson(res, 200, { ok: true, logs: runtimeState.logs });
+    }
+    if (p === '/api/record/upload' && req.method === 'POST') {
+      const cfg = loadAppConfig();
+      const buf = await readBinaryBody(req);
+      if (!buf.length) return sendJson(res, 400, { ok: false, error: '녹음 데이터가 비어 있습니다.' });
+
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      const stamp = `${date}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const rawTitle = decodeURIComponent(String(url.searchParams.get('title') || req.headers['x-record-title'] || '')).trim();
+      const title = rawTitle || `${date} ${hhmm} 현장 녹음`;
+      const durationSec = Number(url.searchParams.get('durationSec') || req.headers['x-record-duration'] || 0) || 0;
+      const mime = String(url.searchParams.get('mime') || req.headers['x-record-mime'] || req.headers['content-type'] || 'audio/webm');
+      const ext = extFromMime(mime);
+      const shortHash = crypto.createHash('sha1').update(`${stamp}-${Math.random()}`).digest('hex').slice(0, 6);
+      const slug = sanitizeSlug(title, 'recording');
+      const audioFilename = `${stamp}-${slug}-${shortHash}${ext}`;
+      const noteFilename = `${stamp}-${slug}-${shortHash}.md`;
+      const noteId = `rec-${stamp}-${shortHash}`;
+
+      fs.mkdirSync(recordingsDirFor(cfg.vaultOut), { recursive: true });
+      const audioPath = path.join(recordingsDirFor(cfg.vaultOut), audioFilename);
+      fs.writeFileSync(audioPath, buf);
+
+      addLog('record', `녹음 저장 완료: ${audioFilename} (${Math.round(buf.length / 1024)}KB)`);
+      const stt = await runLocalStt(audioPath, cfg);
+      const segments = Array.isArray(stt.segments) ? stt.segments : [];
+      const durText = formatDurationSec(stt.duration || durationSec);
+      const md = buildRecordingMarkdown({
+        noteId,
+        title,
+        date,
+        createdIso: now.toISOString(),
+        duration: durText,
+        audioFilename,
+        segments,
+        sttNote: stt.message ? `_${stt.message}_` : '',
+      });
+      const notePath = path.join(cfg.vaultOut, noteFilename);
+      const tmpNote = `${notePath}.tmp`;
+      fs.writeFileSync(tmpNote, md, 'utf8');
+      fs.renameSync(tmpNote, notePath);
+      addLog('record', `Vault 적재 완료: ${noteFilename} (발화 ${segments.length}건${stt.available ? '' : ' · STT 미설치'})`);
+
+      if (cfg.autoSummarizeOnSync && segments.length) {
+        await summarizeNoteSafely(notePath, cfg.summaryCli, { skipIfExists: true });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        filename: noteFilename,
+        audioFile: audioFilename,
+        sttAvailable: Boolean(stt.available),
+        segmentCount: segments.length,
+        message: stt.message || '',
+      });
+    }
+    if (p === '/api/note/transcribe' && req.method === 'POST') {
+      const cfg = loadAppConfig();
+      const b = await readJsonBody(req);
+      const file = resolveExistingNote(cfg.vaultOut, b.file, res);
+      if (!file) return;
+      const ctx = readNoteContext(cfg.vaultOut, file);
+      const audioName = String(ctx.meta.audioFile || '');
+      const audioPath = resolveExistingRecording(cfg.vaultOut, audioName);
+      if (!audioPath) return sendJson(res, 404, { ok: false, error: '연결된 녹음 오디오 파일을 찾을 수 없습니다.' });
+
+      const stt = await runLocalStt(audioPath, cfg);
+      if (!stt.available) {
+        return sendJson(res, 400, { ok: false, error: stt.message || 'faster-whisper가 설치되어 있지 않습니다.' });
+      }
+      const segments = Array.isArray(stt.segments) ? stt.segments : [];
+      const md = buildRecordingMarkdown({
+        noteId: ctx.noteId || path.basename(file, '.md'),
+        title: String(ctx.meta.title || path.basename(file, '.md')),
+        date: String(ctx.meta.date || '').slice(0, 10),
+        createdIso: String(ctx.meta.created || new Date().toISOString()),
+        duration: formatDurationSec(stt.duration || 0),
+        audioFilename: audioName,
+        segments,
+      });
+      const tmp = `${file}.tmp`;
+      fs.writeFileSync(tmp, md, 'utf8');
+      fs.renameSync(tmp, file);
+      addLog('record', `재전사 완료: ${path.basename(file)} (발화 ${segments.length}건)`);
+      return sendJson(res, 200, { ok: true, segmentCount: segments.length });
+    }
+    if (p === '/api/recording' && req.method === 'GET') {
+      const cfg = loadAppConfig();
+      const audioPath = resolveExistingRecording(cfg.vaultOut, url.searchParams.get('file'));
+      if (!audioPath) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+        return res.end('Recording Not Found');
+      }
+      const stat = fs.statSync(audioPath);
+      const ext = path.extname(audioPath).toLowerCase();
+      const contentType = MIME[ext] || 'application/octet-stream';
+      const range = req.headers.range;
+      if (range && /^bytes=\d*-\d*$/.test(range)) {
+        const [sStr, eStr] = range.replace('bytes=', '').split('-');
+        const start = sStr ? Number(sStr) : 0;
+        const end = eStr ? Math.min(stat.size - 1, Number(eStr)) : stat.size - 1;
+        if (start <= end && start < stat.size) {
+          res.writeHead(206, {
+            'content-type': contentType,
+            'content-range': `bytes ${start}-${end}/${stat.size}`,
+            'accept-ranges': 'bytes',
+            'content-length': end - start + 1,
+            'cache-control': 'no-store',
+          });
+          return fs.createReadStream(audioPath, { start, end }).pipe(res);
+        }
+      }
+      res.writeHead(200, {
+        'content-type': contentType,
+        'content-length': stat.size,
+        'accept-ranges': 'bytes',
+        'cache-control': 'no-store',
+      });
+      return fs.createReadStream(audioPath).pipe(res);
     }
     if (p === '/api/open-vault' && req.method === 'POST') {
       const cfg = loadAppConfig();

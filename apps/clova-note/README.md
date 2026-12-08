@@ -8,6 +8,8 @@ Agent CLI Hub에서 네이버 클로바노트 전사를 Markdown Vault로 동기
 
 기본 Vault는 `~/.clovanote/notes`입니다. 로그인 정보와 세션은 로컬 `~/.clovanote`에 저장합니다. AI 요약을 실행하면 선택한 Hub CLI에 전사 일부를 전달합니다. 자동 요약은 설정에서 켤 수 있습니다.
 
+휴대폰에서 새 녹음은 네이버 클로바노트 앱에서 시작하고, 저장한 뒤 Vault에서 동기화합니다. 모바일 Hub에서 노트를 열고 **노트 목록**으로 돌아갈 수 있습니다.
+
 ## 원본 프로젝트 및 라이선스
 
 [SH Consulting의 STT](https://github.com/hjsh200219/stt)에서 제공하는 [클로바노트 가져오기](https://github.com/hjsh200219/stt/blob/main/scripts/sources/clovanote/import.py)와 [로그인](https://github.com/hjsh200219/stt/blob/main/scripts/sources/clovanote/login.py) 어댑터를 가져와 수정했습니다. 이 앱은 Windows 실행 환경, Hub 동기화·요약 연동, 전사 뷰어와 로컬 메타데이터 편집을 추가합니다.

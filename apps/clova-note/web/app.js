@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = (s, root = document) => root.querySelector(s);
+const mobileLayout = matchMedia('(max-width: 820px)');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const state = {
@@ -396,11 +397,13 @@ async function openNote(filename) {
   renderNoteList();
   try {
     const detail = await api(`/api/note?file=${encodeURIComponent(filename)}`);
-    if (request !== noteRequest) return;
+    if (request !== noteRequest) return false;
     state.detail = detail;
     renderDetail();
+    return true;
   } catch (err) {
     if (request === noteRequest) showToast(err.message, 4000, true);
+    return false;
   }
 }
 
@@ -460,7 +463,10 @@ $('#btnSettings').onclick = openSettings;
 $('#btnBannerSetup').onclick = openSettings;
 
 $('#btnVaultOpen').onclick = async () => {
-  try { await api('/api/open-vault', { method: 'POST' }); }
+  try {
+    await api('/api/open-vault', { method: 'POST' });
+    showToast('Hub가 실행 중인 Windows PC에서 폴더를 엽니다');
+  }
   catch (err) { showToast(err.message, 4000, true); }
 };
 
@@ -657,9 +663,19 @@ document.querySelectorAll('.seg-btn[data-filter]').forEach((b) => {
   };
 });
 
-$('#noteList').onclick = (e) => {
+$('#noteList').onclick = async (e) => {
   const row = e.target.closest('.note-row[data-file]');
-  if (row) void openNote(row.dataset.file);
+  if (!row || !(await openNote(row.dataset.file))) return;
+  $('.workspace').classList.add('show-detail');
+  if (mobileLayout.matches) {
+    $('.detail-pane').scrollTop = 0;
+    $('#btnBackToNotes').focus({ preventScroll: true });
+  }
+};
+
+$('#btnBackToNotes').onclick = () => {
+  $('.workspace').classList.remove('show-detail');
+  ($('.note-row.active') || $('#searchInput')).focus();
 };
 
 document.querySelectorAll('.tab[data-tab]').forEach((b) => {

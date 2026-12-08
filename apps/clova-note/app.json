@@ -1,7 +1,7 @@
 {
   "id": "clova-note",
   "name": "Clova Note Vault",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Windows PC에서 네이버 클로바노트 전사·화자구분 기록을 Markdown Vault로 자동 동기화하고, 화자별 뷰어와 AI 회의 요약을 제공합니다. (hjsh200219/stt의 Clova Note 어댑터 기반)",
   "usage": "1. 앱을 시작한 뒤 [첫 로그인 (--seed)]로 네이버 보호조치/2FA를 1회 통과합니다.\n2. [지금 동기화]로 클로바노트 전사·화자구분 노트를 Markdown Vault에 적재합니다.\n3. 노트를 클릭해 화자별 전사를 열람하고 [AI 요약 생성]으로 핵심 결정사항·할 일을 정리합니다.",
   "type": "url",
