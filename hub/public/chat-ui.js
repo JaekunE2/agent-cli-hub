@@ -161,7 +161,7 @@ function parseInteractivePrompt(lines) {
   if (!Array.isArray(lines) || !lines.length) return null;
   const cleaned = lines
     .map((l) => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\s+$/, ''))
-    .slice(-32);
+    .slice(-48);
   while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
   if (cleaned.length < 3) return null;
 
@@ -196,7 +196,8 @@ function parseInteractivePrompt(lines) {
       continue;
     }
     if (choicesReversed.length === 0 && !raw.trim()) continue;
-    if (/^\s{3,}\S/.test(raw) && !/^\s*[›❯>]/.test(raw)) {
+    const isPromptHeader = /^\s*(?:Question(?:\s+\d+\/\d+)?:?|Do you want to|Allow Codex to|Trust (?:this|the)|[?●•─━═·])/i.test(raw);
+    if (raw.trim() && !isPromptHeader && !/^\s*[›❯>]/.test(raw) && (choicesReversed.length > 0 || /^\s{3,}\S/.test(raw))) {
       pendingWrap.unshift(raw.trim());
       continue;
     }
