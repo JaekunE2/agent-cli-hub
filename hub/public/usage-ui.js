@@ -1,17 +1,22 @@
 // ---------- AI usage (relayed from ai-usage-dashboard :4777) ----------
 let agyPollTimer = null;
 async function refreshUsage(force) {
-  const [uRes, aRes, bRes] = await Promise.allSettled([
+  // Decouple slow /api/agy/benefits (gflow credits list can take ~20s) so usage cards paint immediately
+  if (state.features?.agy !== false) {
+    api('/api/agy/benefits' + (force ? '?force=1' : '')).then((bVal) => {
+      if (bVal?.accounts) {
+        state.agyBenefits = bVal.accounts;
+        state.agyBenefitsCli = bVal.cli || null;
+        if (state.sel.kind === 'usage') paintUsage();
+      }
+    }).catch(() => {});
+  }
+  const [uRes, aRes] = await Promise.allSettled([
     api('/api/usage' + (force ? '?force=1' : '')),
     state.features?.agy === false ? Promise.resolve(null) : api('/api/agy/quota' + (force ? '?force=1' : '')),
-    state.features?.agy === false ? Promise.resolve(null) : api('/api/agy/benefits' + (force ? '?force=1' : '')),
   ]);
   state.usage = uRes.status === 'fulfilled' ? uRes.value : { available: false, error: uRes.reason?.message || '오류' };
   if (state.usage?.accounts) state.usage.accounts = state.usage.accounts.filter((a) => a.id !== 'agy-cli');
-  if (bRes.status === 'fulfilled' && bRes.value?.accounts) {
-    state.agyBenefits = bRes.value.accounts;
-    state.agyBenefitsCli = bRes.value.cli || null;
-  }
   if (aRes.status === 'fulfilled' && aRes.value) {
     if (aRes.value.quota) state.agyQuota = aRes.value.quota;
     state.agySwapAvailable = !!aRes.value.swapAvailable;

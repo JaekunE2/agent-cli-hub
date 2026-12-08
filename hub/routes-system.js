@@ -1046,7 +1046,14 @@ function createSystemRoutes(hub) {
         hub.agyQuota?.get?.()?.account,
         url.searchParams.get('email'),
       ].filter(Boolean);
-      const data = await gb.refresh(emails, { force: url.searchParams.has('force'), plansByEmail });
+      const force = url.searchParams.has('force');
+      const fast = !force ? gb.getFast?.() : null;
+      if (fast && fast.fetchedAt) {
+        gb.refresh(emails, { force: false, plansByEmail }).catch(() => {});
+        send(res, 200, { ok: true, ...fast, stale: true });
+        return true;
+      }
+      const data = await gb.refresh(emails, { force, plansByEmail });
       send(res, 200, data);
       return true;
     }
