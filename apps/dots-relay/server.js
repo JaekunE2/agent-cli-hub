@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { root, stateFile, controlFile, port, defaultMaxTurns, pollIntervalMs, hubBase, readHubToken } = require('./runtime');
+const { version } = require('./app.json');
 const { RelayEngine } = require('./relay-core');
 const { createTailscaleGateway } = require('./ts-gateway');
 const { createMcpHandler, createSequentialThinkingMcpHandler } = require('./mcp-http');
@@ -168,7 +169,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   const p = url.pathname;
   if (p === '/health' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, app: 'dots-relay', version: '1.0.0', mcp: '/mcp' });
+    return sendJson(res, 200, { ok: true, app: 'dots-relay', version, mcp: '/mcp' });
   }
   if (p === '/mcp' && req.method === 'POST') {
     const b = await readJsonBody(req);
