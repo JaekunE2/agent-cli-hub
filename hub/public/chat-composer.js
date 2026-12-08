@@ -1412,6 +1412,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       }
     };
   }
+  let attachmentReady = false, attachmentsLoading = false;
+  const loadingSessionRefs = new Set();
   const syncPipelineLock = () => {
     const lock = getActivePipelineLock();
     const locked = Boolean(lock);
@@ -2124,8 +2126,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
   };
 
-  let attachmentReady = false, attachmentsLoading = false;
-  const loadingSessionRefs = new Set();
   function updateSendAvailability() {
     const lock = getActivePipelineLock();
     const reason = attachmentsLoading || loadingSessionRefs.size ? '첨부 파일을 준비 중입니다.' : !requestDraft().trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
