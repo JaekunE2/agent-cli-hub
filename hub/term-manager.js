@@ -605,28 +605,66 @@ function createTermManager(hub) {
 
   function hasNarrowCodexSpinner(lines) {
     if (!Array.isArray(lines) || !lines.length) return false;
-    const tail = lines.slice(-10);
+    const tail = lines.slice(-20);
     for (let i = tail.length - 1; i >= 0; i--) {
       const line = String(tail[i] ?? '');
       if (/^\s*Worked for\b/i.test(line)) return false;
-      if (/^\s*◦\s+\S/.test(line)) return true;
+      if (/^\s*[◦•]\s+\S/.test(line) || /\besc to int/i.test(line)) return true;
     }
     return false;
+  }
+
+  const codexTurnCache = new Map();
+  function codexTurnActive(t) {
+    const file = codexDocOf(t)?.file;
+    if (!file) return null;
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    const cached = codexTurnCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.active;
+    let fd;
+    let active = null;
+    try {
+      fd = fs.openSync(file, 'r');
+      const readLen = Math.min(st.size, 65536);
+      const startPos = Math.max(0, st.size - readLen);
+      const buf = Buffer.allocUnsafe(readLen);
+      const n = fs.readSync(fd, buf, 0, readLen, startPos);
+      const lines = buf.subarray(0, n).toString('utf8').split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i].trim();
+        if (!line || !line.includes('"event_msg"')) continue;
+        let rec;
+        try { rec = JSON.parse(line); } catch { continue; }
+        if (rec?.type !== 'event_msg') continue;
+        const ev = rec.payload?.type;
+        if (ev === 'task_started') { active = true; break; }
+        if (ev === 'task_complete' || ev === 'turn_complete' || ev === 'turn_aborted') { active = false; break; }
+      }
+    } catch { active = null; }
+    finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+    if (codexTurnCache.size > 256) codexTurnCache.clear();
+    codexTurnCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, active });
+    return active;
   }
 
   function codexStatus(t) {
     if (t.exited !== null) return 'exited';
     if (t.restoring) return 'idle';
+    const turnActive = codexTurnActive(t);
     try {
       const lines = readTerm(t, 20);
       const joined = lines.join('\n');
       if (CODEX_BUSY.test(joined) || hasNarrowCodexSpinner(lines)) return 'busy';
+      if (turnActive === true) return 'busy';
       // Keep busy while output is actively streaming unless a completion/prompt line is visible
       const tail = lines.slice(-5).join('\n');
       const hasDoneOrPrompt = /\bWorked for\b|^\s*[›❯]\s*$/m.test(tail);
       if (!hasDoneOrPrompt && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
       return 'idle';
-    } catch { return null; }
+    } catch {
+      return turnActive === true ? 'busy' : null;
+    }
   }
 
   function claudeStatus(t) {
