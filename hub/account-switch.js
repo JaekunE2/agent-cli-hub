@@ -446,7 +446,7 @@ function createAccountSwitchService(hub) {
     const canNativeAgy = targetAgent !== 'agy' || (Boolean(sid) && hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
     const branches = hub.conversationBranches;
-    const customTitle = !samePlatform && !geminiSource
+    const customTitle = !geminiSource
       ? (sid && branches?.hasTitleSetting(sid) ? branches.getTitle(sid) : t0?.meta?.customTitle)
       : undefined;
     const originTitle = (customTitle || d?.title || d?.firstPrompt?.split('\n')[0] || '').trim();
@@ -631,13 +631,14 @@ function createAccountSwitchService(hub) {
       const spawned = await t.spawnResult;
       if (!spawned?.ok) return { ok: false, error: spawned?.error || 'CLI 터미널을 열 수 없습니다.' };
     }
-    if (!samePlatform && !geminiSource) {
+    if (!geminiSource) {
       const groups = hub.loadSessionGroups?.();
       const assignments = groups?.assignments;
       const sourceTerm = t0 || matchingTerms[0];
       const groupId = (sid && assignments?.[`sid:${sid}`]) || (sourceTerm && assignments?.[`term:${sourceTerm.id}`]);
-      if (groupId) {
+      if (groupId && assignments) {
         assignments[`term:${t.id}`] = groupId;
+        if (samePlatform && sid && !assignments[`sid:${sid}`]) assignments[`sid:${sid}`] = groupId;
         if (nativeConverted) assignments[`sid:${nativeConverted.sessionId}`] = groupId;
         hub.saveSessionGroups(groups);
       }
