@@ -336,7 +336,7 @@ function renderDetail() {
   const audioBar = $('#detailAudioBar');
   const audioEl = $('#detailAudio');
   if (d.audioFile) {
-    const src = `/api/recording?file=${encodeURIComponent(d.audioFile)}`;
+    const src = `api/recording?file=${encodeURIComponent(d.audioFile)}`;
     if (audioEl.getAttribute('src') !== src) audioEl.setAttribute('src', src);
     audioBar.hidden = false;
   } else {
@@ -739,6 +739,9 @@ const rec = {
   paused: false,
   discarded: false,
   mimeType: '',
+  starting: false,
+  saving: false,
+  pending: null,
 };
 
 function fmtClock(sec) {
@@ -769,11 +772,17 @@ function updateRecordUi(mode) {
     badge.innerHTML = '<span class="dot"></span><span>대기 중</span>';
   }
 
-  $('#btnStartRecord').hidden = active || mode === 'uploading';
+  const start = $('#btnStartRecord');
+  const reason = recordingBlockReason();
+  $('#recHint').textContent = mode === 'retry' ? '저장하지 못했습니다. 녹음이 남아 있으니 다시 저장하세요.'
+    : (reason || '마이크 권한을 허용한 뒤 녹음을 시작하세요. 완료 시 Vault에 저장합니다.');
+  start.hidden = active || mode === 'uploading' || mode === 'retry';
+  start.disabled = rec.starting || Boolean(reason);
   $('#btnPauseRecord').hidden = !active;
   $('#btnPauseRecord').textContent = mode === 'paused' ? '재개' : '일시정지';
-  $('#btnStopRecord').hidden = !active;
+  $('#btnStopRecord').hidden = !active && mode !== 'retry';
   $('#btnStopRecord').disabled = mode === 'uploading';
+  $('#btnStopRecord').textContent = mode === 'retry' ? '다시 저장' : '완료 및 적재';
   if (!active) $('#recMeterFill').style.width = '0%';
 }
 
@@ -795,27 +804,44 @@ function pickAudioMime() {
   return '';
 }
 
-async function startRecording() {
+function recordingBlockReason() {
+  if (!window.isSecureContext) return '휴대폰 마이크를 사용하려면 Hub의 HTTPS 주소로 다시 열어주세요.';
+  if (!state.status?.recordingAvailable) return '녹음이 지원되는 Clova Note Vault 서버를 시작한 후 화면을 새로고침하세요.';
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-    showToast('이 브라우저/환경은 마이크 녹음을 지원하지 않습니다.', 5000, true);
-    return;
+    return '이 브라우저는 마이크 녹음을 지원하지 않습니다.';
   }
+  return '';
+}
+
+async function startRecording() {
+  if (recordingBlockReason() || rec.starting || rec.recorder || rec.pending) return;
+  rec.starting = true;
+  $('#btnStartRecord').disabled = true;
   try {
     rec.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!$('#recordModal').open) {
+      cleanupRecordStreams();
+      return;
+    }
+    rec.mimeType = pickAudioMime();
+    rec.recorder = rec.mimeType ? new MediaRecorder(rec.stream, { mimeType: rec.mimeType }) : new MediaRecorder(rec.stream);
+    rec.recorder.start(1000);
   } catch (err) {
+    cleanupRecordStreams();
     const msg = err.name === 'NotAllowedError'
-      ? '마이크 권한이 거부되었습니다. 브라우저/Windows 설정에서 마이크 권한을 허용하세요.'
+      ? '브라우저의 사이트 설정에서 이 Hub의 마이크 권한을 허용하세요.'
       : (err.name === 'NotFoundError' ? '연결된 마이크 장치를 찾을 수 없습니다.' : `마이크 오류: ${err.message}`);
     showToast(msg, 6000, true);
     return;
+  } finally {
+    rec.starting = false;
+    $('#btnStartRecord').disabled = false;
   }
 
   rec.chunks = [];
   rec.elapsedSec = 0;
   rec.paused = false;
   rec.discarded = false;
-  rec.mimeType = pickAudioMime();
-  rec.recorder = rec.mimeType ? new MediaRecorder(rec.stream, { mimeType: rec.mimeType }) : new MediaRecorder(rec.stream);
   rec.recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) rec.chunks.push(e.data); };
   rec.recorder.onstop = async () => {
     const chunks = rec.chunks;
@@ -827,35 +853,9 @@ async function startRecording() {
       updateRecordUi('idle');
       return;
     }
-    updateRecordUi('uploading');
-    try {
-      const blob = new Blob(chunks, { type: mime });
-      const title = $('#recTitleInput').value.trim();
-      const qs = new URLSearchParams({
-        title,
-        durationSec: String(durationSec),
-        mime,
-      });
-      const res = await fetch(`/api/record/upload?${qs.toString()}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/octet-stream' },
-        body: blob,
-      });
-      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-      if (!res.ok || data.ok === false) throw new Error(data.error || '녹음 적재 실패');
-
-      $('#recordModal').hidden = true;
-      $('#recTitleInput').value = '';
-      updateRecordUi('idle');
-      showToast(data.sttAvailable
-        ? `녹음 적재 및 전사 완료 (발화 ${data.segmentCount}건)`
-        : '녹음 오디오와 노트를 Vault에 적재했습니다');
-      state.selectedFile = data.filename;
-      await refreshNotes({ status: true });
-    } catch (err) {
-      updateRecordUi('idle');
-      showToast(err.message, 6000, true);
-    }
+    rec.pending = { blob: new Blob(chunks, { type: mime }), durationSec, mime };
+    rec.chunks = [];
+    await saveRecording();
   };
 
   // Live microphone level meter
@@ -887,7 +887,6 @@ async function startRecording() {
     }
   } catch {}
 
-  rec.recorder.start(1000);
   rec.timerId = setInterval(() => {
     if (!rec.paused) {
       rec.elapsedSec += 1;
@@ -897,22 +896,52 @@ async function startRecording() {
   updateRecordUi('recording');
 }
 
+async function saveRecording() {
+  if (!rec.pending || rec.saving) return;
+  rec.saving = true;
+  updateRecordUi('uploading');
+  try {
+    const { blob, mime, durationSec } = rec.pending;
+    const qs = new URLSearchParams({ title: $('#recTitleInput').value.trim(), durationSec: String(durationSec), mime });
+    const res = await fetch(`api/record/upload?${qs}`, { method: 'POST', headers: { 'content-type': mime }, body: blob });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (!res.ok || data.ok === false) throw new Error(data.error || '녹음 적재 실패');
+    rec.pending = null;
+    $('#recordModal').close();
+    $('#recTitleInput').value = '';
+    showToast(data.sttAvailable
+      ? `녹음 및 전사 완료 (발화 ${data.segmentCount}건)`
+      : '녹음 오디오와 노트를 Vault에 저장했습니다');
+    state.selectedFile = data.filename;
+    await refreshNotes({ status: true });
+    $('.workspace').classList.add('show-detail');
+  } catch (err) {
+    showToast(err.message, 6000, true);
+  } finally {
+    rec.saving = false;
+    updateRecordUi(rec.pending ? 'retry' : 'idle');
+  }
+}
+
 function closeRecordModal() {
+  if (rec.saving) return;
+  if ((rec.recorder || rec.pending) && !window.confirm('저장하지 않은 녹음을 버리시겠습니까?')) return;
   if (rec.recorder && rec.recorder.state !== 'inactive') {
     rec.discarded = true;
-    try { rec.recorder.stop(); } catch { cleanupRecordStreams(); }
+    rec.recorder.stop();
   }
-  $('#recordModal').hidden = true;
+  rec.pending = null;
+  $('#recordModal').close();
   updateRecordUi('idle');
 }
 
 $('#btnRecord').onclick = () => {
-  if (!rec.recorder || rec.recorder.state === 'inactive') updateRecordUi('idle');
-  $('#recordModal').hidden = false;
+  updateRecordUi(rec.pending ? 'retry' : 'idle');
+  $('#recordModal').showModal();
 };
 $('#btnCloseRecord').onclick = closeRecordModal;
 $('#btnCancelRecord').onclick = closeRecordModal;
-$('#recordModal').onclick = (e) => { if (e.target.id === 'recordModal' && (!rec.recorder || rec.recorder.state === 'inactive')) closeRecordModal(); };
+$('#recordModal').addEventListener('cancel', (e) => { e.preventDefault(); closeRecordModal(); });
 $('#btnStartRecord').onclick = startRecording;
 $('#btnPauseRecord').onclick = () => {
   if (!rec.recorder || rec.recorder.state === 'inactive') return;
@@ -927,6 +956,7 @@ $('#btnPauseRecord').onclick = () => {
   }
 };
 $('#btnStopRecord').onclick = () => {
+  if (rec.pending) return void saveRecording();
   if (rec.recorder && rec.recorder.state !== 'inactive') {
     rec.discarded = false;
     rec.recorder.stop();

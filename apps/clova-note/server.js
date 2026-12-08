@@ -373,7 +373,8 @@ async function runLocalStt(audioPath, cfg) {
   if (!r.ok) {
     return { ok: false, available: false, segments: [], message: (r.stderr || r.stdout || '전사 실패').trim().slice(0, 300) };
   }
-  return parseLastJsonLine(r.stdout, { ok: true, available: false, segments: [] });
+  try { return parseLastJsonLine(r.stdout); }
+  catch { return { ok: false, available: false, segments: [], message: '전사 결과를 읽지 못했습니다.' }; }
 }
 
 function listLocalNotes(vaultOut) {
@@ -664,6 +665,7 @@ const server = http.createServer(async (req, res) => {
         version,
         platform: process.platform,
         hasSession,
+        recordingAvailable: true,
         sessionUpdatedAt,
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
         naverIdMasked: env.NAVER_ID ? `${env.NAVER_ID.slice(0, 2)}***` : '',
@@ -913,7 +915,7 @@ const server = http.createServer(async (req, res) => {
       const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
       const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
       const stamp = `${date}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-      const rawTitle = decodeURIComponent(String(url.searchParams.get('title') || req.headers['x-record-title'] || '')).trim();
+      const rawTitle = String(url.searchParams.get('title') || req.headers['x-record-title'] || '').trim().slice(0, 200);
       const title = rawTitle || `${date} ${hhmm} 현장 녹음`;
       const durationSec = Number(url.searchParams.get('durationSec') || req.headers['x-record-duration'] || 0) || 0;
       const mime = String(url.searchParams.get('mime') || req.headers['x-record-mime'] || req.headers['content-type'] || 'audio/webm');
@@ -949,7 +951,7 @@ const server = http.createServer(async (req, res) => {
       addLog('record', `Vault 적재 완료: ${noteFilename} (발화 ${segments.length}건${stt.available ? '' : ' · STT 미설치'})`);
 
       if (cfg.autoSummarizeOnSync && segments.length) {
-        await summarizeNoteSafely(notePath, cfg.summaryCli, { skipIfExists: true });
+        try { await summarizeNoteSafely(cfg.vaultOut, notePath, cfg.summaryCli, '녹음 자동 요약'); } catch {}
       }
       return sendJson(res, 200, {
         ok: true,
@@ -1003,8 +1005,8 @@ const server = http.createServer(async (req, res) => {
       const range = req.headers.range;
       if (range && /^bytes=\d*-\d*$/.test(range)) {
         const [sStr, eStr] = range.replace('bytes=', '').split('-');
-        const start = sStr ? Number(sStr) : 0;
-        const end = eStr ? Math.min(stat.size - 1, Number(eStr)) : stat.size - 1;
+        const start = sStr ? Number(sStr) : Math.max(0, stat.size - Number(eStr));
+        const end = sStr && eStr ? Math.min(stat.size - 1, Number(eStr)) : stat.size - 1;
         if (start <= end && start < stat.size) {
           res.writeHead(206, {
             'content-type': contentType,

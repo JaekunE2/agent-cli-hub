@@ -231,11 +231,10 @@
     </div>
   </dialog>
 
-  <div id="recordModal" class="modal-backdrop" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
+  <dialog id="recordModal" class="modal" aria-labelledby="recordTitle">
       <div class="modal-head">
         <h2 id="recordTitle">직접 녹음 → Vault 적재</h2>
-        <button type="button" id="btnCloseRecord" class="btn ghost sm" aria-label="닫기">✕</button>
+        <button type="button" id="btnCloseRecord" class="btn ghost sm" aria-label="닫기" title="닫기" autofocus>✕</button>
       </div>
       <div class="modal-body">
         <label class="field">
@@ -248,7 +247,7 @@
             <span id="recTimer" class="rec-timer">00:00</span>
           </div>
           <div class="rec-meter" aria-hidden="true"><div id="recMeterFill" class="rec-meter-fill"></div></div>
-          <p id="recHint" class="hint">마이크 권한을 허용한 뒤 [녹음 시작]을 누르세요. 완료 시 오디오와 Markdown 노트가 Vault에 적재됩니다.</p>
+          <p id="recHint" class="hint" role="status">마이크 권한을 허용한 뒤 [녹음 시작]을 누르세요. 완료 시 오디오와 Markdown 노트를 Vault에 저장합니다.</p>
         </div>
         <div class="modal-foot">
           <button type="button" id="btnCancelRecord" class="btn ghost">닫기</button>
@@ -257,8 +256,7 @@
           <button type="button" id="btnStopRecord" class="btn record-btn" hidden>완료 및 적재</button>
         </div>
       </div>
-    </div>
-  </div>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/app.js"></script>

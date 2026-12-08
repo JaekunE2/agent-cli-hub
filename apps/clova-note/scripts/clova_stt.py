@@ -10,13 +10,9 @@ import argparse
 import importlib.util
 import json
 import os
-import sys
+from clova_common import init_utf8_stdio
 
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+init_utf8_stdio()
 
 
 def _fmt_clock(sec: float) -> str:
@@ -47,17 +43,7 @@ def main() -> None:
 
     from faster_whisper import WhisperModel
 
-    device = "cpu"
-    compute_type = "int8"
-    try:
-        import torch
-        if torch.cuda.is_available():
-            device = "cuda"
-            compute_type = "float16"
-    except Exception:
-        pass
-
-    model = WhisperModel(args.model, device=device, compute_type=compute_type)
+    model = WhisperModel(args.model, device="cpu", compute_type="int8")
     segs_iter, info = model.transcribe(args.audio_path, language=args.language, vad_filter=True, beam_size=5)
     segments = []
     for seg in segs_iter:
@@ -74,7 +60,7 @@ def main() -> None:
     print(json.dumps({
         "ok": True,
         "available": True,
-        "device": device,
+        "device": "cpu",
         "duration": float(getattr(info, "duration", 0) or 0),
         "segments": segments,
     }, ensure_ascii=False))
