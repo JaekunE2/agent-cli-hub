@@ -443,7 +443,7 @@ function createAccountSwitchService(hub) {
     }
     if (workHandoff) { cont = true; skip = false; }
     const { hasAgyCliConversation } = require('./agy-session');
-    const canNativeAgy = !(targetAgent === 'agy' && sid && !hasAgyCliConversation(sid));
+    const canNativeAgy = targetAgent !== 'agy' || (Boolean(sid) && hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
     const branches = hub.conversationBranches;
     const customTitle = !samePlatform && !geminiSource
@@ -584,7 +584,9 @@ function createAccountSwitchService(hub) {
       if (samePlatform && sid) args.push('--conversation', sid);
       if (allowBypass) args.push('--dangerously-skip-permissions');
       args.push(...cliModelEffortArgs('agy', useME.model, useME.effort));
-      const agyPrompt = !samePlatform ? handoffPrompt : (cont && sid ? '계속 진행해' : null);
+      // Never combine --conversation <sid> with --prompt-interactive: AGY CLI fires HandleUserInput before
+      // the resumed conversation finishes activating, aborting the resume and creating a blank conversation.
+      const agyPrompt = !samePlatform ? handoffPrompt : null;
       if (agyPrompt && !verifyHandoff) args.push('--prompt-interactive', agyPrompt);
     } else {
       cmd = 'claude.exe';
@@ -684,7 +686,9 @@ function createAccountSwitchService(hub) {
         delivery = error.delivery;
       }
     }
-    const promptToSend = !verifyHandoff && targetAgent === 'claude' ? (!samePlatform ? (nativeConverted ? (nativeInitialPrompt || null) : handoffPrompt) : (cont && samePlatform && sid ? '계속 진행해' : null)) : null;
+    const promptToSend = !verifyHandoff && (targetAgent === 'claude' || (targetAgent === 'agy' && samePlatform && cont && sid))
+      ? (!samePlatform ? (nativeConverted ? (nativeInitialPrompt || null) : handoffPrompt) : (cont && samePlatform && sid ? '계속 진행해' : null))
+      : null;
     if (promptToSend) deliverFollowUp(t, promptToSend, targetAgent, t0 ? `t:${t0.id}` : sid ? sid.slice(0, 8) : '')
       .catch((error) => console.error('[account] follow-up:', error.message));
 
