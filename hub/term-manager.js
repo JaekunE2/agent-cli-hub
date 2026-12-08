@@ -612,7 +612,7 @@ function createTermManager(hub) {
     for (let i = tail.length - 1; i >= 0; i--) {
       const line = String(tail[i] ?? '');
       if (/^\s*Worked for\b/i.test(line)) return false;
-      if (/^\s*[◦•]\s+\S/.test(line) || /\besc to int/i.test(line)) return true;
+      if (/^\s*◦\s+\S/.test(line) || /\besc to int/i.test(line)) return true;
     }
     return false;
   }
@@ -660,10 +660,12 @@ function createTermManager(hub) {
       const joined = lines.join('\n');
       if (CODEX_BUSY.test(joined) || hasNarrowCodexSpinner(lines)) return 'busy';
       if (turnActive === true) return 'busy';
+      if (turnActive === false) return 'idle';
       // Keep busy while output is actively streaming unless a completion/prompt line is visible
-      const tail = lines.slice(-5).join('\n');
-      const hasDoneOrPrompt = /\bWorked for\b|^\s*[›❯]\s*$/m.test(tail);
-      if (!hasDoneOrPrompt && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
+      const tail = lines.slice(-14).join('\n');
+      const hasDoneOrPrompt = /\bWorked for\b|^\s*[›❯]\s*(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message)?\s*$/im.test(tail);
+      const fromResize = Boolean(t.lastResizeAt && t.lastOutputAt && Math.abs(t.lastOutputAt - t.lastResizeAt) < 1500);
+      if (!hasDoneOrPrompt && !fromResize && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
       return 'idle';
     } catch {
       return turnActive === true ? 'busy' : null;
