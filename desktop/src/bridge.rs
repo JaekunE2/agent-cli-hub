@@ -19,7 +19,12 @@ pub fn grant(app: &tauri::App, port: u16) -> tauri::Result<()> {
 pub async fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
     match action.as_str() {
         "drag" => window.start_dragging().map_err(|e| e.to_string()),
-        "minimize" => window.minimize().map_err(|e| e.to_string()),
+        "minimize" => {
+            window.minimize().map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            crate::set_webview_memory_low(&window, true);
+            Ok(())
+        }
         "toggle-maximize" => {
             if window.is_maximized().unwrap_or(false) {
                 window.unmaximize().map_err(|e| e.to_string())

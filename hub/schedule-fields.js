@@ -46,7 +46,8 @@ function fields(input, previous, now) {
   }
   const cli = target.cli ?? 'codex';
   const accountId = target.accountId ?? 'default';
-  if (!SUPPORTED_CLIS.includes(cli) || !isText(accountId, 128)) {
+  const apiChat = hasSession && ['cursor', 'gemini'].includes(cli);
+  if ((!SUPPORTED_CLIS.includes(cli) && !apiChat) || !isText(accountId, 128)) {
     throw error('CAPABILITY_UNSUPPORTED', `Unsupported schedule CLI or account: ${cli}`);
   }
   return {

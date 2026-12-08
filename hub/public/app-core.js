@@ -426,6 +426,12 @@ function paintActiveTermStatus() {
   const t = state.terms.find((x) => String(x.id) === String(state.sel.id));
   if (!t) return;
   const meta = termStatusMeta(t);
+  if (t.hibernation) {
+    pill.className = 'term-live-pill dormant';
+    pill.title = meta.title;
+    pill.textContent = meta.label;
+    return;
+  }
   const st = meta.state;
   const startup = terminalStartupLabel(t);
   const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
@@ -771,6 +777,7 @@ function isTermDormant(t, now = Date.now()) {
 function termStatusMeta(t, now = Date.now()) {
   if (!t) return { state: 'exited', dormant: false, label: '종료됨', shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
   const st = termStateOf(t);
+  if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
   if (st === 'busy') return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb'].includes(t.startupBlock) || !!t.needsInput;
@@ -788,8 +795,23 @@ function canOfferDormantCleanup(t) {
     && termStatusMeta(t).dormant && !window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
 }
 
+function canOfferHibernation(t) {
+  return state.features?.hibernation && t?.sessionId && ['codex', 'claude', 'agy'].includes(t.agent)
+    && canOfferDormantCleanup(t) && !t.directBusy && !t.queuedChatCount
+    && !(state.sel.kind === 'term' && String(state.sel.id) === String(t.id));
+}
+
+async function requestTermHibernation(t) {
+  if (!canOfferHibernation(t) || !confirm(`“${termLabel(t)}” 세션을 절전할까요? 다음에 같은 대화에서 재개할 수 있습니다.`)) return;
+  try {
+    await api('/api/term/hibernate', { method: 'POST', requireOk: true, body: { id: t.id, startedAt: t.startedAt } });
+    await refreshOverview();
+    toast('세션을 절전했습니다');
+  } catch (error) { toast(error.message, 5000, 'danger'); }
+}
+
 function openTerminalCleanup(afterCleanup) {
-  const exited = state.terms.filter(t => t.exited !== null);
+  const exited = state.terms.filter(t => t.exited !== null && !t.hibernation);
   const dormant = state.terms.filter(canOfferDormantCleanup);
   if (!exited.length && !dormant.length) return;
   const d = openDrawer({

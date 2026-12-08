@@ -37,11 +37,12 @@ function spawnTerm({ id, cmd, args = [], cwd, env, cols = 120, rows = 32, meta =
   const rawEnv = env || process.env;
   const spawnEnv = Object.fromEntries(Object.entries(rawEnv).filter(([k]) => !/^__COMPAT_LAYER$/i.test(k)));
   const proc = pty.spawn(cmd, args, { name: 'xterm-256color', cols, rows, cwd, env: spawnEnv });
-  const t = { id, proc, buf: '', exited: null, cols, rows, meta, startedAt: Date.now(), _ptyDisposed: false };
-  proc.onData((d) => { t.buf = (t.buf + d).slice(-BUF_MAX); emit({ type: 'data', id, data: d }); });
+  const t = { id, proc, buf: '', exited: null, cols, rows, meta, startedAt: Date.now(), revision: 0, lastWriteAt: 0, _ptyDisposed: false };
+  proc.onData((d) => { t.revision++; t.buf = (t.buf + d).slice(-BUF_MAX); emit({ type: 'data', id, data: d }); });
   proc.onExit(({ exitCode }) => {
     t.exited = exitCode;
-    emit({ type: 'exit', id, code: exitCode });
+    if (exitCode === 0 && t.hibernateRequest) t.meta.hibernation = t.hibernateRequest;
+    emit({ type: 'exit', id, code: exitCode, hibernation: t.meta.hibernation });
     // Release ConPTY handle (conhost.exe) & conout Worker thread without killing detached background children
     disposePtyHandle(t);
   });
@@ -64,16 +65,36 @@ const server = http.createServer(async (req, res) => {
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
   const p = url.pathname;
   try {
-    if (p === '/info') return send(res, 200, { pid: process.pid, startedAt, snapshot: true, terms: [...terms.values()].map(info) });
-    if (p === '/buf') { const t = terms.get(url.searchParams.get('id')); return t ? send(res, 200, { buf: t.buf }) : send(res, 404, { error: 'no such terminal' }); }
+    if (p === '/info') return send(res, 200, { pid: process.pid, startedAt, snapshot: true, hibernation: true, terms: [...terms.values()].map(info) });
+    if (p === '/buf') { const t = terms.get(url.searchParams.get('id')); return t ? send(res, 200, { buf: t.buf, revision: t.revision, lastWriteAt: t.lastWriteAt }) : send(res, 404, { error: 'no such terminal' }); }
     if (req.method !== 'POST') return send(res, 404, { error: 'unknown' });
     const b = await body(req);
     if (stopping) return send(res, 409, { error: 'PTY shutdown is already in progress.' });
     const t = b.id != null ? terms.get(String(b.id)) : null;
     if (p === '/spawn') return send(res, 200, info(spawnTerm({ ...b, id: String(b.id) })));
-    if (p === '/write') { if (t && t.exited === null) t.proc.write(b.data); return send(res, 200, { ok: !!t }); }
+    if (p === '/write') {
+      if (t?.hibernateRequest && t.exited === null) return send(res, 409, { ok: false, error: 'Session is hibernating.' });
+      if (t && t.exited === null) {
+        t.revision++;
+        t.lastWriteAt = Date.now();
+        t.proc.write(b.data);
+      }
+      return send(res, 200, { ok: !!t });
+    }
+    if (p === '/hibernate') {
+      if (!t || t.exited !== null || t.hibernateRequest || t.startedAt !== b.startedAt || t.proc.pid !== b.pid
+        || t.revision !== b.revision || !/^[\w-]+$/.test(b.sessionId || '')) {
+        return send(res, 409, { ok: false, error: 'Terminal changed before hibernation.' });
+      }
+      const request = { sessionId: b.sessionId };
+      t.hibernateRequest = request;
+      try { t.proc.write('/exit\r'); }
+      catch (error) { t.hibernateRequest = null; throw error; }
+      setTimeout(() => { if (t.hibernateRequest === request) t.hibernateRequest = null; }, 6000).unref();
+      return send(res, 200, { ok: true });
+    }
     if (p === '/resize') {
-      if (t && t.exited === null && b.cols > 0 && b.rows > 0) { t.proc.resize(b.cols, b.rows); t.cols = b.cols; t.rows = b.rows; emit({ type: 'resize', id: t.id, cols: t.cols, rows: t.rows }); }
+      if (t && t.exited === null && b.cols > 0 && b.rows > 0) { t.revision++; t.proc.resize(b.cols, b.rows); t.cols = b.cols; t.rows = b.rows; emit({ type: 'resize', id: t.id, cols: t.cols, rows: t.rows }); }
       return send(res, 200, { ok: !!t });
     }
     if (p === '/kill') { if (t && t.exited === null) { try { t.proc.kill(); } catch {} disposePtyHandle(t); } return send(res, 200, { ok: !!t }); }

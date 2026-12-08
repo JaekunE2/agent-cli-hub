@@ -490,6 +490,7 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .msg.user .msg-bubble { background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 13%, var(--panel)), color-mix(in srgb, var(--accent) 6%, var(--panel))); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); border-radius: 18px 18px 4px 18px; padding: 12px 17px; max-width: 82%; min-width: min(120px, 100%); color: var(--text); box-shadow: var(--shadow-low); word-break: keep-all; overflow-wrap: break-word; }
 .msg.user .msg-bubble:has(.msg-edit-box) { width: 100%; max-width: 88%; }
 .msg.user .msg-body { white-space: pre-wrap; word-break: keep-all; overflow-wrap: break-word; line-height: 1.65; font-size: 13.5px; }
+.structured-live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.user .msg-meta { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); padding: 0 4px; max-width: 100%; }
 
 /* Assistant message */

@@ -54,6 +54,7 @@ const { pickDirectory } = require('./win-folder-picker');
 const { forkClaudeJsonlAt, forkCodexJsonlAt, inferCodexHomeFromFile, editClaudeJsonlAt, editCodexJsonlAt, writeBranchContextFile, createBranchStore } = require('./conversation-branches');
 const { createUnifiedVault } = require('./unified-vault');
 const { createTermManager } = require('./term-manager');
+const { useTermScreen, trimIdleTermScreens } = require('./term-screen-cache');
 const { createTermEventStore } = require('./term-events');
 const { createAccountSwitchService } = require('./account-switch');
 const { createProjectRoutes } = require('./routes-projects');
@@ -164,8 +165,14 @@ function helperCall(req) {
 
 let lastIndexAt = 0;
 const refreshIndex = () => index.refresh().then((r) => { lastIndexAt = Date.now(); return r; });
-refreshIndex().then(() => console.log('search index ready:', index.docs.size, 'sessions'));
-setInterval(() => refreshIndex(), 10000).unref?.();
+const connectIndexWatches = index.watchFiles();
+connectIndexWatches();
+const indexError = error => logServerError('search-index', error);
+refreshIndex().then(() => console.log('search index ready:', index.docs.size, 'sessions')).catch(indexError);
+setInterval(() => {
+  connectIndexWatches();
+  refreshIndex().catch(indexError);
+}, 120_000).unref?.();
 const watchAutopilot = () => checkAutopilotCompletions(hub).catch((e) => console.error('[autopilot-watch]', e));
 
 const { createRemoteCliManager } = require('./remote-cli');
@@ -208,9 +215,13 @@ hub.rememberProjectTerm = (t) => {
 };
 
 Object.assign(hub, createTermManager(hub));
+setInterval(() => trimIdleTermScreens(hub.terms.values()), 30_000).unref();
 hub.plugins = createPluginHost(hub);
 Object.assign(hub, createAccountSwitchService(hub));
-const geminiChatRoutes = require('./gemini-chat-routes')(hub);
+hub.geminiChat = require('./gemini-chat').createGeminiChat(hub);
+const geminiChatRoutes = require('./gemini-chat-routes')(hub, hub.geminiChat);
+hub.structuredChat = require('./structured-chat').createStructuredChat(hub);
+const structuredChatRoutes = require('./structured-chat-routes')(hub.structuredChat, hub);
 
 function describePid(pid) {
   if (!pid) return {};
@@ -311,6 +322,15 @@ hub.verifyProjectBehavior = require('./project-verification').createProjectVerif
   cwd => hub.workspaceExecution.plan({ folders: { primaryCwd: cwd, referenceDirs: [] }, cwd }));
 const workspaceFolderRoutes = createWorkspaceFolderRoutes(workspaceContexts, sessionRoutes.folderSession, logServerError);
 let scheduleEngine;
+hub.hasTerminalSchedule = (term, sid) => {
+  const data = scheduleEngine?.snapshot();
+  if (!data) return false;
+  const matches = target => target && (target.sessionId === sid ||
+    (String(target.termId) === term.id && (!target.termStartedAt || target.termStartedAt === term.startedAt)));
+  return data.schedules.some(item => item.state === 'active' && matches(item.target))
+    || data.runs.some(run => ['queued', 'starting', 'running'].includes(run.status)
+      && (matches(run.targetSnapshot) || data.schedules.some(item => item.id === run.scheduleId && matches(item.target))));
+};
 hub.scheduleAttention = () => {
   const data = scheduleEngine?.snapshot();
   if (!data) return [];
@@ -370,6 +390,16 @@ const scheduleTransport = createScheduleTransport(() => scheduleEngine, logServe
 
 function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', termStartedAt = 0, cli = 'codex', accountId = 'default', referenceDirs = [], model, effort }) {
   if (appId) return appsMod.scheduleAction({ appId, actionId });
+  const structured = hub.structuredChat.load(sessionId);
+  const gemini = hub.geminiChat.load(sessionId);
+  const chat = structured || gemini;
+  if (chat) {
+    if (gemini?.cli || !fs.statSync(chat.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw scheduleError('TARGET_MISSING', '대화의 실행 경로나 작업 폴더를 확인하세요.');
+    }
+    return { sessionId, cwd: chat.cwd, cli: structured?.agent || 'gemini', accountId: chat.account, structured: true,
+      referenceDirs: referenceDirs.filter(dir => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) };
+  }
   let workCwd = '';
   let taskText = '';
   const liveTerm = findScheduleTerm(hub, { termId, sessionId, termStartedAt });
@@ -642,6 +672,7 @@ const STATIC = {
   '/subagent-viewer.js': 'public/subagent-viewer.js',
   '/files-artifacts.js': 'public/files-artifacts.js', '/chat-composer.js': 'public/chat-composer.js',
   '/gemini-chat-ui.js': 'public/gemini-chat-ui.js', '/gemini-chat-settings.js': 'public/gemini-chat-settings.js',
+  '/structured-chat-ui.js': 'public/structured-chat-ui.js',
   '/chat-queue-ui.js': 'public/chat-queue-ui.js',
   '/artifact-review-history.js': 'public/artifact-review-history.js',
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
@@ -743,6 +774,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (await hub.plugins.handleApi(p, url, req, res, body, send)) return;
     if (await geminiChatRoutes(p, url, req, res, body, send)) return;
+    if (await structuredChatRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
     if (await systemRoutes.handleSystemRoutes(p, url, req, res, body, send, authed)) return;
@@ -778,6 +810,7 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('error', () => t.clients.delete(ws));
     ws.on('close', () => t.clients.delete(ws));
     t.clients.add(ws);
+    if (!ws.hiddenTermViewer && !ws.readOnlyTermViewer) useTermScreen(t);
     ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
     const initLimit = ws.readOnlyTermViewer ? 24576 : 400000;
     let initBuf = t.buf || '';
@@ -792,7 +825,10 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('message', (m) => {
       let msg; try { msg = JSON.parse(m); } catch { return; }
       if (!msg) return;
-      if (msg.type === 'viewer' && typeof msg.visible === 'boolean') ws.hiddenTermViewer = !msg.visible;
+      if (msg.type === 'viewer' && typeof msg.visible === 'boolean') {
+        ws.hiddenTermViewer = !msg.visible;
+        if (msg.visible) useTermScreen(t);
+      }
       if (ws.hiddenTermViewer) return;
       if (msg.type === 'input' && typeof msg.data === 'string' && msg.data) {
         const inputError = (err) => {

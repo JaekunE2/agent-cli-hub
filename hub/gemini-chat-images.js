@@ -68,7 +68,7 @@ function createGeminiImages(baseDir) {
 
   function toWire(contents, cwd) {
     let bytes = 0;
-    return contents.map(({ attachments, ...content }) => ({
+    return contents.map(({ attachments, origin, ...content }) => ({
       ...content,
       parts: [...(content.parts || []), ...(attachments || []).map(item => {
         const image = resolve(item.path, cwd);

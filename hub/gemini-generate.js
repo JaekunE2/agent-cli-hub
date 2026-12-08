@@ -21,14 +21,14 @@ async function geminiModels(key, fetcher = fetch) {
 const contentText = content => content?.parts?.filter(part => !part.thought && typeof part.text === 'string')
   .map(part => part.text).join('') || '';
 
-async function generateGemini({ key, model, contents, fetcher = fetch }) {
+async function generateGemini({ key, model, contents, fetcher = fetch, signal }) {
   const body = JSON.stringify({ contents });
   if (Buffer.byteLength(body) > 20_000_000) throw new Error('Gemini 요청 용량이 20MB를 초과합니다.');
   const response = await fetcher(`${API_BASE}/${model}:generateContent`, {
     method: 'POST',
     headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
     body,
-    signal: AbortSignal.timeout(120_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
     redirect: 'error',
   }).catch(() => { throw new Error('Gemini API에 연결할 수 없거나 응답 시간이 초과됐습니다.'); });
   if (!response.ok) throw new Error(`Gemini API 요청에 실패했습니다 (HTTP ${response.status}).`);

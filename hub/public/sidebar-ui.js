@@ -182,7 +182,7 @@ function openNewSessionInGroup(groupId) {
       if (sideFolded().has(foldKey)) toggleSideFold(foldKey);
     } catch (error) { toast(error.message, 5000, 'danger'); }
     return select({ kind: 'term', id: t.id });
-  }, null, group.name);
+  }, null, group.name, null, groupId);
 }
 
 function openSessionGroupAssignMenu(anchorBtn, dataKey) {
@@ -723,7 +723,7 @@ function renderSide() {
   const fbtn = (val, label, cnt = 0) => `<button data-rfilt="${val}" class="${rf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
 
   const busyCount = terms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const exitedCount = terms.filter((t) => termStateOf(t) === 'exited').length;
+  const exitedCount = terms.filter((t) => termStateOf(t) === 'exited' && !t.hibernation).length;
   const activeTerms = terms.filter((t) => {
     const meta = termStatusMeta(t, now);
     return meta.state !== 'exited' && !meta.dormant;
@@ -824,7 +824,7 @@ function renderSide() {
       const brTip = branchTooltip(t.branch);
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
-        sideAttentionReason(t) ? `<span class="srow-tag busy">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(st, meta.dormant),
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag busy">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(st, meta.dormant),
         unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
         branchTagHTML(t.branch, true),
@@ -836,7 +836,7 @@ function renderSide() {
       return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, brTip].filter(Boolean).join(' · '))}">
         ${leading}${agentIcon(kind, dot)}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${tags}</span></button>
-        <span class="srow-end">${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
+        <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
       </div>`;
     }
     if (entry.kind === 'console') {
@@ -1194,6 +1194,7 @@ document.addEventListener('contextmenu', (event) => {
     } : cwd ? { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(cwd) } : null,
     id ? { label: sid ? '세션 ID 복사' : '터미널 ID 복사', icon: ICO.copy, onClick: () => copyText(id) } : null,
     name ? { label: '세션 명칭 복사', icon: ICO.copy, onClick: () => copyText(name) } : null,
+    canOfferHibernation(term) ? { label: '세션 절전…', onClick: () => requestTermHibernation(term) } : null,
     term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
   ]);
 });
@@ -1213,6 +1214,11 @@ $('#side')?.addEventListener('contextmenu', (e) => {
 });
 
 $('#side')?.addEventListener('click', async (e) => {
+  const hibernate = e.target.closest('[data-term-hibernate]');
+  if (hibernate) {
+    e.stopPropagation();
+    return requestTermHibernation(state.terms.find(t => String(t.id) === hibernate.dataset.termHibernate));
+  }
   const groupNew = e.target.closest('[data-sgrp-new]');
   if (groupNew) {
     e.stopPropagation();
@@ -1413,7 +1419,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
   side.addEventListener('pointerdown', (e) => {
     if (sideSortPending) return;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.target.closest('[data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], input, select, textarea')) return;
+    if (e.target.closest('[data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], [data-term-hibernate], input, select, textarea')) return;
 
     const grpHd = e.target.closest('.sgrp-hd[data-sgrp-drag]');
     if (grpHd) {

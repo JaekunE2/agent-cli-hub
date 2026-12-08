@@ -307,17 +307,53 @@ class SearchIndex {
     zlib.gzip(raw, (err, buf) => { if (!err) fs.writeFile(CACHE_FILE, buf, () => {}); });
   }
 
-  async listFilesAsync() {
+  watchFiles() {
+    const roots = [this.root, this.codexRoot, ...[].concat(this.agyRoot || [])].filter(Boolean);
+    const pending = new Set();
+    const watches = new Map();
+    let timer;
+    const flush = async () => {
+      timer = null;
+      const batch = [...pending];
+      pending.clear();
+      for (const file of batch) {
+        const full = isAgyFile(file) && path.join(path.dirname(file), 'transcript_full.jsonl');
+        await this.updateFile(full && fs.existsSync(full) ? full : file).catch(() => {});
+      }
+      this.save();
+    };
+    return () => {
+      for (const root of roots) {
+        if (watches.has(root)) continue;
+        try {
+          const watcher = fs.watch(root, { recursive: true, persistent: false }, (_event, name) => {
+            if (!name) return;
+            const file = path.join(root, name);
+            if (root === this.root ? !file.endsWith('.jsonl') || BULK_TRANSCRIPT_DIR.test(name.split(/[\\/]/)[0])
+              : root === this.codexRoot ? !isCodexFile(file) : !isAgyFile(file)) return;
+            pending.add(file);
+            timer ||= setTimeout(flush, 600);
+            timer.unref?.();
+          });
+          watches.set(root, watcher);
+          watcher.on('error', () => { watcher.close(); watches.delete(root); });
+        } catch { /* Reconnect on the next reconciliation. */ }
+      }
+    };
+  }
+
+  async listFilesAsync(onIncomplete = () => {}) {
     const out = [];
-    let dirs; try { dirs = await fs.promises.readdir(this.root); } catch { dirs = []; }
+    const check = error => { if (error.code !== 'ENOENT') onIncomplete(); };
+    let dirs; try { dirs = await fs.promises.readdir(this.root); } catch (error) { check(error); dirs = []; }
     for (const d of dirs) {
       if (BULK_TRANSCRIPT_DIR.test(d)) continue; // bulk headless workers (thousands of transcripts, slow stat)
       const dir = path.join(this.root, d);
-      let ents; try { ents = await fs.promises.readdir(dir); } catch { continue; }
+      let ents; try { ents = await fs.promises.readdir(dir); } catch (error) { check(error); continue; }
       for (const f of ents) if (f.endsWith('.jsonl')) out.push(path.join(dir, f));
     }
     const walk = async (dir, depth) => {
-      let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+      let ents; try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (error) { check(error); return; }
       for (const e of ents) {
         if (e.isDirectory() && depth < 3) await walk(path.join(dir, e.name), depth + 1);
         else if (e.isFile() && isCodexFile(e.name)) out.push(path.join(dir, e.name));
@@ -325,14 +361,14 @@ class SearchIndex {
     };
     if (this.codexRoot) await walk(this.codexRoot, 0);
     for (const root of Array.isArray(this.agyRoot) ? this.agyRoot : [this.agyRoot].filter(Boolean)) {
-      let adirs; try { adirs = await fs.promises.readdir(root, { withFileTypes: true }); } catch { adirs = []; }
+      let adirs; try { adirs = await fs.promises.readdir(root, { withFileTypes: true }); } catch (error) { check(error); adirs = []; }
       for (const e of adirs) {
         if (!e.isDirectory() || !/^[0-9a-f-]{16,}$/i.test(e.name)) continue;
         const logsDir = path.join(root, e.name, '.system_generated', 'logs');
         const fullTf = path.join(logsDir, 'transcript_full.jsonl');
         const tf = path.join(logsDir, 'transcript.jsonl');
-        try { await fs.promises.access(fullTf); out.push(fullTf); continue; } catch {}
-        try { await fs.promises.access(tf); out.push(tf); } catch {}
+        try { await fs.promises.access(fullTf); out.push(fullTf); continue; } catch (error) { check(error); }
+        try { await fs.promises.access(tf); out.push(tf); } catch (error) { check(error); }
       }
     }
     return out;
@@ -601,9 +637,12 @@ class SearchIndex {
   refresh() {
     if (this.building) return this.building;
     this.building = (async () => {
-      const files = await this.listFilesAsync();
+      let complete = true;
+      const files = await this.listFilesAsync(() => { complete = false; });
       const live = new Set(files.map((f) => (isCodexFile(f) ? codexIdOf(f) : isAgyFile(f) ? agyIdOf(f) : path.basename(f, '.jsonl'))));
-      for (const id of this.docs.keys()) if (!live.has(id)) { this.docs.delete(id); this.dirty = true; }
+      if (complete) for (const [id, doc] of this.docs) {
+        if (!live.has(id) && !fs.existsSync(doc.file)) { this.docs.delete(id); this.dirty = true; }
+      }
       this.progress = { done: 0, total: files.length };
       for (const f of files) { await this.updateFile(f); this.progress.done++; }
       addAgyWorkspaces(Array.isArray(this.agyRoot) ? this.agyRoot : [this.agyRoot].filter(Boolean), this.docs);

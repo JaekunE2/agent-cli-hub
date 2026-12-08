@@ -52,6 +52,8 @@ function normalizeTid(v) {
   return m ? m[1] : '';
 }
 
+const isChatId = id => /^(?:chat|gemini)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(String(id || ''));
+
 function buildGuideText(port) {
   const base = `http://127.0.0.1:${port}`;
   return [
@@ -120,6 +122,23 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
     return { ok: true, state: data };
   }
 
+  async function chatAccess(id, text) {
+    const mode = (await hubApi('/api/dots/sessions')).json?.mode;
+    if (mode !== 'on') return { status: 403, json: { ok: false, error: 'Dot의 상시 세션 접근이 켜져 있어야 합니다.' } };
+    const endpoint = id.startsWith('gemini-') ? '/api/gemini-chat' : '/api/structured-chat';
+    const details = await hubApi(endpoint + '?id=' + encodeURIComponent(id));
+    if (details.status !== 200 || text === undefined) return details;
+    return hubApi(endpoint, { method: 'POST',
+      body: { id, action: 'dot-send', text, revision: details.json.revision ?? details.json.messages.length } });
+  }
+
+  async function chatList(mode) {
+    if (mode !== 'on') return [];
+    const [structured, gemini] = await Promise.all([hubApi('/api/structured-chat'), hubApi('/api/gemini-chat')]);
+    return [...(structured.json?.chats || []), ...(gemini.json?.chats || []).filter(chat => !chat.cli)
+      .map(chat => ({ ...chat, agent: 'gemini' }))];
+  }
+
   const mcpTools = [
     { name: 'dot_guide', description: 'Return Dots script bridge guide and HTTP endpoints.', inputSchema: { type: 'object', properties: {} } },
     { name: 'dot_sessions', description: 'List Dot session mode, grants, pending/failed requests, and live Hub terminals.', inputSchema: { type: 'object', properties: {} } },
@@ -181,10 +200,12 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
     if (name === 'dot_guide') return buildGuideText(listenPort);
     if (name === 'dot_sessions') {
       const [ds, ls] = await Promise.all([hubApi('/api/dots/sessions'), hubApi('/api/overview')]);
-      return { ...(ds.json || {}), liveTerms: (ls.json?.terms || []).filter((t) => t.exited === null && !t.operator) };
+      return { ...(ds.json || {}), liveTerms: (ls.json?.terms || []).filter((t) => t.exited === null && !t.operator),
+        chats: await chatList(ds.json?.mode) };
     }
     if (name === 'dot_dispatch') {
       const target = String(args.target || '').trim();
+      if (isChatId(target)) return (await chatAccess(target, String(args.prompt || ''))).json;
       const tid = normalizeTid(/^t:\d+$/i.test(target) ? target : '');
       const isNew = /^(new|새\s*세션)$/i.test(target);
       const r = await hubApi('/api/dots/dispatch', {
@@ -202,6 +223,7 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
       return r.json || { status: r.status, text: r.text };
     }
     if (name === 'dot_send') {
+      if (isChatId(args.id)) return (await chatAccess(args.id, String(args.text || ''))).json;
       const tid = normalizeTid(args.id);
       if (!tid) throw new Error('유효한 세션 ID(예: t:179)가 필요합니다.');
       const acc = await checkSessionAccess(tid);
@@ -213,6 +235,7 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
       return r.json || { status: r.status, text: r.text };
     }
     if (name === 'dot_read') {
+      if (isChatId(args.id)) return (await chatAccess(args.id)).json;
       const tid = normalizeTid(args.id);
       if (!tid) throw new Error('유효한 세션 ID(예: t:179)가 필요합니다.');
       const acc = await checkSessionAccess(tid);
@@ -257,11 +280,15 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
         cwd: t.cwd || '',
         status: t.status || '',
       }));
-      return sendJson(res, ds.status, { ...(ds.json || {}), port: listenPort, liveTerms });
+      return sendJson(res, ds.status, { ...(ds.json || {}), port: listenPort, liveTerms, chats: await chatList(ds.json?.mode) });
     }
     if (req.method === 'POST' && (p === '/dispatch' || p === '/sessions')) {
       const b = await readJsonBody(req);
       const target = String(b.target || '').trim();
+      if (isChatId(target)) {
+        const r = await chatAccess(target, String(b.context || b.prompt || ''));
+        return sendJson(res, r.status, r.json);
+      }
       const tid = normalizeTid(b.termId || (/^t:\d+$/i.test(target) ? target : ''));
       const isNew = b.forceNew === true || /^(new|새\s*세션)$/i.test(target);
       const prompt = b.context || b.prompt || '';
@@ -285,6 +312,10 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
     }
     if (req.method === 'POST' && p === '/send') {
       const b = await readJsonBody(req);
+      if (isChatId(b.id)) {
+        const r = await chatAccess(b.id, String(b.text || b.prompt || ''));
+        return sendJson(res, r.status, r.json);
+      }
       const tid = normalizeTid(b.id || b.termId);
       if (!tid) return sendJson(res, 400, { ok: false, error: '유효한 id (예: t:179)가 필요합니다.' });
       if (b.forceUser !== true) {
@@ -298,7 +329,12 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
       return sendJson(res, r.status, r.json || { ok: false, error: r.text });
     }
     if (req.method === 'GET' && p === '/read') {
-      const tid = normalizeTid(url.searchParams.get('id'));
+      const id = url.searchParams.get('id');
+      if (isChatId(id)) {
+        const r = await chatAccess(id);
+        return sendJson(res, r.status, r.json);
+      }
+      const tid = normalizeTid(id);
       if (!tid) return sendJson(res, 400, { ok: false, error: '쿼리 ?id=t:179가 필요합니다.' });
       const acc = await checkSessionAccess(tid);
       if (!acc.ok) return sendJson(res, acc.code, { ok: false, error: acc.error });

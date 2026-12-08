@@ -73,6 +73,16 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
     const prompt = promptFor(spec);
 
     try {
+      if (spec.structured) {
+        const { runScheduledChat } = require('./schedule-chat-runner');
+        entry.state = 'running';
+        const reply = await runScheduledChat(hub, entry, prompt, deadline, pollMs);
+        entry.state = 'finished';
+        entry.result = { runId: spec.runId, token: randomUUID(), startedAt: entry.startedAt,
+          finishedAt: new Date().toISOString(), exitCode: 0, sessionId: entry.sessionId, reason: null,
+          outcome: 'succeeded', outputSummary: reply.slice(-1500), errorSummary: '' };
+        return;
+      }
       let term = findScheduleTerm(hub, spec);
       let termId = term ? String(term.id) : '';
 
@@ -223,6 +233,7 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
       const entry = activeRuns.get(id);
       if (entry) {
         entry.cancelRequested = true;
+        entry.abort?.();
         return;
       }
       return fallback?.requestCancel(id, targetSnapshot);

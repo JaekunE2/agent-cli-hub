@@ -220,12 +220,13 @@ function createScheduleEngine({
       }
       const stdinText = [resolved.taskText, item.prompt].filter(Boolean).join('\n\n');
       if (Buffer.byteLength(stdinText) > 65_536) throw error('INPUT_TOO_LARGE', 'Schedule input exceeds 64 KiB');
-      if (!resolved.cwd || !resolved.cmd || !Array.isArray(resolved.args)) {
+      if (!resolved.cwd || (!resolved.structured && (!resolved.cmd || !Array.isArray(resolved.args)))) {
         throw error('CAPABILITY_UNSUPPORTED', 'Read-only schedule runner is unavailable');
       }
       spec = {
         runId: run.id, cli: resolved.cli || item.target.cli || 'codex',
         cwd: resolved.cwd, cmd: resolved.cmd, args: resolved.args, env: resolved.env ?? {},
+        structured: resolved.structured === true,
         stdinText, timeoutMs: item.timeoutSec * 1000,
         sessionId: resolved.sessionId ?? item.target.sessionId ?? '',
         termId: resolved.termId ?? item.target.termId ?? '',

@@ -105,7 +105,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
 
   const agentTag = (ag) => ({ codex: 'Codex', claude: 'Claude', agy: 'AGY' }[ag] || ag || 'CLI');
   const liveTerms = (state.terms || []).filter(t => t.exited === null && !isEphemeralTerm(t) && ['codex', 'claude', 'agy'].includes(t.agent));
-  const recentList = (state.recent || []).filter(r => !isProjectSubRecent(r) && ['codex', 'claude', 'agy'].includes(r.agent || 'claude'));
+  const recentList = (state.recent || []).filter(r => !isProjectSubRecent(r) && (r.structured || ['codex', 'claude', 'agy'].includes(r.agent || 'claude')));
 
   const makeTermItem = (t) => {
     const sid = t.sessionId || '';
@@ -137,7 +137,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       label: lbl,
       cwd: r.cwd || '',
       cli: ag,
-      accountId: '',
+      accountId: r.accountId || '',
+      structured: !!r.structured,
       optionText: `${lbl} · ${agentTag(ag)}${dir ? ` · ${dir}` : ''}`,
     };
   };
@@ -210,8 +211,15 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   let hasPickedSession = false;
   const applyPickedSession = (pickEl, hintEl) => {
     const picked = sessionMap.get(pickEl.value);
-    cli.disabled = Boolean(picked?.cli && supportedCliIds.has(picked.cli));
-    accountId.disabled = Boolean(picked?.termId);
+    const temporary = cli.querySelector('[data-session-cli]');
+    if (temporary && temporary.value !== picked?.cli) temporary.remove();
+    if (picked?.structured && !supportedCliIds.has(picked.cli) && !temporary?.isConnected) {
+      const option = new Option(agentTag(picked.cli), picked.cli);
+      option.dataset.sessionCli = 'true';
+      cli.add(option);
+    }
+    cli.disabled = Boolean(picked?.structured || (picked?.cli && supportedCliIds.has(picked.cli)));
+    accountId.disabled = Boolean(picked?.termId || picked?.structured);
     if (!picked) {
       if (hasPickedSession) accounts('default');
       hasPickedSession = false;
@@ -220,13 +228,16 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     }
     hasPickedSession = true;
     if (mode === 'session' && picked.cwd) cwd.value = picked.cwd;
-    if (picked.cli && supportedCliIds.has(picked.cli)) {
+    if (picked.structured) {
+      cli.value = picked.cli;
+      accountId.replaceChildren(new Option('대화에 지정된 계정', picked.accountId || 'default'));
+    } else if (picked.cli && supportedCliIds.has(picked.cli)) {
       cli.value = picked.cli;
       accounts(picked.accountId || (previous.sessionId === picked.sessionId ? previous.accountId : '') || 'default');
     }
     if (hintEl) {
       hintEl.hidden = false;
-      hintEl.textContent = picked.termId
+      hintEl.textContent = picked.structured ? '대화에 지정된 실행 방식과 계정으로 이어갑니다.' : picked.termId
         ? `열린 세션 그대로 실행 · ${agentTag(picked.cli)} · ${picked.accountLabel || accountId.selectedOptions[0]?.text || '기본 계정'}`
         : '기존 대화를 이어서 실행합니다. 계정을 선택할 수 있습니다.';
     }
@@ -310,7 +321,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
         ? { projectId: projectId.value, version: version.value, taskId: taskId.value || null }
         : { cwd: cwd.value.trim() }),
       ...sessionFields,
-      cli: cli.value, accountId: activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
+      cli: activePick?.structured ? activePick.cli : cli.value,
+      accountId: activePick?.structured || activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
       referenceDirs: referenceDirs.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean),
       model: previous.model, effort: previous.effort,
     };

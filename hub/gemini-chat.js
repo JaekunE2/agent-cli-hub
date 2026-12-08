@@ -14,7 +14,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   const dir = path.join(hub.baseDir, 'data', 'gemini-chat');
   const file = id => path.join(dir, id + '.json');
   const load = id => validId(id) ? readJsonSafe(file(id), null) : null;
-  const save = chat => writeJsonAtomic(file(chat.id), chat);
+  const save = chat => { writeJsonAtomic(file(chat.id), chat); listings = null; };
   const busy = new Set();
   const accounts = () => hub.geminiAccounts();
   const images = createGeminiImages(hub.baseDir);
@@ -22,7 +22,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   const messages = contents => contents.map(content => {
     const text = contentText(content);
     const user = content.role === 'user';
-    return { role: user ? 'user' : 'assistant',
+    return { role: user ? 'user' : 'assistant', ...(content.origin ? { origin: content.origin } : {}),
       ...(user ? (content.attachments ? { text, attachments: content.attachments } : images.split(text)) : { text }) };
   });
 
@@ -36,29 +36,33 @@ function createGeminiChat(hub, generate = generateGemini) {
     return found.length ? found : [{ id: DEFAULT_MODEL, label: DEFAULT_MODEL }];
   }
 
-  function summary({ id, contents, model, account, cwd, updatedAt, cli }) {
+  function summary({ id, contents, model, account, cwd, updatedAt, cli, group }) {
     const first = contents[0] && messages([contents[0]])[0];
     const title = first?.text.split('\n')[0].slice(0, 100) || first?.attachments?.[0]?.name || '';
-    return { id, title, model, account, cwd, updatedAt, cli };
+    return { id, title, model, account, cwd, updatedAt, cli, ...(group ? { group } : {}) };
   }
 
+  let listings = null;
   function list() {
-    if (!fs.existsSync(dir)) return [];
-    return fs.readdirSync(dir).filter(name => name.endsWith('.json')).map(name => load(name.slice(0, -5)))
-      .filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt).map(summary);
+    if (!listings) {
+      const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      listings = names.filter(name => name.endsWith('.json')).map(name => load(name.slice(0, -5))).filter(Boolean).map(summary);
+    }
+    return [...listings].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   function view(chat) {
     return { ...summary(chat), messages: messages(chat.contents) };
   }
 
-  function newChat({ account, model = DEFAULT_MODEL, cwd = '' }) {
+  function newChat({ account, model = DEFAULT_MODEL, cwd = '', group = '' }) {
     if (!accounts().some(item => item.id === account)) throw new Error('등록된 Gemini API 키를 선택하세요.');
     if (!modelId(model)) throw new Error('Gemini 모델 ID를 확인하세요.');
     if (typeof cwd !== 'string' || (cwd && !path.isAbsolute(cwd))) throw new Error('작업 폴더의 절대 경로를 입력하세요.');
     cwd = cwd || os.homedir();
     if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('작업 폴더를 찾을 수 없습니다.');
-    return { id: 'gemini-' + randomUUID(), cwd: fs.realpathSync(cwd), account, model, updatedAt: Date.now(), contents: [] };
+    return { id: 'gemini-' + randomUUID(), cwd: fs.realpathSync(cwd), account, model, updatedAt: Date.now(), contents: [],
+      ...(typeof group === 'string' && group ? { group } : {}) };
   }
 
   function create(input) {
@@ -74,7 +78,7 @@ function createGeminiChat(hub, generate = generateGemini) {
     try { return await work(); } finally { busy.delete(chat.id); }
   }
 
-  function send(chat, { revision, text = '', model = chat.model, attachments = [] }) {
+  function send(chat, { revision, text = '', model = chat.model, attachments = [] }, { signal, origin } = {}) {
     return update(chat, revision, async () => {
       if (chat.cli) throw new Error('이 대화는 CLI로 전환됐습니다.');
       if (typeof text !== 'string' || text.length > 100_000) throw new Error('1~100,000자의 메시지를 입력하세요.');
@@ -84,8 +88,9 @@ function createGeminiChat(hub, generate = generateGemini) {
       const key = accounts().find(item => item.id === chat.account)?.apiKey();
       if (!key) throw new Error('등록된 Gemini API 키를 확인하세요.');
       const parts = input.text ? [{ text: input.text }] : [];
-      const contents = [...chat.contents, { role: 'user', parts, attachments: input.attachments }];
-      contents.push(await generate({ key, model, contents: images.toWire(contents, chat.cwd) }));
+      const contents = [...chat.contents, { role: 'user', parts, attachments: input.attachments, ...(origin ? { origin } : {}) }];
+      contents.push(await generate({ key, model, contents: images.toWire(contents, chat.cwd), signal }));
+      signal?.throwIfAborted();
       Object.assign(chat, { contents, model, updatedAt: Date.now() });
       save(chat);
       return view(chat);

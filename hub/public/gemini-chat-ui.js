@@ -5,27 +5,28 @@ const geminiChatPost = body => api(GEMINI_CHAT_API, { method: 'POST', body, requ
 const geminiImageUrl = (path, id = '') => GEMINI_CHAT_API + '?' + new URLSearchParams({ image: path, id, t: TOKEN });
 const GEMINI_IMAGE_EXT = /\.(?:png|jpe?g|webp|heic|heif)$/i;
 
-async function viewGeminiChat({ id, cwd = '' }) {
+async function viewGeminiChat({ id, cwd = '', group = '' }) {
   const gen = viewGen;
   const view = $('#view');
   setBar('<h2>Gemini API</h2><button class="ghost btn-sm" data-gemini-history>대화 목록</button>');
-  $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd });
+  $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd, group });
   view.innerHTML = '<div class="empty" role="status">대화를 불러오는 중…</div>';
   try {
     const result = await api(GEMINI_CHAT_API + (id ? '?id=' + encodeURIComponent(id) : ''), { requireOk: true });
     if (gen !== viewGen) return;
     if (id) {
-      $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd: result.cwd });
+      $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd: result.cwd, group: result.group });
       return mountGeminiChat(view, result, gen);
     }
+    const history = group ? result.chats.filter(chat => chat.group === group) : result.chats;
     $('[data-gemini-history]', $('#bar')).outerHTML = `<select class="btn-sm" data-gemini-saved aria-label="이전 대화">
-      <option value="">${result.chats.length ? '이전 대화' : '저장된 대화 없음'}</option>
-      ${result.chats.map(chat => `<option value="${esc(chat.id)}">${esc(chat.title || '새 대화')}${chat.cli ? ' · CLI로 전환됨' : ''}</option>`).join('')}
+      <option value="">${history.length ? '이전 대화' : '저장된 대화 없음'}</option>
+      ${history.map(chat => `<option value="${esc(chat.id)}">${esc(chat.title || '새 대화')}${chat.cli ? ' · CLI로 전환됨' : ''}</option>`).join('')}
     </select>`;
     $('[data-gemini-saved]', $('#bar')).onchange = event => {
       if (event.target.value) select({ kind: 'gemini', id: event.target.value });
     };
-    mountGeminiChat(view, { cwd, model: result.model, messages: [] }, gen, result.accounts);
+    mountGeminiChat(view, { cwd, group, model: result.model, messages: [] }, gen, result.accounts);
   } catch (error) {
     if (gen === viewGen) {
       view.innerHTML = '<div class="empty" role="status"></div>';
@@ -69,8 +70,8 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
   const show = message => { status.textContent = message; status.hidden = !message; };
   const paint = (draft = null) => {
     const turns = draft ? [...chat.messages, draft] : chat.messages;
-    host.innerHTML = turns.map(message => `<div class="msg ${message.role}${message === draft ? ' msg-pending' : ''}">
-      <div class="msg-bubble"><div class="msg-body">${md(message.text)}
+    host.innerHTML = turns.map(message => `<div class="msg ${message.origin ? 'assistant' : message.role}${message === draft ? ' msg-pending' : ''}">
+      <div class="msg-bubble"><div class="msg-body">${message.origin ? '<strong>' + (message.origin === 'dot' ? 'Dot 작업' : '스케줄 작업') + '</strong>' : ''}${md(message.text)}
         ${(message.attachments || []).map(item => {
           const url = esc(geminiImageUrl(item.path, chat.id));
           return `<a class="gemini-chat-image" href="${url}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${url}" alt="${esc(item.name)}"></a>`;
@@ -156,7 +157,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     show(message);
     try {
       const result = await geminiChatPost(chat.id ? { ...body, id: chat.id, revision: chat.messages.length }
-        : { ...body, action: 'start', account: getAccount(), cwd: chat.cwd });
+        : { ...body, action: 'start', account: getAccount(), cwd: chat.cwd, group: chat.group });
       if (gen === viewGen) { show(''); done(result); }
     } catch (error) {
       if (gen === viewGen) { show(error.message); paint(); }
@@ -174,7 +175,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       chat = result;
       input.value = '';
       attached.discard(files);
-      if (first) return select({ kind: 'gemini', id: chat.id });
+      if (first) { void refreshOverview(); return select({ kind: 'gemini', id: chat.id }); }
       paint();
       input.focus();
     }, { role: 'user', text, attachments: files });

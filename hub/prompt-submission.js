@@ -66,11 +66,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     const visible = compact(draft || '');
     if (!visible || PASTE_MARKER.test(draft?.trimStart() || '')) return false;
     if (expectedCompact.length <= visible.length) return false;
-    if (visible.length >= 48 && expectedCompact.endsWith(visible.slice(-48))) return true;
-    return pasted && visible.length >= 16 && (
-      expectedCompact.endsWith(visible.slice(-Math.min(visible.length, 48)))
-      || expectedCompact.includes(visible)
-    );
+    return visible.length >= (pasted ? 16 : 48) && expectedCompact.endsWith(visible);
   };
   const freshPaste = (draft) => {
     const shown = draft?.trimStart() || '';

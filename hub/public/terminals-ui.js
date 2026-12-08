@@ -994,7 +994,7 @@ function viewTerm() {
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
     <div class="session-meta">${sessionOriginButton(t?.branch)}${branchTagHTML(t?.branch)}${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
-    `<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
   paintActiveTermStatus();
 
@@ -1005,6 +1005,22 @@ function viewTerm() {
   };
   $('#bar h2')?.addEventListener('dblclick', doRenameTerm);
   $('#bar').onclick = async (e) => {
+    const wake = e.target.closest('#btnWakeTerm');
+    if (wake) {
+      wake.disabled = true;
+      wake.textContent = '재개 중…';
+      try {
+        const result = await api('/api/term/wake', { method: 'POST', requireOk: true, body: { id } });
+        await refreshOverview();
+        if (gen === viewGen) select({ kind: 'term', id: String(result.id) }, state.tab);
+      } catch (error) {
+        toast(error.message, 5000, 'danger');
+      } finally {
+        wake.disabled = false;
+        wake.textContent = '세션 재개';
+      }
+      return;
+    }
     if (openSessionOrigin(e.target)) return;
     if (e.target.closest('#btnRenameTerm')) return doRenameTerm();
     const bp = e.target.closest('#btnBackProject');

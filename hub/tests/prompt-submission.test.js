@@ -18,7 +18,7 @@ const hook = ['SessionStart hooks', 'space/enter toggle · esc back'];
 const unknown = ['Do you want to use this API key?', '  Yes', '❯ No (recommended)', 'Enter to confirm · Esc to cancel'];
 
 async function replay(target, frames, { resend = false, cli = 'codex', text = message, immediate = false,
-  resendFrames, beforeReady = [], baseDir, recordedOnEnter } = {}) {
+  resendFrames, beforeReady = [], baseDir, recordedOnEnter, clearDraft = false } = {}) {
   const writes = [];
   const msgs = [];
   const term = { id: '1', exited: null, meta: { projectTask: {} } };
@@ -48,7 +48,7 @@ async function replay(target, frames, { resend = false, cli = 'codex', text = me
   } else {
     const { handleSessionRoutes } = createSessionRoutes(hub);
     const send = (sendNow) => handleSessionRoutes(`/api/${target}/send`, null, { method: 'POST' }, null,
-      async () => ({ id: term.id, pid: 1, text, submit: true, immediate: sendNow, resendIfMissing: resend }),
+      async () => ({ id: term.id, pid: 1, text, submit: true, immediate: sendNow, resendIfMissing: resend, clearDraft }),
       (_res, _status, payload) => { ok = payload.ok; }, () => true);
     await send(immediate && !resendFrames);
     if (resend) {
@@ -218,7 +218,6 @@ test('a new Send Now falls through to verified submission after provider-specifi
 });
 
 for (const [name, frames, writes, ok] of [
-  ['same draft remains after Enter', [ready, draft, draft, running], [message, '\r', '\r'], true],
   ['same draft is already present', [draft, running], ['\r'], true],
   ['different draft', [['› Build and test this change. Also deploy it.']], [], false],
   ['submitted on the first Enter', [ready, draft, running], [message, '\r'], true],
@@ -233,6 +232,16 @@ for (const [name, frames, writes, ok] of [
     }
   });
 }
+
+test('managed web chat never retries Enter on a stale frame and accepts a transcript acknowledgement', async () => {
+  const frames = [ready, draft, draft, running];
+  assert.deepEqual(await replay('term', frames), { ok: false, writes: [message, '\r'] });
+  assert.deepEqual(await replay('term', frames, { recordedOnEnter: message }), { ok: true, writes: [message, '\r'] });
+});
+
+test('managed web chat leaves unrelated terminal drafts intact', async () => {
+  assert.deepEqual(await replay('term', [['› 다른 입력']], { clearDraft: true }), { ok: false, writes: [] });
+});
 
 test('only the project hook settings menu is dismissed automatically in a managed session', async () => {
   for (const target of ['term', 'automatic']) {
@@ -306,8 +315,8 @@ test('Claude multiline paste is confirmed from the current paste badge', async (
   const text = 'First line.\nSecond line.\nThird line.\nFourth line.\n' + 'x'.repeat(900);
   const badge = ['❯ [Pasted text #1 +4 lines]', '─────────────', 'paste again to expand'];
   for (const target of ['term', 'automatic']) {
-    const result = await replay(target, [['❯  '], badge, badge, running], { cli: 'claude', text });
-    assert.deepEqual(result, { ok: true, writes: [text, '\r', '\r'] });
+    const result = await replay(target, [['❯  '], badge, running], { cli: 'claude', text });
+    assert.deepEqual(result, { ok: true, writes: [text, '\r'] });
   }
   const legacy = await replay('console', [ready], { text });
   assert.deepEqual(legacy, { ok: false, writes: [] });
@@ -317,8 +326,8 @@ test('Claude long single-line paste is confirmed from the bare paste badge', asy
   const text = 'Reply with OK only. ' + 'filler text '.repeat(100);
   const badge = ['❯ [Pasted text #1]', '─────────────'];
   for (const target of ['term', 'automatic']) {
-    const result = await replay(target, [['❯  '], badge, badge, running], { cli: 'claude', text });
-    assert.deepEqual(result, { ok: true, writes: [text, '\r', '\r'] });
+    const result = await replay(target, [['❯  '], badge, running], { cli: 'claude', text });
+    assert.deepEqual(result, { ok: true, writes: [text, '\r'] });
   }
   const multi = await replay('automatic', [['❯  '], badge, badge, running], { cli: 'claude', text: `${text}\nsecond line` });
   assert.equal(multi.ok, false, 'a bare badge does not confirm a multi-line paste');
@@ -331,6 +340,13 @@ test('a long Codex draft still submits after its beginning scrolls off after pas
     const frames = [ready, ['› ' + visible], running];
     assert.deepEqual(await replay(target, frames, { text }), { ok: true, writes: [text, PTY_KEYS.enter] });
   }
+});
+
+test('a partial paste that shows only the beginning never submits', async () => {
+  const visible = 'Review the full project context first';
+  const text = visible + ' and implement the requested update.';
+  const frames = [ready, ['› ' + visible]];
+  assert.deepEqual(await replay('term', frames, { text }), { ok: false, writes: [text] });
 });
 
 test('Codex submits a freshly pasted instruction whose file path wraps mid-token', async () => {

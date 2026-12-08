@@ -2667,7 +2667,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         }
       }
       if (areaReview) throw er;
-      record.error = er.message;
+      record.error = er.delivery === 'unconfirmed' ? 'Enter를 보냈습니다. 대화에서 접수 여부를 확인하세요.' : er.message;
       record.uncertain = er.delivery !== 'not-sent';
     } finally {
       sendingReply = false;
