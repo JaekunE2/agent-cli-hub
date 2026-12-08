@@ -449,7 +449,7 @@ async function loadStatus() {
   renderStatus();
 }
 
-async function loadNotes() {
+async function loadNotes(preferredFile = '') {
   const request = ++listRequest;
   const query = state.query;
   const qs = new URLSearchParams({ includeHidden: '1', q: query });
@@ -459,7 +459,10 @@ async function loadNotes() {
   renderNoteList();
   const first = $('.note-row[data-file]');
   if (!state.selectedFile && first && !state.selecting) {
-    await openNote(first.dataset.file);
+    const preferred = visibleNotes().find(note => note.filename === preferredFile);
+    if (await openNote(preferred?.filename || first.dataset.file) && preferred && mobileLayout.matches) {
+      $('.workspace').classList.add('show-detail');
+    }
   }
 }
 
@@ -1212,7 +1215,7 @@ $('#btnRetranscribe').onclick = async () => {
 (async () => {
   try {
     await loadStatus();
-    await loadNotes();
+    await loadNotes(new URLSearchParams(location.search).get('note') || '');
     if (state.status?.cloudUploadAvailable) void checkCloudJob();
   } catch (err) {
     showToast(err.message || '초기화 실패', 5000, true);

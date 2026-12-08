@@ -563,8 +563,8 @@
         </div>` : ''}
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;">
-        <button type="button" class="btn-sm ${activeTab === 'view' ? 'primary' : ''}" data-apptab="view">${ICO.eye} 화면 (${app.counts?.views || 0})</button>
-        <button type="button" class="btn-sm ${activeTab === 'data' ? 'primary' : ''}" data-apptab="data">${ICO.code} 데이터 (${app.counts?.data || 0})</button>
+        <button type="button" class="btn-sm ${activeTab === 'view' ? 'primary' : ''}" data-apptab="view">${ICO.eye} ${app.type === 'url' && (app.viewUrl || app.entryUrl) ? '웹 화면' : '화면 (' + (app.counts?.views || 0) + ')'}</button>
+        <button type="button" class="btn-sm ${activeTab === 'data' ? 'primary' : ''}" data-apptab="data">${ICO.code} 데이터${app.type === 'url' && !app.counts?.data ? '' : ' (' + (app.counts?.data || 0) + ')'}</button>
         <button type="button" class="btn-sm ${activeTab === 'runs' ? 'primary' : ''}" data-apptab="runs">${ICO.clock} 실행 로그</button>
       </div>
       <div id="appTabContent">불러오는 중…</div>`;
@@ -633,15 +633,33 @@
     else await renderRunsTab(app, tabBox);
   }
 
+  function proxiedAppUrl(app) {
+    const rawUrl = app.viewUrl || app.entryUrl || '';
+    const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
+    return (app.storeSource || isLocalUrl) && state.webApps
+      ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : '';
+  }
+
+  async function liveAppDataUrl(app) {
+    const base = app.type === 'url' && !app.counts?.data && proxiedAppUrl(app);
+    if (!base) return '';
+    try {
+      const response = await fetch(base + 'hub-app-tabs.json', { redirect: 'error', signal: AbortSignal.timeout(1800) });
+      if (!response.ok) return '';
+      const { dataPage } = await response.json();
+      if (typeof dataPage === 'string' && /^[a-z0-9][a-z0-9-]*\.html$/.test(dataPage)) return base + dataPage;
+    } catch {}
+    return '';
+  }
+
   async function renderViewTab(app, box) {
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       // store web apps go through the hub (/app-<id>/<token>/, web-apps plugin): same URL and token as the hub, phone included
       const rawUrl = app.viewUrl || app.entryUrl;
       const isHubBuiltin = /^http:\/\/(127\.0\.0\.1|localhost):7777\/(dots-app\.html|api\/dots\/app)$/i.test(rawUrl);
-      const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
       const src = isHubBuiltin
         ? `/api/dots/app?t=${encodeURIComponent(TOKEN)}`
-        : ((app.storeSource || isLocalUrl) && state.webApps ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : rawUrl);
+        : proxiedAppUrl(app) || rawUrl;
       box.innerHTML = `<iframe src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }
@@ -672,6 +690,12 @@
   }
 
   async function renderDataTab(app, box) {
+    const liveUrl = await liveAppDataUrl(app);
+    if (!box.isConnected) return;
+    if (liveUrl) {
+      box.innerHTML = `<iframe title="${esc(app.name)} 데이터" src="${esc(liveUrl)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      return;
+    }
     const { data = [] } = await api(`/api/apps/${encodeURIComponent(app.id)}/files`).catch(() => ({ data: [] }));
     if (!data.length) {
       box.innerHTML = '<div class="empty" style="padding:24px;">저장된 데이터(JSON) 파일이 없습니다.</div>';

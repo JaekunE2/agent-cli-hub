@@ -66,6 +66,11 @@ services through the environment (`HUB_DIR`, `HUB_NODE`:
 `ccd gpu run`, `ccd llm`, `ccd gpt`), and `ccd apps ls|search|info|install|update|remove|open|sources|source` drives
 the store from a terminal (`--set KEY=VALUE` for settings).
 
+When a proxied URL app has no JSON output files, its Data tab can show a live page. Serve
+`hub-app-tabs.json` at the app root with `{ "dataPage": "data.html" }`, and serve that HTML
+file from the same app. Hub embeds the page through the authenticated app proxy. Apps with JSON
+output files use the existing file list.
+
 ## Plugin API v1 (App Store plugins)
 
 A plugin that comes with an App Store app must declare `"apiVersion": 1` (and `"requires": { "ccd": ">=1.0.0" }`) in
