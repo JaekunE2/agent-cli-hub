@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { Terminal: HeadlessTerminal } = require('@xterm/headless');
+const { ACTIVE_SCROLLBACK, useTermScreen } = require('./term-screen-cache');
 const { createTermScreenMonitor } = require('./term-events');
 const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
 const { composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt } = require('./prompt-submission');
@@ -218,7 +219,7 @@ async function waitForTerminalInput(hub, term, timeout = 45000) {
   if (!ready) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
 }
 
-async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false } = {}) {
+async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false, dedupeConfirmed = repeatSubmit } = {}) {
   if (term._promptSubmission || (term._projectDispatchPending && term._queuedChatSubmitting)) {
     throw Object.assign(new Error('터미널 입력을 전송 중입니다.'), { delivery: 'not-sent' });
   }
@@ -281,7 +282,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     };
     text = text.replace(/\r\n?/g, '\n');
     if (cli === 'agy' && !preparedPrompt && !submitDraft && !nativeSlash) text = prepareAgyPrompt(hub.baseDir, text, term.meta?.cmd);
-    if (resend && repeatSubmit && term._lastSubmittedPrompt === text) return true;
+    if (resend && dedupeConfirmed && term._lastSubmittedPrompt === text) return true;
     term._lastSubmittedPrompt = undefined;
     const pending = term._pendingPromptDraft;
     const previousDraft = pending?.text === text && pending.inputSeq === inputSeq ? pending.draft : undefined;
@@ -340,6 +341,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     return true;
   } catch (error) {
     if (!attemptedSubmit) error.delivery = 'not-sent';
+    else error.delivery ||= 'unconfirmed';
     throw error;
   } finally {
     term._promptSubmission = false;
@@ -385,6 +387,7 @@ function createTermManager(hub) {
   const terms = new Map();
   let termSeq = 0;
   let ptyHostPid = 0;
+  let ptyHibernation = false;
   let matchBusy = false;
 
   const PTY_PORT = Number(process.env.CCD_PTY_PORT || (port === 7777 ? 7779 : port + 2));
@@ -760,6 +763,7 @@ function createTermManager(hub) {
 
   function termSessionId(t) {
     if (!t) return null;
+    if (t.meta?.hibernation) return t.meta.hibernation.sessionId;
     if (t.meta?.projectTask) return hub.projectRecord(t) || null;
     if (isAgyTerm(t)) return agySessionOf(t) || null;
     if (isCodexTerm(t)) return codexSessionOf(t) || null;
@@ -810,12 +814,19 @@ function createTermManager(hub) {
     lastResizeAt: t.lastResizeAt || 0,
     startedAt: t.startedAt || t.meta?.spawnedAt || 0,
     restoring: !!t.restoring,
+    ...(t.meta?.hibernation ? { hibernation: true, sessionId: t.meta.hibernation.sessionId } : {}),
     ...(t.research ? { research: true } : {}),
     hasInitialPrompt: !!(t.meta?.projectPrompt || (t.args || t.meta?.args || []).some((a) => /^(-i|--prompt-interactive|-p|--print)$/.test(a))),
     projectTask: t.meta?.projectTask, projectMerge: t.meta?.projectMerge || null,
     windowParent: t.meta?.windowParent || (t.meta?.parentTermId ? { termId: t.meta.parentTermId } : undefined),
     cwd: t.cwd, pid: t.pid, exited: t.exited, cols: t.cols, rows: t.rows,
   });
+
+  function applyPtyIdentity(t, snapshot) {
+    if (String(snapshot?.id) !== t.id || !Number.isSafeInteger(snapshot.pid) || snapshot.pid <= 0) return;
+    t.pid = t.ptyPid = snapshot.pid;
+    t.ptyStartedAt = snapshot.startedAt;
+  }
 
   function makeMirror({ id, meta = {}, cols = 120, rows = 32, exited = null }) {
     const t = {
@@ -826,7 +837,7 @@ function createTermManager(hub) {
       lastResizeAt: 0,
       restoring: false,
     };
-    t.vt = new HeadlessTerminal({ cols, rows, scrollback: 3000, allowProposedApi: true, windowOptions: { getWinSizeChars: true } });
+    t.vt = new HeadlessTerminal({ cols, rows, scrollback: ACTIVE_SCROLLBACK, allowProposedApi: true, windowOptions: { getWinSizeChars: true } });
     t.vt.onTitleChange((s) => { t.liveTitle = s; });
     // Read-only previews display output without answering CLI terminal queries.
     const canReply = () => !t.restoring && t.exited === null && [...t.clients].every(ws => ws.readOnlyTermViewer || ws.hiddenTermViewer);
@@ -866,11 +877,14 @@ function createTermManager(hub) {
   }
 
   function mirrorData(t, d) {
-    t.vt.write(d);
     t.outputEnd = (t.outputEnd ?? t.buf.length) + d.length;
     t.buf = (t.buf + d).slice(-TERM_OUTPUT_LIMIT);
     const now = Date.now();
-    if (!t.restoring && now - (t.lastResizeAt || 0) >= 2000 && stripAnsi(d).trim()) t.lastOutputAt = now;
+    if (!t.restoring && now - (t.lastResizeAt || 0) >= 2000 && stripAnsi(d).trim()) {
+      t.lastOutputAt = now;
+      useTermScreen(t, now);
+    }
+    t.vt.write(d);
     termMonitor?.onOutput(t);
     for (const ws of t.clients) ws.send(JSON.stringify({ type: 'data', data: d }));
   }
@@ -958,7 +972,11 @@ function createTermManager(hub) {
     if (!terminalEnv.TERM || /^dumb$/i.test(terminalEnv.TERM)) terminalEnv.TERM = 'xterm-256color';
     const monitorClaude = hub.hookToken && /\bclaude(?:\.exe)?$/i.test(cmd);
     if (hub.hookToken) Object.assign(terminalEnv, { ACH_HOOK_PORT: String(port), ACH_HOOK_TOKEN: hub.hookToken, ACH_HOOK_TERM: id });
-    t.spawnResult = ptyPost(id, '/spawn', { id, cmd, args: monitorClaude ? claudeHookArgs(args) : args, cwd, env: terminalEnv, cols, rows: 32, meta });
+    t.spawnResult = ptyPost(id, '/spawn', { id, cmd, args: monitorClaude ? claudeHookArgs(args) : args, cwd, env: terminalEnv, cols, rows: 32, meta })
+      .then(snapshot => {
+        if (terms.get(id) === t) applyPtyIdentity(t, snapshot);
+        return snapshot;
+      });
     return t;
   }
 
@@ -986,6 +1004,7 @@ function createTermManager(hub) {
         `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,@{n='S';e={$_.CreationDate.ToString('o')}} | ConvertTo-Json -Compress`],
         { timeout: 15000, windowsHide: true }, (e, o) => res(e ? '' : String(o))));
       let arr = []; try { arr = [].concat(JSON.parse(out || '[]')); } catch {}
+      if (procInfoCache.size > 1024) procInfoCache.clear();
       for (const x of arr) if (x) procInfoCache.set(x.ProcessId, { cl: x.CommandLine || '', start: x.S ? Date.parse(x.S) : null, exe: x.ExecutablePath, ppid: x.ParentProcessId });
     }
     return new Map(pids.map((p) => [p, procInfoCache.get(p)]));
@@ -993,7 +1012,9 @@ function createTermManager(hub) {
 
   async function matchTermPids(consoles) {
     const hasResume = (t) => (t.args || []).includes('--resume');
-    for (const t of terms.values()) if (t.pid && t.exited === null && !pidAlive(t.pid)) t.pid = 0;
+    for (const t of terms.values()) {
+      if (t.pid && t.exited === null && !pidAlive(t.pid)) t.pid = t.ptyPid = 0;
+    }
     const pending = [...terms.values()].filter((t) => !t.pid && t.exited === null)
       .sort((a, b) => hasResume(b) - hasResume(a) || Number(a.id) - Number(b.id));
     if (!pending.length || !ptyHostPid) return;
@@ -1002,6 +1023,7 @@ function createTermManager(hub) {
     if (!roots.length) return;
     const info = await procInfo(roots.map((r) => r.pid));
     for (const t of pending) {
+      if (t.pid || t.exited !== null || terms.get(t.id) !== t) continue;
       const exe = path.basename(t.cmd || '').toLowerCase();
       const ri = (t.args || []).indexOf('--resume');
       const resumeId = ri >= 0 ? t.args[ri + 1] : null;
@@ -1027,6 +1049,10 @@ function createTermManager(hub) {
       await matchTermPids(cons);
       const seenSids = new Set();
       for (const t of [...terms.values()].sort((a, b) => Number(b.id) - Number(a.id))) {
+        if (t.meta.hibernation) {
+          list.unshift({ id: t.id, meta: t.meta, sessionId: t.meta.hibernation.sessionId });
+          continue;
+        }
         if (t.exited !== null) continue;
         const c = t.pid && cons.find((x) => x.pids.includes(t.pid));
         const s = c && live.find((x) => c.pids.includes(x.pid));
@@ -1108,7 +1134,7 @@ function createTermManager(hub) {
   async function recoverTerms(note = RESTART_NOTE) {
     let saved; try { saved = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); } catch { return; }
     const projectIds = new Set(projects.list().map((p) => p.id));
-    const rawItems = (saved.terms || []).filter((x) => x.meta?.cmd && (!x.meta.projectTask || projectIds.has(x.meta.projectTask.projectId)));
+    const rawItems = (saved.terms || []).filter((x) => x.meta?.cmd && !x.meta.hibernation && (!x.meta.projectTask || projectIds.has(x.meta.projectTask.projectId)));
     const seenRecoverSids = new Set();
     const items = [];
     for (let i = rawItems.length - 1; i >= 0; i--) {
@@ -1245,9 +1271,17 @@ function createTermManager(hub) {
       fresh = true;
     }
     const restore = (x, buf) => {
-      if (terms.has(x.id)) return;
+      const existing = terms.get(x.id);
+      if (existing) {
+        applyPtyIdentity(existing, x);
+        if (x.exited === 0 && x.meta?.hibernation) {
+          existing.exited = x.exited;
+          existing.meta.hibernation = x.meta.hibernation;
+        }
+        return;
+      }
       const t = makeMirror(x);
-      t.pid = x.pid;
+      applyPtyIdentity(t, x);
       t.startedAt = x.startedAt || t.meta?.spawnedAt || null;
       if (!t.lastInputAt) t.lastInputAt = t.startedAt || Date.now();
       if (buf) {
@@ -1265,7 +1299,10 @@ function createTermManager(hub) {
     };
     if (!inf.snapshot) {
       for (const x of inf.terms) {
-        if (terms.has(x.id)) continue;
+        if (terms.has(x.id)) {
+          restore(x);
+          continue;
+        }
         const { buf } = await ptyCall(`/buf?id=${encodeURIComponent(x.id)}`).catch(() => ({}));
         restore(x, buf);
       }
@@ -1277,18 +1314,19 @@ function createTermManager(hub) {
     const ev = new WebSocketClient(eventUrl, { handshakeTimeout: 5000 });
     let attached;
     const ready = new Promise((resolve) => { attached = resolve; });
-    const markReady = () => { ptyHostPid = inf.pid; attached(true); };
+    const markReady = () => { ptyHostPid = inf.pid; ptyHibernation = inf.hibernation === true; attached(true); };
     ev.on('open', () => { if (!inf.snapshot) markReady(); });
     ev.on('message', (m) => {
       let e; try { e = JSON.parse(m); } catch { return; }
       if (e.type === 'snapshot') return restore(e.term, e.buf);
       if (e.type === 'snapshot-ready') return markReady();
       const t = terms.get(e.id);
-      if (e.type === 'spawned' && !terms.has(e.term.id)) restore(e.term);
+      if (e.type === 'spawned') return restore(e.term);
       if (e.type === 'data' && t) mirrorData(t, e.data);
       else if (e.type === 'exit' && t) {
         t.exited = e.code;
         t.exitedAt = Date.now();
+        if (e.hibernation) t.meta.hibernation = e.hibernation;
         for (const ws of t.clients) ws.send(JSON.stringify({ type: 'exit', code: e.code }));
       }
       else if (e.type === 'resize' && t && (t.cols !== e.cols || t.rows !== e.rows)) {
@@ -1298,12 +1336,18 @@ function createTermManager(hub) {
     });
     ev.on('close', () => {
       ptyHostPid = 0;
+      ptyHibernation = false;
       attached(false);
       console.error('[pty] event stream closed; reconnecting');
       setTimeout(connectPtyHost, 2000);
     });
     ev.on('error', () => {});
     if (!await ready) return;
+    let savedState;
+    try { savedState = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); } catch {}
+    for (const item of savedState?.terms || []) {
+      if (item.meta?.hibernation && !terms.has(item.id)) makeMirror({ id: item.id, meta: item.meta, exited: 0 });
+    }
     console.log(`pty host pid ${ptyHostPid} (${fresh ? 'started' : 'reattached'}), ${inf.terms.length} terminal(s)`);
     if (fresh && hub.instance && !hub.instance.recover) console.log('[pty] side instance: fresh pty host, not resuming saved/crashed/favourite sessions');
     else if (fresh) (async () => {
@@ -1315,6 +1359,7 @@ function createTermManager(hub) {
         const r = await crashRec.handle(crash, { skip: saved, restored: saved.size, resume: resumeCut });
         for (const id of r.resumed) ids.add(id);
       } catch (e) { console.error('[crash]', e.message); }
+      for (const t of terms.values()) if (t.meta.hibernation) ids.add(t.meta.hibernation.sessionId);
       await resumeFavorites(ids);
     })().catch((e) => console.error('[pty] recover', e.message));
   }
@@ -1645,6 +1690,7 @@ function createTermManager(hub) {
   return {
     terms,
     getPtyHostPid: () => ptyHostPid,
+    supportsHibernation: () => ptyHibernation,
     ptyPort: PTY_PORT,
     isMatchBusy: () => matchBusy,
     setMatchBusy: (v) => { matchBusy = !!v; },
@@ -1670,6 +1716,7 @@ function createTermManager(hub) {
     termDocOf,
     codexDocOf,
     codexStatus,
+    codexTurnActive,
     claudeStatus,
     agyStatus,
     codexSessionOf,

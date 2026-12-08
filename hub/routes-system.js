@@ -407,6 +407,7 @@ function createSystemRoutes(hub) {
       return true;
     }
     const handedOffDotSessions = (hub._handedOffDotSessions ||= new Set());
+    const recentDotDispatches = (hub._recentDotDispatches ||= new Map());
     const dotsSessions = (hub._dotsSessions ||= require('./dots-sessions').createDotsSessions({
       dataFile: path.join(hub.baseDir || __dirname, 'data', 'dots-sessions.json'),
       defaultCwd: hub.baseDir ? path.dirname(hub.baseDir) : process.cwd(),
@@ -616,7 +617,10 @@ function createSystemRoutes(hub) {
         message: b.includeGuide === true ? `${msg}\n\n${HUB_DOT_GUIDE}` : msg,
       });
       if (data.ok) {
-        if (!referenceOnly) handedOffDotSessions.add(handoffKey);
+        if (!referenceOnly) {
+          if (handedOffDotSessions.size > 256) handedOffDotSessions.clear();
+          handedOffDotSessions.add(handoffKey);
+        }
         try { dotsSessions.share(String(t.id), true, { by: 'user', title: t.title || '' }); } catch {}
         if (typeof armRelay === 'function') armRelay();
       }
@@ -919,6 +923,28 @@ function createSystemRoutes(hub) {
       const explicitTid = String(b?.termId || '').replace(/^t:/i, '').trim();
       const probeTid = explicitTid || (/\bt:(\d+)\b/i.exec(`${b?.query || ''}\n${b?.context || ''}`)?.[1] || '');
       const isShared = probeTid ? dotsSessions.isGranted(probeTid) : false;
+      const dedupeKey = (!forceUser && typeof b?.context === 'string' && b.context.trim())
+        ? `${probeTid || String(b?.query || '').trim()}|${b.context.trim().slice(0, 300)}`
+        : '';
+      if (dedupeKey) {
+        const now = Date.now();
+        const hit = recentDotDispatches.get(dedupeKey);
+        if (hit && (now - hit.at < 10_000)) {
+          send(res, hit.code, { ...hit.body, deduplicated: true });
+          return true;
+        }
+      }
+      const rememberDispatch = (code, respBody) => {
+        if (!dedupeKey) return;
+        const now = Date.now();
+        if (recentDotDispatches.size > 128) {
+          for (const [k, v] of recentDotDispatches) {
+            if (now - v.at >= 10_000) recentDotDispatches.delete(k);
+          }
+          if (recentDotDispatches.size > 128) recentDotDispatches.clear();
+        }
+        recentDotDispatches.set(dedupeKey, { at: now, code, body: respBody });
+      };
 
       if (!forceUser && !isShared) {
         if (curState.mode === 'off') {
@@ -931,7 +957,9 @@ function createSystemRoutes(hub) {
         }
         if (curState.mode === 'ask') {
           const reqObj = dotsSessions.createRequest({ ...(b || {}), ...(probeTid && !b?.termId ? { termId: probeTid } : {}) });
-          send(res, 202, { ok: true, pending: true, request: reqObj });
+          const respBody = { ok: true, pending: true, request: reqObj };
+          rememberDispatch(202, respBody);
+          send(res, 202, respBody);
           return true;
         }
       }
@@ -944,6 +972,7 @@ function createSystemRoutes(hub) {
         if (resDisp.code === 200 && resDisp.body?.term?.id && !isShared) {
           try { dotsSessions.share(String(resDisp.body.term.id), true, { by: forceUser ? 'user' : 'dot', title: resDisp.body.term.title || '' }); } catch {}
         }
+        if (resDisp.code === 200) rememberDispatch(200, resDisp.body);
         if (resDisp.code !== 200) {
           try {
             const failReq = dotsSessions.createRequest({ ...(b || {}), ...(probeTid && !b?.termId ? { termId: probeTid } : {}) });

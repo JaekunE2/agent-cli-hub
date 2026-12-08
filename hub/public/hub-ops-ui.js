@@ -515,6 +515,7 @@
         + '#dotsFloat.df-expanded .df-panel{width:min(740px,calc(100vw - 260px))}'
         + '@media (max-width:960px){#dotsFloat.df-expanded .df-panel{width:calc(100vw - 24px)}}'
         + '@media (max-width:640px){#dotsFloat{right:12px;bottom:78px}#dotsFloat .df-fab{width:44px;height:44px;font-size:12px}#dotsFloat .df-panel,#dotsFloat.df-expanded .df-panel{position:fixed;left:8px!important;right:8px!important;top:56px!important;bottom:72px!important;width:auto!important;height:auto!important}}'
+        + '@media (max-width:760px){body.dots-float-open .pkf-fab,body.dots-float-open #dotsFloat .df-fab{opacity:0!important;pointer-events:none!important}#dotsFloat .df-panel{z-index:68}}'
         + '#dotsFloat.df-left .df-panel{right:auto;left:0}#dotsFloat.df-top .df-panel{bottom:auto;top:58px}'
         + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
         + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';
@@ -568,9 +569,11 @@
         else syncPanelDir();
       });
       let loaded = false;
+      const syncFloatOpen = () => document.body.classList.toggle('dots-float-open', !panel.hidden);
       const toggle = () => {
         syncPanelDir();
         panel.hidden = !panel.hidden;
+        syncFloatOpen();
         if (!panel.hidden && !loaded) {
           loaded = true;
           frame.src = `/api/dots/app?float=1&t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
@@ -599,10 +602,10 @@
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
       });
-      wrap.querySelector('[data-df-close]')?.addEventListener('click', () => { panel.hidden = true; });
-      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; select(window.HubPlugins?.views?.dots ? { kind: 'dots' } : { kind: 'apps', id: 'chatgpt-dots' }); });
+      wrap.querySelector('[data-df-close]')?.addEventListener('click', () => { panel.hidden = true; syncFloatOpen(); });
+      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; syncFloatOpen(); select(window.HubPlugins?.views?.dots ? { kind: 'dots' } : { kind: 'apps', id: 'chatgpt-dots' }); });
       document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && !panel.hidden) panel.hidden = true;
+        if (ev.key === 'Escape' && !panel.hidden) { panel.hidden = true; syncFloatOpen(); }
       });
     }).catch(() => {});
   }

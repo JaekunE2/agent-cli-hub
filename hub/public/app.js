@@ -2,6 +2,7 @@
 // ---------- views ----------
 function stopView() {
   stopSchedulesView();
+  if (typeof stopStructuredChatView === 'function') stopStructuredChatView();
   window.ACH_DOCK?.closeWindowTerminal();
   if (window.closeMoreMenu) closeMoreMenu();
   viewGen++;
@@ -46,6 +47,7 @@ function saveRecentTab(tab) {
 
 function select(sel, tab, persistTab = false) {
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('gemini-')) sel = { ...sel, kind: 'gemini' };
+  if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('chat-')) sel = { ...sel, kind: 'structured' };
   // A live session selected from the sidebar opens its console window, if it has one.
   if (sel.kind === 'session') {
     const s = state.live.find((x) => x.sessionId === sel.id);
@@ -101,6 +103,7 @@ function select(sel, tab, persistTab = false) {
   if (sel.kind === 'schedules') return viewSchedules();
   if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : '' });
   if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
+  if (sel.kind === 'structured' && typeof viewStructuredChat === 'function') return viewStructuredChat(sel);
   return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
 }
 
@@ -528,6 +531,8 @@ function toggleTuiGuiFace() {
       toast('연결된 TUI 터미널로 전환 (Alt+J)', 1800);
       return true;
     }
+    toast('연결된 실행 터미널이 없습니다. 입력창에서 메시지를 보내거나 이어하기로 터미널을 여세요.', 2600);
+    return true;
   }
   return false;
 }
@@ -641,12 +646,14 @@ function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshOverview(); refreshGpu(); refreshResearch(); } });
 
 // ---------- new terminal drawer ----------
-function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null, groupName = '', windowParent = null) {
+function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null, groupName = '', windowParent = null, groupId = '') {
   let savedKind = 'claude';
   try { savedKind = localStorage.getItem('ach.lastNewTermKind') || 'claude'; } catch {}
   const preferredKind = initialKind || savedKind || 'claude';
   const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor'].includes(kind);
-  const showGemini = typeof viewGeminiChat === 'function' && !groupName && !onCreated && !windowParent;
+  const chatAvailable = (!onCreated || groupId) && !windowParent;
+  const showGemini = typeof viewGeminiChat === 'function' && chatAvailable;
+  const showStructured = typeof viewStructuredChat === 'function' && chatAvailable;
   const usageAccs = Array.isArray(state.usage?.accounts) ? state.usage.accounts : [];
   const agySwapCount = Array.isArray(state.agySwapAccounts) ? state.agySwapAccounts.length : 0;
   const usageKnown = usageAccs.length > 0 || agySwapCount > 0;
@@ -699,6 +706,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${agTile('gemini', 'agy', 'Gemini API', geminiCnt ? `API 키 ${geminiCnt}개 · CLI 없이 바로 대화` : 'API 대화 · CLI로 이어가기', '로컬 CLI 프로세스 없이 API 키만으로 가볍게 대화', enabledAgent.gemini)}
       </div>
     </div>` : ''}
+    ${showStructured ? '<label class="chat-me-field" id="nStructuredRow"><input type="checkbox" id="nStructured">구조화 채팅</label>' : ''}
     ${groupName ? '' : `<div class="nt-sec">
       <div class="drw-lbl">시스템 터미널 셸${state.researchEnabled ? ' · 자율 연구' : ''}</div>
       <div class="nt-grid shells">
@@ -790,6 +798,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   });
   const updateRemoteTiles = () => {
     const isRemote = !!remoteHostId();
+    const structured = !isRemote && !!$('#nStructured', d)?.checked;
     d.querySelectorAll('input[name=k]').forEach((r) => {
       const tile = r.closest('.nt-tile');
       const origDis = r.dataset.origDisabled === '1';
@@ -798,8 +807,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         tile?.classList.add('is-disabled');
         if (tile) tile.title = '원격 격리 실행은 Claude Code · Codex만 지원합니다';
       } else {
-        r.disabled = origDis;
-        tile?.classList.toggle('is-disabled', origDis);
+        r.disabled = origDis && !(structured && agentKind(r.value));
+        tile?.classList.toggle('is-disabled', r.disabled);
         if (tile) tile.title = tile.dataset.origTitle || '';
       }
     });
@@ -870,32 +879,39 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const isGemini = k === 'gemini';
     const isAgent = supportsME(k);
     const isRemote = !!remoteHostId() && !isRes && !isGemini;
+    const structuredRow = $('#nStructuredRow', d);
+    if (structuredRow) {
+      structuredRow.hidden = isRes || isGemini || isRemote || !!$('#nAdmin', d)?.checked;
+      if (structuredRow.hidden) $('#nStructured', d).checked = false;
+    }
+    const structured = !!$('#nStructured', d)?.checked;
     $('#nTerm', d).hidden = isRes;
     $('#nTerm', d).style.display = isRes ? 'none' : 'flex';
     $('#nRes', d).hidden = !isRes;
     $('#nRes', d).style.display = isRes ? 'flex' : 'none';
     const remoteRow = $('#nRemoteRow', d);
     if (remoteRow) remoteRow.style.display = isRes || isGemini ? 'none' : 'flex';
-    $('.new-term-options', d).hidden = !isAgent;
+    $('.new-term-options', d).hidden = !isAgent || structured;
     const skipRow = $('#nSkip', d)?.closest('label');
-    if (skipRow) skipRow.hidden = !isAgent;
+    if (skipRow) skipRow.hidden = !isAgent || structured;
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
-    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell || isRemote ? 'none' : '';
+    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell || isRemote || structured ? 'none' : '';
     const adminBox = $('#nAdmin', d);
     if (adminBox) {
       adminBox.closest('label').hidden = ownedShell || isGemini || isRemote;
       if (ownedShell || isGemini || isRemote) adminBox.checked = false;
     }
     const okBtn = $('#nOk', d);
-    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : isRemote ? '원격 세션 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
+    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : structured ? '구조화 채팅 열기' : isRemote ? '원격 세션 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
     renderRemoteStatus();
   };
   d.querySelectorAll('input[name=k]').forEach((r) => (r.onchange = syncKindUI));
   $('#nManageAcc', d)?.addEventListener('click', () => { d.close(); select({ kind: 'usage' }); });
   $('#nManageHosts', d)?.addEventListener('click', () => { d.close(); select({ kind: 'gpu' }); });
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
+  $('#nStructured', d)?.addEventListener('change', syncKindUI);
   remoteHostSel?.addEventListener('change', () => {
     syncKindUI();
     const hid = remoteHostId();
@@ -980,7 +996,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const kind = kindOf();
     if (kind === 'gemini') {
       d.close();
-      return select({ kind: 'gemini', cwd: $('#nCwd', d).value.trim() });
+      return select({ kind: 'gemini', cwd: $('#nCwd', d).value.trim(), group: groupId });
+    }
+    if ($('#nStructured', d)?.checked && agentKind(kind) && !remoteHostId()) {
+      d.close();
+      return select({ kind: 'structured', agent: kind, cwd: $('#nCwd', d).value.trim(), group: groupId });
     }
     if (kind === 'research') {
       const payload = { name: $('#rName', d).value.trim(), direction: $('#rDir', d).value.trim(), venue: $('#rVenue', d).value.trim(), goal: $('#rGoal', d).value };
@@ -1636,7 +1656,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       }
       const saved = fromHash || previous;
       const s = saved?.sel;
-      if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research', 'gemini'].includes(s.kind)) restored = saved;
+      if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research', 'gemini', 'structured'].includes(s.kind)) restored = saved;
       else if (s?.kind === 'term' && terminalExists(s.id)) restored = saved;
       else if (s?.kind === 'console' && state.consoles.some((c) => String(c.id) === String(s.id))) restored = saved;
     } catch {}

@@ -30,6 +30,8 @@ const { discoverSlashCommands } = require('./slash-discovery');
 const { systemShell } = require('./system-shells');
 const { windowParentOf } = require('./window-parent');
 const { canCloseDormantTerm } = require('./dormant-term-cleanup');
+const { hibernateTerm, hasNativeRecord } = require('./term-hibernation');
+const { useTermScreen } = require('./term-screen-cache');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, codexResumeSessionId, missingCodexSource } = require('./codex-resume');
 const { createQueuedChat } = require('./queued-chat');
 const { writeSessionReferenceFile } = require('./conversation-branches');
@@ -514,7 +516,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     ].slice(0, 60);
     const pluginState = hub.plugins?.overview() || {};
     const directBusy = { sessions: [...directBusySessions], terms: [...directBusyTerms] };
-    return { pluginState, attention, features: { agy: !!hub.agyEnabled, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
+    return { pluginState, attention, features: { agy: !!hub.agyEnabled, hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
   function overviewSnapshot() {
@@ -1882,11 +1884,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           return true;
         }
       }
-      if (fresh || Date.now() - hub.getLastIndexAt() > 5000) await hub.refreshIndex();
+      if (fresh) await hub.refreshIndex();
       conversationBranches.resolveLinks(hub.terms, hub.termSessionId);
       const hidden = new Set([...projects.hidden(), ...archived]);
       const owners = projects.sessionOwners();
       const isInternalEphemeral = (s, titleText, hasCustomTitle) => {
+        if (s.structured) return false;
         const txt = String(titleText || s.firstPrompt || s.title || '').trim();
         const cwd = String(s.cwd || '');
         if (isOpenClawManagedSession(cwd)) return true;
@@ -1915,7 +1918,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           .map((k) => k.slice(4)),
       );
       const rawLimit = includeInternal ? n : Math.min(800, Math.max(n * 4, groupedSids.size ? 500 : 160));
-      const raw = index.ready ? index.recent(rawLimit, auto, agent, hidden, owners) : recentSessions(rawLimit).filter((s) => !hidden.has(s.sessionId) && (!agent || (s.agent || 'claude') === agent));
+      const nativeChatIds = hub.structuredChat?.nativeIds?.() || new Set();
+      const raw = (index.ready ? index.recent(rawLimit, auto, agent, hidden, owners)
+        : recentSessions(rawLimit).filter((s) => !hidden.has(s.sessionId) && (!agent || (s.agent || 'claude') === agent)))
+        .filter(s => !nativeChatIds.has(s.sessionId));
+      const persistedChats = [
+        ...(hub.structuredChat?.list(agent) || []),
+        ...(!agent || agent === 'gemini' ? (hub.geminiChat?.list() || []).filter(chat => !chat.cli).map(chat => ({ ...chat, agent: 'gemini' })) : []),
+      ];
+      for (const chat of persistedChats) {
+        if (!hidden.has(chat.id)) raw.push({ sessionId: chat.id, cwd: chat.cwd, title: chat.title || '새 대화',
+          firstPrompt: chat.title || '', mtime: chat.updatedAt, lastUserAt: chat.updatedAt, agent: chat.agent,
+          accountId: chat.account, structured: true });
+      }
+      if (persistedChats.length) raw.sort((a, b) => (b.lastUserAt || b.mtime) - (a.lastUserAt || a.mtime));
       const linkedIds = includeBranches ? conversationBranches.linkedSessionIds() : new Set();
       if (index.ready && linkedIds.size) {
         const recentIds = new Set(raw.map(s => s.sessionId));
@@ -1934,7 +1950,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const customTitle = conversationBranches.getTitle(s.sessionId);
         const fallbackBranchTitle = branch?.isBranch ? (branch.branchTitle || (branch.parentTitle ? `(분기) ${String(branch.parentTitle).slice(0, 36)}` : null)) : null;
         const owner = owners.get(s.sessionId) || owners.get(branch?.parentSessionId) || owners.get(branch?.rootSessionId);
-        const ideOnly = (s.agent || 'claude') === 'agy' && !hasAgyCliConversation(s.sessionId);
+        const ideOnly = !s.structured && (s.agent || 'claude') === 'agy' && !hasAgyCliConversation(s.sessionId);
         return { ...s, _hasCustomTitle: Boolean(customTitle), title: customTitle || fallbackBranchTitle || conversationBranches.baseTitle(s.sessionId, s.title), projectId: owner?.projectId, ...(branch ? { branch } : {}), ...(ideOnly ? { ideOnly: true } : {}) };
       });
       const filtered = includeInternal ? mapped : mapped.filter((s) => !isInternalEphemeral(s, s.firstPrompt || s.title, s._hasCustomTitle));
@@ -1944,6 +1960,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         (groupedSids.has(s.sessionId) || linkedIds.has(s.sessionId)));
       const sessions = [...top, ...extras].map(({ _hasCustomTitle, ...rest }) => rest);
       const listed = await folderList(sessions, req, listedFolderKey);
+      if (recentCache.size > 64) recentCache.clear();
       recentCache.set(cacheKey, { at: Date.now(), sessions: listed });
       send(res, 200, { sessions: listed });
       return true;
@@ -2811,7 +2828,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/term/stream' && req.method === 'GET') {
       const t = hub.terms.get(url.searchParams.get('id') || '');
       if (!t) { send(res, 404, { ok: false, error: 'no such terminal' }); return true; }
-      if (url.searchParams.get('hidden') !== '1') t.lastHttpViewerAt = Date.now();
+      if (url.searchParams.get('hidden') !== '1') {
+        t.lastHttpViewerAt = Date.now();
+        useTermScreen(t, t.lastHttpViewerAt);
+      }
       const end = t.outputEnd ?? t.buf.length;
       const start = end - t.buf.length;
       const [generation, savedOffset] = (url.searchParams.get('cursor') || '').split(':');
@@ -3055,7 +3075,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (!nativeSlash) await savePromptCheckpoint(t, b.text);
         try {
           await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate,
-            resend: b.resendIfMissing, clearDraft: !!b.clearDraft && !queueAllowed, preparedPrompt: b.text !== originalText });
+            resend: b.resendIfMissing, preparedPrompt: b.text !== originalText,
+            repeatSubmit: false, dedupeConfirmed: true });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
         } catch (e) {
           if (e instanceof WorkspaceError) throw e;
@@ -3140,11 +3161,73 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { ok: true, id: t.id, title: hub.termInfo(t)?.title || `t:${t.id}`, pid: t.pid, ...data });
       return true;
     }
+    if (p === '/api/term/hibernate' && req.method === 'POST') {
+      const b = await body(req);
+      const t = hub.terms.get(String(b.id));
+      const ok = hub.supportsHibernation() && await hibernateTerm(hub, t, b.startedAt);
+      if (!ok) send(res, 409, { error: '절전하지 못했습니다. 세션이 유휴 상태인지, 배경·예약 작업이나 입력 초안이 남아 있는지 확인하세요.' });
+      else {
+        const groups = hub.loadSessionGroups();
+        const group = groups.assignments[`term:${t.id}`];
+        const key = `sid:${t.meta.hibernation.sessionId}`;
+        if (group && !groups.assignments[key]) {
+          groups.assignments[key] = group;
+          hub.saveSessionGroups(groups);
+        }
+        await hub.saveTermsState();
+        overviewStale();
+        send(res, 200, { ok: true });
+      }
+      return true;
+    }
+    if (p === '/api/term/wake' && req.method === 'POST') {
+      const b = await body(req);
+      const t = hub.terms.get(String(b.id));
+      const sid = t?.meta.hibernation?.sessionId;
+      const kind = t && hub.agentOf(t);
+      const account = t?.account?.id || 'default';
+      if (!sid || t.exited !== 0 || t._waking || !hasNativeRecord(hub, kind, sid) || !fs.existsSync(t.cwd)) {
+        send(res, 409, { error: '재개할 세션의 상태, 대화 기록 또는 작업 폴더를 확인하세요.' });
+        return true;
+      }
+      if (kind === 'agy' && account.startsWith('agyswap:') && !hub.agySwap.getFast().accounts?.some(a => a.active && a.id === account)) {
+        send(res, 409, { error: '이 세션을 사용했던 Antigravity 계정으로 전환한 후 재개하세요.' });
+        return true;
+      }
+      t._waking = true;
+      try {
+        const existing = [...hub.terms.values()].find(other => other.exited === null && hub.termSessionId(other) === sid);
+        let result = existing && hub.termInfo(existing);
+        if (!result) {
+          const launch = { kind, resume: sid, cwd: t.cwd, title: t.title, model: t.meta.model, effort: t.meta.effort,
+            account: account.startsWith('agyswap:') ? 'agy-cli' : account,
+            skipPermissions: t.args.some(arg => /^--dangerously-(?:skip-permissions|bypass-approvals-and-sandbox)$/.test(arg)) };
+          await handleStartOrNewTerm('/api/term/new', req, res, async () => launch, (_res, _status, payload) => { result = payload; });
+        }
+        const resumed = result?.id && hub.terms.get(String(result.id));
+        if (!resumed) {
+          send(res, 409, { error: result?.error || '세션을 다시 열지 못했습니다.' });
+          return true;
+        }
+        try { await waitForTerminalInput(hub, resumed, 10000); }
+        catch (error) {
+          send(res, 409, { error: error.message });
+          return true;
+        }
+        hub.forgetTerm(t);
+        await hub.saveTermsState();
+        overviewStale();
+        send(res, 200, { ok: true, id: resumed.id });
+      } finally {
+        t._waking = false;
+      }
+      return true;
+    }
     if ((p === '/api/term/close' || p === '/api/term/cleanup') && req.method === 'POST') {
       const b = await body(req); const t = hub.terms.get(String(b.id));
       if (p === '/api/term/cleanup') {
         const allowed = b.cleanup === 'dormant' ? await canCloseDormantTerm(hub, t, b.startedAt).catch(() => false)
-          : b.cleanup === 'exited' && t && t.exited !== null;
+          : b.cleanup === 'exited' && t && t.exited !== null && !t.meta.hibernation;
         if (!allowed) { send(res, 409, { ok: false, skipped: true }); return true; }
       }
       if (t) {
