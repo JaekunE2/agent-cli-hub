@@ -757,7 +757,9 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (t?.agent === 'codex' && e.ctrlKey && !e.altKey && !e.shiftKey && k === 'r') { e.preventDefault(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || screen.hasSelection())) { copyText(screen.getSelection()); screen.clearSelection(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'v') { pasteWithShift = !!e.shiftKey; return false; }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && k === 'j') return false;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (k === 'j' || e.code === 'KeyO')) return false;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === 'k' || k === 'p')) return false;
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && (k === 'i' || k === 'm' || k === 'f' || e.code === 'Backquote')) return false;
     if ((e.altKey || e.ctrlKey) && !e.metaKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return false;
     return true;
   });
