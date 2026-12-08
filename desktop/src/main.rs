@@ -40,10 +40,16 @@ async fn connect_hub(
     window: tauri::WebviewWindow,
     server: tauri::State<'_, Server>,
 ) -> Result<(), String> {
-    let mut server = server
-        .try_lock()
-        .map_err(|_| "A connection attempt is already running.")?;
-    let url = hub::connect(&mut server, None).await?;
+    let app = window.app_handle().clone();
+    tray::set_status(&app, tray::ServerStatus::Starting { port: hub::port().unwrap_or(7777) });
+    let res = {
+        let mut server = server
+            .try_lock()
+            .map_err(|_| "A connection attempt is already running.")?;
+        hub::connect(&mut server, None).await
+    };
+    tray::refresh_status_async(app);
+    let url = res?;
     window
         .navigate(url)
         .map_err(|_| "Could not open the hub dashboard.".into())
@@ -85,6 +91,14 @@ fn main() {
                         #[cfg(windows)]
                         if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
                             set_webview_memory_low(&wv, false);
+                        }
+                    }
+                    #[cfg(windows)]
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(false)
+                        if window.is_minimized().unwrap_or(false) =>
+                    {
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            set_webview_memory_low(&wv, true);
                         }
                     }
                     tauri::WindowEvent::CloseRequested { api, .. } => {

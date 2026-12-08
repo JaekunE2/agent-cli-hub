@@ -29,9 +29,7 @@ fn badge_overlay_icon() -> Image<'static> {
 pub fn clear_attention(window: &Window) {
     let _ = window.set_overlay_icon(None);
     let _ = window.request_user_attention(None);
-    if let Some(tray) = window.app_handle().tray_by_id("main") {
-        let _ = tray.set_tooltip(Some("Agent CLI Hub"));
-    }
+    crate::tray::set_attention(window.app_handle(), None);
 }
 
 fn terminal_id(id: &str) -> bool {
@@ -100,10 +98,8 @@ pub fn notify_terminal(
         let _ = window.set_overlay_icon(Some(badge_overlay_icon()));
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     }
-    if let Some(tray) = window.app_handle().tray_by_id("main") {
-        let summary: String = body.trim().chars().take(120).collect();
-        let _ = tray.set_tooltip(Some(&format!("Agent CLI Hub — {summary}")));
-    }
+    let summary: String = body.trim().chars().take(120).collect();
+    crate::tray::set_attention(window.app_handle(), Some(summary));
     windows::show(&window.config().identifier, &id, &body)
 }
 
@@ -121,10 +117,8 @@ pub fn notify_attention(window: tauri::WebviewWindow, body: String) -> Result<bo
     }
     let _ = window.set_overlay_icon(Some(badge_overlay_icon()));
     let _ = window.request_user_attention(Some(UserAttentionType::Informational));
-    if let Some(tray) = window.app_handle().tray_by_id("main") {
-        let summary: String = body.trim().chars().take(120).collect();
-        let _ = tray.set_tooltip(Some(&format!("Agent CLI Hub — {summary}")));
-    }
+    let summary: String = body.trim().chars().take(120).collect();
+    crate::tray::set_attention(window.app_handle(), Some(summary));
     Ok(false)
 }
 
