@@ -590,10 +590,21 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       termRead = await api(`/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30`, { signal: AbortSignal.timeout(5000) }).catch(() => null);
       if (gen !== viewGen || !container.isConnected) return false;
     }
+    const hasNarrowCodexSpinner = (lines) => {
+      if (!Array.isArray(lines) || !lines.length) return false;
+      const tail = lines.slice(-10);
+      for (let i = tail.length - 1; i >= 0; i--) {
+        const line = String(tail[i] ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
+        if (/^\s*Worked for\b/i.test(line)) return false;
+        if (/^\s*◦\s+\S/.test(line)) return true;
+      }
+      return false;
+    };
     const procBusy = liveProc?.status === 'busy';
     const hasFreshTermStatus = !!(termRead?.ok && termRead?.status);
-    const termBusy = hasFreshTermStatus ? (termRead.status === 'busy') : !!(lt && lt.status === 'busy');
-    const rawBusy = hasFreshTermStatus ? termBusy : !!(termBusy || procBusy);
+    const narrowBusy = !!(termRead?.ok && hasNarrowCodexSpinner(termRead.lines));
+    const termBusy = (hasFreshTermStatus ? (termRead.status === 'busy') : !!(lt && lt.status === 'busy')) || narrowBusy;
+    const rawBusy = (hasFreshTermStatus ? termBusy : !!(termBusy || procBusy)) || narrowBusy;
     const nonTool = (messages || []).filter((m) => !(m.role === 'assistant' && String(m.text || '').startsWith('⚙')));
     const tail = nonTool[nonTool.length - 1];
     const tailTs = tail?.ts ? new Date(tail.ts).getTime() : 0;

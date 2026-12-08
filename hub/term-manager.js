@@ -603,10 +603,24 @@ function createTermManager(hub) {
     return (codexResumeArg(t) === '--last' && codexLastDocAtLaunch(t)) || matchCodexLaunch(t, index.docs.values());
   }
 
+  function hasNarrowCodexSpinner(lines) {
+    if (!Array.isArray(lines) || !lines.length) return false;
+    const tail = lines.slice(-10);
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const line = String(tail[i] ?? '');
+      if (/^\s*Worked for\b/i.test(line)) return false;
+      if (/^\s*◦\s+\S/.test(line)) return true;
+    }
+    return false;
+  }
+
   function codexStatus(t) {
     if (t.exited !== null) return 'exited';
     if (t.restoring) return 'idle';
-    try { return CODEX_BUSY.test(readTerm(t, 12).join('\n')) ? 'busy' : 'idle'; } catch { return null; }
+    try {
+      const lines = readTerm(t, 12);
+      return (CODEX_BUSY.test(lines.join('\n')) || hasNarrowCodexSpinner(lines)) ? 'busy' : 'idle';
+    } catch { return null; }
   }
 
   function claudeStatus(t) {
