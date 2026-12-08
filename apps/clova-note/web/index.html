@@ -92,146 +92,138 @@
     </main>
   </div>
 
-  <div id="settingsModal" class="modal-backdrop" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <div class="modal-head">
-        <h2 id="settingsTitle">클로바노트 로그인 · Vault 설정</h2>
-        <button type="button" id="btnCloseSettings" class="btn ghost sm" aria-label="닫기">✕</button>
-      </div>
-      <form id="settingsForm" class="modal-body">
-        <div class="field-group">
-          <div class="group-title">네이버 계정 (로컬 ~/.clovanote/.env 에만 저장)</div>
-          <div class="grid-2">
-            <label class="field">
-              <span>네이버 ID</span>
-              <input id="cfgNaverId" type="text" autocomplete="username" placeholder="변경 시에만 입력">
-            </label>
-            <label class="field">
-              <span>네이버 비밀번호</span>
-              <input id="cfgNaverPw" type="password" autocomplete="current-password" placeholder="변경 시에만 입력">
-            </label>
-          </div>
-          <div class="auth-row">
-            <button type="button" id="btnSeedLogin" class="btn primary sm">첫 로그인 (--seed · 브라우저 열림)</button>
-            <button type="button" id="btnAutoLogin" class="btn sm">세션 갱신 (--auto)</button>
-            <span id="pwStatus" class="hint"></span>
-          </div>
-          <p class="hint">첫 로그인은 Windows Chrome 창이 열리며 CAPTCHA/2FA를 1회 직접 통과하면 신뢰 프로필이 저장됩니다. 이후에는 브라우저 없이 동기화됩니다.</p>
-        </div>
-
-        <div class="field-group">
-          <div class="group-title">Vault 및 자동 동기화</div>
-          <label class="field">
-            <span>Markdown Vault 저장 폴더</span>
-            <input id="cfgVaultOut" type="text" placeholder="C:\Users\...\notes">
-          </label>
-          <div class="grid-2">
-            <label class="field">
-              <span>자동 동기화 주기 (분, 0=끔)</span>
-              <input id="cfgAutoSync" type="number" min="0" max="1440" step="5" value="0">
-            </label>
-            <label class="field">
-              <span>기본 AI 요약 CLI</span>
-              <select id="cfgSummaryCli">
-                <option value="codex">Codex</option>
-                <option value="claude">Claude</option>
-                <option value="agy">Antigravity (AGY)</option>
-              </select>
-            </label>
-          </div>
-          <label class="field">
-            <span>Python 실행 경로</span>
-            <input id="cfgPython" type="text" placeholder="python">
-          </label>
-          <label class="check-field">
-            <input id="cfgAutoSum" type="checkbox">
-            <span>새 노트 동기화 시 자동으로 AI 요약 생성</span>
-          </label>
-        </div>
-
-        <div class="modal-foot">
-          <button type="button" id="btnCancelSettings" class="btn ghost">취소</button>
-          <button type="submit" class="btn primary">설정 저장</button>
-        </div>
-      </form>
+  <dialog id="settingsModal" class="modal" closedby="any" aria-labelledby="settingsTitle">
+    <div class="modal-head">
+      <h1 id="settingsTitle">클로바노트 로그인 · Vault 설정</h1>
+      <button type="button" id="btnCloseSettings" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
     </div>
-  </div>
-
-  <div id="remoteModal" class="modal-backdrop" hidden>
-    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="remoteTitle">
-      <div class="modal-head">
-        <h2 id="remoteTitle">원격 클로바노트 선택 동기화</h2>
-        <button type="button" id="btnCloseRemote" class="btn ghost sm" aria-label="닫기">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="remote-tools">
-          <button type="button" id="btnSelectUnsynced" class="btn sm">미수집만 선택</button>
-          <label class="check-field"><input id="chkForceRemote" type="checkbox"><span>편집 보호 무시(--force)</span></label>
-          <span id="remoteCount" class="hint" style="margin-left:auto"></span>
-        </div>
-        <div id="remoteList" class="remote-list">불러오는 중…</div>
-        <div class="modal-foot">
-          <button type="button" id="btnCancelRemote" class="btn ghost">취소</button>
-          <button type="button" id="btnSyncSelected" class="btn primary">선택 동기화</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div id="hubModal" class="modal-backdrop" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="hubTitle">
-      <div class="modal-head">
-        <h2 id="hubTitle">Agent CLI Hub 세션으로 전달</h2>
-        <button type="button" id="btnCloseHub" class="btn ghost sm" aria-label="닫기">✕</button>
-      </div>
-      <form id="hubForm" class="modal-body">
-        <div class="field-group">
+    <form id="settingsForm" class="modal-body">
+      <div class="field-group">
+        <div class="group-title">네이버 계정 (로컬 ~/.clovanote/.env 에만 저장)</div>
+        <div class="grid-2">
           <label class="field">
-            <span>전달할 내용</span>
-            <select id="hubModeSelect">
-              <option value="summary">AI 요약본 (없으면 전사본)</option>
-              <option value="transcript">전체 화자별 전사본</option>
-            </select>
+            <span>네이버 ID</span>
+            <input id="cfgNaverId" autofocus type="text" autocomplete="username" placeholder="변경 시에만 입력">
           </label>
           <label class="field">
-            <span>대상 Hub 세션</span>
-            <select id="hubTargetSelect"></select>
+            <span>네이버 비밀번호</span>
+            <input id="cfgNaverPw" type="password" autocomplete="current-password" placeholder="변경 시에만 입력">
           </label>
-          <label class="field" id="hubNewKindWrap" hidden>
-            <span>새 세션 CLI</span>
-            <select id="hubNewKindSelect">
+        </div>
+        <div class="auth-row">
+          <button type="button" id="btnSeedLogin" class="btn primary sm">첫 로그인 (--seed · 브라우저 열림)</button>
+          <button type="button" id="btnAutoLogin" class="btn sm">세션 갱신 (--auto)</button>
+          <span id="pwStatus" class="hint"></span>
+        </div>
+        <p class="hint">첫 로그인은 Windows Chrome 창이 열리며 CAPTCHA/2FA를 1회 직접 통과하면 신뢰 프로필이 저장됩니다. 이후에는 브라우저 없이 동기화됩니다.</p>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">Vault 및 자동 동기화</div>
+        <label class="field">
+          <span>Markdown Vault 저장 폴더</span>
+          <input id="cfgVaultOut" type="text" placeholder="C:\Users\...\notes">
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>자동 동기화 주기 (분, 0=끔)</span>
+            <input id="cfgAutoSync" type="number" min="0" max="1440" step="5" value="0">
+          </label>
+          <label class="field">
+            <span>기본 AI 요약 CLI</span>
+            <select id="cfgSummaryCli">
               <option value="codex">Codex</option>
               <option value="claude">Claude</option>
               <option value="agy">Antigravity (AGY)</option>
             </select>
           </label>
-          <label class="field">
-            <span>추가 지시사항</span>
-            <textarea id="hubInstruction" rows="3" placeholder="예: 이 회의 내용을 바탕으로 할 일 목록과 후속 메일 초안을 작성해 주세요."></textarea>
-          </label>
         </div>
-        <div class="modal-foot">
-          <button type="button" id="btnCancelHub" class="btn ghost">취소</button>
-          <button type="submit" id="btnSubmitHub" class="btn primary">전달 실행</button>
-        </div>
-      </form>
-    </div>
-  </div>
+        <label class="field">
+          <span>Python 실행 경로</span>
+          <input id="cfgPython" type="text" placeholder="python">
+        </label>
+        <label class="check-field">
+          <input id="cfgAutoSum" type="checkbox">
+          <span>새 노트 동기화 시 자동으로 AI 요약 생성</span>
+        </label>
+      </div>
 
-  <div id="logsModal" class="modal-backdrop" hidden>
-    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="logsTitle">
-      <div class="modal-head">
-        <h2 id="logsTitle">동기화 · 요약 실행 로그</h2>
-        <button type="button" id="btnCloseLogs" class="btn ghost sm" aria-label="닫기">✕</button>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelSettings" data-close-modal class="btn ghost">취소</button>
+        <button type="submit" class="btn primary">설정 저장</button>
       </div>
-      <div class="modal-body">
-        <div id="logsList" class="logs-list"></div>
-        <div class="modal-foot">
-          <button type="button" id="btnCloseLogsFoot" class="btn">닫기</button>
-        </div>
+    </form>
+  </dialog>
+
+  <dialog id="remoteModal" class="modal modal-lg" closedby="any" aria-labelledby="remoteTitle">
+    <div class="modal-head">
+      <h1 id="remoteTitle">원격 클로바노트 선택 동기화</h1>
+      <button type="button" id="btnCloseRemote" autofocus data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="remote-tools">
+        <button type="button" id="btnSelectUnsynced" class="btn sm">미수집만 선택</button>
+        <label class="check-field"><input id="chkForceRemote" type="checkbox"><span>편집 보호 무시(--force)</span></label>
+        <span id="remoteCount" class="hint" style="margin-left:auto"></span>
+      </div>
+      <div id="remoteList" class="remote-list">불러오는 중…</div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelRemote" data-close-modal class="btn ghost">취소</button>
+        <button type="button" id="btnSyncSelected" class="btn primary">선택 동기화</button>
       </div>
     </div>
-  </div>
+  </dialog>
+
+  <dialog id="hubModal" class="modal" closedby="any" aria-labelledby="hubTitle">
+    <div class="modal-head">
+      <h1 id="hubTitle">Agent CLI Hub 세션으로 전달</h1>
+      <button type="button" id="btnCloseHub" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <form id="hubForm" class="modal-body">
+      <div class="field-group">
+        <label class="field">
+          <span>전달할 내용</span>
+          <select id="hubModeSelect" autofocus>
+            <option value="summary">AI 요약본 (없으면 전사본)</option>
+            <option value="transcript">전체 화자별 전사본</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>대상 Hub 세션</span>
+          <select id="hubTargetSelect"></select>
+        </label>
+        <label class="field" id="hubNewKindWrap" hidden>
+          <span>새 세션 CLI</span>
+          <select id="hubNewKindSelect">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+            <option value="agy">Antigravity (AGY)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>추가 지시사항</span>
+          <textarea id="hubInstruction" rows="3" placeholder="예: 이 회의 내용을 바탕으로 할 일 목록과 후속 메일 초안을 작성해 주세요."></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelHub" data-close-modal class="btn ghost">취소</button>
+        <button type="submit" id="btnSubmitHub" class="btn primary">전달 실행</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="logsModal" class="modal modal-lg" closedby="any" aria-labelledby="logsTitle">
+    <div class="modal-head">
+      <h1 id="logsTitle">동기화 · 요약 실행 로그</h1>
+      <button type="button" id="btnCloseLogs" autofocus data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="logsList" class="logs-list"></div>
+      <div class="modal-foot">
+        <button type="button" id="btnCloseLogsFoot" data-close-modal class="btn">닫기</button>
+      </div>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/app.js"></script>

@@ -21,6 +21,7 @@ const SCRIPTS_DIR = path.join(__dirname, 'scripts');
 const IMPORT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_import.py');
 const LOGIN_SCRIPT = path.join(SCRIPTS_DIR, 'clova_login.py');
 const HUB_CCD = path.resolve(__dirname, '..', '..', 'hub', 'ccd.js');
+const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -41,13 +42,15 @@ function writeJsonAtomic(file, data) {
   fs.renameSync(tmp, file);
 }
 
+function normalizeCli(cli, fallback = 'codex') {
+  return SUPPORTED_CLIS.includes(cli) ? cli : fallback;
+}
+
 function loadAppConfig() {
   const saved = readJsonSafe(configFile, {});
   const autoSyncMin = Math.max(0, Math.min(1440, Number(saved.autoSyncMin ?? process.env.CLOVA_NOTE_AUTO_SYNC_MIN ?? 0) || 0));
   const autoSummarizeOnSync = Boolean(saved.autoSummarizeOnSync ?? (process.env.CLOVA_NOTE_AUTO_SUMMARIZE === '1'));
-  const summaryCli = ['codex', 'claude', 'agy'].includes(saved.summaryCli)
-    ? saved.summaryCli
-    : (['codex', 'claude', 'agy'].includes(process.env.CLOVA_NOTE_SUMMARY_CLI) ? process.env.CLOVA_NOTE_SUMMARY_CLI : 'codex');
+  const summaryCli = normalizeCli(saved.summaryCli, normalizeCli(process.env.CLOVA_NOTE_SUMMARY_CLI));
   const vaultOut = path.resolve(String(saved.vaultOut || defaultVaultOut).trim() || defaultVaultOut);
   const pythonExe = String(saved.pythonExe || process.env.CLOVA_PYTHON || 'python').trim() || 'python';
   return { vaultOut, autoSyncMin, autoSummarizeOnSync, summaryCli, pythonExe };
@@ -62,9 +65,10 @@ function loadNoteMetaMap(vaultOut) {
   return data && typeof data === 'object' ? data : {};
 }
 
-function saveNoteMeta(vaultOut, key, patch) {
+function saveNoteMeta(vaultOut, { noteId, filename }, patch) {
   const map = loadNoteMetaMap(vaultOut);
-  const cur = map[key] && typeof map[key] === 'object' ? map[key] : {};
+  const key = noteId || filename;
+  const cur = getNoteMetaEntry(map, noteId, filename);
   const next = { ...cur, ...patch, updatedAt: new Date().toISOString() };
   if (next.speakerMap && typeof next.speakerMap === 'object') {
     const cleaned = {};
@@ -74,13 +78,14 @@ function saveNoteMeta(vaultOut, key, patch) {
     }
     next.speakerMap = cleaned;
   }
-  map[key] = next;
-  writeJsonAtomic(metaFileFor(vaultOut), map);
-  return next;
+  writeJsonAtomic(metaFileFor(vaultOut), { ...map, [key]: next });
+  return { key, meta: next };
 }
 
 function getNoteMetaEntry(metaMap, noteId, filename) {
-  return (noteId && metaMap[noteId]) || metaMap[filename] || {};
+  const entry = (noteId && Object.hasOwn(metaMap, noteId) && metaMap[noteId])
+    || (Object.hasOwn(metaMap, filename) && metaMap[filename]);
+  return entry && typeof entry === 'object' ? entry : {};
 }
 
 function getHubConnection() {
@@ -178,8 +183,8 @@ function runPython(args, { cfg, timeoutMs = 120000, visible = false } = {}) {
       timedOut = true;
       try { child.kill(); } catch {}
     }, timeoutMs);
-    child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
-    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', (err) => {
       clearTimeout(timer);
       resolve({ ok: false, code: -1, stdout, stderr: err.message });
@@ -242,12 +247,28 @@ function parseTranscriptBody(body) {
   return { title, segments };
 }
 
-function safeNotePath(vaultOut, filename) {
-  const clean = path.basename(String(filename || '').trim());
-  if (!clean || !clean.endsWith('.md') || clean.endsWith('.summary.md') || clean.startsWith('.')) return null;
-  const full = path.resolve(vaultOut, clean);
-  if (path.dirname(full).toLowerCase() !== path.resolve(vaultOut).toLowerCase()) return null;
-  return full;
+function readNoteContext(vaultOut, file, metaMap = loadNoteMetaMap(vaultOut)) {
+  const filename = path.basename(file);
+  const raw = fs.readFileSync(file, 'utf8');
+  const { meta, body } = parseFrontmatter(raw);
+  const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
+  const customMeta = getNoteMetaEntry(metaMap, noteId, filename);
+  const speakerMap = customMeta.speakerMap && typeof customMeta.speakerMap === 'object' ? customMeta.speakerMap : {};
+  return { filename, raw, meta, body, noteId, customMeta, speakerMap };
+}
+
+function noteTitle({ customMeta, meta, filename }, heading = '') {
+  return String(customMeta.title || meta.title || heading || path.basename(filename, '.md'));
+}
+
+function resolveExistingNote(vaultOut, filename, res) {
+  const name = String(filename || '').trim();
+  if (name.endsWith('.md') && !name.endsWith('.summary.md') && !/^[.]|[\x00\\/:]/.test(name)) {
+    const file = path.join(vaultOut, name);
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+  }
+  sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
+  return null;
 }
 
 function summaryPathFor(notePath) {
@@ -265,23 +286,20 @@ function listLocalNotes(vaultOut) {
     const full = path.join(vaultOut, e.name);
     let st;
     try { st = fs.statSync(full); } catch { continue; }
-    let raw = '';
-    try { raw = fs.readFileSync(full, 'utf8'); } catch { continue; }
-    const { meta, body } = parseFrontmatter(raw);
+    let note;
+    try { note = readNoteContext(vaultOut, full, metaMap); } catch { continue; }
+    const { raw, meta, body, noteId, speakerMap } = note;
     const parsed = parseTranscriptBody(body);
-    const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
-    const customMeta = getNoteMetaEntry(metaMap, noteId, e.name);
     const tracked = noteId && syncState[noteId];
     const currentHash = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
     const edited = Boolean(tracked?.note_sha256 && tracked.note_sha256 !== currentHash);
     const speakers = [...new Set(parsed.segments.map((s) => s.speaker).filter(Boolean))];
-    const speakerMap = customMeta.speakerMap && typeof customMeta.speakerMap === 'object' ? customMeta.speakerMap : {};
     const sumPath = summaryPathFor(full);
     notes.push({
       filename: e.name,
       path: full,
       id: noteId,
-      title: String(customMeta.title || meta.title || parsed.title || e.name.replace(/\.md$/i, '')),
+      title: noteTitle(note, parsed.title),
       date: String(meta.date || meta.created || '').slice(0, 10),
       duration: String(meta.duration || ''),
       keywords: Array.isArray(meta.keywords) ? meta.keywords : [],
@@ -327,7 +345,7 @@ const runtimeState = {
   syncing: false,
   authRunning: false,
   summarizing: new Set(),
-  batchSummary: { running: false, total: 0, done: 0, failed: 0, current: '' },
+  batchSummary: { running: false, total: 0, done: 0, failed: 0, skipped: 0, current: '' },
   lastSyncAt: null,
   lastSyncResult: null,
   lastSyncError: '',
@@ -363,54 +381,41 @@ async function runSyncOnce(args, cfg) {
   return r;
 }
 
+function parseLastJsonLine(stdout) {
+  const line = stdout.split(/\r?\n/).findLast((line) => line.trimStart().startsWith('{'));
+  if (!line) throw new Error('JSON 응답이 없습니다.');
+  return JSON.parse(line);
+}
+
 async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], force = false } = {}) {
   if (runtimeState.syncing) return { ok: false, error: '이미 동기화가 진행 중입니다.' };
   runtimeState.syncing = true;
   runtimeState.lastSyncError = '';
-  const cfg = loadAppConfig();
-  const targetIds = Array.isArray(noteIds) ? noteIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
-  addLog('sync', targetIds.length ? `선택 동기화 시작 (${targetIds.length}건)` : (noteId ? `단일 동기화 시작 (${noteId})` : `동기화 시작 (${all ? '전체' : `최근 ${limit}건`})`));
   try {
-    let results = [];
-    if (targetIds.length) {
-      for (const id of targetIds) {
-        const args = [IMPORT_SCRIPT, 'import', '--json', '--note-id', id];
-        if (force) args.push('--force');
-        const r = await runSyncOnce(args, cfg);
-        if (!r.ok) {
-          const errMsg = (r.stderr || r.stdout || `동기화 실패 (exit ${r.code})`).trim().slice(0, 400);
-          runtimeState.lastSyncError = errMsg;
-          addLog('sync', `선택 동기화 실패 (${id}): ${errMsg}`, 'error');
-          return { ok: false, error: errMsg, needsLogin: /세션 없음|401|세션 만료|login\.py/i.test(errMsg) };
-        }
-        try {
-          const line = r.stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{'));
-          if (line) {
-            const parsed = JSON.parse(line);
-            if (Array.isArray(parsed.results)) results.push(...parsed.results);
-          }
-        } catch {}
-      }
-    } else {
+    const cfg = loadAppConfig();
+    const targetIds = Array.isArray(noteIds) ? noteIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    addLog('sync', targetIds.length ? `선택 동기화 시작 (${targetIds.length}건)` : (noteId ? `단일 동기화 시작 (${noteId})` : `동기화 시작 (${all ? '전체' : `최근 ${limit}건`})`));
+
+    const results = [];
+    for (const id of targetIds.length ? targetIds : [noteId]) {
       const args = [IMPORT_SCRIPT, 'import', '--json'];
-      if (noteId) args.push('--note-id', noteId);
+      if (id) args.push('--note-id', id);
       else if (all) args.push('--all');
       else args.push('--limit', String(Math.max(1, Math.min(200, Number(limit) || 10))));
       if (force) args.push('--force');
       const r = await runSyncOnce(args, cfg);
-      if (!r.ok) {
-        const errMsg = (r.stderr || r.stdout || `동기화 실패 (exit ${r.code})`).trim().slice(0, 400);
-        runtimeState.lastSyncError = errMsg;
-        addLog('sync', `동기화 실패: ${errMsg}`, 'error');
-        return { ok: false, error: errMsg, needsLogin: /세션 없음|401|세션 만료|login\.py/i.test(errMsg) };
-      }
+      const logPrefix = targetIds.length ? `선택 동기화 실패 (${id})` : '동기화 실패';
       try {
-        const line = r.stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{'));
-        if (line) {
-          const parsed = JSON.parse(line);
-          if (Array.isArray(parsed.results)) results = parsed.results;
-        }
-      } catch {}
+        if (!r.ok) throw new Error((r.stderr || r.stdout).trim() || `동기화 실패 (exit ${r.code})`);
+        const data = parseLastJsonLine(r.stdout);
+        if (!Array.isArray(data.results)) throw new Error('동기화 결과를 해석하지 못했습니다.');
+        results.push(...data.results);
+      } catch (err) {
+        const error = err.message.trim().slice(0, 400);
+        runtimeState.lastSyncError = error;
+        addLog('sync', `${logPrefix}: ${error}`, 'error');
+        return { ok: false, error, needsLogin: /세션 없음|401|세션 만료|login\.py/i.test(error) };
+      }
     }
 
     const savedFiles = results.filter((x) => x.status === 'saved' && x.path).map((x) => x.path);
@@ -421,17 +426,7 @@ async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], for
     if (cfg.autoSummarizeOnSync && savedFiles.length) {
       addLog('summary', `신규 노트 ${savedFiles.length}건 자동 AI 요약 시작 (${cfg.summaryCli})`);
       for (const filePath of savedFiles) {
-        const baseName = path.basename(filePath);
-        if (fs.existsSync(summaryPathFor(filePath)) || runtimeState.summarizing.has(baseName)) continue;
-        runtimeState.summarizing.add(baseName);
-        try {
-          await runSummary(filePath, cfg.summaryCli);
-          addLog('summary', `자동 요약 완료: ${baseName}`);
-        } catch (err) {
-          addLog('summary', `자동 요약 실패 (${baseName}): ${err.message}`, 'error');
-        } finally {
-          runtimeState.summarizing.delete(baseName);
-        }
+        try { await summarizeNoteSafely(cfg.vaultOut, filePath, cfg.summaryCli, '자동 요약'); } catch {}
       }
     }
     return { ok: true, results, syncedAt: runtimeState.lastSyncAt };
@@ -440,23 +435,38 @@ async function runSync({ all = false, limit = 10, noteId = '', noteIds = [], for
   }
 }
 
-async function runSummary(notePath, cliChoice) {
-  const raw = fs.readFileSync(notePath, 'utf8');
-  const { meta, body } = parseFrontmatter(raw);
-  const cfg = loadAppConfig();
-  const metaMap = loadNoteMetaMap(cfg.vaultOut);
-  const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
-  const customMeta = getNoteMetaEntry(metaMap, noteId, path.basename(notePath));
-  const title = String(customMeta.title || meta.title || path.basename(notePath, '.md'));
-  const date = String(meta.date || '').slice(0, 10);
-  const speakerMap = customMeta.speakerMap && typeof customMeta.speakerMap === 'object' ? customMeta.speakerMap : {};
-  let mappedBody = body.trim();
-  const speakerEntries = Object.entries(speakerMap).filter(([, name]) => name);
-  if (speakerEntries.length) {
-    for (const [id, name] of speakerEntries) {
-      mappedBody = mappedBody.replace(new RegExp(`\\*\\*화자\\s+${id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\*\\*`, 'g'), `**${name}**`);
-    }
+function summaryKey(file) {
+  return process.platform === 'win32' ? file.toLowerCase() : file;
+}
+
+async function summarizeNoteSafely(vaultOut, file, cli, label, { skipIfExists = true } = {}) {
+  const key = summaryKey(file);
+  if (runtimeState.summarizing.has(key) || (skipIfExists && fs.existsSync(summaryPathFor(file)))) return null;
+  runtimeState.summarizing.add(key);
+  const name = path.basename(file);
+  try {
+    addLog('summary', `${label} 시작 (${name} · ${cli})`);
+    const result = await runSummary(vaultOut, file, cli);
+    addLog('summary', `${label} 완료 (${name})`);
+    return result;
+  } catch (err) {
+    addLog('summary', `${label} 실패 (${name}): ${err.message}`, 'error');
+    throw err;
+  } finally {
+    runtimeState.summarizing.delete(key);
   }
+}
+
+async function runSummary(vaultOut, notePath, cli) {
+  const note = readNoteContext(vaultOut, notePath);
+  const { filename, meta, body, speakerMap } = note;
+  const title = noteTitle(note);
+  const date = String(meta.date || '').slice(0, 10);
+  const speakerEntries = Object.entries(speakerMap).filter(([, name]) => name);
+  const mappedBody = body.trim().replace(/^\*\*화자[ \t]+(.+?)\*\*[ \t]*$/gm, (heading, id) => {
+    const key = id.trim();
+    return Object.hasOwn(speakerMap, key) && speakerMap[key] ? `**${speakerMap[key]}**` : heading;
+  });
   const excerpt = mappedBody.slice(0, 14000);
   const prompt = [
     '아래는 네이버 클로바노트 회의/통화 전사 기록입니다.',
@@ -473,9 +483,8 @@ async function runSummary(notePath, cliChoice) {
     excerpt,
   ].filter((x, idx, arr) => x !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n');
 
-  const cli = ['codex', 'claude', 'agy'].includes(cliChoice) ? cliChoice : 'codex';
   if (!fs.existsSync(HUB_CCD)) throw new Error('Hub ccd.js를 찾을 수 없습니다.');
-  return new Promise((resolve, reject) => {
+  const text = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [HUB_CCD, 'ask', cli, prompt], {
       cwd: path.dirname(notePath),
       env: { ...process.env, PYTHONUTF8: '1' },
@@ -485,19 +494,21 @@ async function runSummary(notePath, cliChoice) {
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('AI 요약 시간 초과 (180초)')); }, 180000);
-    child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
-    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
     child.on('close', (code) => {
       clearTimeout(timer);
       const text = stdout.trim();
       if (code !== 0 || !text) return reject(new Error((stderr || text || `AI 요약 실패 (exit ${code})`).trim().slice(0, 300)));
-      const outPath = summaryPathFor(notePath);
-      const header = `---\nsource_note: ${JSON.stringify(path.basename(notePath))}\nsummarized_by: ${JSON.stringify(cli)}\nsummarized_at: ${JSON.stringify(new Date().toISOString())}\n---\n\n`;
-      fs.writeFileSync(outPath, header + text + '\n', 'utf8');
-      resolve({ path: outPath, cli, summary: text, summarizedAt: new Date().toISOString() });
+      resolve(text);
     });
   });
+  const outPath = summaryPathFor(notePath);
+  const summarizedAt = new Date().toISOString();
+  const header = `---\nsource_note: ${JSON.stringify(filename)}\nsummarized_by: ${JSON.stringify(cli)}\nsummarized_at: ${JSON.stringify(summarizedAt)}\n---\n\n`;
+  fs.writeFileSync(outPath, header + text + '\n', 'utf8');
+  return { path: outPath, cli, summary: text, summarizedAt };
 }
 
 let autoSyncTimer = null;
@@ -527,7 +538,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         app: 'clova-note',
         version,
-        port,
+        port: server.address().port,
         vaultOut: cfg.vaultOut,
         hasSession: fs.existsSync(sessionFile),
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
@@ -580,7 +591,7 @@ const server = http.createServer(async (req, res) => {
         vaultOut: typeof b.vaultOut === 'string' && b.vaultOut.trim() ? path.resolve(b.vaultOut.trim()) : cur.vaultOut,
         autoSyncMin: b.autoSyncMin !== undefined ? Math.max(0, Math.min(1440, Number(b.autoSyncMin) || 0)) : cur.autoSyncMin,
         autoSummarizeOnSync: b.autoSummarizeOnSync !== undefined ? Boolean(b.autoSummarizeOnSync) : cur.autoSummarizeOnSync,
-        summaryCli: ['codex', 'claude', 'agy'].includes(b.summaryCli) ? b.summaryCli : cur.summaryCli,
+        summaryCli: normalizeCli(b.summaryCli, cur.summaryCli),
         pythonExe: typeof b.pythonExe === 'string' && b.pythonExe.trim() ? b.pythonExe.trim() : cur.pythonExe,
       };
       writeJsonAtomic(configFile, next);
@@ -634,8 +645,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: (r.stderr || r.stdout || '원격 목록 조회 실패').trim().slice(0, 400) });
       }
       try {
-        const line = r.stdout.trim().split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{'));
-        const data = JSON.parse(line || '{"ok":true,"notes":[]}');
+        const data = parseLastJsonLine(r.stdout);
         const localById = new Map(listLocalNotes(cfg.vaultOut).filter((n) => n.id).map((n) => [n.id, n.filename]));
         const notes = Array.isArray(data.notes) ? data.notes.map((n) => ({
           ...n,
@@ -660,14 +670,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/note' && req.method === 'GET') {
       const cfg = loadAppConfig();
-      const file = safeNotePath(cfg.vaultOut, url.searchParams.get('file'));
-      if (!file || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
-      const raw = fs.readFileSync(file, 'utf8');
-      const { meta, body } = parseFrontmatter(raw);
+      const file = resolveExistingNote(cfg.vaultOut, url.searchParams.get('file'), res);
+      if (!file) return;
+      const note = readNoteContext(cfg.vaultOut, file);
+      const { filename, raw, meta, body, noteId, speakerMap } = note;
       const parsed = parseTranscriptBody(body);
-      const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
-      const metaMap = loadNoteMetaMap(cfg.vaultOut);
-      const customMeta = getNoteMetaEntry(metaMap, noteId, path.basename(file));
       const sumFile = summaryPathFor(file);
       let summary = null;
       if (fs.existsSync(sumFile)) {
@@ -678,88 +685,69 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         id: noteId,
-        filename: path.basename(file),
+        filename,
         path: file,
         meta,
         rawTitle: String(meta.title || parsed.title || path.basename(file, '.md')),
-        title: String(customMeta.title || meta.title || parsed.title || path.basename(file, '.md')),
-        speakerMap: customMeta.speakerMap && typeof customMeta.speakerMap === 'object' ? customMeta.speakerMap : {},
+        title: noteTitle(note, parsed.title),
+        speakerMap,
         segments: parsed.segments,
         markdown: raw,
         summary,
-        summarizing: runtimeState.summarizing.has(path.basename(file)),
+        summarizing: runtimeState.summarizing.has(summaryKey(file)),
       });
     }
     if (p === '/api/note/meta' && req.method === 'POST') {
       const cfg = loadAppConfig();
       const b = await readJsonBody(req);
-      const file = safeNotePath(cfg.vaultOut, b.file);
-      if (!file || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
-      const raw = fs.readFileSync(file, 'utf8');
-      const { meta } = parseFrontmatter(raw);
-      const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
-      const key = noteId || path.basename(file);
+      const file = resolveExistingNote(cfg.vaultOut, b.file, res);
+      if (!file) return;
+      const note = readNoteContext(cfg.vaultOut, file);
       const patch = {};
       if (typeof b.title === 'string') patch.title = b.title.trim();
       if (b.speakerMap && typeof b.speakerMap === 'object') patch.speakerMap = b.speakerMap;
-      const saved = saveNoteMeta(cfg.vaultOut, key, patch);
+      const saved = saveNoteMeta(cfg.vaultOut, note, patch);
       addLog('meta', `노트 메타 저장: ${path.basename(file)}`);
-      return sendJson(res, 200, { ok: true, key, meta: saved });
+      return sendJson(res, 200, { ok: true, ...saved });
     }
     if (p === '/api/note/summarize' && req.method === 'POST') {
       const cfg = loadAppConfig();
       const b = await readJsonBody(req);
-      const file = safeNotePath(cfg.vaultOut, b.file);
-      if (!file || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
-      const key = path.basename(file);
-      if (runtimeState.summarizing.has(key)) return sendJson(res, 409, { ok: false, error: '이미 AI 요약을 생성 중입니다.' });
-      runtimeState.summarizing.add(key);
-      try {
-        const cli = b.cli || cfg.summaryCli;
-        addLog('summary', `AI 요약 시작 (${key} · ${cli})`);
-        const resSum = await runSummary(file, cli);
-        addLog('summary', `AI 요약 완료 (${key})`);
-        return sendJson(res, 200, { ok: true, ...resSum });
-      } catch (err) {
-        addLog('summary', `AI 요약 실패 (${key}): ${err.message}`, 'error');
-        throw err;
-      } finally {
-        runtimeState.summarizing.delete(key);
-      }
+      const file = resolveExistingNote(cfg.vaultOut, b.file, res);
+      if (!file) return;
+      const cli = normalizeCli(b.cli || cfg.summaryCli);
+      const summary = await summarizeNoteSafely(cfg.vaultOut, file, cli, 'AI 요약', { skipIfExists: false });
+      if (!summary) return sendJson(res, 409, { ok: false, error: '이미 AI 요약을 생성 중입니다.' });
+      return sendJson(res, 200, { ok: true, ...summary });
     }
     if (p === '/api/notes/summarize-batch' && req.method === 'POST') {
+      const b = await readJsonBody(req);
       if (runtimeState.batchSummary.running) {
         return sendJson(res, 409, { ok: false, error: '이미 일괄 AI 요약이 진행 중입니다.' });
       }
       const cfg = loadAppConfig();
-      const b = await readJsonBody(req);
-      const cli = ['codex', 'claude', 'agy'].includes(b.cli) ? b.cli : cfg.summaryCli;
+      const cli = normalizeCli(b.cli, cfg.summaryCli);
       const maxCount = Math.max(1, Math.min(30, Number(b.limit || 10) || 10));
       const targets = listLocalNotes(cfg.vaultOut).filter((n) => !n.hasSummary).slice(0, maxCount);
       if (!targets.length) return sendJson(res, 200, { ok: true, started: false, total: 0, message: '미요약 노트가 없습니다.' });
 
-      runtimeState.batchSummary = { running: true, total: targets.length, done: 0, failed: 0, current: targets[0].filename };
+      runtimeState.batchSummary = { running: true, total: targets.length, done: 0, failed: 0, skipped: 0, current: targets[0].filename };
       addLog('summary', `일괄 AI 요약 시작 (${targets.length}건 · ${cli})`);
       void (async () => {
         try {
           for (const n of targets) {
             runtimeState.batchSummary.current = n.filename;
-            if (runtimeState.summarizing.has(n.filename)) continue;
-            runtimeState.summarizing.add(n.filename);
             try {
-              await runSummary(n.path, cli);
-              runtimeState.batchSummary.done += 1;
-              addLog('summary', `일괄 요약 완료: ${n.filename}`);
-            } catch (err) {
+              const summary = await summarizeNoteSafely(cfg.vaultOut, n.path, cli, '일괄 요약');
+              if (summary) runtimeState.batchSummary.done += 1;
+              else runtimeState.batchSummary.skipped += 1;
+            } catch {
               runtimeState.batchSummary.failed += 1;
-              addLog('summary', `일괄 요약 실패 (${n.filename}): ${err.message}`, 'error');
-            } finally {
-              runtimeState.summarizing.delete(n.filename);
             }
           }
         } finally {
           runtimeState.batchSummary = { ...runtimeState.batchSummary, running: false, current: '' };
-          addLog('summary', `일괄 AI 요약 종료 (성공 ${runtimeState.batchSummary.done} / 실패 ${runtimeState.batchSummary.failed})`);
+          addLog('summary', `일괄 AI 요약 종료 (성공 ${runtimeState.batchSummary.done} / 실패 ${runtimeState.batchSummary.failed} / 건너뜀 ${runtimeState.batchSummary.skipped})`);
         }
       })();
       return sendJson(res, 200, { ok: true, started: true, total: targets.length, cli });
@@ -786,14 +774,10 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/hub/send' && req.method === 'POST') {
       const cfg = loadAppConfig();
       const b = await readJsonBody(req);
-      const file = safeNotePath(cfg.vaultOut, b.file);
-      if (!file || !fs.existsSync(file)) return sendJson(res, 404, { ok: false, error: '노트 파일을 찾을 수 없습니다.' });
+      const file = resolveExistingNote(cfg.vaultOut, b.file, res);
+      if (!file) return;
 
-      const raw = fs.readFileSync(file, 'utf8');
-      const { meta } = parseFrontmatter(raw);
-      const noteId = String(meta.noteId || meta.clova_note_id || meta.note_id || meta.id || '');
-      const customMeta = getNoteMetaEntry(loadNoteMetaMap(cfg.vaultOut), noteId, path.basename(file));
-      const title = String(customMeta.title || meta.title || path.basename(file, '.md'));
+      const title = noteTitle(readNoteContext(cfg.vaultOut, file));
       const sumFile = summaryPathFor(file);
       const mode = b.mode === 'summary' && fs.existsSync(sumFile) ? 'summary' : 'transcript';
       const targetPath = mode === 'summary' ? sumFile : file;
@@ -805,7 +789,7 @@ const server = http.createServer(async (req, res) => {
         addLog('hub', `Hub 세션 t:${b.termId}로 ${mode === 'summary' ? 'AI 요약' : '전사본'} 전달 (${title})`);
         return sendJson(res, 200, { ok: true, mode, termId: Number(b.termId) });
       }
-      const kind = ['codex', 'claude', 'agy'].includes(b.newKind) ? b.newKind : cfg.summaryCli;
+      const kind = normalizeCli(b.newKind, cfg.summaryCli);
       const created = await callHubApi('/api/term/new', {
         method: 'POST',
         body: { kind, cwd: cfg.vaultOut, prompt: text, submit: true },
@@ -842,5 +826,5 @@ const server = http.createServer(async (req, res) => {
 
 scheduleAutoSync();
 server.listen(port, '127.0.0.1', () => {
-  console.log(`[clova-note] listening on http://127.0.0.1:${port}`);
+  console.log(`[clova-note] listening on http://127.0.0.1:${server.address().port}`);
 });

@@ -34,60 +34,20 @@ import sys
 import time
 import urllib.error
 
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-# HERE = <plugin>/scripts/sources/clovanote → 플러그인 루트는 3단계 위
-PLUGIN_ROOT = os.environ.get(
-    "CLAUDE_PLUGIN_ROOT", os.path.abspath(os.path.join(HERE, "..", "..", "..")))
-
-
-def _load_env():
-    """설정 .env 를 os.environ 에 로드(존재하는 것 전부, 앞선 파일 우선).
-    우선순위: CLOVANOTE_ENV > $CLOVANOTE_HOME/.env(기본 ~/.clovanote/.env) > 플러그인 config/.env."""
-    home = os.path.expanduser(os.environ.get("CLOVANOTE_HOME", "~/.clovanote"))
-    for path in (os.environ.get("CLOVANOTE_ENV"),
-                 os.path.join(home, ".env"),
-                 os.path.join(PLUGIN_ROOT, "config", ".env")):
-        if not path:
-            continue
-        try:
-            with open(os.path.expanduser(path), encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    os.environ.setdefault(k.strip(), v.strip())  # 앞선 파일 우선
-        except FileNotFoundError:
-            continue
-
-
-_load_env()
-
-CLOVANOTE_HOME = os.path.expanduser(os.environ.get("CLOVANOTE_HOME", "~/.clovanote"))
-SESSION_FILE = os.path.join(CLOVANOTE_HOME, "clovanote-session.json")
-PROFILE_DIR = os.path.join(CLOVANOTE_HOME, "naver-clova")  # 전용 신뢰 프로필
-STATE_FILE = os.path.join(CLOVANOTE_HOME, "relogin-state.json")
-
-API = "https://clovanote-api.naver.com"
-LOGIN_URL = "https://nid.naver.com/nidlogin.login"
-NOTE_DEVICE_ID = "28e8fd37-e2a7-4522-bf0a-18ece49825ab"
-NOTE_SESSION_ID = "ef72ae87-c5eb-4c56-8399-024d4b1b74ebs"
-UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-    if sys.platform == "win32" else
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+from clova_common import (
+    API, CLOVANOTE_HOME, NOTE_DEVICE_ID, NOTE_SESSION_ID, SESSION_FILE, UA,
+    init_utf8_stdio, write_json_atomic,
 )
+
+init_utf8_stdio()
+
+PROFILE_DIR = os.path.join(CLOVANOTE_HOME, "naver-clova")  # ?? ?? ???
+STATE_FILE = os.path.join(CLOVANOTE_HOME, "relogin-state.json")
+LOGIN_URL = "https://nid.naver.com/nidlogin.login"
 
 SEED_WAIT_S = 360  # --seed: 사람이 보호조치 해제할 때까지 로그인 성공 폴링 최대 대기(초)
 
@@ -135,11 +95,7 @@ def read_state() -> dict:
 
 
 def write_state(state: dict):
-    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STATE_FILE)  # atomic
+    write_json_atomic(STATE_FILE, state)
 
 
 def _day_diff(a: str, b: str):
@@ -290,9 +246,7 @@ def validate_and_name(jar: dict) -> dict | None:
 def save_session(jar: dict, cdp_url: str = "id-pw-login") -> dict:
     session = {"cookies": jar, "device_id": NOTE_DEVICE_ID, "session_id": NOTE_SESSION_ID,
                "harvested_at": datetime.now(timezone.utc).isoformat(), "cdp_url": cdp_url}
-    os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump(session, f, ensure_ascii=False, indent=2)
+    write_json_atomic(SESSION_FILE, session)
     return session
 
 

@@ -18,10 +18,13 @@ const state = {
 };
 
 let batchPollTimer = null;
+let noteRequest = 0;
 
 let toastTimer = null;
 function showToast(msg, ms = 3500, danger = false) {
   const el = $('#toast');
+  const host = $('dialog[open]') || document.body;
+  if (el.parentElement !== host) host.append(el);
   el.textContent = msg;
   el.classList.toggle('danger', Boolean(danger));
   el.hidden = false;
@@ -38,6 +41,49 @@ async function api(url, opts = {}) {
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (!res.ok || data.ok === false) throw new Error(data.error || `요청 실패 (${res.status})`);
   return data;
+}
+
+async function withButtonBusy(button, label, action) {
+  const previous = button.textContent;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = label;
+  try {
+    return await action();
+  } finally {
+    button.textContent = previous;
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
+}
+
+function bindModal(dialog) {
+  dialog.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-modal]')) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    const toast = $('#toast', dialog);
+    if (toast) document.body.append(toast);
+  });
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (event) => {
+      const { left, right, top, bottom } = dialog.getBoundingClientRect();
+      return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (event) => { pressedOutside = outside(event); });
+    dialog.addEventListener('pointerup', (event) => {
+      if (pressedOutside && outside(event)) dialog.close();
+    });
+  }
+}
+
+function setActiveOption(selector, isActive) {
+  document.querySelectorAll(selector).forEach((button) => {
+    const active = isActive(button);
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
 }
 
 function speakerLabel(id, speakerMap) {
@@ -78,9 +124,7 @@ function renderStatus() {
   }
   $('#setupBanner').hidden = Boolean(st.hasSession);
   $('#sumCliSelect').value = st.summaryCli || 'codex';
-  const syncBtn = $('#btnSync');
-  syncBtn.disabled = Boolean(st.syncing);
-  syncBtn.textContent = st.syncing ? '동기화 중…' : '지금 동기화';
+  renderSyncButton();
 
   const batchBtn = $('#btnBatchSum');
   const bs = st.batchSummary || {};
@@ -88,25 +132,37 @@ function renderStatus() {
   if (bs.running) {
     batchBtn.hidden = false;
     batchBtn.disabled = true;
-    batchBtn.textContent = `일괄 요약 중 (${bs.done}/${bs.total})…`;
-    if (!batchPollTimer) {
-      batchPollTimer = setInterval(async () => {
-        await loadStatus().catch(() => {});
-        if (!state.status?.batchSummary?.running) {
-          clearInterval(batchPollTimer);
-          batchPollTimer = null;
-          await loadNotes().catch(() => {});
-          if (state.selectedFile) await openNote(state.selectedFile).catch(() => {});
-          showToast('일괄 AI 요약이 완료되었습니다');
-        }
-      }, 2500);
-    }
+    const processed = bs.done + bs.failed + (bs.skipped || 0);
+    batchBtn.textContent = `일괄 요약 중 (${processed}/${bs.total})…`;
+    if (!batchPollTimer) batchPollTimer = setTimeout(pollBatch, 2500);
   } else {
-    if (batchPollTimer) { clearInterval(batchPollTimer); batchPollTimer = null; }
     batchBtn.disabled = false;
     batchBtn.hidden = unsummarized <= 0;
     batchBtn.textContent = `일괄 요약 (${unsummarized})`;
   }
+}
+
+async function pollBatch() {
+  try {
+    await loadStatus();
+    const batch = state.status.batchSummary;
+    if (!batch.running) {
+      await refreshNotes();
+      const skipped = batch.skipped ? ` · 건너뜀 ${batch.skipped}건` : '';
+      showToast(`일괄 AI 요약 완료 · 성공 ${batch.done}건 · 실패 ${batch.failed}건${skipped}`, 4000, Boolean(batch.failed));
+    }
+  } catch {
+    // An unavailable status response can be retried on the next poll.
+  } finally {
+    batchPollTimer = state.status?.batchSummary?.running ? setTimeout(pollBatch, 2500) : null;
+  }
+}
+
+function renderSyncButton() {
+  const button = $('#btnSync');
+  if (button.hasAttribute('aria-busy')) return;
+  button.disabled = Boolean(state.status?.syncing);
+  button.textContent = button.disabled ? '동기화 중…' : '지금 동기화';
 }
 
 function renderNoteList() {
@@ -244,9 +300,9 @@ function renderTranscriptPanel() {
       });
       try {
         await api('/api/note/meta', { method: 'POST', body: { file: d.filename, speakerMap: nextMap } });
-        state.editingSpeakers = false;
+        if (state.selectedFile === d.filename) state.editingSpeakers = false;
         showToast('화자 이름을 저장했습니다');
-        await Promise.all([loadNotes(), openNote(d.filename)]);
+        await refreshNotes();
       } catch (err) {
         showToast(err.message, 4000, true);
       }
@@ -273,9 +329,7 @@ function renderDetail() {
   const kws = Array.isArray(d.meta?.keywords) ? d.meta.keywords : [];
   $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
 
-  const sumBtn = $('#btnSummarize');
-  sumBtn.disabled = Boolean(d.summarizing);
-  sumBtn.textContent = d.summarizing ? 'AI 요약 중…' : (d.summary ? 'AI 요약 재생성' : 'AI 요약 생성');
+  renderSummaryButton();
 
   renderTranscriptPanel();
 
@@ -294,12 +348,15 @@ function renderDetail() {
   applyTab();
 }
 
+function renderSummaryButton() {
+  const button = $('#btnSummarize');
+  if (!state.detail || button.hasAttribute('aria-busy')) return;
+  button.disabled = Boolean(state.detail.summarizing);
+  button.textContent = button.disabled ? 'AI 요약 중…' : (state.detail.summary ? 'AI 요약 재생성' : 'AI 요약 생성');
+}
+
 function applyTab() {
-  document.querySelectorAll('.tab[data-tab]').forEach((b) => {
-    const on = b.dataset.tab === state.activeTab;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', String(on));
-  });
+  setActiveOption('.tab[data-tab]', (button) => button.dataset.tab === state.activeTab);
   $('#tabTranscript').hidden = state.activeTab !== 'transcript';
   $('#tabSummary').hidden = state.activeTab !== 'summary';
   $('#tabMarkdown').hidden = state.activeTab !== 'markdown';
@@ -311,8 +368,10 @@ async function loadStatus() {
 }
 
 async function loadNotes() {
-  const qs = state.query ? `?q=${encodeURIComponent(state.query)}` : '';
+  const query = state.query;
+  const qs = query ? `?q=${encodeURIComponent(query)}` : '';
   const r = await api(`/api/notes${qs}`);
+  if (query !== state.query) return;
   state.notes = r.notes || [];
   renderNoteList();
   if (!state.selectedFile && state.notes.length) {
@@ -320,7 +379,14 @@ async function loadNotes() {
   }
 }
 
+async function refreshNotes({ status = false, detail = true } = {}) {
+  const selectedFile = state.selectedFile;
+  await Promise.all([loadNotes(), status ? loadStatus() : null]);
+  if (detail && selectedFile && selectedFile === state.selectedFile) await openNote(selectedFile);
+}
+
 async function openNote(filename) {
+  const request = ++noteRequest;
   if (state.selectedFile !== filename) {
     state.speakerFilter = '';
     state.transcriptQuery = '';
@@ -329,10 +395,12 @@ async function openNote(filename) {
   state.selectedFile = filename;
   renderNoteList();
   try {
-    state.detail = await api(`/api/note?file=${encodeURIComponent(filename)}`);
+    const detail = await api(`/api/note?file=${encodeURIComponent(filename)}`);
+    if (request !== noteRequest) return;
+    state.detail = detail;
     renderDetail();
   } catch (err) {
-    showToast(err.message, 4000, true);
+    if (request === noteRequest) showToast(err.message, 4000, true);
   }
 }
 
@@ -350,68 +418,46 @@ function openSettings() {
   $('#pwStatus').textContent = st.playwrightReady
     ? 'Playwright 준비됨'
     : 'Playwright 미설치 (pip install playwright && playwright install chromium)';
-  $('#settingsModal').hidden = false;
-}
-
-function closeSettings() {
-  $('#settingsModal').hidden = true;
+  if (!$('#settingsModal').open) $('#settingsModal').showModal();
 }
 
 async function triggerSync() {
-  const btn = $('#btnSync');
-  btn.disabled = true;
-  btn.textContent = '동기화 중…';
   try {
-    const r = await api('/api/sync', { method: 'POST', body: { limit: 20 } });
-    const rows = r.results || [];
-    const saved = rows.filter((x) => x.status === 'saved').length;
-    const skipped = rows.filter((x) => x.status === 'skipped_edited').length;
-    showToast(`동기화 완료 · 저장 ${saved}건${skipped ? ` · 편집 보호 ${skipped}건` : ''} (총 ${rows.length}건)`);
-    await Promise.all([loadStatus(), loadNotes()]);
-    if (state.selectedFile) await openNote(state.selectedFile);
+    await withButtonBusy($('#btnSync'), '동기화 중…', async () => {
+      const r = await api('/api/sync', { method: 'POST', body: { limit: 20 } });
+      const rows = r.results || [];
+      const saved = rows.filter((x) => x.status === 'saved').length;
+      const skipped = rows.filter((x) => x.status === 'skipped_edited').length;
+      showToast(`동기화 완료 · 저장 ${saved}건${skipped ? ` · 편집 보호 ${skipped}건` : ''} (총 ${rows.length}건)`);
+      await refreshNotes({ status: true });
+    });
   } catch (err) {
-    showToast(err.message, 5000, true);
     if (/세션|로그인|401/i.test(err.message)) openSettings();
-  } finally {
+    showToast(err.message, 5000, true);
     await loadStatus().catch(() => {});
+  } finally {
+    renderSyncButton();
   }
 }
 
 async function runAuth(mode) {
   const btn = mode === 'seed' ? $('#btnSeedLogin') : $('#btnAutoLogin');
-  const prev = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = mode === 'seed' ? '브라우저 로그인 대기 중…' : '갱신 중…';
   try {
-    const r = await api(mode === 'seed' ? '/api/auth/seed' : '/api/auth/auto', { method: 'POST' });
-    showToast(r.message || '네이버 클로바노트 로그인 완료');
-    await loadStatus();
-    if (r.hasSession) closeSettings();
+    await withButtonBusy(btn, mode === 'seed' ? '브라우저 로그인 대기 중…' : '갱신 중…', async () => {
+      const r = await api(mode === 'seed' ? '/api/auth/seed' : '/api/auth/auto', { method: 'POST' });
+      if (r.hasSession) $('#settingsModal').close();
+      showToast(r.message || '네이버 클로바노트 로그인 완료');
+      await loadStatus();
+    });
   } catch (err) {
     showToast(err.message, 6000, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = prev;
   }
 }
 
-// Event bindings
+document.querySelectorAll('dialog').forEach(bindModal);
 $('#btnSync').onclick = triggerSync;
 $('#btnSettings').onclick = openSettings;
 $('#btnBannerSetup').onclick = openSettings;
-$('#btnCloseSettings').onclick = closeSettings;
-$('#btnCancelSettings').onclick = closeSettings;
-$('#settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettings(); };
-$('#remoteModal').onclick = (e) => { if (e.target.id === 'remoteModal') $('#remoteModal').hidden = true; };
-$('#hubModal').onclick = (e) => { if (e.target.id === 'hubModal') $('#hubModal').hidden = true; };
-$('#logsModal').onclick = (e) => { if (e.target.id === 'logsModal') $('#logsModal').hidden = true; };
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  closeSettings();
-  $('#remoteModal').hidden = true;
-  $('#hubModal').hidden = true;
-  $('#logsModal').hidden = true;
-});
 
 $('#btnVaultOpen').onclick = async () => {
   try { await api('/api/open-vault', { method: 'POST' }); }
@@ -437,7 +483,7 @@ $('#settingsForm').onsubmit = async (e) => {
       },
     });
     showToast('설정을 저장했습니다');
-    await Promise.all([loadStatus(), loadNotes()]);
+    await refreshNotes({ status: true, detail: false });
   } catch (err) {
     showToast(err.message, 5000, true);
   }
@@ -464,7 +510,7 @@ $('#titleEditForm').onsubmit = async (e) => {
   try {
     await api('/api/note/meta', { method: 'POST', body: { file: state.detail.filename, title } });
     showToast('노트 제목을 변경했습니다');
-    await Promise.all([loadNotes(), openNote(state.detail.filename)]);
+    await refreshNotes();
   } catch (err) {
     showToast(err.message, 4000, true);
   }
@@ -485,7 +531,8 @@ $('#btnBatchSum').onclick = async () => {
 };
 
 $('#btnRemoteSync').onclick = async () => {
-  $('#remoteModal').hidden = false;
+  $('#remoteModal').showModal();
+  $('#remoteCount').textContent = '';
   $('#remoteList').innerHTML = '<div class="empty-state" style="padding:20px"><p class="empty-sub">원격 클로바노트 목록을 불러오는 중…</p></div>';
   try {
     const r = await api('/api/notes/remote?limit=50');
@@ -509,8 +556,6 @@ $('#btnRemoteSync').onclick = async () => {
   }
 };
 
-$('#btnCloseRemote').onclick = () => { $('#remoteModal').hidden = true; };
-$('#btnCancelRemote').onclick = () => { $('#remoteModal').hidden = true; };
 $('#btnSelectUnsynced').onclick = () => {
   const byId = new Map(state.remoteNotes.map((n) => [String(n.id), n]));
   document.querySelectorAll('.remote-chk').forEach((chk) => {
@@ -521,24 +566,19 @@ $('#btnSelectUnsynced').onclick = () => {
 $('#btnSyncSelected').onclick = async () => {
   const ids = [...document.querySelectorAll('.remote-chk:checked')].map((c) => c.value).filter(Boolean);
   if (!ids.length) return showToast('동기화할 노트를 선택하세요', 3000, true);
-  const btn = $('#btnSyncSelected');
-  btn.disabled = true;
-  btn.textContent = '동기화 중…';
   try {
-    const r = await api('/api/sync', {
-      method: 'POST',
-      body: { noteIds: ids, force: Boolean($('#chkForceRemote').checked) },
+    await withButtonBusy($('#btnSyncSelected'), '동기화 중…', async () => {
+      const r = await api('/api/sync', {
+        method: 'POST',
+        body: { noteIds: ids, force: Boolean($('#chkForceRemote').checked) },
+      });
+      const saved = (r.results || []).filter((x) => x.status === 'saved').length;
+      $('#remoteModal').close();
+      showToast(`선택 동기화 완료 · 저장 ${saved}건 (요청 ${ids.length}건)`);
+      await refreshNotes({ status: true });
     });
-    const saved = (r.results || []).filter((x) => x.status === 'saved').length;
-    showToast(`선택 동기화 완료 · 저장 ${saved}건 (요청 ${ids.length}건)`);
-    $('#remoteModal').hidden = true;
-    await Promise.all([loadStatus(), loadNotes()]);
-    if (state.selectedFile) await openNote(state.selectedFile);
   } catch (err) {
     showToast(err.message, 5000, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '선택 동기화';
   }
 };
 
@@ -556,43 +596,37 @@ $('#btnSendHub').onclick = async () => {
     }
   } catch {}
   $('#hubNewKindWrap').hidden = sel.value !== 'new';
-  $('#hubModal').hidden = false;
+  if (!$('#hubModal').open) $('#hubModal').showModal();
 };
 $('#hubTargetSelect').onchange = () => {
   $('#hubNewKindWrap').hidden = $('#hubTargetSelect').value !== 'new';
 };
-$('#btnCloseHub').onclick = () => { $('#hubModal').hidden = true; };
-$('#btnCancelHub').onclick = () => { $('#hubModal').hidden = true; };
 $('#hubForm').onsubmit = async (e) => {
   e.preventDefault();
   if (!state.detail) return;
   const target = $('#hubTargetSelect').value;
-  const btn = $('#btnSubmitHub');
-  btn.disabled = true;
-  btn.textContent = '전달 중…';
   try {
-    const r = await api('/api/hub/send', {
-      method: 'POST',
-      body: {
-        file: state.detail.filename,
-        mode: $('#hubModeSelect').value,
-        termId: target === 'new' ? '' : target,
-        newKind: $('#hubNewKindSelect').value,
-        instruction: $('#hubInstruction').value.trim(),
-      },
+    await withButtonBusy($('#btnSubmitHub'), '전달 중…', async () => {
+      const r = await api('/api/hub/send', {
+        method: 'POST',
+        body: {
+          file: state.detail.filename,
+          mode: $('#hubModeSelect').value,
+          termId: target === 'new' ? '' : target,
+          newKind: $('#hubNewKindSelect').value,
+          instruction: $('#hubInstruction').value.trim(),
+        },
+      });
+      $('#hubModal').close();
+      showToast(`Hub 세션(t:${r.termId || '?'})으로 전달했습니다`);
     });
-    $('#hubModal').hidden = true;
-    showToast(`Hub 세션(t:${r.termId || '?'})으로 전달했습니다`);
   } catch (err) {
     showToast(err.message, 5000, true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '전달 실행';
   }
 };
 
 $('#btnLogs').onclick = async () => {
-  $('#logsModal').hidden = false;
+  $('#logsModal').showModal();
   try {
     const r = await api('/api/logs');
     const logs = r.logs || [];
@@ -607,8 +641,6 @@ $('#btnLogs').onclick = async () => {
     $('#logsList').innerHTML = `<div class="empty-state" style="padding:20px"><p class="empty-sub">${esc(err.message)}</p></div>`;
   }
 };
-$('#btnCloseLogs').onclick = () => { $('#logsModal').hidden = true; };
-$('#btnCloseLogsFoot').onclick = () => { $('#logsModal').hidden = true; };
 
 let searchTimer = null;
 $('#searchInput').oninput = (e) => {
@@ -620,11 +652,7 @@ $('#searchInput').oninput = (e) => {
 document.querySelectorAll('.seg-btn[data-filter]').forEach((b) => {
   b.onclick = () => {
     state.filter = b.dataset.filter;
-    document.querySelectorAll('.seg-btn[data-filter]').forEach((x) => {
-      const on = x === b;
-      x.classList.toggle('active', on);
-      x.setAttribute('aria-selected', String(on));
-    });
+    setActiveOption('.seg-btn[data-filter]', (button) => button === b);
     renderNoteList();
   };
 });
@@ -652,22 +680,22 @@ $('#btnCopyMd').onclick = async () => {
 };
 
 $('#btnSummarize').onclick = async () => {
-  if (!state.detail?.filename) return;
-  const btn = $('#btnSummarize');
-  btn.disabled = true;
-  btn.textContent = 'AI 요약 중…';
+  const file = state.detail?.filename;
+  if (!file) return;
   try {
-    await api('/api/note/summarize', {
-      method: 'POST',
-      body: { file: state.detail.filename, cli: $('#sumCliSelect').value },
+    await withButtonBusy($('#btnSummarize'), 'AI 요약 중…', async () => {
+      await api('/api/note/summarize', {
+        method: 'POST',
+        body: { file, cli: $('#sumCliSelect').value },
+      });
+      showToast('AI 요약을 저장했습니다');
+      if (state.selectedFile === file) state.activeTab = 'summary';
+      await refreshNotes({ status: true });
     });
-    showToast('AI 요약을 저장했습니다');
-    state.activeTab = 'summary';
-    await Promise.all([loadNotes(), openNote(state.detail.filename)]);
   } catch (err) {
     showToast(err.message, 5000, true);
-    btn.disabled = false;
-    btn.textContent = 'AI 요약 생성';
+  } finally {
+    renderSummaryButton();
   }
 };
 

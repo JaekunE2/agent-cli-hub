@@ -2,6 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -40,7 +43,44 @@ test('clova_import.py preserves manually edited notes and sanitizes Windows file
   }
 });
 
-test('clova-note server serves health, status, notes, detail, and blocks traversal', async () => {
+test('Clova scripts share environment precedence, platform headers, and atomic state', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-common-test-'));
+  try {
+    const config = path.join(tmp, 'config');
+    const explicit = path.join(tmp, 'explicit.env');
+    fs.mkdirSync(config);
+    fs.writeFileSync(explicit, 'CLOVA_TEST_ORDER=explicit\nCLOVA_TEST_INHERITED=overwritten\n');
+    fs.writeFileSync(path.join(tmp, '.env'), 'CLOVA_TEST_ORDER=home\nCLOVA_TEST_HOME=home\n');
+    fs.writeFileSync(path.join(config, '.env'), 'CLOVA_TEST_HOME=plugin\nCLOVA_TEST_PLUGIN=plugin\n');
+    const py = [
+      'import os, sys',
+      'from pathlib import Path',
+      `sys.path.insert(0, ${JSON.stringify(path.join(APP_DIR, 'scripts'))})`,
+      'import clova_common as common, clova_import as ci, clova_login as login',
+      'assert ci.UA == login.UA and ("Windows NT" in ci.UA) == (sys.platform == "win32")',
+      'assert ci.SESSION_FILE == login.SESSION_FILE',
+      'for key, value in {"ORDER": "explicit", "HOME": "home", "PLUGIN": "plugin", "INHERITED": "process"}.items():',
+      '    assert os.environ["CLOVA_TEST_" + key] == value',
+      'login.save_session({"NID_AUT": "test-only"})',
+      'assert ci.load_session()["cookies"]["NID_AUT"] == "test-only"',
+      'login.write_state({"lastResult": "완료"})',
+      'assert login.read_state()["lastResult"] == "완료"',
+      'try: common.write_json_atomic(login.STATE_FILE, {"invalid": object()})',
+      'except TypeError: pass',
+      'else: raise AssertionError("serialization should fail")',
+      'assert login.read_state()["lastResult"] == "완료"',
+      'assert not list(Path(common.CLOVANOTE_HOME).glob("*.tmp"))',
+    ].join('\n');
+    execFileSync('python', ['-X', 'utf8', '-c', py], { env: {
+      ...process.env, CLOVANOTE_ENV: explicit, CLOVANOTE_HOME: tmp, CLAUDE_PLUGIN_ROOT: tmp,
+      CLOVA_TEST_INHERITED: 'process',
+    } });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Clova server resolves note metadata, serializes summaries, and sends to Hub', { timeout: 20000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clova-srv-test-'));
   const vault = path.join(tmp, 'notes');
   fs.mkdirSync(vault, { recursive: true });
@@ -64,31 +104,63 @@ test('clova-note server serves health, status, notes, detail, and blocks travers
   ].join('\n');
   fs.writeFileSync(path.join(vault, '2026-12-08-sample-12345678.md'), sample, 'utf8');
 
-  const testPort = 14791;
+  const requests = [];
+  const waiting = [];
+  const pending = new Map();
+  const hub = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    requests.push({ url: req.url, body });
+    if (req.url === '/api/transcript/sidechat') {
+      const answer = await new Promise((resolve) => {
+        const key = pending.has(body.agent) ? body.agent + '-next' : body.agent;
+        pending.set(key, resolve);
+        waiting.shift()?.(body.agent);
+      });
+      res.end(JSON.stringify(answer));
+    } else if (req.url === '/api/overview') {
+      res.end(JSON.stringify({ terms: [{ id: 7, title: '테스트 세션' }] }));
+    } else {
+      res.end(JSON.stringify({ ok: true, id: 8 }));
+    }
+  });
+  const respond = (agent, answer) => {
+    pending.get(agent)(answer);
+    pending.delete(agent);
+  };
+  hub.listen(0, '127.0.0.1');
+  await once(hub, 'listening');
+  const childRoot = path.join(tmp, 'root');
   const child = spawn(process.execPath, [path.join(APP_DIR, 'server.js')], {
     cwd: APP_DIR,
     env: {
       ...process.env,
-      CLOVA_NOTE_PORT: String(testPort),
-      CLOVA_NOTE_ROOT: path.join(tmp, 'root'),
+      CLOVA_NOTE_PORT: '0',
+      CLOVA_NOTE_ROOT: childRoot,
+      CLOVA_NOTE_AUTO_SYNC_MIN: '0',
+      CLOVA_NOTE_SUMMARY_CLI: 'claude',
+      CCD_BASE: `http://127.0.0.1:${hub.address().port}`,
+      CCD_TOKEN: 'clova-test-only',
       CLOVANOTE_HOME: tmp,
       CLOVANOTE_OUT: vault,
       CLOVANOTE_ENV: path.join(tmp, '.env'),
     },
     windowsHide: true,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
-  const base = `http://127.0.0.1:${testPort}`;
+  const exited = once(child, 'exit');
+  let base;
+  const api = async (route, body) => fetch(base + route, body && {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
   try {
-    let ready = false;
-    for (let i = 0; i < 30; i++) {
-      try {
-        const r = await fetch(`${base}/health`);
-        if (r.ok) { ready = true; break; }
-      } catch {}
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    assert.equal(ready, true, 'clova-note test server did not become ready');
+    const lines = createInterface({ input: child.stdout });
+    const [start] = await once(lines, 'line');
+    lines.close();
+    base = /http:\/\/127\.0\.0\.1:\d+/.exec(start)?.[0];
+    assert.ok(base, start);
 
     const health = await (await fetch(`${base}/health`)).json();
     assert.equal(health.app, 'clova-note');
@@ -111,7 +183,7 @@ test('clova-note server serves health, status, notes, detail, and blocks travers
       body: JSON.stringify({
         file: '2026-12-08-sample-12345678.md',
         title: '릴리즈 점검 회의',
-        speakerMap: { '1': '경민', '2': '고은' },
+        speakerMap: { '1': '경민', '2': '고은 $&' },
       }),
     })).json();
     assert.equal(metaRes.ok, true);
@@ -119,7 +191,7 @@ test('clova-note server serves health, status, notes, detail, and blocks travers
 
     const updated = await (await fetch(`${base}/api/note?file=2026-12-08-sample-12345678.md`)).json();
     assert.equal(updated.title, '릴리즈 점검 회의');
-    assert.deepEqual(updated.speakerMap, { '1': '경민', '2': '고은' });
+    assert.deepEqual(updated.speakerMap, { '1': '경민', '2': '고은 $&' });
 
     // Search by mapped speaker name
     const searched = await (await fetch(`${base}/api/notes?q=${encodeURIComponent('경민')}`)).json();
@@ -130,14 +202,83 @@ test('clova-note server serves health, status, notes, detail, and blocks travers
     assert.equal(logs.ok, true);
     assert.ok(Array.isArray(logs.logs) && logs.logs.length >= 1);
 
-    const hubSess = await (await fetch(`${base}/api/hub/sessions`)).json();
-    assert.equal(hubSess.ok, true);
-    assert.ok(Array.isArray(hubSess.sessions));
+    const hubSess = await (await api('/api/hub/sessions')).json();
+    assert.equal(hubSess.hubAvailable, true);
+    assert.equal(hubSess.sessions[0].id, 7);
 
-    const bad = await fetch(`${base}/api/note?file=..%5C..%5C.env`);
-    assert.equal(bad.status, 404);
+    const file = detail.filename;
+    for (const invalid of [`../${file}`, `..\\${file}`, 'missing.md']) {
+      assert.equal((await api(`/api/note?file=${encodeURIComponent(invalid)}`)).status, 404);
+      for (const route of ['/api/note/meta', '/api/note/summarize', '/api/hub/send']) {
+        assert.equal((await api(route, { file: invalid })).status, 404);
+      }
+    }
+    assert.equal(fs.readFileSync(path.join(vault, file), 'utf8'), sample);
+
+    const legacyFile = 'legacy.md';
+    fs.writeFileSync(path.join(vault, legacyFile), sample.replace('noteId: "note-abc-123"', 'clova_note_id: "legacy"'));
+    fs.writeFileSync(path.join(vault, '.clova-note-meta.json'), JSON.stringify({
+      'note-abc-123': { title: updated.title, speakerMap: updated.speakerMap },
+      [legacyFile]: { speakerMap: { '1': '이전 화자' } },
+    }));
+    const legacy = await (await api('/api/note/meta', { file: legacyFile, title: '이전 제목 수정' })).json();
+    assert.equal(legacy.key, 'legacy');
+    assert.deepEqual(legacy.meta.speakerMap, { '1': '이전 화자' });
+
+    let requested = new Promise((resolve) => waiting.push(resolve));
+    const manual = api('/api/note/summarize', { file });
+    assert.equal(await requested, 'claude');
+    const sidechat = requests.find((r) => r.url === '/api/transcript/sidechat');
+    assert.match(sidechat.body.question, /릴리즈 점검 회의/);
+    assert.match(sidechat.body.question, /\*\*경민\*\*/);
+    assert.match(sidechat.body.question, /\*\*고은 \$&\*\*/);
+    assert.equal((await api('/api/note/summarize', { file })).status, 409);
+
+    requested = new Promise((resolve) => waiting.push(resolve));
+    const batch = await (await api('/api/notes/summarize-batch', { cli: 'invalid' })).json();
+    assert.deepEqual([batch.started, batch.total, batch.cli], [true, 2, 'claude']);
+    assert.equal(await requested, 'claude');
+    assert.equal((await api('/api/notes/summarize-batch', {})).status, 409);
+    respond('claude-next', { ok: false, error: '테스트 요약 실패' });
+    respond('claude', { reply: '## 테스트 요약' });
+    assert.equal((await manual).status, 200);
+
+    let current;
+    for (let i = 0; i < 25; i++) {
+      current = (await (await api('/api/status')).json()).batchSummary;
+      if (!current.running) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.deepEqual([current.running, current.done, current.failed, current.skipped], [false, 0, 1, 1]);
+
+    requested = new Promise((resolve) => waiting.push(resolve));
+    const retry = api('/api/note/summarize', { file: legacyFile, cli: 'invalid' });
+    assert.equal(await requested, 'codex');
+    respond('codex', { reply: '## 다시 생성됨' });
+    assert.equal((await retry).status, 200);
+
+    const sent = await (await api('/api/hub/send', { file, termId: 7, mode: 'summary' })).json();
+    assert.deepEqual([sent.termId, sent.mode], [7, 'summary']);
+    const send = requests.find((r) => r.url === '/api/term/send').body;
+    assert.ok(send.text.includes('릴리즈 점검 회의'));
+    assert.ok(send.text.includes(file.replace(/\.md$/, '.summary.md')));
+    const created = await (await api('/api/hub/send', { file, mode: 'transcript', newKind: 'invalid' })).json();
+    assert.deepEqual([created.termId, created.mode], [8, 'transcript']);
+    assert.equal(requests.find((r) => r.url === '/api/term/new').body.kind, 'claude');
+
+    const failure = (await (await api('/api/logs')).json()).logs.find((log) => log.level === 'error');
+    assert.match(failure.message, /테스트 요약 실패/);
   } finally {
-    try { child.kill(); } catch {}
-    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const resolve of pending.values()) resolve({ ok: false, error: 'test teardown' });
+    try {
+      if (base && child.exitCode === null) {
+        const token = fs.readFileSync(path.join(childRoot, '.control'), 'utf8');
+        await fetch(base + '/internal/stop', { method: 'POST', headers: { 'x-clova-note-control': token } });
+      }
+      await exited;
+    } finally {
+      hub.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
 });

@@ -43,60 +43,19 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+from clova_common import (
+    API, CLOVANOTE_HOME, NOTE_DEVICE_ID, NOTE_SESSION_ID, SESSION_FILE, UA,
+    init_utf8_stdio, write_json_atomic,
+)
 
-API = "https://clovanote-api.naver.com"
-AUTH_GATE = f"{API}/v2/user"  # 200+code0 이면 로그인 상태
-DEFAULT_CDP = "http://localhost:9224"  # 사람이 네이버 로그인해 둔 EDBMac 디버그 Chrome
+init_utf8_stdio()
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-# HERE = <plugin>/scripts/sources/clovanote → 플러그인 루트는 3단계 위
-PLUGIN_ROOT = os.environ.get(
-    "CLAUDE_PLUGIN_ROOT", os.path.abspath(os.path.join(HERE, "..", "..", "..")))
-
-
-def _load_env():
-    """설정 .env 를 os.environ 에 로드(존재하는 것 전부, 앞선 파일 우선).
-    우선순위: CLOVANOTE_ENV > $CLOVANOTE_HOME/.env(기본 ~/.clovanote/.env) > 플러그인 config/.env."""
-    home = os.path.expanduser(os.environ.get("CLOVANOTE_HOME", "~/.clovanote"))
-    for path in (os.environ.get("CLOVANOTE_ENV"),
-                 os.path.join(home, ".env"),
-                 os.path.join(PLUGIN_ROOT, "config", ".env")):
-        if not path:
-            continue
-        try:
-            with open(os.path.expanduser(path), encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    os.environ.setdefault(k.strip(), v.strip())  # 앞선 파일 우선
-        except FileNotFoundError:
-            continue
-
-
-_load_env()
-
-# 데이터 홈(세션·프로필·상태) 과 노트 출력 경로 — 환경변수로 설정.
-CLOVANOTE_HOME = os.path.expanduser(os.environ.get("CLOVANOTE_HOME", "~/.clovanote"))
-SESSION_FILE = os.path.join(CLOVANOTE_HOME, "clovanote-session.json")
+DEFAULT_CDP = "http://localhost:9224"  # Existing signed-in Chrome debug profile.
 VAULT_OUT = os.path.expanduser(
     os.environ.get("CLOVANOTE_OUT", os.path.join(CLOVANOTE_HOME, "notes")))
 
-# note-* 클라이언트 헤더. device-id 는 클라이언트 식별자(비밀 아님) — 발굴 시 캡처한 값을
-# 재사용한다. session-id 는 워크스페이스별로 POST /v2/w/{ws}/sessions 가 발급하고 만료된다
-# (2026-09 확인 — 옛 고정값은 4011004 로 거부됨). ensure_note_session 이 발급·영속화한다.
-# request-id 는 매 요청 nonce 로 새로 만든다.
-NOTE_DEVICE_ID = "28e8fd37-e2a7-4522-bf0a-18ece49825ab"
-NOTE_SESSION_ID = "ef72ae87-c5eb-4c56-8399-024d4b1b74ebs"
+# A workspace note-session-id is issued and persisted by ensure_note_session.
 NOTE_CLIENT_VERSION = "26.8.2"
-UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
 
 
 class SessionExpired(RuntimeError):
@@ -150,9 +109,7 @@ def harvest_session(cdp_url: str) -> dict:
     user = api_get(session, "/v2/user")
     name = user.get("userName", "?")
     email = user.get("email", "?")
-    os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump(session, f, ensure_ascii=False, indent=2)
+    write_json_atomic(SESSION_FILE, session)
     print(f"세션 저장 OK — {name} ({email})  쿠키 {len(jar)}개 -> {SESSION_FILE}")
     return session
 
@@ -210,8 +167,7 @@ def ensure_note_session(session: dict, wsid: str):
         pass
     session["session_id"] = issue_note_session(session, wsid)
     api_get(session, f"/v2/w/{wsid}/folders", retries=1)  # 새 세션도 401 이면 쿠키 만료 → SessionExpired
-    with open(SESSION_FILE, "w", encoding="utf-8") as f:
-        json.dump(session, f, ensure_ascii=False, indent=2)
+    write_json_atomic(SESSION_FILE, session)
 
 
 def api_get(session: dict, path: str, *, retries: int = 3) -> dict:
@@ -380,13 +336,8 @@ def _load_sync_state() -> dict:
         return {}
 
 
-def _save_sync_state(state: dict) -> None:
-    os.makedirs(VAULT_OUT, exist_ok=True)
-    p = _sync_state_path()
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+def _save_sync_state(state: dict):
+    write_json_atomic(_sync_state_path(), state)
 
 
 def write_note(note_id: str, info: dict, script: dict, force: bool = False) -> tuple[str, str]:
