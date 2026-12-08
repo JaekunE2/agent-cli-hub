@@ -1,0 +1,681 @@
+'use strict';
+
+const $ = (s, root = document) => root.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const state = {
+  status: null,
+  notes: [],
+  filter: 'all',
+  query: '',
+  selectedFile: '',
+  detail: null,
+  activeTab: 'transcript',
+  speakerFilter: '',
+  transcriptQuery: '',
+  editingSpeakers: false,
+  remoteNotes: [],
+};
+
+let batchPollTimer = null;
+
+let toastTimer = null;
+function showToast(msg, ms = 3500, danger = false) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.toggle('danger', Boolean(danger));
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'content-type': 'application/json' } : undefined,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `요청 실패 (${res.status})`);
+  return data;
+}
+
+function speakerLabel(id, speakerMap) {
+  const mapped = speakerMap && speakerMap[id];
+  return mapped ? `${mapped} (화자 ${id})` : `화자 ${id}`;
+}
+
+function highlightText(text, query) {
+  const q = String(query || '').trim();
+  if (!q) return esc(text);
+  const lower = text.toLowerCase();
+  const qLower = q.toLowerCase();
+  let out = '';
+  let idx = 0;
+  while (true) {
+    const found = lower.indexOf(qLower, idx);
+    if (found < 0) {
+      out += esc(text.slice(idx));
+      break;
+    }
+    out += esc(text.slice(idx, found)) + `<mark class="hl">${esc(text.slice(found, found + q.length))}</mark>`;
+    idx = found + q.length;
+  }
+  return out;
+}
+
+function renderStatus() {
+  const st = state.status;
+  if (!st) return;
+  const badge = $('#connBadge');
+  badge.classList.remove('ok', 'warn');
+  if (st.hasSession) {
+    badge.classList.add('ok');
+    badge.innerHTML = `<span class="dot"></span><span>연결됨 · 노트 ${st.localNoteCount}건</span>`;
+  } else {
+    badge.classList.add('warn');
+    badge.innerHTML = '<span class="dot"></span><span>로그인 필요</span>';
+  }
+  $('#setupBanner').hidden = Boolean(st.hasSession);
+  $('#sumCliSelect').value = st.summaryCli || 'codex';
+  const syncBtn = $('#btnSync');
+  syncBtn.disabled = Boolean(st.syncing);
+  syncBtn.textContent = st.syncing ? '동기화 중…' : '지금 동기화';
+
+  const batchBtn = $('#btnBatchSum');
+  const bs = st.batchSummary || {};
+  const unsummarized = Number(st.unsummarizedCount || 0);
+  if (bs.running) {
+    batchBtn.hidden = false;
+    batchBtn.disabled = true;
+    batchBtn.textContent = `일괄 요약 중 (${bs.done}/${bs.total})…`;
+    if (!batchPollTimer) {
+      batchPollTimer = setInterval(async () => {
+        await loadStatus().catch(() => {});
+        if (!state.status?.batchSummary?.running) {
+          clearInterval(batchPollTimer);
+          batchPollTimer = null;
+          await loadNotes().catch(() => {});
+          if (state.selectedFile) await openNote(state.selectedFile).catch(() => {});
+          showToast('일괄 AI 요약이 완료되었습니다');
+        }
+      }, 2500);
+    }
+  } else {
+    if (batchPollTimer) { clearInterval(batchPollTimer); batchPollTimer = null; }
+    batchBtn.disabled = false;
+    batchBtn.hidden = unsummarized <= 0;
+    batchBtn.textContent = `일괄 요약 (${unsummarized})`;
+  }
+}
+
+function renderNoteList() {
+  const host = $('#noteList');
+  let list = state.notes;
+  if (state.filter === 'summary') list = list.filter((n) => n.hasSummary);
+  else if (state.filter === 'unsummarized') list = list.filter((n) => !n.hasSummary);
+  $('#listMeta').textContent = `Vault 노트 ${list.length}건${state.status?.lastSyncAt ? ` · 마지막 동기화 ${new Date(state.status.lastSyncAt).toLocaleTimeString()}` : ''}`;
+  if (!list.length) {
+    host.innerHTML = '<div class="empty-state" style="padding:20px 10px"><p class="empty-sub">표시할 노트가 없습니다.</p></div>';
+    return;
+  }
+  host.innerHTML = list.map((n) => {
+    const active = n.filename === state.selectedFile ? ' active' : '';
+    return `<button type="button" class="note-row${active}" data-file="${esc(n.filename)}" role="option" aria-selected="${Boolean(active)}">
+      <div class="note-row-title">${esc(n.title)}</div>
+      <div class="note-row-sub">
+        <span>${esc(n.date || '-')}</span>
+        ${n.duration ? `<span>${esc(n.duration)}</span>` : ''}
+        ${n.speakers?.length ? `<span class="pill">화자 ${n.speakers.length}명</span>` : ''}
+        ${n.hasSummary ? '<span class="pill accent">요약</span>' : ''}
+        ${n.edited ? '<span class="pill" title="수동 편집 보호됨">편집됨</span>' : ''}
+      </div>
+    </button>`;
+  }).join('');
+}
+
+function renderTranscriptPanel() {
+  const d = state.detail;
+  const tHost = $('#tabTranscript');
+  if (!d) return;
+  if (!d.segments?.length) {
+    tHost.innerHTML = '<div class="empty-state"><p class="empty-sub">파싱된 화자 발화가 없습니다. 원본 Markdown 탭을 확인하세요.</p></div>';
+    return;
+  }
+
+  const speakerOrder = [];
+  for (const seg of d.segments) {
+    const sp = seg.speaker || '미지정';
+    if (!speakerOrder.includes(sp)) speakerOrder.push(sp);
+  }
+  const speakerMap = d.speakerMap || {};
+  const tq = state.transcriptQuery.trim().toLowerCase();
+  const filtered = d.segments.filter((seg) => {
+    const sp = seg.speaker || '미지정';
+    if (state.speakerFilter && sp !== state.speakerFilter) return false;
+    if (tq && !seg.text.toLowerCase().includes(tq) && !speakerLabel(sp, speakerMap).toLowerCase().includes(tq)) return false;
+    return true;
+  });
+
+  const groups = [];
+  for (const seg of filtered) {
+    const sp = seg.speaker || '미지정';
+    const last = groups[groups.length - 1];
+    if (last && last.speaker === sp) last.items.push(seg);
+    else groups.push({ speaker: sp, items: [seg] });
+  }
+
+  const chips = [
+    `<button type="button" class="spk-chip${!state.speakerFilter ? ' active' : ''}" data-spk="">전체 (${d.segments.length})</button>`,
+    ...speakerOrder.map((sp) => {
+      const cnt = d.segments.filter((s) => (s.speaker || '미지정') === sp).length;
+      const active = state.speakerFilter === sp ? ' active' : '';
+      return `<button type="button" class="spk-chip${active}" data-spk="${esc(sp)}">${esc(speakerLabel(sp, speakerMap))} (${cnt})</button>`;
+    }),
+  ].join('');
+
+  const mapPanel = state.editingSpeakers ? `<form id="speakerMapForm" class="speaker-map-panel">
+    <div class="group-title">화자 이름 지정 (전사 뷰어와 AI 요약에 반영됩니다)</div>
+    <div class="speaker-map-grid">
+      ${speakerOrder.map((sp) => `<label class="field">
+        <span>화자 ${esc(sp)}</span>
+        <input type="text" data-spk-input="${esc(sp)}" value="${esc(speakerMap[sp] || '')}" placeholder="예: 홍길동">
+      </label>`).join('')}
+    </div>
+    <div class="speaker-map-actions">
+      <button type="button" id="btnCancelSpkMap" class="btn ghost sm">취소</button>
+      <button type="submit" class="btn primary sm">화자 이름 저장</button>
+    </div>
+  </form>` : '';
+
+  const bodyHtml = groups.length
+    ? groups.map((g) => {
+        const ci = speakerOrder.indexOf(g.speaker) % 5;
+        return `<div class="spk-group">
+          <div class="spk-head spk-c${ci}">${esc(speakerLabel(g.speaker, speakerMap))}</div>
+          ${g.items.map((it) => `<div class="seg-line"><span class="seg-clock">${esc(it.clock)}</span><span>${highlightText(it.text, state.transcriptQuery)}</span></div>`).join('')}
+        </div>`;
+      }).join('')
+    : '<div class="empty-state" style="padding:24px"><p class="empty-sub">조건에 맞는 발화가 없습니다.</p></div>';
+
+  tHost.innerHTML = `<div class="transcript-tools">
+    <div class="spk-filter-row">${chips}</div>
+    <div class="transcript-search-wrap">
+      <input id="transcriptSearchInput" type="search" value="${esc(state.transcriptQuery)}" placeholder="전사 내용 검색" aria-label="전사 내용 검색">
+      <button type="button" id="btnToggleSpkMap" class="btn sm">${state.editingSpeakers ? '닫기' : '화자 이름 지정'}</button>
+    </div>
+  </div>${mapPanel}${bodyHtml}`;
+
+  tHost.querySelectorAll('.spk-chip[data-spk]').forEach((b) => {
+    b.onclick = () => {
+      state.speakerFilter = b.dataset.spk || '';
+      renderTranscriptPanel();
+    };
+  });
+  const searchEl = $('#transcriptSearchInput', tHost);
+  if (searchEl) {
+    searchEl.oninput = (e) => {
+      const pos = e.target.selectionStart;
+      state.transcriptQuery = e.target.value;
+      renderTranscriptPanel();
+      const nextEl = $('#transcriptSearchInput', tHost);
+      if (nextEl) { nextEl.focus(); try { nextEl.setSelectionRange(pos, pos); } catch {} }
+    };
+  }
+  const toggleBtn = $('#btnToggleSpkMap', tHost);
+  if (toggleBtn) {
+    toggleBtn.onclick = () => {
+      state.editingSpeakers = !state.editingSpeakers;
+      renderTranscriptPanel();
+    };
+  }
+  const cancelMapBtn = $('#btnCancelSpkMap', tHost);
+  if (cancelMapBtn) {
+    cancelMapBtn.onclick = () => { state.editingSpeakers = false; renderTranscriptPanel(); };
+  }
+  const mapForm = $('#speakerMapForm', tHost);
+  if (mapForm) {
+    mapForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const nextMap = {};
+      mapForm.querySelectorAll('input[data-spk-input]').forEach((inp) => {
+        const val = inp.value.trim();
+        if (val) nextMap[inp.dataset.spkInput] = val;
+      });
+      try {
+        await api('/api/note/meta', { method: 'POST', body: { file: d.filename, speakerMap: nextMap } });
+        state.editingSpeakers = false;
+        showToast('화자 이름을 저장했습니다');
+        await Promise.all([loadNotes(), openNote(d.filename)]);
+      } catch (err) {
+        showToast(err.message, 4000, true);
+      }
+    };
+  }
+}
+
+function renderDetail() {
+  const d = state.detail;
+  $('#detailEmpty').hidden = Boolean(d);
+  $('#detailView').hidden = !d;
+  if (!d) return;
+
+  $('#titleEditForm').hidden = true;
+  $('.title-edit-row').hidden = false;
+  $('#detailTitle').textContent = d.title;
+  const metaBits = [
+    d.meta?.date || d.meta?.created || '',
+    d.meta?.duration || '',
+    `발화 ${d.segments?.length || 0}건`,
+    d.filename,
+  ].filter(Boolean);
+  $('#detailMeta').textContent = metaBits.join(' · ');
+  const kws = Array.isArray(d.meta?.keywords) ? d.meta.keywords : [];
+  $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
+
+  const sumBtn = $('#btnSummarize');
+  sumBtn.disabled = Boolean(d.summarizing);
+  sumBtn.textContent = d.summarizing ? 'AI 요약 중…' : (d.summary ? 'AI 요약 재생성' : 'AI 요약 생성');
+
+  renderTranscriptPanel();
+
+  // Summary tab
+  const sHost = $('#tabSummary');
+  if (d.summary?.markdown) {
+    const by = d.summary.meta?.summarized_by ? `생성 CLI: ${d.summary.meta.summarized_by}` : '';
+    const at = d.summary.meta?.summarized_at ? ` · ${new Date(d.summary.meta.summarized_at).toLocaleString()}` : '';
+    sHost.innerHTML = `<div class="summary-meta">${esc(by + at)}</div><div class="summary-box">${esc(d.summary.markdown)}</div>`;
+  } else {
+    sHost.innerHTML = '<div class="empty-state"><p class="empty-title">아직 AI 요약이 없습니다</p><p class="empty-sub">우측 상단의 <b>AI 요약 생성</b> 버튼을 누르면 핵심 논의·결정사항·할 일을 Markdown으로 저장합니다.</p></div>';
+  }
+
+  // Raw markdown tab
+  $('#tabMarkdown').innerHTML = `<pre class="md-box">${esc(d.markdown || '')}</pre>`;
+  applyTab();
+}
+
+function applyTab() {
+  document.querySelectorAll('.tab[data-tab]').forEach((b) => {
+    const on = b.dataset.tab === state.activeTab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $('#tabTranscript').hidden = state.activeTab !== 'transcript';
+  $('#tabSummary').hidden = state.activeTab !== 'summary';
+  $('#tabMarkdown').hidden = state.activeTab !== 'markdown';
+}
+
+async function loadStatus() {
+  state.status = await api('/api/status');
+  renderStatus();
+}
+
+async function loadNotes() {
+  const qs = state.query ? `?q=${encodeURIComponent(state.query)}` : '';
+  const r = await api(`/api/notes${qs}`);
+  state.notes = r.notes || [];
+  renderNoteList();
+  if (!state.selectedFile && state.notes.length) {
+    await openNote(state.notes[0].filename);
+  }
+}
+
+async function openNote(filename) {
+  if (state.selectedFile !== filename) {
+    state.speakerFilter = '';
+    state.transcriptQuery = '';
+    state.editingSpeakers = false;
+  }
+  state.selectedFile = filename;
+  renderNoteList();
+  try {
+    state.detail = await api(`/api/note?file=${encodeURIComponent(filename)}`);
+    renderDetail();
+  } catch (err) {
+    showToast(err.message, 4000, true);
+  }
+}
+
+function openSettings() {
+  const st = state.status || {};
+  $('#cfgNaverId').value = '';
+  $('#cfgNaverPw').value = '';
+  $('#cfgNaverId').placeholder = st.hasCredentials ? `저장됨 (${st.naverIdMasked}) · 변경 시 입력` : '네이버 ID 입력';
+  $('#cfgNaverPw').placeholder = st.hasCredentials ? '저장됨 · 변경 시 입력' : '네이버 비밀번호 입력';
+  $('#cfgVaultOut').value = st.vaultOut || '';
+  $('#cfgAutoSync').value = String(st.autoSyncMin ?? 0);
+  $('#cfgSummaryCli').value = st.summaryCli || 'codex';
+  $('#cfgPython').value = st.pythonExe || 'python';
+  $('#cfgAutoSum').checked = Boolean(st.autoSummarizeOnSync);
+  $('#pwStatus').textContent = st.playwrightReady
+    ? 'Playwright 준비됨'
+    : 'Playwright 미설치 (pip install playwright && playwright install chromium)';
+  $('#settingsModal').hidden = false;
+}
+
+function closeSettings() {
+  $('#settingsModal').hidden = true;
+}
+
+async function triggerSync() {
+  const btn = $('#btnSync');
+  btn.disabled = true;
+  btn.textContent = '동기화 중…';
+  try {
+    const r = await api('/api/sync', { method: 'POST', body: { limit: 20 } });
+    const rows = r.results || [];
+    const saved = rows.filter((x) => x.status === 'saved').length;
+    const skipped = rows.filter((x) => x.status === 'skipped_edited').length;
+    showToast(`동기화 완료 · 저장 ${saved}건${skipped ? ` · 편집 보호 ${skipped}건` : ''} (총 ${rows.length}건)`);
+    await Promise.all([loadStatus(), loadNotes()]);
+    if (state.selectedFile) await openNote(state.selectedFile);
+  } catch (err) {
+    showToast(err.message, 5000, true);
+    if (/세션|로그인|401/i.test(err.message)) openSettings();
+  } finally {
+    await loadStatus().catch(() => {});
+  }
+}
+
+async function runAuth(mode) {
+  const btn = mode === 'seed' ? $('#btnSeedLogin') : $('#btnAutoLogin');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = mode === 'seed' ? '브라우저 로그인 대기 중…' : '갱신 중…';
+  try {
+    const r = await api(mode === 'seed' ? '/api/auth/seed' : '/api/auth/auto', { method: 'POST' });
+    showToast(r.message || '네이버 클로바노트 로그인 완료');
+    await loadStatus();
+    if (r.hasSession) closeSettings();
+  } catch (err) {
+    showToast(err.message, 6000, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+// Event bindings
+$('#btnSync').onclick = triggerSync;
+$('#btnSettings').onclick = openSettings;
+$('#btnBannerSetup').onclick = openSettings;
+$('#btnCloseSettings').onclick = closeSettings;
+$('#btnCancelSettings').onclick = closeSettings;
+$('#settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettings(); };
+$('#remoteModal').onclick = (e) => { if (e.target.id === 'remoteModal') $('#remoteModal').hidden = true; };
+$('#hubModal').onclick = (e) => { if (e.target.id === 'hubModal') $('#hubModal').hidden = true; };
+$('#logsModal').onclick = (e) => { if (e.target.id === 'logsModal') $('#logsModal').hidden = true; };
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  closeSettings();
+  $('#remoteModal').hidden = true;
+  $('#hubModal').hidden = true;
+  $('#logsModal').hidden = true;
+});
+
+$('#btnVaultOpen').onclick = async () => {
+  try { await api('/api/open-vault', { method: 'POST' }); }
+  catch (err) { showToast(err.message, 4000, true); }
+};
+
+$('#btnSeedLogin').onclick = () => runAuth('seed');
+$('#btnAutoLogin').onclick = () => runAuth('auto');
+
+$('#settingsForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/config', {
+      method: 'POST',
+      body: {
+        naverId: $('#cfgNaverId').value.trim(),
+        naverPw: $('#cfgNaverPw').value.trim(),
+        vaultOut: $('#cfgVaultOut').value.trim(),
+        autoSyncMin: Number($('#cfgAutoSync').value || 0),
+        autoSummarizeOnSync: Boolean($('#cfgAutoSum').checked),
+        summaryCli: $('#cfgSummaryCli').value,
+        pythonExe: $('#cfgPython').value.trim(),
+      },
+    });
+    showToast('설정을 저장했습니다');
+    await Promise.all([loadStatus(), loadNotes()]);
+  } catch (err) {
+    showToast(err.message, 5000, true);
+  }
+};
+
+$('#btnEditTitle').onclick = () => {
+  if (!state.detail) return;
+  $('#titleEditInput').value = state.detail.title || '';
+  $('.title-edit-row').hidden = true;
+  $('#titleEditForm').hidden = false;
+  $('#titleEditInput').focus();
+};
+
+$('#btnCancelTitle').onclick = () => {
+  $('#titleEditForm').hidden = true;
+  $('.title-edit-row').hidden = false;
+};
+
+$('#titleEditForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!state.detail) return;
+  const title = $('#titleEditInput').value.trim();
+  if (!title) return showToast('제목을 입력하세요', 3000, true);
+  try {
+    await api('/api/note/meta', { method: 'POST', body: { file: state.detail.filename, title } });
+    showToast('노트 제목을 변경했습니다');
+    await Promise.all([loadNotes(), openNote(state.detail.filename)]);
+  } catch (err) {
+    showToast(err.message, 4000, true);
+  }
+};
+
+$('#btnBatchSum').onclick = async () => {
+  try {
+    const r = await api('/api/notes/summarize-batch', {
+      method: 'POST',
+      body: { cli: $('#sumCliSelect').value, limit: 10 },
+    });
+    if (!r.started) return showToast(r.message || '미요약 노트가 없습니다');
+    showToast(`일괄 AI 요약 시작 (${r.total}건)`);
+    await loadStatus();
+  } catch (err) {
+    showToast(err.message, 5000, true);
+  }
+};
+
+$('#btnRemoteSync').onclick = async () => {
+  $('#remoteModal').hidden = false;
+  $('#remoteList').innerHTML = '<div class="empty-state" style="padding:20px"><p class="empty-sub">원격 클로바노트 목록을 불러오는 중…</p></div>';
+  try {
+    const r = await api('/api/notes/remote?limit=50');
+    state.remoteNotes = r.notes || [];
+    $('#remoteCount').textContent = `총 ${state.remoteNotes.length}건 · 미수집 ${state.remoteNotes.filter((n) => !n.synced).length}건`;
+    $('#remoteList').innerHTML = state.remoteNotes.length
+      ? state.remoteNotes.map((n) => `<label class="remote-row">
+          <input type="checkbox" class="remote-chk" value="${esc(n.id)}"${n.synced ? '' : ' checked'}>
+          <div class="remote-row-info">
+            <div class="remote-row-title">${esc(n.title || '(제목 없음)')}</div>
+            <div class="remote-row-sub">
+              <span>${esc(n.date || '-')}</span>
+              ${n.duration ? `<span>${esc(n.duration)}</span>` : ''}
+              <span>${n.synced ? '<span class="pill accent">동기화됨</span>' : '<span class="pill">미수집</span>'}</span>
+            </div>
+          </div>
+        </label>`).join('')
+      : '<div class="empty-state" style="padding:20px"><p class="empty-sub">원격 노트가 없습니다.</p></div>';
+  } catch (err) {
+    $('#remoteList').innerHTML = `<div class="empty-state" style="padding:20px"><p class="empty-sub">${esc(err.message)}</p></div>`;
+  }
+};
+
+$('#btnCloseRemote').onclick = () => { $('#remoteModal').hidden = true; };
+$('#btnCancelRemote').onclick = () => { $('#remoteModal').hidden = true; };
+$('#btnSelectUnsynced').onclick = () => {
+  const byId = new Map(state.remoteNotes.map((n) => [String(n.id), n]));
+  document.querySelectorAll('.remote-chk').forEach((chk) => {
+    const item = byId.get(chk.value);
+    chk.checked = Boolean(item && !item.synced);
+  });
+};
+$('#btnSyncSelected').onclick = async () => {
+  const ids = [...document.querySelectorAll('.remote-chk:checked')].map((c) => c.value).filter(Boolean);
+  if (!ids.length) return showToast('동기화할 노트를 선택하세요', 3000, true);
+  const btn = $('#btnSyncSelected');
+  btn.disabled = true;
+  btn.textContent = '동기화 중…';
+  try {
+    const r = await api('/api/sync', {
+      method: 'POST',
+      body: { noteIds: ids, force: Boolean($('#chkForceRemote').checked) },
+    });
+    const saved = (r.results || []).filter((x) => x.status === 'saved').length;
+    showToast(`선택 동기화 완료 · 저장 ${saved}건 (요청 ${ids.length}건)`);
+    $('#remoteModal').hidden = true;
+    await Promise.all([loadStatus(), loadNotes()]);
+    if (state.selectedFile) await openNote(state.selectedFile);
+  } catch (err) {
+    showToast(err.message, 5000, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '선택 동기화';
+  }
+};
+
+$('#btnSendHub').onclick = async () => {
+  if (!state.detail) return;
+  $('#hubModeSelect').value = state.detail.summary ? 'summary' : 'transcript';
+  const sel = $('#hubTargetSelect');
+  sel.innerHTML = '<option value="new">새 Hub 작업 세션 열기</option>';
+  try {
+    const r = await api('/api/hub/sessions');
+    const sessions = r.sessions || [];
+    if (sessions.length) {
+      sel.innerHTML = sessions.map((s) => `<option value="${esc(s.id)}">[t:${esc(s.id)} · ${esc(s.kind || 'term')}] ${esc(s.title)}${s.busy ? ' (작업 중)' : ''}</option>`).join('')
+        + '<option value="new">+ 새 Hub 작업 세션 열기</option>';
+    }
+  } catch {}
+  $('#hubNewKindWrap').hidden = sel.value !== 'new';
+  $('#hubModal').hidden = false;
+};
+$('#hubTargetSelect').onchange = () => {
+  $('#hubNewKindWrap').hidden = $('#hubTargetSelect').value !== 'new';
+};
+$('#btnCloseHub').onclick = () => { $('#hubModal').hidden = true; };
+$('#btnCancelHub').onclick = () => { $('#hubModal').hidden = true; };
+$('#hubForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!state.detail) return;
+  const target = $('#hubTargetSelect').value;
+  const btn = $('#btnSubmitHub');
+  btn.disabled = true;
+  btn.textContent = '전달 중…';
+  try {
+    const r = await api('/api/hub/send', {
+      method: 'POST',
+      body: {
+        file: state.detail.filename,
+        mode: $('#hubModeSelect').value,
+        termId: target === 'new' ? '' : target,
+        newKind: $('#hubNewKindSelect').value,
+        instruction: $('#hubInstruction').value.trim(),
+      },
+    });
+    $('#hubModal').hidden = true;
+    showToast(`Hub 세션(t:${r.termId || '?'})으로 전달했습니다`);
+  } catch (err) {
+    showToast(err.message, 5000, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '전달 실행';
+  }
+};
+
+$('#btnLogs').onclick = async () => {
+  $('#logsModal').hidden = false;
+  try {
+    const r = await api('/api/logs');
+    const logs = r.logs || [];
+    $('#logsList').innerHTML = logs.length
+      ? logs.map((l) => `<div class="log-row ${esc(l.level || 'info')}">
+          <span class="log-time">${esc(new Date(l.at).toLocaleTimeString())}</span>
+          <span class="log-tag">${esc(l.tag)}</span>
+          <span>${esc(l.message)}</span>
+        </div>`).join('')
+      : '<div class="empty-state" style="padding:20px"><p class="empty-sub">아직 기록된 실행 로그가 없습니다.</p></div>';
+  } catch (err) {
+    $('#logsList').innerHTML = `<div class="empty-state" style="padding:20px"><p class="empty-sub">${esc(err.message)}</p></div>`;
+  }
+};
+$('#btnCloseLogs').onclick = () => { $('#logsModal').hidden = true; };
+$('#btnCloseLogsFoot').onclick = () => { $('#logsModal').hidden = true; };
+
+let searchTimer = null;
+$('#searchInput').oninput = (e) => {
+  state.query = e.target.value.trim();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { void loadNotes(); }, 180);
+};
+
+document.querySelectorAll('.seg-btn[data-filter]').forEach((b) => {
+  b.onclick = () => {
+    state.filter = b.dataset.filter;
+    document.querySelectorAll('.seg-btn[data-filter]').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-selected', String(on));
+    });
+    renderNoteList();
+  };
+});
+
+$('#noteList').onclick = (e) => {
+  const row = e.target.closest('.note-row[data-file]');
+  if (row) void openNote(row.dataset.file);
+};
+
+document.querySelectorAll('.tab[data-tab]').forEach((b) => {
+  b.onclick = () => {
+    state.activeTab = b.dataset.tab;
+    applyTab();
+  };
+});
+
+$('#btnCopyMd').onclick = async () => {
+  if (!state.detail?.markdown) return;
+  try {
+    await navigator.clipboard.writeText(state.detail.markdown);
+    showToast('원본 Markdown을 복사했습니다');
+  } catch {
+    showToast('클립보드 복사에 실패했습니다', 3000, true);
+  }
+};
+
+$('#btnSummarize').onclick = async () => {
+  if (!state.detail?.filename) return;
+  const btn = $('#btnSummarize');
+  btn.disabled = true;
+  btn.textContent = 'AI 요약 중…';
+  try {
+    await api('/api/note/summarize', {
+      method: 'POST',
+      body: { file: state.detail.filename, cli: $('#sumCliSelect').value },
+    });
+    showToast('AI 요약을 저장했습니다');
+    state.activeTab = 'summary';
+    await Promise.all([loadNotes(), openNote(state.detail.filename)]);
+  } catch (err) {
+    showToast(err.message, 5000, true);
+    btn.disabled = false;
+    btn.textContent = 'AI 요약 생성';
+  }
+};
+
+(async () => {
+  try {
+    await loadStatus();
+    await loadNotes();
+  } catch (err) {
+    showToast(err.message || '초기화 실패', 5000, true);
+  }
+})();

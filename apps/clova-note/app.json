@@ -1,0 +1,35 @@
+{
+  "id": "clova-note",
+  "name": "Clova Note Vault",
+  "version": "1.0.0",
+  "description": "Windows PC에서 네이버 클로바노트 전사·화자구분 기록을 Markdown Vault로 자동 동기화하고, 화자별 뷰어와 AI 회의 요약을 제공합니다. (based on hjsh200219/stt)",
+  "usage": "1. 앱을 시작한 뒤 [첫 로그인 (--seed)]로 네이버 보호조치/2FA를 1회 통과합니다.\n2. [지금 동기화]로 클로바노트 전사·화자구분 노트를 Markdown Vault에 적재합니다.\n3. 노트를 클릭해 화자별 전사를 열람하고 [AI 요약 생성]으로 핵심 결정사항·할 일을 정리합니다.",
+  "type": "url",
+  "sidebar": true,
+  "entryUrl": "http://127.0.0.1:{{CLOVA_NOTE_PORT}}/",
+  "healthPath": "/health",
+  "requires": { "ccd": ">=1.0.0" },
+  "store": {
+    "category": "생산성·녹취",
+    "tagline": "네이버 클로바노트 → Windows Markdown Vault · 화자구분 뷰어 · AI 요약"
+  },
+  "settings": [
+    { "key": "CLOVA_NOTE_PORT", "type": "text", "label": "앱 포트", "default": "4790" },
+    { "key": "CLOVANOTE_OUT", "type": "text", "label": "Markdown 저장 폴더 (Vault)", "default": "" },
+    { "key": "CLOVA_NOTE_AUTO_SYNC_MIN", "type": "text", "label": "자동 동기화 주기 (분, 0=끔)", "default": "0" },
+    { "key": "CLOVA_NOTE_SUMMARY_CLI", "type": "select", "label": "AI 요약 CLI", "default": "codex", "options": [
+      { "value": "codex", "label": "Codex" },
+      { "value": "claude", "label": "Claude" },
+      { "value": "agy", "label": "Antigravity (AGY)" }
+    ] },
+    { "key": "CLOVA_NOTE_AUTO_SUMMARIZE", "type": "select", "label": "동기화 시 자동 AI 요약", "default": "0", "options": [
+      { "value": "0", "label": "끄기 (수동 요약)" },
+      { "value": "1", "label": "켜기 (새 노트 자동 요약)" }
+    ] }
+  ],
+  "actions": [
+    { "id": "start", "label": "앱 시작", "kind": "command", "cmd": "node launch.js" },
+    { "id": "stop", "label": "앱 중지", "kind": "command", "cmd": "node stop.js" },
+    { "id": "sync", "label": "클로바노트 지금 동기화", "kind": "command", "cmd": "python -X utf8 scripts/clova_import.py import --limit 20" }
+  ]
+}
