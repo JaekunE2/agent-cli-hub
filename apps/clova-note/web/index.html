@@ -40,6 +40,7 @@
             <button type="button" class="seg-btn active" data-filter="all" role="tab" aria-selected="true">전체</button>
             <button type="button" class="seg-btn" data-filter="summary" role="tab" aria-selected="false">요약됨</button>
             <button type="button" class="seg-btn" data-filter="unsummarized" role="tab" aria-selected="false">미요약</button>
+            <button type="button" class="seg-btn" data-filter="hidden" role="tab" aria-selected="false" hidden>숨긴 노트</button>
           </div>
         </div>
         <div id="listMeta" class="list-meta">불러오는 중…</div>
@@ -77,6 +78,7 @@
               <button type="button" id="btnSummarize" class="btn primary sm">AI 요약 생성</button>
               <button type="button" id="btnSendHub" class="btn sm">Hub 전달</button>
               <button type="button" id="btnCopyMd" class="btn sm">MD 복사</button>
+              <button type="button" id="btnNoteVisibility" class="btn ghost sm" title="Hub 목록 표시만 변경합니다" hidden>목록에서 숨기기</button>
             </div>
           </div>
 

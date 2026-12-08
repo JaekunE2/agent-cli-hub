@@ -418,7 +418,7 @@ function listLocalNotes(vaultOut) {
     try { st = fs.statSync(full); } catch { continue; }
     let note;
     try { note = readNoteContext(vaultOut, full, metaMap); } catch { continue; }
-    const { raw, meta, body, noteId, speakerMap } = note;
+    const { raw, meta, body, noteId, speakerMap, customMeta } = note;
     const parsed = parseTranscriptBody(body);
     const tracked = noteId && syncState[noteId];
     const currentHash = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
@@ -435,6 +435,7 @@ function listLocalNotes(vaultOut) {
       keywords: Array.isArray(meta.keywords) ? meta.keywords : [],
       speakers,
       speakerMap,
+      hiddenFromList: customMeta.hiddenFromList === true,
       segmentCount: parsed.segments.length,
       preview: parsed.segments.slice(0, 2).map((s) => s.text).join(' ').slice(0, 140),
       hasSummary: fs.existsSync(sumPath),
@@ -713,7 +714,7 @@ const server = http.createServer(async (req, res) => {
       let sessionUpdatedAt = null;
       if (hasSession) { try { sessionUpdatedAt = new Date(fs.statSync(sessionFile).mtimeMs).toISOString(); } catch {} }
       const playwrightReady = await checkPlaywright(cfg);
-      const localNotes = listLocalNotes(cfg.vaultOut);
+      const localNotes = listLocalNotes(cfg.vaultOut).filter((n) => !n.hiddenFromList);
       return sendJson(res, 200, {
         ok: true,
         version,
@@ -721,6 +722,7 @@ const server = http.createServer(async (req, res) => {
         hasSession,
         recordingAvailable: true,
         cloudUploadAvailable: true,
+        noteVisibilityAvailable: true,
         sessionUpdatedAt,
         hasCredentials: Boolean(env.NAVER_ID && env.NAVER_PW),
         naverIdMasked: env.NAVER_ID ? `${env.NAVER_ID.slice(0, 2)}***` : '',
@@ -784,6 +786,7 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadAppConfig();
       const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
       let notes = listLocalNotes(cfg.vaultOut);
+      if (url.searchParams.get('includeHidden') !== '1') notes = notes.filter((n) => !n.hiddenFromList);
       if (q) {
         notes = notes.filter((n) =>
           n.title.toLowerCase().includes(q)
@@ -856,6 +859,7 @@ const server = http.createServer(async (req, res) => {
         rawTitle: String(meta.title || parsed.title || path.basename(file, '.md')),
         title: noteTitle(note, parsed.title),
         speakerMap,
+        hiddenFromList: note.customMeta.hiddenFromList === true,
         audioFile: String(meta.audioFile || ''),
         segments: parsed.segments,
         markdown: raw,
@@ -872,6 +876,7 @@ const server = http.createServer(async (req, res) => {
       const patch = {};
       if (typeof b.title === 'string') patch.title = b.title.trim();
       if (b.speakerMap && typeof b.speakerMap === 'object') patch.speakerMap = b.speakerMap;
+      if (typeof b.hiddenFromList === 'boolean') patch.hiddenFromList = b.hiddenFromList;
       const saved = saveNoteMeta(cfg.vaultOut, note, patch);
       addLog('meta', `노트 메타 저장: ${path.basename(file)}`);
       return sendJson(res, 200, { ok: true, ...saved });
@@ -894,7 +899,7 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadAppConfig();
       const cli = normalizeCli(b.cli, cfg.summaryCli);
       const maxCount = Math.max(1, Math.min(30, Number(b.limit || 10) || 10));
-      const targets = listLocalNotes(cfg.vaultOut).filter((n) => !n.hasSummary).slice(0, maxCount);
+      const targets = listLocalNotes(cfg.vaultOut).filter((n) => !n.hiddenFromList && !n.hasSummary).slice(0, maxCount);
       if (!targets.length) return sendJson(res, 200, { ok: true, started: false, total: 0, message: '미요약 노트가 없습니다.' });
 
       runtimeState.batchSummary = { running: true, total: targets.length, done: 0, failed: 0, skipped: 0, current: targets[0].filename };

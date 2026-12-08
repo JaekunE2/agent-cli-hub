@@ -225,6 +225,20 @@ test('Clova server resolves note metadata, serializes summaries, and sends to Hu
     }
     assert.equal(fs.readFileSync(path.join(vault, file), 'utf8'), sample);
 
+    const hidden = await (await api('/api/note/meta', { file, hiddenFromList: true })).json();
+    assert.equal(hidden.meta.hiddenFromList, true);
+    assert.equal(hidden.meta.title, updated.title);
+    assert.deepEqual(hidden.meta.speakerMap, updated.speakerMap);
+    assert.deepEqual((await (await api('/api/notes')).json()).notes, []);
+    const withHidden = await (await api('/api/notes?includeHidden=1')).json();
+    assert.deepEqual(withHidden.notes.map((n) => [n.filename, n.hiddenFromList]), [[file, true]]);
+    assert.equal((await (await api('/api/status')).json()).localNoteCount, 0);
+    assert.equal((await (await api('/api/notes/summarize-batch', {})).json()).started, false);
+    const restored = await (await api('/api/note/meta', { file, hiddenFromList: false })).json();
+    assert.equal(restored.meta.hiddenFromList, false);
+    assert.equal((await (await api('/api/notes')).json()).notes[0].filename, file);
+    assert.equal(fs.readFileSync(path.join(vault, file), 'utf8'), sample);
+
     const legacyFile = 'legacy.md';
     fs.writeFileSync(path.join(vault, legacyFile), sample.replace('noteId: "note-abc-123"', 'clova_note_id: "legacy"'));
     fs.writeFileSync(path.join(vault, '.clova-note-meta.json'), JSON.stringify({

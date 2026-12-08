@@ -20,6 +20,7 @@ const state = {
 
 let batchPollTimer = null;
 let noteRequest = 0;
+let listRequest = 0;
 
 let toastTimer = null;
 function showToast(msg, ms = 3500, danger = false) {
@@ -124,6 +125,8 @@ function renderStatus() {
     badge.innerHTML = '<span class="dot"></span><span>로그인 필요</span>';
   }
   $('#setupBanner').hidden = Boolean(st.hasSession);
+  $('.seg-btn[data-filter="hidden"]').hidden = !st.noteVisibilityAvailable;
+  renderNoteVisibility();
   $('#sumCliSelect').value = st.summaryCli || 'codex';
   renderSyncButton();
 
@@ -168,10 +171,12 @@ function renderSyncButton() {
 
 function renderNoteList() {
   const host = $('#noteList');
-  let list = state.notes;
+  const viewingHidden = state.filter === 'hidden';
+  let list = state.notes.filter((n) => (n.hiddenFromList === true) === viewingHidden);
   if (state.filter === 'summary') list = list.filter((n) => n.hasSummary);
   else if (state.filter === 'unsummarized') list = list.filter((n) => !n.hasSummary);
-  $('#listMeta').textContent = `Vault 노트 ${list.length}건${state.status?.lastSyncAt ? ` · 마지막 동기화 ${new Date(state.status.lastSyncAt).toLocaleTimeString()}` : ''}`;
+  const label = viewingHidden ? '숨긴 노트' : 'Vault 노트';
+  $('#listMeta').textContent = `${label} ${list.length}건${state.status?.lastSyncAt ? ` · 마지막 동기화 ${new Date(state.status.lastSyncAt).toLocaleTimeString()}` : ''}`;
   if (!list.length) {
     host.innerHTML = '<div class="empty-state" style="padding:20px 10px"><p class="empty-sub">표시할 노트가 없습니다.</p></div>';
     return;
@@ -331,6 +336,7 @@ function renderDetail() {
   const kws = Array.isArray(d.meta?.keywords) ? d.meta.keywords : [];
   $('#detailKeywords').innerHTML = kws.map((k) => `<span class="pill">#${esc(k)}</span>`).join('');
 
+  renderNoteVisibility();
   renderSummaryButton();
 
   const audioBar = $('#detailAudioBar');
@@ -361,6 +367,14 @@ function renderDetail() {
   applyTab();
 }
 
+function renderNoteVisibility() {
+  const button = $('#btnNoteVisibility');
+  button.hidden = !state.status?.noteVisibilityAvailable || !state.detail;
+  if (!button.hasAttribute('aria-busy')) {
+    button.textContent = state.detail?.hiddenFromList ? '목록에 복원' : '목록에서 숨기기';
+  }
+}
+
 function renderSummaryButton() {
   const button = $('#btnSummarize');
   if (!state.detail || button.hasAttribute('aria-busy')) return;
@@ -381,15 +395,26 @@ async function loadStatus() {
 }
 
 async function loadNotes() {
+  const request = ++listRequest;
   const query = state.query;
-  const qs = query ? `?q=${encodeURIComponent(query)}` : '';
-  const r = await api(`/api/notes${qs}`);
-  if (query !== state.query) return;
+  const qs = new URLSearchParams({ includeHidden: '1', q: query });
+  const r = await api(`/api/notes?${qs}`);
+  if (request !== listRequest || query !== state.query) return;
   state.notes = r.notes || [];
   renderNoteList();
-  if (!state.selectedFile && state.notes.length) {
-    await openNote(state.notes[0].filename);
+  const first = $('.note-row[data-file]');
+  if (!state.selectedFile && first) {
+    await openNote(first.dataset.file);
   }
+}
+
+function clearSelectedNote() {
+  noteRequest += 1;
+  state.selectedFile = '';
+  state.detail = null;
+  $('#detailAudio').pause();
+  $('.workspace').classList.remove('show-detail');
+  renderDetail();
 }
 
 async function refreshNotes({ status = false, detail = true } = {}) {
@@ -534,6 +559,27 @@ $('#titleEditForm').onsubmit = async (e) => {
   }
 };
 
+$('#btnNoteVisibility').onclick = async (event) => {
+  const file = state.detail?.filename;
+  if (!file || file !== state.selectedFile) return;
+  const hiddenFromList = !state.detail.hiddenFromList;
+  try {
+    await withButtonBusy(event.currentTarget, '저장 중…', async () => {
+      await api('/api/note/meta', { method: 'POST', body: { file, hiddenFromList } });
+      if (state.selectedFile === file) {
+        clearSelectedNote();
+        $('.seg-btn.active').focus();
+      }
+      await refreshNotes({ status: true, detail: false });
+      showToast(hiddenFromList ? '목록에서 숨겼습니다. 숨긴 노트에서 복원할 수 있습니다.' : 'Vault 목록에 복원했습니다');
+    });
+  } catch (err) {
+    showToast(err.message, 4000, true);
+  } finally {
+    renderNoteVisibility();
+  }
+};
+
 $('#btnBatchSum').onclick = async () => {
   try {
     const r = await api('/api/notes/summarize-batch', {
@@ -669,6 +715,8 @@ $('#searchInput').oninput = (e) => {
 
 document.querySelectorAll('.seg-btn[data-filter]').forEach((b) => {
   b.onclick = () => {
+    const viewingHidden = b.dataset.filter === 'hidden';
+    if (state.detail && Boolean(state.detail.hiddenFromList) !== viewingHidden) clearSelectedNote();
     state.filter = b.dataset.filter;
     setActiveOption('.seg-btn[data-filter]', (button) => button === b);
     renderNoteList();
