@@ -398,18 +398,18 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     pushGrp('최근 대화', recHits);
 
     const actions = [
-      { icon: ICO.home, title: '홈', sub: '대시보드 개요', keys: 'home 홈 대시보드 overview', run: () => select({ kind: 'home' }) },
+      { icon: ICO.home, title: '홈', sub: '대시보드 개요 (Ctrl+Shift+1)', keys: 'home 홈 대시보드 overview', run: () => select({ kind: 'home' }) },
       { icon: ICO.plus, title: '새 터미널 열기', sub: 'Claude · Codex · Antigravity · 셸', keys: 'new terminal 새 터미널', run: () => openNewTermDrawer() },
       { icon: ICO.term || ICO.grid, title: '터미널 전체 목록', sub: '열린 터미널 · 최근 대화 · 즐겨찾기', keys: 'terms terminals 터미널 목록', run: () => select({ kind: 'terms' }) },
       { icon: ICO.folder, title: '새 Project 만들기', sub: '목표 · 작업 흐름 설계', keys: 'new project 새 프로젝트', run: () => (typeof projectForm === 'function' ? projectForm() : select({ kind: 'projects' })) },
       { icon: ICO.clock || ICO.calendar, title: '스케줄', sub: '정기 자동 실행 관리', keys: 'schedule schedules 스케줄 자동 실행 cron', run: () => select({ kind: 'schedules' }) },
-      { icon: ICO.grid, title: 'Apps', sub: '설치된 웹·리포트 앱', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
+      { icon: ICO.grid, title: 'Apps', sub: '설치된 웹·리포트 앱 (Ctrl+Shift+4)', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
       { icon: ICO.sun || ICO.grid, title: 'ChatGPT Dots 열기', sub: 'Dot 대화 · 자동화 · MCP 관제', keys: 'dot dots 닷 chatgpt', run: () => select({ kind: 'apps', id: 'chatgpt-dots' }) },
       { icon: ICO.send || ICO.grid, title: 'Dot에 빠른 작업 지시', sub: '현재 화면에서 바로 Dot에게 메시지 전송', keys: 'dot send 닷 지시 전달', run: () => {
         const msg = prompt('ChatGPT Dot에 보낼 작업 지시를 입력하세요:');
         if (msg && msg.trim()) runSlashDot(msg.trim(), {});
       } },
-      { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
+      { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.chart, title: 'AI 사용량', sub: '설정', keys: 'usage ai 사용량 한도 설정 settings', run: () => select({ kind: 'usage' }) },
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },

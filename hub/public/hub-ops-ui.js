@@ -370,9 +370,12 @@
   function openShortcutsModal() {
     const shortcuts = [
       ['Ctrl + K', '커맨드 팔레트 (빠른 이동 · 전체 대화 검색)'],
+      ['Ctrl + P', '파일 빠른 열기'],
+      ['Ctrl + Shift + 1 ~ 4', '홈 / 일정 / 설정 / Apps 이동'],
+      ['Alt + 1 ~ 9 (앱: Ctrl + 1 ~ 9)', '★ 즐겨찾기 1~9번 바로 열기'],
+      ['Ctrl/Alt + Shift + ↑ / ↓', '사이드바의 이전 / 다음 세션으로 이동'],
       ['Alt + J', 'TUI 터미널 ⇄ GUI 채팅 창 즉시 전환'],
       ['Alt + O', '오른쪽 산출물 패널 열기 / 닫기'],
-      ['Alt + Shift + ↑ / ↓', '사이드바의 이전 / 다음 세션으로 이동'],
       ['Ctrl + B', '사이드바 접기 / 펼치기'],
       ['Ctrl + Shift + I', '통합 이벤트 인박스 열기'],
       ['Ctrl + Shift + M', '멀티 세션 관제 & 병렬 비교 열기'],
