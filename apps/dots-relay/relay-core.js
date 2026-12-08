@@ -242,7 +242,7 @@ class RelayEngine {
       const dotId = dotRes.dotId || '';
       const dotName = dotRes.name || 'Dot';
       for (const m of dotRes.messages) {
-        if (m?.from !== 'dot' || !m?.id) continue;
+        if (!m?.id) continue;
         if (this.state.handledDotMsgIds.includes(m.id)) continue;
         const msgMs = toMs(m.createdAt);
         if (msgMs > 0 && msgMs <= wmMs) {
@@ -250,6 +250,26 @@ class RelayEngine {
           continue;
         }
         this.state.handledDotMsgIds.push(m.id);
+        if (m.from === 'user') {
+          const txt = String(m.text || '').trim();
+          const isRelayInjected = /^\[(?:Pickle\s|Hub|Dots|연속\s*왕복|Agent\s*CLI\s*Hub)/i.test(txt);
+          if (txt && !isRelayInjected) {
+            let pausedAny = false;
+            for (const th of Object.values(this.state.threads)) {
+              if (th.state === 'waiting_dots' || th.state === 'waiting_pickle') {
+                th.state = 'paused_user';
+                th.updatedAt = new Date(this.nowFn()).toISOString();
+                pausedAny = true;
+              }
+            }
+            if (pausedAny) {
+              this.state.activePickleTaskId = '';
+              this.pushEvent('pause', 'Dots 사용자 직접 대화 감지 → Pickle 자동 중계 일시정지');
+            }
+          }
+          continue;
+        }
+        if (m.from !== 'dot') continue;
         await this.handleDotMessage(m, { dotId, dotName });
       }
     }
@@ -312,11 +332,11 @@ class RelayEngine {
     // If a Pickle thread is actively awaiting Dots's feedback and Dot replied in plain text (without hub-pickle):
     // forward Dot's feedback to Pickle WITHOUT prematurely closing the thread (only explicit action:done or Pickle done finishes it)
     const activeTid = this.state.activePickleTaskId
-      || Object.values(this.state.threads).find((t) => t.state === 'waiting_dots' || t.state === 'waiting_pickle')?.taskId
+      || Object.values(this.state.threads).find((t) => t.state === 'waiting_dots')?.taskId
       || '';
     if (!pickles.length && !dispatches.length && !reads.length && activeTid) {
       const th = this.state.threads[activeTid];
-      if (th && (th.state === 'waiting_dots' || th.state === 'waiting_pickle')) {
+      if (th && th.state === 'waiting_dots') {
         const replyTxt = String(msg.text || '').trim();
         if (replyTxt) {
           const isExplicitDone = /\[(?:최종\s*완료|협업\s*종료|마무리\s*완료)\]/.test(replyTxt);
