@@ -148,6 +148,16 @@ ${multi ? list + '\n' : ''}- 브라우저: ${base}/android/  (기기 선택 후)
   GET  ${P}/api/apps            설치된 앱     POST ${P}/api/launch {"pkg":"com..."}
   POST ${P}/api/open            {"url":"https://..."}  (브라우저/딥링크)
   POST ${P}/api/install         본문 = APK 파일    POST ${P}/api/uninstall {"pkg"}
+
+### 광고 자동닫기(adcloser) 연동 — 화면 캡처/AI 판단 없이 닫힘 확인
+com.ccd.adcloser(접근성 서비스)가 광고를 닫으면 기기가 신호를 내보냅니다. 캡처해서 보지 말고 이 API로 확인하세요.
+  GET  ${P}/api/adcloser/status   현재 상태 {installed,active,count(누적 닫기),lastClosePkg,lastCloseTs,closeSeq,settleSeq,settleTs,...}
+  GET  ${P}/api/adcloser/wait     닫힘 대기(롱폴). 쿼리: ?timeout=120(초,1~180) &mode=settle|close
+       - mode=settle(기본): 마지막 닫기 후 30초간 추가 닫기가 없을 때(=한 광고 처리 완료) 반환. 광고 하나에 여러 번 닫기가 들어가도 한 번만 신호.
+       - mode=close: 닫기 1건이라도 들어오면 즉시 반환.
+       - 성공 → {"result":"closed", count, lastClosePkg, settleCount, ...}
+       - 타임아웃 → {"result":"timeout", mode, count, waitedMs} → 이때만 피클이 직접 화면 확인 후 리포트 신고.
+  권장 흐름: 광고 앱 실행 → GET /api/adcloser/wait?timeout=120 호출 → closed면 스크립트로 다음 단계, timeout이면 직접 확인.
 순서: ui로 요소 확인 → tap/text → screen.png로 결과 확인. 결제·송금·본인인증·계정 비밀번호 입력은 사용자에게 먼저 물어보세요.
 `;
     },
