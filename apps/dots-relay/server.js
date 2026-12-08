@@ -11,7 +11,6 @@ const gatewayPort = Number(process.env.TS_GATEWAY_PORT || 7795) || 7795;
 
 fs.mkdirSync(root, { recursive: true });
 const controlToken = crypto.randomBytes(24).toString('hex');
-fs.writeFileSync(controlFile, controlToken);
 
 async function hubCall(apiPath, { method = 'GET', body } = {}) {
   const token = readHubToken();
@@ -252,5 +251,6 @@ gatewayServer.listen(gatewayPort, '127.0.0.1', () => {
 });
 
 server.listen(port, '127.0.0.1', () => {
+  fs.writeFileSync(controlFile, controlToken, { mode: 0o600 });
   console.log(`[dots-relay] listening on http://127.0.0.1:${port}`);
 });

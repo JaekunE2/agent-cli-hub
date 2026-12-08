@@ -1,7 +1,7 @@
 {
   "id": "dots-relay",
   "name": "Dots ↔ Pickle 릴레이",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Hub UI 탭을 닫아두어도 백그라운드에서 클라우드 Dots와 로컬 Hub·Pickle 간 양방향 데이터 고도화 루프를 상시 중계합니다.",
   "usage": "내 앱에서 시작하면 백그라운드에서 Dots의 hub-dispatch/hub-read/hub-pickle 지시와 Pickle 수집 결과를 출처 태깅과 함께 양방향 자동 전달합니다 (기본 왕복 상한 50턴, 설정 변경 가능).",
   "type": "url",
@@ -10,7 +10,7 @@
   "healthPath": "/health",
   "requires": { "ccd": ">=1.0.0" },
   "store": {
-    "category": "에이전트·자동화",
+    "category": "연구·자동화",
     "tagline": "백그라운드 Dots ↔ Pickle 양방향 릴레이 · 출처 태깅 · 왕복 상한 설정"
   },
   "settings": [

@@ -330,37 +330,35 @@ class RelayEngine {
     }
 
     // If a Pickle thread is actively awaiting Dots's feedback and Dot replied in plain text (without hub-pickle):
-    // forward Dot's feedback to Pickle WITHOUT prematurely closing the thread (only explicit action:done or Pickle done finishes it)
+    // Forward ordinary feedback only while awaiting it. An explicit completion also ends the active thread while Pickle is working.
     const activeTid = this.state.activePickleTaskId
       || Object.values(this.state.threads).find((t) => t.state === 'waiting_dots')?.taskId
       || '';
     if (!pickles.length && !dispatches.length && !reads.length && activeTid) {
       const th = this.state.threads[activeTid];
-      if (th && th.state === 'waiting_dots') {
-        const replyTxt = String(msg.text || '').trim();
-        if (replyTxt) {
-          const isExplicitDone = /\[(?:최종\s*완료|협업\s*종료|마무리\s*완료)\]/.test(replyTxt);
-          if (isExplicitDone) {
-            th.state = 'finished';
-            this.state.activePickleTaskId = '';
-            await this.hubCall('/api/plugins/pickle/say', {
-              method: 'POST',
-              body: { id: th.taskId, text: `[Dots 최종 정리 · ${dotName} · 출처:Dots]\n${replyTxt}`, by: 'dots' },
-            }).catch(() => {});
-            this.pushEvent('finish', `${th.taskId} Dots 최종 완료로 라운드 마무리 (총 ${th.round}왕복)`);
-          } else {
-            if (th.origin === 'pickle' && th.state === 'waiting_dots') th.round += 1;
-            th.state = th.round >= this.state.maxTurns ? 'paused_limit' : 'waiting_pickle';
-            const displayRound = Math.max(1, th.round);
-            const tag = formatSourceTag({ source: 'dots', dotName, round: displayRound, maxTurns: this.state.maxTurns });
-            await this.hubCall('/api/plugins/pickle/say', {
-              method: 'POST',
-              body: { id: th.taskId, text: `${tag}\n${replyTxt}`, by: 'dots' },
-            }).catch(() => {});
-            this.pushEvent('dot->pickle', `${th.taskId} Dots 피드백 전달 (${th.round}/${this.state.maxTurns}왕복)`);
-          }
-          th.updatedAt = new Date(this.nowFn()).toISOString();
+      const replyTxt = String(msg.text || '').trim();
+      const isExplicitDone = /\[(?:최종\s*완료|협업\s*종료|마무리\s*완료)\]/.test(replyTxt);
+      if (replyTxt && (th?.state === 'waiting_dots' || (isExplicitDone && th?.state === 'waiting_pickle'))) {
+        if (isExplicitDone) {
+          th.state = 'finished';
+          this.state.activePickleTaskId = '';
+          await this.hubCall('/api/plugins/pickle/say', {
+            method: 'POST',
+            body: { id: th.taskId, text: `[Dots 최종 정리 · ${dotName} · 출처:Dots]\n${replyTxt}`, by: 'dots' },
+          }).catch(() => {});
+          this.pushEvent('finish', `${th.taskId} Dots 최종 완료로 라운드 마무리 (총 ${th.round}왕복)`);
+        } else {
+          if (th.origin === 'pickle' && th.state === 'waiting_dots') th.round += 1;
+          th.state = th.round >= this.state.maxTurns ? 'paused_limit' : 'waiting_pickle';
+          const displayRound = Math.max(1, th.round);
+          const tag = formatSourceTag({ source: 'dots', dotName, round: displayRound, maxTurns: this.state.maxTurns });
+          await this.hubCall('/api/plugins/pickle/say', {
+            method: 'POST',
+            body: { id: th.taskId, text: `${tag}\n${replyTxt}`, by: 'dots' },
+          }).catch(() => {});
+          this.pushEvent('dot->pickle', `${th.taskId} Dots 피드백 전달 (${th.round}/${this.state.maxTurns}왕복)`);
         }
+        th.updatedAt = new Date(this.nowFn()).toISOString();
       }
       return;
     }

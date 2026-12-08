@@ -8,15 +8,16 @@ const { version } = require('./app.json');
 
 async function start() {
   const endpoint = `http://127.0.0.1:${port}/health`;
-  const ready = async () => {
+  const health = async () => {
     try {
       const response = await fetch(endpoint, { signal: AbortSignal.timeout(800) });
-      if (!response.ok) return false;
-      const app = await response.json();
-      return app.app === 'dots-relay' && app.version === version;
-    } catch { return false; }
+      return (await response.json().catch(() => null)) || {};
+    } catch { return null; }
   };
-  if (await ready()) return;
+  const ready = (app) => app?.app === 'dots-relay' && app.version === version;
+  const current = await health();
+  if (ready(current)) return;
+  if (current) throw new Error(`포트 ${port}에서 다른 앱 또는 이전 버전이 실행 중입니다.`);
   fs.mkdirSync(root, { recursive: true });
   const log = fs.openSync(path.join(root, 'server.log'), 'a');
   const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
@@ -25,7 +26,7 @@ async function start() {
   fs.closeSync(log);
   await once(child, 'spawn');
   for (let retry = 0; retry < 30; retry++) {
-    if (await ready()) { child.unref(); return; }
+    if (ready(await health())) { child.unref(); return; }
     if (child.exitCode !== null) break;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }

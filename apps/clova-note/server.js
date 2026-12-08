@@ -20,7 +20,7 @@ const WEB_DIR = path.join(__dirname, 'web');
 const SCRIPTS_DIR = path.join(__dirname, 'scripts');
 const IMPORT_SCRIPT = path.join(SCRIPTS_DIR, 'clova_import.py');
 const LOGIN_SCRIPT = path.join(SCRIPTS_DIR, 'clova_login.py');
-const HUB_CCD = path.resolve(__dirname, '..', '..', 'hub', 'ccd.js');
+const HUB_CCD = path.join(process.env.HUB_DIR || path.resolve(__dirname, '..', '..', 'hub'), 'ccd.js');
 const SUPPORTED_CLIS = ['codex', 'claude', 'agy'];
 
 const MIME = {
@@ -525,7 +525,6 @@ function scheduleAutoSync() {
 
 fs.mkdirSync(root, { recursive: true });
 const controlToken = crypto.randomBytes(24).toString('hex');
-fs.writeFileSync(controlFile, controlToken, { encoding: 'utf8', mode: 0o600 });
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
@@ -826,5 +825,6 @@ const server = http.createServer(async (req, res) => {
 
 scheduleAutoSync();
 server.listen(port, '127.0.0.1', () => {
+  fs.writeFileSync(controlFile, controlToken, { encoding: 'utf8', mode: 0o600 });
   console.log(`[clova-note] listening on http://127.0.0.1:${server.address().port}`);
 });
