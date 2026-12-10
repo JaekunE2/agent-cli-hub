@@ -1209,14 +1209,24 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const resultMessages = [];
       const latestReply = d.messages.findLastIndex(m => m.role === 'assistant' && !String(m.text).startsWith('⚙'));
       let resultRequest = '';
-      const directCalls = window.HUB_DIRECT_CLI?.listCalls ? window.HUB_DIRECT_CLI.listCalls(directSessionKey) : [];
+      const toMs = (v) => (typeof v === 'number' ? v : (v ? Date.parse(v) : 0)) || 0;
+      const firstTs = toMs(d.messages[0]?.ts);
+      const lastTs = toMs(d.messages.at(-1)?.ts);
+      const end = b + d.messages.length;
+      const latestPage = end >= (d.total ?? end);
+      const directCalls = (window.HUB_DIRECT_CLI?.listCalls?.(directSessionKey) || []).filter(call => {
+        const anchor = Number(call.afterIndex ?? -1);
+        if (anchor >= 0) return anchor >= b && anchor < end;
+        const time = toMs(call.startedAt || call.ts);
+        return (b === 0 || (firstTs > 0 && time >= firstTs)) &&
+          (latestPage || (time > 0 && lastTs > 0 && time <= lastTs));
+      });
       const emittedDirect = new Set();
       const emitDirect = (entry) => {
         const group = entry.compareId ? directCalls.filter(item => item.compareId === entry.compareId) : [entry];
         for (const item of group) emittedDirect.add(item.id);
         parts.push(window.HUB_DIRECT_CLI.renderGroup(group));
       };
-      const toMs = (v) => (typeof v === 'number' ? v : (v ? Date.parse(v) : 0)) || 0;
       const emitDirectAfter = (idx, nextMsgTs = 0) => {
         for (const dc of directCalls) {
           if (emittedDirect.has(dc.id)) continue;
@@ -1224,12 +1234,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           if (ai >= 0) {
             if (ai <= idx) emitDirect(dc);
           } else {
-            const dcMs = toMs(dc.ts || dc.startedAt);
+            const dcMs = toMs(dc.startedAt || dc.ts);
             if (nextMsgTs > 0 && dcMs > 0 && dcMs <= nextMsgTs) emitDirect(dc);
           }
         }
       };
-      emitDirectAfter(-1, 0);
+      emitDirectAfter(-1, firstTs);
       d.messages.forEach((m, k) => {
         const isMetaNote = m.role === 'assistant' && /^⚙ \[(?:설정|터미널)/.test(m.text);
         const tool = m.role === 'assistant' && m.text.startsWith('⚙') && !isMetaNote;
