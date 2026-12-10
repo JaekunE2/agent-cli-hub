@@ -43,6 +43,8 @@ function openProjectTaskMenu(p, task, anchor, onMove) {
 
 function projectBoard(p) {
   const ico = window.UI_ICO || {};
+  const marks = projectRecentPlan.get(JSON.stringify([p.id, p.scope?.number || '']));
+  const applied = marks ? p.tasks.filter(task => marks.has(task.id)) : [];
   const taskIds = new Set(p.tasks.map((t) => t.id));
   // Show ONLY top-level tasks on the Kanban board; subtasks are shown inside the parent task's Detail Drawer when clicked!
   const topTasks = p.tasks.filter((t) => !(t.parentId && taskIds.has(t.parentId)));
@@ -53,7 +55,8 @@ function projectBoard(p) {
     const chatCnt = (p.subChats?.[t.id] || []).length;
     const menuAria = `${t.title} 메뉴`;
     const collapsed = typeof isTaskCollapsed === 'function' && isTaskCollapsed(p.id, t.id);
-    return `<article class="pj-task${t.autoExclude ? ' is-auto-off' : ''}${collapsed ? ' is-collapsed' : ''}" draggable="true" data-task="${esc(t.id)}" data-kind="${esc(k)}">
+    const mark = marks?.get(t.id);
+    return `<article class="pj-task${t.autoExclude ? ' is-auto-off' : ''}${collapsed ? ' is-collapsed' : ''}${mark ? ' is-plan-applied' : ''}" draggable="true" data-task="${esc(t.id)}" data-kind="${esc(k)}">
       <div class="row" style="justify-content:space-between;gap:6px">
         <div class="row" style="gap:5px;min-width:0;flex-wrap:wrap">${typeof collapseBtnHTML === 'function' ? collapseBtnHTML(collapsed, t.id) : ''}${typeof kindBadgeHTML === 'function' ? kindBadgeHTML(t) : ''}${typeof projectReviewBadgeHTML === 'function' ? projectReviewBadgeHTML(t) : ''}${subs.length ? `<span class="badge" title="클릭해 하위 서브태스크 확인">하위 ${subDone}/${subs.length}</span>` : ''}</div>
         <div class="row" style="gap:4px;flex-shrink:0">
@@ -62,7 +65,7 @@ function projectBoard(p) {
         </div>
       </div>
       <div class="pj-task-head">
-        <button data-edit="${esc(t.id)}" class="pj-title">${esc(t.title)}</button>
+        <button data-edit="${esc(t.id)}" class="pj-title">${esc(t.title)}</button>${mark ? ` <span class="badge">초안 ${mark}</span>` : ''}
       </div>
       ${t.detail ? `<p class="pj-card-desc">${esc(typeof cleanTaskPreview === 'function' ? cleanTaskPreview(t.detail) : t.detail)}</p>` : ''}
       ${t.lastRun || t.launchBlock ? `<div class="row">${projectLastRunHTML(t)}</div>` : ''}
@@ -76,7 +79,9 @@ function projectBoard(p) {
   const host = $('#projectContent');
   host.innerHTML = projectTab === 'flow'
     ? projectFlow(p)
-    : `<div class="pj-board">${projectStages.map(([stage, label]) => {
+    : `${applied.length ? `<details class="pj-plan-applied" open><summary>이번 초안에서 적용한 카드 ${applied.length}개</summary>
+        <ul>${applied.map(task => `<li><button type="button" class="ghost btn-sm" data-plan-applied-task="${esc(task.id)}">${marks.get(task.id)} · ${esc(task.title)}</button></li>`).join('')}</ul></details>` : ''}
+      <div class="pj-board">${projectStages.map(([stage, label]) => {
       const items = topTasks.filter((t) => t.stage === stage);
       const laneCol = typeof isLaneCollapsed === 'function' && isLaneCollapsed(p.id, stage);
       return `<section data-drop="${stage}" class="${laneCol ? 'is-lane-collapsed' : ''}"><h2 class="pj-lane-hd"><button type="button" class="ghost icon-btn btn-sm pj-lane-col" data-toggle-lane="${stage}" title="${laneCol ? '열 펼치기' : '열 접기'}" aria-expanded="${!laneCol}">${laneCol ? '▸' : '▾'}</button><span>${label}</span> <span class="badge">${items.length}</span></h2>${items.map(card).join('') || '<div class="pj-lane-empty">작업을 여기로 이동</div>'}</section>`;
@@ -92,6 +97,12 @@ function projectBoard(p) {
     finally { saving = false; }
   };
   host.onclick = (e) => {
+    const appliedId = e.target.closest('[data-plan-applied-task]')?.dataset.planAppliedTask;
+    if (appliedId) {
+      const task = p.tasks.find(item => item.id === appliedId);
+      if (task) openProjectTaskDrawer(p, task);
+      return;
+    }
     const laneColBtn = e.target.closest('[data-toggle-lane]');
     if (laneColBtn) {
       e.stopPropagation();

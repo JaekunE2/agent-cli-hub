@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { resolveTaskConfig, buildTaskHarnessPrompt } = require('./project-harness');
+const projectImprovement = require('./project-improvement');
 const { versionWorkspace } = require('./version-files');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { AGY_ALTM_RE, agyQueuedPromptAdded, codexHistorySearchActive, dispatchImmediatePrompt, flushNewAgyQueue } = require('./immediate-send');
@@ -95,6 +96,7 @@ async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
 }
 
 const OV_TTL = 2500;
+const projectAccountKey = id => id === 'default' ? '' : (id || '');
 const isNativeSlash = b => b.nativeSlash === true && typeof b.text === 'string'
   && /^\/[\p{L}\p{N}_.:-]+(?: +[^\r\n\t]*)?$/u.test(b.text);
 
@@ -132,7 +134,43 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   let diskLow = null;
 
   const overviewStale = () => { ovAt = 0; recentCache.clear(); };
-  const queuedChat = createQueuedChat(hub, overviewStale, savePromptCheckpoint);
+  const queuedChat = createQueuedChat(hub, overviewStale, async (term, prompt, item) => {
+    const followup = item.projectFollowup;
+    if (followup) {
+      const project = projects.list().find(row => row.id === followup.projectId);
+      const task = project?.tasks.find(row => row.id === followup.taskId);
+      const { projectTask } = term.meta;
+      const workspace = task && versionWorkspace(project, task.version);
+      const cwd = (workspace === project?.cwd && task?.worktreePath) || workspace;
+      if (projectTask?.projectId !== followup.projectId || projectTask.taskId !== followup.taskId
+        || task?.lastRun?.termId !== term.id || task.stage !== 'doing' || task.reviewPaused || (task.version || '') !== followup.version
+        || hub.agentOf(term) !== followup.agent || projectAccountKey(term.account?.id) !== followup.account
+        || !cwd || !term.cwd || path.relative(followup.cwd, cwd) || path.relative(followup.cwd, term.cwd)) {
+        throw new Error('원래 작업 또는 CLI 세션이 바뀌었습니다. 작업 카드를 확인하세요.');
+      }
+      const handoff = task.handoff;
+      if (project.autopilot && handoff?.termId === term.id && handoff.history.at(-1)?.phase === 'confirmed') {
+        const previous = projectDeliveryResult(hub, term);
+        if (!previous || !projects.advanceHandoff(projectTask, term.id, previous.at, 'received')) {
+          throw new Error('앞선 프로젝트 요청의 결과부터 확인하세요.');
+        }
+      }
+    }
+    await savePromptCheckpoint(term, prompt);
+  }, async (term, prompt, { projectFollowup }, at) => {
+    const projectDelivery = { at, digest: fingerprint(prompt) };
+    const saved = await hub.ptyPost(term.id, '/meta', { id: term.id, meta: { projectDelivery } });
+    if (!saved?.ok) throw new Error('전송은 확인했지만 요청 기록을 저장하지 못했습니다.');
+    term.meta.projectDelivery = projectDelivery;
+    term._projectDispatchedAt = at;
+    term._projectBusySeen = true;
+    term._idleStreak = 0;
+    const project = projects.list().find(row => row.id === projectFollowup.projectId);
+    const task = project?.tasks.find(row => row.id === projectFollowup.taskId);
+    if (task?.lastRun?.termId === term.id && task.stage === 'doing') {
+      projects.save(project, { taskRun: { taskId: task.id, run: { ...task.lastRun, startedAt: at } } });
+    }
+  });
   async function savePromptCheckpoint(term, text) {
     if (!term.cwd) return;
     if (isGitWorkspace(term.cwd)) {
@@ -528,7 +566,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return ovBuilding;
   }
 
-  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false } = {}) {
+  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false, improvement } = {}) {
     let b = await body(req);
     const failed = p === '/api/term/new' && b.kind === 'codex' && b.failedTermId
       ? hub.terms.get(String(b.failedTermId)) : null;
@@ -579,8 +617,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const project = projects.list().find((x) => x.id === b.projectId);
       const task = project?.tasks.find((x) => x.id === b.taskId);
       if (!task) return send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' });
-      if (task.stage === 'done') return send(res, 409, { error: '완료된 작업입니다. 상태를 바꾼 뒤 시작하세요.' });
-      if (retry && task.stage !== 'doing') return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
+      if (improvement && ((task.version || '') !== improvement.version || ['review', 'merge'].includes(task.stage))) {
+        return send(res, 409, { error: '작업의 버전 또는 상태가 바뀌었습니다. 카드를 다시 확인하세요.' });
+      }
+      if (improvement && task.after.some(id => project.tasks.find(item => item.id === id)?.stage !== 'done')) {
+        return send(res, 409, { error: '선행 작업이 완료된 뒤 개선 요청을 보낼 수 있습니다.', canRetry: true });
+      }
+      if (task.stage === 'done' && !improvement) return send(res, 409, { error: '완료된 작업입니다. 상태를 바꾼 뒤 시작하세요.' });
+      if (retry && task.stage !== 'doing' && !improvement) return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
       projectTask = { projectId: project.id, taskId: task.id };
       const harnessState = hub.projectHarness?.get ? hub.projectHarness.get() : null;
       const resolved = resolveTaskConfig(project, task, harnessState);
@@ -593,6 +637,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const workspace = versionWorkspace(project, task.version);
       if (!workspace) return send(res, 409, { error: '이 버전에서 이어 작업을 먼저 시작하세요.' });
       const isolated = workspace !== project.cwd;
+      const worktree = !isolated && task.worktreePath;
+      const plannedCwd = worktree || workspace;
       if (isolated && !fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) return send(res, 409, { error: '버전 작업 폴더를 찾을 수 없습니다.' });
       if (isolated && b.resume) {
         const prior = index.get(b.resume);
@@ -600,21 +646,36 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       const existing = [...hub.terms.values()].findLast((t) => {
         const agent = hub.agentOf(t);
-        const sameCli = agent === kind && (t.account?.id || '') === (accountId || '');
+        const sameCli = agent === kind && projectAccountKey(t.account?.id) === projectAccountKey(accountId);
         const sameFallback = task.lastRun?.termId === t.id && task.lastRun?.mcpFallback?.from === kind && agent === project.mcpFallbackAgent;
         return t.exited === null && t.meta.projectTask?.projectId === project.id && t.meta.projectTask.taskId === task.id
-          && (sameCli || sameFallback) && (!isolated || (t.cwd && path.relative(workspace, t.cwd) === ''));
+          && (sameCli || (!improvement && sameFallback))
+          && (!(isolated || improvement) || (t.cwd && path.relative(plannedCwd, t.cwd) === ''));
       });
       const last = hub.terms.get(task.lastRun?.termId);
       projectRoot = project.cwd || workspace;
       projectSource = task.lastRun?.folderSource || (last && execution?.forTerm(last));
-      const worktree = !isolated && task.worktreePath;
-      const plannedCwd = worktree || workspace;
+      if (improvement && !existing && [...hub.terms.values()].some(term => term.exited === null
+        && term.meta?.projectTask?.projectId === project.id && term.meta.projectTask.taskId === task.id)) {
+        return send(res, 409, { error: '이 카드에 다른 CLI 계정이나 작업 폴더의 세션이 열려 있습니다. 해당 터미널을 먼저 확인하세요.' });
+      }
+      if (improvement && !existing && task.lastRun) {
+        const chats = new Set(projects.listSubChats(project.id, task.id).map(chat => chat.sessionId));
+        const recorded = projects.records(project.id).findLast(sid => !chats.has(sid) && projects.recordTask(project.id, sid) === task.id);
+        const sid = (last && hub.termSessionId?.(last)) || task.lastSessionId || recorded;
+        const previous = sid && index?.get(sid);
+        const previousAccount = sid && (projects.recordAccount(project.id, sid) || last?.account?.id || '');
+        if (!previous?.cwd || previous.agent !== kind || projectAccountKey(previousAccount) !== projectAccountKey(accountId)
+          || path.relative(plannedCwd, previous.cwd) !== '') {
+          return send(res, 409, { error: '같은 CLI 계정과 작업 폴더의 이전 세션을 확인할 수 없습니다. 별도 작업으로 시작하세요.' });
+        }
+        b.resume = sid;
+      }
       if (folders !== undefined && requestedCwd) {
         await execution.plan({ folders, cwd: requestedCwd, projectRoot, skipPermissions });
       }
       if (!existing || folders !== undefined) await plan(kind, plannedCwd, b.resume);
-      if (retry && last && task.reviewPaused && deliveryError(task.reviewNote) && projectDeliveryResult(hub, last)) {
+      if (retry && !improvement && last && task.reviewPaused && deliveryError(task.reviewNote) && projectDeliveryResult(hub, last)) {
         return send(res, 200, { ...hub.termInfo(last), existing: true, resultReceived: true });
       }
       if (existing) {
@@ -622,6 +683,23 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (result?.error) return send(res, 502, { error: 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.' });
         const info = await existingInfo(existing);
         if (result || existing.pid) hub.fileRuns?.recoverStart(existing);
+        if (improvement && (info.status === 'busy' || info.needsInput || info.startupBlock || existing._projectDispatchPending
+          || existing._promptSubmission || existing._queuedChatSubmitting || queuedChat.items(existing).length)) {
+          if (improvement.prompt && ['codex', 'claude', 'agy'].includes(kind) && task.stage === 'doing' && !task.reviewPaused
+            && task.lastRun?.termId === existing.id && !info.startupBlock) {
+            try {
+              await execution?.guardTerm(existing);
+              const item = await queuedChat.enqueue(existing, improvement.prompt,
+                prepareProjectPrompt(baseDir, improvement.prompt, existing.meta?.cmd, true), false,
+                { id: improvement.requestId, projectId: project.id, taskId: task.id, version: improvement.version,
+                  agent: kind, account: projectAccountKey(accountId), cwd: plannedCwd });
+              return send(res, 200, { ...info, id: existing.id, queued: true, queueId: item.id });
+            } catch (error) {
+              return send(res, 409, { error: error.message, canRetry: true, termId: existing.id });
+            }
+          }
+          return send(res, 409, { error: '현재 세션의 작업이나 입력이 끝난 뒤 다시 보내세요.', canRetry: true, termId: existing.id });
+        }
         if (!retry || existing._projectDispatchPending) return send(res, 200, { ...info, existing: true });
         if (info.status === 'busy') {
           if (!info.startupBlock && !submitDraft && task.reviewPaused && ['error', 'rejected'].includes(task.reviewStatus)) {
@@ -649,11 +727,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           (draft && !isPlaceholder(draft) && !knownDraft) ||
           (draft == null && task.reviewPaused && task.reviewStatus === 'error')
         );
+        if (improvement && preserveDraft) return send(res, 409, { error: '터미널에 작성 중인 입력이 있습니다.', canRetry: true, termId: existing.id });
         if (info.startupBlock !== 'term-dumb' && !preserveDraft) {
           reuseTerm = existing;
           kind = hub.agentOf(existing);
           mcpFallback = task.lastRun?.mcpFallback;
         }
+        if (improvement && !reuseTerm) return send(res, 409, { error: '기존 터미널에서 입력 상태를 먼저 확인하세요.', canRetry: true, termId: existing.id });
       }
       if (submitDraft && (kind !== 'codex' || String(b.termId || '') !== reuseTerm?.id)) {
         return send(res, 409, { error: 'Codex 입력창에서 작업 내용이 확인되지 않았습니다.' });
@@ -674,7 +754,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         try { launchAccount = hub.projectAccounts.resolve(kind, accountId); } catch (e) { return send(res, 400, { error: e.message }); }
         preparedVault = await prepare(kind);
         const fallback = project.mcpFallbackAgent;
-        if (preparedVault?.blocked?.every(({ reason }) => reason === 'mcp-unsupported')
+        if ((!improvement || improvement.newTask) && preparedVault?.blocked?.every(({ reason }) => reason === 'mcp-unsupported')
           && fallback && fallback !== kind && hub.projectAgents.includes(fallback)
           && (!b.resume || (index?.get(b.resume)?.agent || task.lastRun?.agent) === fallback)) {
           mcpFallback = { from: kind, reason: requiredMcpMessage(preparedVault.blocked) };
@@ -823,7 +903,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     let fileRun;
     if (projectTask && hub.fileRuns) {
       try {
-        fileRun = await hub.fileRuns.prepare(projectTask.projectId, projectTask.taskId, cwd, continueFileRun);
+        fileRun = await hub.fileRuns.prepare(projectTask.projectId, projectTask.taskId, cwd, continueFileRun, { reopen: !!improvement });
       } catch (error) {
         const message = `시작 스냅샷 저장 실패: ${error.message}`;
         const latest = projects.list().find((p) => p.id === projectTask.projectId);
@@ -921,15 +1001,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const latest = projects.list().find((p) => p.id === projectTask.projectId);
       const latestTask = latest?.tasks.find((x) => x.id === projectTask.taskId);
       if (!latestTask) return send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' });
-      if (retry && latestTask.stage !== 'doing') return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
-      const run = { agent: hub.agentOf(t) || b.kind, source: agentSource, termId: t.id, ...(mcpFallback ? { mcpFallback } : {}) };
+      if (improvement && ((latestTask.version || '') !== improvement.version || ['review', 'merge'].includes(latestTask.stage))) {
+        return send(res, 409, { error: '작업 시작 중 버전 또는 상태가 바뀌었습니다. 카드를 다시 확인하세요.' });
+      }
+      if (retry && latestTask.stage !== 'doing' && !improvement) return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
+      const run = { agent: hub.agentOf(t) || b.kind, source: agentSource, termId: t.id, ...(mcpFallback ? { mcpFallback } : {}),
+        ...(improvement ? { startedAt: Date.now() } : {}) };
       if (t.meta?.spawnedAt) run.folderSource = { termKey: `term:${t.id}`, generation: t.meta.spawnedAt };
       if (fileRun) run.fileRunId = fileRun.id;
       projects.save({
         ...latest,
         tasks: latest.tasks.map((x) => x.id === projectTask.taskId ? {
           ...x,
-          stage: x.stage === 'planned' ? 'doing' : x.stage,
+          stage: improvement || x.stage === 'planned' ? 'doing' : x.stage,
+          ...(improvement?.newTask ? { autoExclude: false } : {}),
           ...(retry ? retryReset : {}),
         } : x),
       }, { taskRun: { taskId: projectTask.taskId, run, trackHandoff },
@@ -989,7 +1074,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             }
             overviewStale();
           }
-          t._projectBusySeen = await dispatchTerminalPrompt(hub, t, rawPrompt, { cli, submitDraft, resend: retry });
+          t._projectBusySeen = await dispatchTerminalPrompt(hub, t, rawPrompt, { cli, submitDraft, resend: retry && !improvement });
           t._projectDispatchedAt = dispatchedAt;
           if (trackHandoff && projects.advanceHandoff?.(projectTask, t.id, dispatchedAt, 'confirmed')) overviewStale();
         })().catch((e) => {
@@ -1017,7 +1102,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
   async function startProjectTask(req, res, draft, send, options) {
     const key = `${draft.projectId}:${draft.taskId}`;
-    if (startingTasks.has(key)) return send(res, 409, { error: '작업을 시작하는 중입니다.' });
+    if (startingTasks.has(key)) return send(res, 409, { error: '작업을 시작하는 중입니다.', ...(options?.improvement ? { canRetry: true } : {}) });
     startingTasks.add(key);
     try { return await handleStartOrNewTerm('/api/projects/start', req, res, async () => draft, send, options); }
     catch (error) {
@@ -3130,6 +3215,25 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         else { cmd = 'claude.exe'; if (b.resume) args.push('--resume', b.resume); if (yolo) args.push('--dangerously-skip-permissions'); args.push(...cliModelEffortArgs('claude', b.model, b.effort)); }
       }
       send(res, 200, hub.launchExternalWindow({ cwd, title: `${kind} ${b.resume ? b.resume.slice(0, 8) : ''}`.trim(), cmd, args, openMode: b.openMode || 'external', admin: !!b.admin }));
+      return true;
+    }
+    if (p === '/api/projects/improvement' && req.method === 'POST') {
+      const input = await body(req);
+      const { status, result } = await projectImprovement(projects, input, async improvement => {
+        const { projectId, taskId, prompt, newTask } = improvement;
+        let response;
+        await startProjectTask(req, res, { projectId, taskId, retry: !newTask, skipPermissions: false, _rawPrompt: prompt },
+          (_res, status, data) => { response = { status, data }; }, { improvement });
+        const { status, data } = response;
+        if (status >= 400) return { state: data.canRetry ? 'waiting' : 'failed', error: data.error, termId: data.termId };
+        if (data.queued) return { state: 'queued', termId: data.id, queueId: data.queueId };
+        const term = hub.terms.get(data.id);
+        if (!term?._projectDispatchResult || data.existing) return { state: 'uncertain', termId: data.id, error: '기존 터미널에서 전송을 확인하세요.' };
+        const error = await term._projectDispatchResult;
+        return term.exited !== null || error ? { state: 'uncertain', termId: term.id, error: error || '터미널 연결이 끊어졌습니다.' }
+          : { state: 'sent', termId: term.id };
+      });
+      send(res, status, result);
       return true;
     }
     if ((p === '/api/term/new' || p === '/api/projects/start') && req.method === 'POST') {

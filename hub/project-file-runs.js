@@ -70,11 +70,11 @@ function createFileRuns(hub, root) {
       projects.save({ ...project, tasks }, { fileRun: { ...fileRun, startedAt: Date.now() }, taskRun: { taskId, run, trackHandoff } });
       hub.overviewStale?.();
     },
-    async prepare(projectId, taskId, cwd, continuing) {
+    async prepare(projectId, taskId, cwd, continuing, { reopen = false } = {}) {
       if (await isGit(cwd)) return;
       const project = read(projectId);
       const task = project?.tasks.find((item) => item.id === taskId);
-      if (!task || task.stage === 'done') throw new Error('스냅샷을 준비할 작업을 찾을 수 없습니다.');
+      if (!task || (task.stage === 'done' && !reopen)) throw new Error('스냅샷을 준비할 작업을 찾을 수 없습니다.');
       const active = project.fileRuns?.find((run) => run.id === task.lastRun?.fileRunId);
       if (active?.completingAt && !active.finishedAt) throw new Error('완료 스냅샷을 먼저 저장하세요.');
       if (continuing && active && !active.finishedAt && active.cwd === cwd) return active;

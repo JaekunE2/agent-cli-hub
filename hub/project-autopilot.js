@@ -1130,6 +1130,10 @@ async function checkAutopilotCompletions(hub) {
       }
       const pt = t.meta?.projectTask;
       if (!pt?.projectId || !pt?.taskId || t._projectDispatchPending) continue;
+      if (t.exited === null && (t._queuedChatSubmitting || t.meta.queuedChat?.some(item => item.projectFollowup))) {
+        t._idleStreak = 0;
+        continue;
+      }
       if (t.exited === null && t.pid) hub.fileRuns?.recoverStart(t);
       const cli = hub.agentOf?.(t);
       const screen = t.exited === null ? hub.readTerm?.(t, 40).join('\n') || '' : '';

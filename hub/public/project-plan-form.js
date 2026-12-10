@@ -508,13 +508,96 @@ async function runPlanWithProgress(hostEl, cliName, apiCall, initialStage) {
   }
 }
 
+function projectPlanSelection(tasks, selectedIds) {
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const selected = new Set(selectedIds);
+  const needed = new Set(selected);
+  for (const id of needed) {
+    for (const prerequisite of byId.get(id)?.after || []) needed.add(prerequisite);
+  }
+  return {
+    selected: tasks.filter(task => selected.has(task.id)),
+    missing: tasks.filter(task => needed.has(task.id) && !selected.has(task.id)),
+  };
+}
+
+function renderProjectPlanChanges(preview, tasks, previousSelection) {
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const restored = previousSelection && new Set(previousSelection);
+  preview.removeAttribute('role');
+  preview.innerHTML = `<strong tabindex="-1">카드 변경 초안 · ${tasks.length}개</strong>
+    <p>적용할 카드를 선택하세요. 새 카드는 등록만 합니다.</p>
+    <p data-plan-selection role="status" tabindex="-1"></p>
+    <button type="button" class="btn-sm" data-plan-prerequisites hidden>필요한 선행 카드 함께 선택</button>
+    <ol>${tasks.map(task => {
+      const target = task.planTarget;
+      const checked = restored ? restored.has(task.id) : !target;
+      return `<li><label class="pj-plan-choice"><input type="checkbox" name="planTask" value="${esc(task.id)}"${checked ? ' checked' : ''}>
+        <b>${target ? '기존 카드 수정' : '새 카드'} · ${esc(task.title)}</b></label>
+        <p>${esc(task.detail)}</p>
+        ${target ? `<details><summary>수정 전 내용 보기</summary><b>${esc(target.title)}</b><p>${esc(target.detail)}</p></details>` : ''}
+        ${task.after.length ? `<small>선행 제안 · ${task.after.map(id => esc(byId.get(id)?.title || id)).join(', ')}</small>` : ''}</li>`;
+    }).join('')}</ol>`;
+  const inputs = [...preview.querySelectorAll('[name=planTask]')];
+  const status = preview.querySelector('[data-plan-selection]');
+  const button = preview.querySelector('[data-plan-prerequisites]');
+  const getSelection = () => projectPlanSelection(tasks, inputs.filter(input => input.checked).map(input => input.value));
+  const updateSelection = () => {
+    const { selected, missing } = getSelection();
+    const edits = selected.filter(task => task.planTarget).length;
+    const count = selected.length ? `선택 · 새 카드 ${selected.length - edits}개 · 수정 ${edits}개` : '적용할 카드를 하나 이상 선택하세요.';
+    const text = missing.length ? `${count}. 필요한 선행 카드 · ${missing.map(task => task.title).join(', ')}` : count;
+    if (status.textContent !== text) status.textContent = text;
+    button.hidden = !missing.length;
+  };
+  const notifySelection = () => {
+    updateSelection();
+    preview.dispatchEvent(new Event('project-plan-selection-change'));
+  };
+  inputs.forEach(input => input.addEventListener('change', notifySelection));
+  button.onclick = () => {
+    const missingIds = new Set(getSelection().missing.map(task => task.id));
+    inputs.forEach(input => { if (missingIds.has(input.value)) input.checked = true; });
+    notifySelection();
+    status.focus();
+  };
+  updateSelection();
+  preview.querySelector('strong').focus();
+}
+
+function applyProjectPlanChanges(latest, tasks, selectedIds, version) {
+  const ids = new Set(selectedIds);
+  const proposed = new Map(tasks.map(task => [task.id, task]));
+  const selected = tasks.filter(task => ids.has(task.id));
+  if (!selected.length) throw new Error('적용할 카드를 하나 이상 선택하세요.');
+  const edits = new Map(), additions = [];
+  for (const { planTarget, ...task } of selected) {
+    const missing = task.after.find(id => !ids.has(id));
+    if (missing) throw new Error(`「${task.title}」의 선행 제안 「${proposed.get(missing)?.title || missing}」도 선택하세요.`);
+    if (planTarget) {
+      const current = latest.tasks.find(item => item.id === planTarget.id);
+      if (!current || current.stage !== 'planned' || current.termId || current.lastRun || (current.version || '') !== version
+        || current.title !== planTarget.title || current.detail !== planTarget.detail) return null;
+      edits.set(current.id, { ...current, title: task.title, detail: task.detail });
+    } else {
+      additions.push({ ...task, version, autoExclude: true, after: task.after.map(id => proposed.get(id)?.planTarget?.id || id) });
+    }
+  }
+  return [...latest.tasks.map(task => edits.get(task.id) || task), ...additions];
+}
+
 async function previewProjectPlan(dialog, draft, showPreview) {
   const preview = dialog.querySelector('[data-plan-preview]');
   if (!draft.goal.trim()) throw new Error('목표·완료 기준을 먼저 입력하세요.');
   if (draft.agent === 'cursor') throw new Error('Cursor는 작업 실행에 사용할 수 있습니다. 자동 설계에는 AGY, Claude Code 또는 Codex를 선택하세요.');
+  if (draft.reviewChanges) {
+    const status = await api('/api/projects/plan/status', { requireOk: true });
+    if (!status.reviewChanges) throw new Error('카드 변경 초안은 최신 Hub 서버가 실행된 후에 사용할 수 있습니다.');
+  }
 
   const cliName = typeof providerName === 'function' ? providerName(draft.agent) : draft.agent;
   try {
+    preview.setAttribute('role', 'status');
     const { r, elapsedMs } = await runPlanWithProgress(
       preview,
       cliName,
@@ -526,7 +609,8 @@ async function previewProjectPlan(dialog, draft, showPreview) {
       preview.innerHTML = `<div class="pj-plan-prog done"><div class="pj-plan-prog-top"><span class="pj-plan-stage"><b>✓ 작업 ${r.tasks.length}개 생성 완료</b> · 저장 중…</span><span class="pj-plan-time mono">${fmtPlanElapsed(elapsedMs)} · 100%</span></div><div class="pj-plan-bar"><i style="width:100%"></i></div></div>`;
       return r.tasks;
     }
-    preview.innerHTML = `<strong>작업 흐름 초안 · ${r.tasks.length}개</strong><ol>${r.tasks.map(t => `<li><b>${esc(t.title)}</b><p>${esc(t.detail)}</p>${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
+    if (draft.reviewChanges) renderProjectPlanChanges(preview, r.tasks);
+    else preview.innerHTML = `<strong>작업 흐름 초안 · ${r.tasks.length}개</strong><ol>${r.tasks.map(t => `<li><b>${esc(t.title)}</b><p>${esc(t.detail)}</p>${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
     preview.scrollIntoView({ block: 'nearest' });
     return r.tasks;
   } catch (e) {

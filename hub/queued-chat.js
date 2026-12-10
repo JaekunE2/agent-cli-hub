@@ -7,7 +7,7 @@ const { dispatchTerminalPrompt, codexResumeFailure, submissionBlockMessage, sess
   repairRestoredTerminalInput } = require('./term-manager');
 const { MISSING_SOURCE, codexResumeSessionId } = require('./codex-resume');
 
-function createQueuedChat(hub, onChange, beforeSend) {
+function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
   const updates = new WeakMap();
   const items = term => term.meta?.queuedChat || [];
   const serialize = (term, action) => {
@@ -24,9 +24,10 @@ function createQueuedChat(hub, onChange, beforeSend) {
   };
   const identify = list => list.map(item => item.id ? item : { id: randomUUID(), ...item });
   const pending = term => term.exited === null && hub.terms.get(term.id) === term;
-  const receiptFor = (item, state) => ({ id: item.id, state, at: Date.now(), preview: item.text.slice(0, 160) });
+  const receiptFor = (item, state) => ({ id: item.id, state, at: Date.now(), preview: item.text.slice(0, 160),
+    ...(item.projectFollowup ? { projectFollowup: true } : {}) });
   const recoverySession = (term, item) => {
-    if (term.exited === null || chatQueueState(term, item) !== 'not-sent' || item.code !== MISSING_SOURCE) return '';
+    if (item.projectFollowup || term.exited === null || chatQueueState(term, item) !== 'not-sent' || item.code !== MISSING_SOURCE) return '';
     return codexResumeSessionId(term);
   };
   const read = term => {
@@ -64,10 +65,13 @@ function createQueuedChat(hub, onChange, beforeSend) {
     if (!result?.ok) throw new Error('터미널에 남은 전송 초안을 정리하지 못했습니다.');
     term._pendingPromptDraft = undefined;
   }
-  const enqueue = (term, text, prompt = text, retry = false) => serialize(term, async () => {
+  const enqueue = (term, text, prompt = text, retry = false, projectFollowup) => serialize(term, async () => {
     if (!pending(term)) throw new Error('대기 메시지를 저장할 터미널이 종료됐습니다.');
+    const existing = projectFollowup && items(term).find(item => item.id === projectFollowup.id);
+    if (existing) return existing;
     if (items(term).length >= 20) throw new Error('터미널 대기 메시지가 20개를 넘을 수 없습니다.');
-    const item = { id: randomUUID(), text, ...(prompt !== text && { prompt }), ...(retry && { retry }), at: Date.now() };
+    const item = { id: projectFollowup?.id || randomUUID(), text, ...(prompt !== text && { prompt }), ...(retry && { retry }),
+      ...(projectFollowup && { projectFollowup }), at: Date.now() };
     await save(term, [...identify(items(term)), item]);
     return item;
   });
@@ -87,6 +91,7 @@ function createQueuedChat(hub, onChange, beforeSend) {
           || item.error || (term.exited !== null ? '대기 메시지를 저장할 터미널이 종료됐습니다.'
           : index === 0 && !item.sending ? inputBlock(term, item) : undefined), code: item.code,
         canRecover: Boolean(recoverySession(term, item)),
+        ...(item.projectFollowup && { projectFollowup: true }),
       })),
       receipt: term.meta?.queuedChatReceipt || null, live,
     };
@@ -106,7 +111,8 @@ function createQueuedChat(hub, onChange, beforeSend) {
       await submit(term, queue, index, true);
     } else if (action === 'retry' && pending(term) && ['uncertain', 'not-sent'].includes(state)) {
       await save(term, queue.map((value, i) => i === index
-        ? { id, text: item.text, prompt: item.prompt, at: item.at, retry: true } : value));
+        ? { id, text: item.text, prompt: item.prompt, at: item.at, retry: true,
+          ...(item.projectFollowup && { projectFollowup: item.projectFollowup }) } : value));
     } else if (action === 'skip' || (action === 'confirm' && state === 'uncertain')) {
       if (state !== 'queued') await discardOwnDraft(term, item);
       await save(term, rest, index === 0 ? receiptFor(item, action === 'confirm' ? 'acknowledged' : 'skipped') : undefined);
@@ -141,6 +147,7 @@ function createQueuedChat(hub, onChange, beforeSend) {
     const queue = identify(items(term));
     const [first, ...rest] = queue;
     if (!first || first.sending || first.state) return;
+    if (first.projectFollowup && pending(term) && projectInputBusy(term)) return;
     if (pending(term)) await repairRestoredTerminalInput(hub, term);
     const problem = codexResumeFailure(hub, term);
     if (problem) {
@@ -158,15 +165,18 @@ function createQueuedChat(hub, onChange, beforeSend) {
     const update = (entry) => queue.map((value, i) => i === index ? entry : value);
     term._queuedChatSubmitting = true;
     try {
-      try { await beforeSend(term, prompt); }
+      if (item.projectFollowup && projectInputBusy(term)) return;
+      try { await beforeSend(term, prompt, item); }
       catch (error) {
         await save(term, update({ ...item, state: 'not-sent', error: error.message }));
         return;
       }
       await save(term, update({ ...item, state: undefined, error: undefined, sending: true }));
       try {
-        await dispatchTerminalPrompt(hub, term, prompt, { cli: 'codex', immediate,
+        const startedAt = Date.now();
+        await dispatchTerminalPrompt(hub, term, prompt, { cli: item.projectFollowup?.agent || 'codex', immediate: immediate && !item.projectFollowup,
           resend: !!item.retry || item.state === 'not-sent', repeatSubmit: false });
+        if (item.projectFollowup) await afterSend(term, prompt, item, startedAt);
       } catch (error) {
         await save(term, update({ ...item, state: error.delivery === 'not-sent' ? 'not-sent' : 'uncertain',
           error: error.message, code: error.code }));
@@ -177,6 +187,10 @@ function createQueuedChat(hub, onChange, beforeSend) {
       term._queuedChatSubmitting = false;
       onChange();
     }
+  }
+  function projectInputBusy(term) {
+    const info = hub.termInfo(term);
+    return info.status === 'busy' || info.needsInput || info.startupBlock || (term.lastOutputAt && Date.now() - term.lastOutputAt < 4500);
   }
   const active = new WeakSet();
   function tick() {

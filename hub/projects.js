@@ -73,6 +73,17 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     recordAccount: (id, sid) => read().links[id]?.accounts?.[sid],
     recordTask: (id, sid) => read().links[id]?.tasks?.[sid],
     allSubChats: (projectId) => read().links[projectId]?.subChats || {},
+    improvement(projectId, id) {
+      return read().links[projectId]?.improvements?.[id];
+    },
+    finishImprovement(projectId, id, patch) {
+      const data = read();
+      const receipt = data.links[projectId]?.improvements?.[id];
+      if (!receipt) return null;
+      Object.assign(receipt, patch);
+      write(data);
+      return receipt;
+    },
     vaultRuns(projectId, taskId) {
       const byTask = read().links[projectId]?.vaultRuns;
       return byTask && Object.hasOwn(byTask, taskId) ? byTask[taskId] : [];
@@ -105,6 +116,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         account: String(chat.account || ''),
         model: String(chat.model || ''),
         effort: String(chat.effort || ''),
+        ...(chat.cwd ? { cwd: String(chat.cwd) } : {}),
         sessionId: chat.sessionId ? String(chat.sessionId) : '',
         createdAt: chat.createdAt || Date.now(),
         updatedAt: Date.now(),
@@ -112,6 +124,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
           role: m.role === 'user' ? 'user' : 'assistant',
           text: String(m.text || '').slice(0, 12000),
           ts: m.ts || new Date().toISOString(),
+          ...(typeof m.error === 'string' && m.error ? { error: m.error.slice(0, 1000) } : {}),
         })) : [],
       };
       if (idx >= 0) list[idx] = next;
@@ -334,7 +347,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       write(data);
       return true;
     },
-    save(input, { taskRun, taskLaunchBlock, reviewRun, mergeRun, fileRun } = {}) {
+    save(input, { taskRun, taskLaunchBlock, reviewRun, mergeRun, fileRun, improvement } = {}) {
       const clean = validate(input), data = read(), all = data.projects;
       const old = input.id && all.find(p => p.id === input.id);
       if (input.id && !old) throw new Error('프로젝트를 찾을 수 없습니다.');
@@ -383,6 +396,10 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         else if (!newRun && prior?.launchBlock) task.launchBlock = prior.launchBlock;
       }
       if (fileRuns.size) project.fileRuns = [...fileRuns.values()];
+      if (improvement) {
+        const link = data.links[project.id] ||= { ids: [] };
+        (link.improvements ||= {})[improvement.id] = improvement;
+      }
       if (old) all[all.indexOf(old)] = project; else all.push(project);
       write(data);
       return project;

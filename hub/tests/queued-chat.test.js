@@ -62,6 +62,19 @@ function fixture() {
   };
 }
 
+test('terminal composer follow-up queues while a Codex submission is in flight', async () => {
+  const f = fixture();
+  f.term._promptSubmission = true;
+  const result = await f.send(f.term, 'Next prompt', { defer: false, waitForReady: false, fromTerminalInput: true });
+  assert.equal(result.queued, true);
+  assert.deepEqual(f.term.writes, []);
+  f.term._promptSubmission = false;
+  f.ready();
+  await f.tick();
+  assert.equal(f.term.writes.at(-2), '\x1b[200~Next prompt\x1b[201~');
+  assert.equal((await f.list(f.term)).receipt.state, 'confirmed');
+});
+
 test('an unconfirmed head survives a Hub restart and does not block another session in the same folder', async () => {
   const f = fixture();
   const text = '한글 첫 줄\n두 번째 줄';

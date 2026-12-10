@@ -68,3 +68,138 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
   bindProjectAccounts(dialog, task?.account ?? undefined, p, task?.model || '', task?.effort || '');
   if (focusAgent) dialog.querySelector('[name=agent]').focus();
 }
+
+function projectImprovementHTML(p, task) {
+  const id = esc(`pj-improve-${task?.id || 'project'}`);
+  return `<details class="pj-improvement" data-project-improvement>
+    <summary>${task ? '이 작업에 후속 지시' : '개선 요청'}${!task && p.scope?.number ? ` <span class="ums">v${esc(p.scope.number)}</span>` : ''}</summary>
+    <form method="post" action="/api/projects/improvement" aria-labelledby="${id}-label">
+      <label id="${id}-label" for="${id}">${task ? '추가 지시' : '이 프로젝트에서 개선할 내용'}</label>
+      <textarea id="${id}" name="prompt" rows="2" maxlength="6000" required placeholder="수정할 내용과 확인 기준을 적어주세요"></textarea>
+      <div class="row pj-improvement-actions">
+        ${!task ? `<label>대상 작업 <select name="taskId"><option value="">새 작업</option>${p.tasks.filter(item => !['review', 'merge'].includes(item.stage)).map(item => `<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('')}</select></label>` : ''}
+        <button type="submit" name="action" value="run" class="primary btn-sm">${task ? '이어서 실행' : '작업 만들고 실행'}</button>
+        ${task ? '' : '<button type="submit" name="action" value="register" class="btn-sm">등록만</button><button type="button" class="btn-sm" data-improvement-plan>여러 카드로 나누기</button>'}
+        <span class="ums" role="status" data-improvement-status></span>
+        <button type="button" class="btn-sm" data-improvement-open hidden>터미널 열기</button>
+        <button type="button" class="btn-sm" data-improvement-card hidden>카드 열기</button>
+      </div>
+    </form>
+  </details>`;
+}
+
+function mountProjectImprovement(host, p, task) {
+  const section = host?.querySelector('[data-project-improvement]');
+  if (!section) return;
+  const version = task?.version || p.scope?.number || '';
+  const key = `ach.project-improvement:${p.id}:${version}:${task?.id || ''}`;
+  let draft = {};
+  try { draft = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
+  const form = section.querySelector('form');
+  const input = form.elements.prompt;
+  const status = form.querySelector('[data-improvement-status]');
+  const open = form.querySelector('[data-improvement-open]');
+  const card = form.querySelector('[data-improvement-card]');
+  const target = form.elements.taskId;
+  const run = form.querySelector('[value="run"]');
+  const register = form.querySelector('[value="register"]');
+  const plan = form.querySelector('[data-improvement-plan]');
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(draft)); } catch {} };
+  const taskIdOf = () => task?.id || target?.value || '';
+  const syncButtons = () => {
+    run.textContent = taskIdOf() ? '이어서 실행' : '작업 만들고 실행';
+    if (register) register.disabled = !!taskIdOf();
+    if (plan) plan.hidden = !!taskIdOf();
+  };
+  input.value = draft.prompt || '';
+  if (target && draft.taskId && [...target.options].some(option => option.value === draft.taskId)) target.value = draft.taskId;
+  syncButtons();
+  if (input.value) section.open = true;
+  function updateDraft() {
+    draft = { prompt: input.value, taskId: taskIdOf() };
+    save();
+    status.textContent = '';
+    syncButtons();
+  }
+  input.addEventListener('input', updateDraft);
+  target?.addEventListener('change', updateDraft);
+  if (plan) plan.onclick = () => {
+    if (!form.reportValidity()) return;
+    const full = state.projects?.find(project => project.id === p.id);
+    const original = input.value;
+    if (!full) return;
+    projectFollowupForm(full, false, version, { prompt: original, onApplied: () => {
+      if (input.value !== original) return;
+      input.value = '';
+      updateDraft();
+    } });
+  };
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const prompt = input.value.trim();
+    if (!prompt || input.readOnly) return;
+    const action = e.submitter?.value || 'run';
+    const taskId = taskIdOf();
+    if (draft.action !== action || draft.taskId !== taskId || !draft.id) draft = { prompt: input.value, taskId, action, id: newTaskId() };
+    save();
+    const buttons = [...form.querySelectorAll('button[type="submit"]')];
+    input.readOnly = true;
+    if (target) target.disabled = true;
+    if (plan) plan.disabled = true;
+    buttons.forEach(button => { button.disabled = true; });
+    status.textContent = action === 'register' ? '등록 중…' : '실행 확인 중…';
+    open.hidden = card.hidden = true;
+    try {
+      const result = await api('/api/projects/improvement', { method: 'POST', body: {
+        projectId: p.id, taskId, requestId: draft.id, version, action, prompt,
+      } });
+      if (['registered', 'sent', 'queued'].includes(result.state)) {
+        input.value = '';
+        draft = { taskId };
+        save();
+      }
+      status.textContent = result.error || ({ registered: '카드에 등록했습니다. 자동 진행에서 제외됩니다.',
+        sent: 'CLI에 전달했습니다.', queued: '추가 지시를 대기열에 넣었습니다.',
+        starting: '실행 상태를 확인 중입니다. 같은 요청을 다시 확인할 수 있습니다.' }[result.state] || '요청 상태를 확인하세요.');
+      section.dispatchEvent(new CustomEvent('project-improvement-updated', { bubbles: true }));
+      if (result.taskId) {
+        card.hidden = !!task;
+        card.onclick = async () => {
+          await refreshProjects();
+          const fresh = state.projects?.find(project => project.id === p.id);
+          const next = fresh?.tasks.find(item => item.id === result.taskId);
+          if (next) openProjectTaskDrawer(scopedProject(fresh, version), next);
+          else toast('등록된 카드를 찾지 못했습니다.', 4000, 'danger');
+        };
+        try {
+          await refreshProjects();
+          const latest = state.projects?.find(project => project.id === p.id);
+          if (!task && section.isConnected && latest && state.sel.id === p.id) {
+            const scoped = scopedProject(latest, version);
+            if (target && ![...target.options].some(option => option.value === result.taskId)) {
+              const added = scoped.tasks.find(item => item.id === result.taskId);
+              if (added) target.add(new Option(added.title, added.id));
+            }
+            if (projectTab === 'board') projectBoard(scoped);
+            if (projectTab === 'flow') projectFlow(scoped);
+            if (projectTab === 'versions') projectVersions(latest);
+          }
+        } catch {}
+      }
+      if (result.termId) {
+        open.hidden = false;
+        open.onclick = async () => {
+          await refreshOverview();
+          select({ kind: 'term', id: result.termId, project: p.id, projectVersion: version, projectTab }, 'screen');
+        };
+      }
+    } catch (error) { status.textContent = error.message || '요청 상태를 확인하지 못했습니다. 다시 확인하세요.'; }
+    finally {
+      input.readOnly = false;
+      if (target) target.disabled = false;
+      if (plan) plan.disabled = false;
+      buttons.forEach(button => { button.disabled = false; });
+      syncButtons();
+    }
+  });
+}

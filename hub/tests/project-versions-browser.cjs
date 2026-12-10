@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 
 (async () => {
@@ -22,7 +23,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const { handleProjectRoutes } = require('../routes-projects').createProjectRoutes(hub);
   const fixture = await require('./browser-fixture')(projects, (url, req, res) => {
     if (!(url.pathname === '/api/projects' && req.method === 'POST') &&
-      !/^\/api\/projects\/(refs|floorplan|file-snapshots)(\/|$)/.test(url.pathname)) return false;
+      !/^\/api\/projects\/(refs|floorplan|file-snapshots|version-summary)(\/|$)/.test(url.pathname)) return false;
     return handleProjectRoutes(url.pathname, url, req, res, async () => {
       let data = '';
       for await (const chunk of req) data += chunk;
@@ -207,8 +208,34 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await button('이 버전에 작업 추가').waitFor();
     const restored = projects.list()[0].versions.find((item) => item.number === '2.0.1');
     assert.equal(fs.readFileSync(path.join(restored.workspace, 'run-output.txt'), 'utf8'), 'snapshot result');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const baseCommit = git('rev-parse', 'HEAD');
+    git('add', 'notes.txt');
+    git('commit', '-q', '-m', 'version change');
+    const head = git('rev-parse', 'HEAD');
+    const latest = projects.list().find(item => item.id === project.id);
+    projects.save({ ...latest, versions: [...latest.versions, { number: '4.0.0', goal: 'Git version', baseCommit }],
+      tasks: [...latest.tasks, { ...baseTask, id: 'git-task', title: 'Git version task', version: '4.0.0', stage: 'done' }] });
+    await page.goto(url + ':4.0.0');
+    await page.reload();
+    await button('버전 변경 확인').click();
+    const review = page.getByRole('dialog', { name: 'v4.0.0 변경 확인' });
+    await review.getByText(/Git version task/).waitFor();
+    await review.getByText('커밋에 포함된 변경 파일 1개').click();
+    await review.getByText('notes.txt', { exact: true }).waitFor();
+    assert.equal(await review.getByRole('button', { name: '이 커밋으로 확정' }).count(), 0);
+    git('add', 'current.js');
+    git('commit', '-q', '-m', 'complete');
+    await page.keyboard.press('Escape');
+    await button('버전 변경 확인').click();
+    assert.notEqual(git('rev-parse', 'HEAD'), head);
+    await review.getByRole('button', { name: '이 커밋으로 확정' }).click();
+    await review.waitFor({ state: 'detached' });
+    assert.equal(projects.list().find(item => item.id === project.id).versions.find(item => item.number === '4.0.0').completedCommit, git('rev-parse', 'HEAD'));
     assert.deepEqual(errors, []);
-    console.log('PASS: version save and restore, mobile controls, task snapshot links, and snapshot continuation');
+    console.log('PASS: version save and restore, task snapshot links, and Git version confirmation preview');
   } finally {
     await browser?.close();
     await fixture.close();

@@ -411,20 +411,34 @@ function projectForm(p) {
   bindProjectAccounts(dialog, p?.account || '', null, p?.model || '', p?.effort || '');
 }
 
-function projectFollowupForm(p, versionMode = false, existingVersion = '') {
-  const agent = p.agent === 'cursor' ? 'codex' : p.agent || 'codex';
+function projectFollowupForm(p, versionMode = false, existingVersion = '', improvement) {
+  const initialVersion = p.versions?.find(item => item.number === existingVersion);
+  const cacheKey = `ach.project-plan:${p.id}:${existingVersion}`;
+  const cacheScope = JSON.stringify([p.cwd, initialVersion?.snapshotId, initialVersion?.workspace, improvement?.prompt]);
+  let savedReview;
+  if (improvement) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(cacheKey));
+      if (saved?.scope === cacheScope && typeof saved.draft?.goal === 'string' && Array.isArray(saved.tasks) &&
+        saved.tasks.length && Array.isArray(saved.selected)) savedReview = saved;
+      else sessionStorage.removeItem(cacheKey);
+    } catch {}
+  }
+  const agent = savedReview?.draft.agent || (p.agent === 'cursor' ? 'codex' : p.agent || 'codex');
   let generated, planKey;
+  let reviewDraft = savedReview?.draft;
+  let changedDuringPlanning = false;
   const modeOptions = existingVersion
     ? `<option value="existing" selected>현재 버전 (v${esc(existingVersion)})에 작업 추가</option><option value="version">새 버전으로 버전업</option><option value="followup">기본 작업에 추가</option>`
     : `<option value="followup">일반 후속 작업</option><option value="version"${versionMode ? ' selected' : ''}>버전업</option>`;
   const showVersionInput = !existingVersion && versionMode;
-  const dialog = projectDialog('후속 작업 · 버전업 설계', `
+  const dialog = projectDialog(improvement ? '개선 요청 나누기' : '후속 작업 · 버전업 설계', `
     <p class="ums">${esc(p.name)} · ${esc(p.versions?.find((item) => item.number === existingVersion)?.workspace || p.cwd)}</p>
-    <label>작업 구분<select name="mode">${modeOptions}</select></label>
+    ${improvement ? '' : `<label>작업 구분<select name="mode">${modeOptions}</select></label>`}
     <label data-version-field${showVersionInput ? '' : ' hidden'}>버전 번호<input name="version" maxlength="29" placeholder="1.4.0"${showVersionInput ? ' required' : ' disabled'}></label>
     <label>개선·버전업 목표<textarea name="goal" required maxlength="6000" rows="4" placeholder="추가할 기능과 완료 기준을 적어주세요"></textarea></label>
     ${projectAgentField('설계에 사용할 CLI', agent)}${projectAccountField}${projectModelEffortFields}
-    <p class="ums">기존 목표와 작업 기록을 보존합니다. 자동 진행이 켜져 있으면 추가 후 실행 가능한 작업이 시작됩니다.</p>
+    <p class="ums">${improvement ? '선택한 범위의 새 카드와 대기 카드 수정안을 만듭니다. 기존 카드의 자동 진행 설정은 유지합니다.' : '기존 목표와 작업 기록을 보존합니다. 자동 진행이 켜져 있으면 추가 후 실행 가능한 작업이 시작됩니다.'}</p>
     <div data-plan-preview role="status"></div>`, async (f) => {
     const mode = f.get('mode') || (existingVersion ? 'existing' : 'followup');
     const number = mode === 'existing' ? existingVersion : mode === 'version' ? String(f.get('version') || '').trim().replace(/^v/i, '') : '';
@@ -432,20 +446,40 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '') {
       throw new Error('버전 번호를 1.2.0 형식으로 입력하세요.');
     }
     if (mode === 'version' && p.versions?.some((version) => version.number === number)) throw new Error('이미 등록된 버전 번호입니다.');
+    dialog.querySelector('[role=alert]').textContent = '';
     const selectedAgent = f.get('agent');
     const draft = { projectId: p.id, name: p.name, cwd: p.cwd, goal: f.get('goal').trim(), agent: selectedAgent,
       account: f.get('account') === 'inherit' ? p.account || '' : f.get('account'),
-      model: String(f.get('model') || ''), effort: String(f.get('effort') || ''), ...(mode === 'existing' ? { projectVersion: existingVersion } : {}) };
+      model: String(f.get('model') || ''), effort: String(f.get('effort') || ''), ...(mode === 'existing' ? { projectVersion: existingVersion } : {}),
+      ...(improvement ? { reviewChanges: true } : {}) };
     const key = JSON.stringify([draft, mode, number]);
-    if (!generated || planKey !== key) {
+    if (!generated || (!improvement && planKey !== key)) {
+      changedDuringPlanning = false;
       generated = await previewProjectPlan(dialog, draft, true);
+      if (improvement && changedDuringPlanning) {
+        resetDraftBtn();
+        throw new Error('설계 설정이 변경되었습니다. 카드 초안을 다시 만드세요.');
+      }
       planKey = key;
       const btn = $('.dlg-foot .primary', dialog);
-      btn.textContent = number ? '버전 작업 등록' : '후속 작업 추가';
+      btn.textContent = improvement ? '선택한 변경 적용' : number ? '버전 작업 등록' : '후속 작업 추가';
+      if (improvement) {
+        reviewDraft = draft;
+        storeReview();
+        return false;
+      }
       const pv = dialog.querySelector('[data-plan-preview]');
       if (pv) pv.insertAdjacentHTML('afterbegin', '<p class="ums" style="margin:0 0 8px;color:var(--accent);font-weight:600">초안 생성 완료 — 아래 버튼을 한 번 더 눌러 저장하세요.</p>');
       btn.focus();
       return false;
+    }
+    const selectedIds = f.getAll('planTask');
+    if (improvement) {
+      const { selected, missing } = projectPlanSelection(generated, selectedIds);
+      if (!selected.length || missing.length) {
+        dialog.querySelector('[data-plan-selection]').focus();
+        return false;
+      }
     }
     const r = await api('/api/projects');
     if (r.error) throw new Error(r.error);
@@ -453,11 +487,45 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '') {
     if (!latest || latest.cwd !== draft.cwd) throw new Error('프로젝트 또는 작업 폴더가 변경되었습니다. 후속 작업 설계를 다시 열어주세요.');
     if (mode === 'version' && latest.versions?.some((version) => version.number === number)) throw new Error('이미 등록된 버전 번호입니다.');
     const versions = latest.versions || [];
+    if (improvement) {
+      const current = versions.find(item => item.number === number);
+      if (number && (!current || current.snapshotId !== initialVersion?.snapshotId || current.workspace !== initialVersion?.workspace)) {
+        throw new Error('버전 작업 폴더가 변경되었습니다. 개선 요청을 다시 열어주세요.');
+      }
+      const tasks = applyProjectPlanChanges(latest, generated, selectedIds, number);
+      if (!tasks) {
+        resetDraftBtn();
+        throw new Error('수정할 카드가 변경되었습니다. 최신 카드로 초안을 다시 만드세요.');
+      }
+      const marks = new Map(generated.filter(task => selectedIds.includes(task.id))
+        .map(task => [task.planTarget?.id || task.id, task.planTarget ? '수정' : '추가']));
+      await saveProject({ ...latest, tasks }, 'board', number, () => {
+        projectRecentPlan.set(JSON.stringify([p.id, number]), marks);
+        clearReview();
+        improvement.onApplied?.();
+      });
+      return;
+    }
     const tasks = number ? generated.map((task) => ({ ...task, version: number })) : generated;
     await saveProject({ ...latest, versions: mode === 'version' ? [...versions, { number, goal: draft.goal }] : versions, tasks: [...latest.tasks, ...tasks] }, 'flow', number);
-  }, '', '작업 흐름 생성');
-  const resetDraftBtn = () => {
-    if (generated) $('.dlg-foot .primary', dialog).textContent = '작업 흐름 생성';
+  }, '', improvement ? '카드 초안 만들기' : '작업 흐름 생성');
+  const preview = dialog.querySelector('[data-plan-preview]');
+  const clearReview = () => { try { sessionStorage.removeItem(cacheKey); } catch {} };
+  const storeReview = () => {
+    if (!generated || !reviewDraft) return;
+    const selected = new FormData(dialog.querySelector('form')).getAll('planTask');
+    try { sessionStorage.setItem(cacheKey, JSON.stringify({ scope: cacheScope, tasks: generated, selected, draft: reviewDraft })); } catch {}
+  };
+  const resetDraftBtn = event => {
+    if (event?.target.closest('[data-plan-preview]')) return;
+    changedDuringPlanning = true;
+    if (!generated) return;
+    if (improvement) {
+      generated = null;
+      preview.textContent = '';
+      clearReview();
+    }
+    $('.dlg-foot .primary', dialog).textContent = improvement ? '카드 초안 만들기' : '작업 흐름 생성';
   };
   dialog.querySelector('form')?.addEventListener('input', resetDraftBtn);
   dialog.querySelector('form')?.addEventListener('change', resetDraftBtn);
@@ -475,8 +543,18 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '') {
       api('/api/projects/plan/cancel', { method: 'POST', body: { projectId: p.id, name: p.name } }).catch(() => {});
     }
   });
-  bindProjectAccounts(dialog, agent === p.agent ? p.account || '' : '', p,
-    agent === p.agent ? p.model || '' : '', agent === p.agent ? p.effort || '' : '');
+  bindProjectAccounts(dialog, reviewDraft?.account ?? (agent === p.agent ? p.account || '' : ''), p,
+    reviewDraft?.model ?? (agent === p.agent ? p.model || '' : ''), reviewDraft?.effort ?? (agent === p.agent ? p.effort || '' : ''));
+  if (improvement) {
+    const goal = dialog.querySelector('[name=goal]');
+    goal.value = reviewDraft?.goal ?? improvement.prompt;
+    preview.addEventListener('project-plan-selection-change', storeReview);
+    if (savedReview) {
+      generated = savedReview.tasks;
+      renderProjectPlanChanges(preview, generated, savedReview.selected);
+      $('.dlg-foot .primary', dialog).textContent = '선택한 변경 적용';
+    } else goal.focus();
+  }
 }
 
 function projectSnapshotForm(p, selected, sourceFileRun) {
@@ -488,10 +566,13 @@ function projectSnapshotForm(p, selected, sourceFileRun) {
     while (versions.some((item) => item.number === number));
     if (last[2] > 999999999) number = '';
   }
-  return projectDialog(sourceFileRun ? '스냅샷에서 이어 작업' : '버전 저장', `
+  const tasks = sourceFileRun ? p.tasks.filter(task => task.id === p.fileRuns?.find(run => run.id === sourceFileRun.id)?.taskId)
+    : p.tasks.filter(task => (task.version || '') === (selected?.number || ''));
+  const dialog = projectDialog(sourceFileRun ? '스냅샷에서 이어 작업' : '버전 저장', `
     <p class="ums">${sourceFileRun ? '스냅샷을 새 버전으로 저장하고 작업 폴더를 엽니다.' : '현재 작업 파일을 이 버전의 보관본으로 저장합니다.'}</p>
     <label>버전 번호<input name="version" value="${esc(number)}" placeholder="1.2.0" maxlength="29" required autofocus></label>
-    <label>버전 메모<textarea name="goal" maxlength="6000" rows="3"></textarea></label>`, async (form, button) => {
+    <label>버전 메모<textarea name="goal" maxlength="6000" rows="3"></textarea></label>
+    ${projectVersionResultsHTML(tasks)}`, async (form, button) => {
     const version = form.get('version').trim().replace(/^v/i, '');
     if (!/^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(version)) throw new Error('버전 번호를 1.2.0 형식으로 입력하세요.');
     button.textContent = '저장 중…';
@@ -501,6 +582,42 @@ function projectSnapshotForm(p, selected, sourceFileRun) {
       toast(sourceFileRun ? '이 버전의 작업 폴더를 열었습니다.' : '버전 파일을 저장했습니다.');
     } finally { button.textContent = '저장'; }
   });
+  mountVersionTaskResults(dialog, p.id);
+  return dialog;
+}
+
+function projectVersionResultsHTML(tasks, heading = '카드별 작업 결과') {
+  const checks = { pass: '검증 통과', fail: '검증 실패', running: '검증 중', unknown: '검증 확인 불가' };
+  return tasks.length ? `<section class="pj-version-results"><h4>${esc(heading)}</h4>
+    ${tasks.map(task => {
+      const info = [task.title, projectStages.find(([id]) => id === task.stage)?.[1] || task.stage, checks[task.verification]].filter(Boolean).map(esc).join(' · ');
+      return task.id ? `<details data-version-result="${esc(task.id)}"><summary>${info}</summary>
+        <div data-version-result-body class="ums"></div></details>` : `<p>${info}</p>`;
+    }).join('')}</section>` : '';
+}
+
+function mountVersionTaskResults(dialog, projectId) {
+  for (const detail of dialog.querySelectorAll('[data-version-result]')) {
+    const host = detail.querySelector('[data-version-result-body]');
+    let loaded = false;
+    detail.addEventListener('toggle', async () => {
+      if (!detail.open || loaded) return;
+      loaded = true;
+      host.textContent = '카드 결과를 불러오는 중…';
+      try {
+        const result = await api('/api/projects/task-result?' + new URLSearchParams({ projectId, taskId: detail.dataset.versionResult, changes: 1 }), { requireOk: true });
+        const verification = result.verification;
+        const check = { pass: '통과', fail: '실패', running: '실행 중', unknown: '확인 불가' }[verification?.status];
+        const files = Array.isArray(result.files) ? result.files : [];
+        const label = { snapshot: '카드 실행의 변경 파일', 'working-tree': '현재 작업 폴더의 변경 파일' }[result.source];
+        host.innerHTML = `<p>${check ? `${verification.older ? '이전 실행 검증' : '검증'} · ${check}` : '검증 기록 없음'}</p>
+          ${result.output ? `<details><summary>최근 실행 결과</summary><pre class="mdpre">${esc(result.output)}</pre></details>` : '<p>기록된 응답 없음</p>'}
+          <p>${label ? `${label} ${result.total}개` : esc(result.fileError || '변경 파일 기록 없음')}</p>
+          ${files.length ? `<ul>${files.map(file => `<li>${esc(file.status)} · <code>${esc(file.path)}</code></li>`).join('')}</ul>` : ''}
+          ${result.total > files.length ? '<p>앞의 100개 파일을 표시합니다.</p>' : ''}`;
+      } catch (error) { loaded = false; host.textContent = error.message; }
+    });
+  }
 }
 
 function projectFileRunHistoryHTML(p) {
@@ -585,7 +702,7 @@ function projectVersions(p) {
           <button type="button" class="ghost btn-sm" data-version-task="${esc(task.id)}">${esc(task.title)}</button>
           <div class="row">${stageBadgeHTML(task.stage)} ${needsWorkspace ? '' : projectStartBtnHTML(p, task)}</div>
         </div></li>`).join('')}</ul>` : ''}
-        ${isCur && !version.snapshotId && version.baseCommit && !version.completedCommit && tasks.length && done === tasks.length ? `<button type="button" class="btn-sm" data-finalize-version="${esc(version.number)}">현재 Git 커밋으로 확정</button>` : ''}
+        ${isCur && !version.snapshotId && version.baseCommit ? `<button type="button" class="btn-sm" data-finalize-version="${esc(version.number)}">버전 변경 확인</button>` : ''}
       </section>`;
     }).join('') : !p.fileRuns?.some((run) => run.startedAt) ? '<div class="pj-empty">등록된 버전이 없습니다.</div>' : ''}
     ${selected ? '' : projectFileRunHistoryHTML(p)}`;
@@ -615,7 +732,30 @@ function projectVersions(p) {
     const button = event.target.closest('[data-finalize-version]');
     if (!button) return;
     button.disabled = true;
-    try { await saveProject({ id: p.id, revision: p.revision, finalizeVersion: button.dataset.finalizeVersion }, 'versions'); }
+    try {
+      const number = button.dataset.finalizeVersion;
+      const version = p.versions.find(item => item.number === number);
+      const result = await api('/api/projects/version-summary?' + new URLSearchParams({ projectId: p.id, version: number }), { requireOk: true });
+      if (!button.isConnected) return;
+      const pending = result.tasks.filter(task => task.stage !== 'done').length;
+      const canConfirm = !version.completedCommit && result.baseIncluded && !result.dirty && result.tasks.length > 0 && !pending;
+      const scopedTasks = p.tasks.filter(task => task.version === number);
+      const tasks = result.tasks.map((task, index) => task.id || task.title !== scopedTasks[index]?.title
+        ? task : { ...task, id: scopedTasks[index].id });
+      const contents = `<p class="ums"><code>${esc(result.base.slice(0, 12))}</code> → <code>${esc(result.head.slice(0, 12))}</code></p>
+        ${result.baseIncluded ? '' : '<p>현재 커밋에 버전 시작 커밋이 포함되지 않습니다. 작업 브랜치를 확인하세요.</p>'}
+        ${result.dirty ? '<p>아직 커밋하지 않은 변경이 있습니다. 작업 폴더를 정리한 뒤 확정할 수 있습니다.</p>' : ''}
+        <details><summary>커밋에 포함된 변경 파일 ${result.total}개</summary><ul>${result.files.map(file => `<li><code>${esc(file.path)}</code> · ${esc(file.status)}</li>`).join('')}</ul>${result.total > result.files.length ? '<p class="ums">앞의 100개 파일을 표시합니다.</p>' : ''}</details>
+        ${projectVersionResultsHTML(tasks, `포함 작업 ${tasks.length}개 · 미완료 ${pending}개`)}`;
+      if (canConfirm) {
+        const dialog = projectDialog(`v${number} 변경 확인`, contents, () => saveProject({ id: p.id, revision: p.revision,
+          finalizeVersion: number, expectedHead: result.head }, 'versions'), '', '이 커밋으로 확정');
+        mountVersionTaskResults(dialog, p.id);
+      } else {
+        const drawer = openDrawer({ title: `v${number} 변경 확인`, bodyHTML: contents, footerHTML: '<button data-drw-close>닫기</button>' });
+        mountVersionTaskResults(drawer, p.id);
+      }
+    }
     catch (error) { toast(error.message, 6000, 'danger'); }
     finally { button.disabled = false; }
   };

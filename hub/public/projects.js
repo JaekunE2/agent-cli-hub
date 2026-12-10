@@ -1,4 +1,5 @@
 let projectId = '', projectTab = 'board';
+const projectRecentPlan = new Map();
 const projectStages = [['planned', '대기'], ['doing', '진행'], ['review', '검토'], ['merge', '병합'], ['done', '완료']];
 const projectTaskKinds = [['plan', '설계·기획'], ['dev', '개발·구현'], ['test', '테스트·검증'], ['review', '교차 리뷰·감사'], ['ops', '배포·문서']];
 const projectViews = [
@@ -47,10 +48,11 @@ function projectDraft({ scope, ...draft }) {
   return draft;
 }
 
-async function saveProject(p, tab, version) {
+async function saveProject(p, tab, version, onSaved) {
   const gen = viewGen;
   const r = await api('/api/projects', { method: 'POST', body: projectDraft(p) });
   if (r.error) throw new Error(r.error);
+  onSaved?.();
   if (Array.isArray(r.autoStarted) && r.autoStarted.length) {
     toast(`자동 진행: 후속 작업 ${r.autoStarted.length}개 터미널을 시작했습니다.`);
     if (typeof refreshOverview === 'function') refreshOverview();
@@ -267,26 +269,32 @@ function openProjectTaskDrawer(p, task, focusSubChat = false) {
       ${task.detail ? `<div class="pj-task-instructions">${projectTaskTextHTML(task.detail)}</div>` : '<div class="ums">아직 작성된 작업 지시가 없습니다. 아래 수정 버튼으로 추가할 수 있습니다.</div>'}
     </div>
     <div class="drw-sec" data-task-verification></div>
-    <div class="drw-sec">
-      <div class="drw-lbl">Vault 적용 기록</div>
-      <div data-vault-runs class="ums">적용 기록을 불러오는 중…</div>
-    </div>
-    <div class="drw-sec">
-      <div class="row" style="justify-content:space-between">
-        <div class="drw-lbl" style="margin:0;display:inline-flex;align-items:center;gap:5px">${ico.chat || ''} 서브 개발 채팅 (이 태스크 안에서 바로 대화형 개발)</div>
+    <div class="drw-sec" data-project-task-result></div>
+    ${!['review', 'merge'].includes(task.stage) && (!p.scope?.version?.snapshotId || p.scope.version.workspace) ? projectImprovementHTML(p, task) : ''}
+    <section class="drw-sec pj-subchat-section" aria-labelledby="subChatTitle">
+      <div class="pj-subchat-heading">
+        <h3 id="subChatTitle">${ico.chat || ''} 서브 개발 채팅</h3>
         <select id="scAgentPick" class="btn-sm" aria-label="서브 개발 CLI 선택">
           ${['codex', 'claude', 'agy'].map((id) => `<option value="${id}" ${(cfg.agent === id || (cfg.agent === 'cursor' && id === 'codex')) ? 'selected' : ''}>${esc(providerName(id))}</option>`).join('')}
         </select>
       </div>
       <div class="pj-subchat" id="subChatHost">
-        <div class="pj-subchat-hd" id="subChatHead"></div>
-        <div class="pj-subchat-msgs" id="subChatMsgs"><div class="empty">서브 개발 대화를 불러오는 중…</div></div>
+        <div class="pj-subchat-search" id="subChatSearch" hidden>
+          <input type="search" aria-label="서브 개발 채팅 검색" placeholder="채팅 이름·메시지 검색">
+        </div>
+        <div class="pj-subchat-hd" id="subChatHead" hidden></div>
+        <div class="pj-subchat-msgs" id="subChatMsgs" hidden></div>
         <form class="pj-subchat-bar" id="subChatForm">
-          <textarea id="subChatIn" rows="1" placeholder="이 태스크에서 서브 개발 지시·코드 수정·질문 입력 (Enter 전송 · Shift+Enter 줄바꿈)…"></textarea>
-          <button type="submit" class="primary" id="subChatSend">전송 ↵</button>
+          <textarea id="subChatIn" rows="1" aria-label="서브 개발 메시지" aria-describedby="subChatKeys" placeholder="질문 또는 수정 요청"></textarea>
+          <button type="submit" class="primary" id="subChatSend">전송</button>
         </form>
       </div>
-    </div>
+      <p class="ums pj-subchat-keys" id="subChatKeys">Enter 전송 · Shift+Enter 줄바꿈</p>
+    </section>
+    <details class="drw-sec pj-subchat-vault">
+      <summary class="drw-lbl">Vault 적용 기록</summary>
+      <div data-vault-runs class="ums">적용 기록을 불러오는 중…</div>
+    </details>
     <div class="drw-sec">
       <div class="drw-lbl">담당 CLI · 모델 · 추론 성능</div>
       <div class="row" style="justify-content:space-between">
@@ -321,6 +329,8 @@ function openProjectTaskDrawer(p, task, focusSubChat = false) {
     <button type="button" data-drw-edit>${ico.edit || ''} 수정</button>
     <button type="button" class="primary" data-drw-start>${term ? '메인 터미널 열기 ↗' : '메인 터미널 시작'}</button>`;
   const d = openDrawer({ title: task.title, bodyHTML: body, footerHTML: foot, width: 600 });
+  mountProjectImprovement(d, p, task);
+  mountProjectTaskResult(d, p, task);
   if (typeof mountTaskVerification === 'function') mountTaskVerification($('[data-task-verification]', d), p.id, task.id);
 
   d.addEventListener('click', async (e) => {
@@ -444,65 +454,143 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
   const inEl = $('#subChatIn', d);
   const sendBtn = $('#subChatSend', d);
   const agPick = $('#scAgentPick', d);
+  const search = $('#subChatSearch input', d);
   const vaultHost = d.querySelector('[data-vault-runs]');
   if (!headEl || !msgsEl || !formEl || !inEl) return;
 
   let chats = Array.isArray(p.subChats?.[task.id]) ? [...p.subChats[task.id]] : [];
-  let activeChatId = chats[chats.length - 1]?.id || '';
+  const viewKey = `ach.subchat:${p.id}:${task.id}`;
+  let savedView;
+  try { savedView = JSON.parse(sessionStorage.getItem(viewKey)); } catch {}
+  let activeChatId = savedView?.id === '' || chats.some(chat => chat.id === savedView?.id)
+    ? savedView.id : chats[chats.length - 1]?.id ?? null;
   let activeTurn = null;
+  let submission = null;
   let pollTimer = null;
+  let syncing = false;
+  let branching = false;
+  let messageActions = false;
+  let chatRevision = 0;
   let vaultRunCount = -1;
+  let lastHeader = '', lastMessages = '';
+  const drafts = new Map(Object.entries(savedView?.drafts || {}).filter(([, value]) => typeof value === 'string'));
+  const saveView = () => {
+    if (activeChatId === null) return;
+    if (inEl.value) drafts.set(activeChatId, inEl.value);
+    else drafts.delete(activeChatId);
+    try { sessionStorage.setItem(viewKey, JSON.stringify({ id: activeChatId, drafts: Object.fromEntries(drafts) })); } catch {}
+  };
+  const progress = document.createElement('div');
+  progress.className = 'pj-sc-msg assistant';
 
   const curChat = () => chats.find((c) => c.id === activeChatId) || null;
   const renderMsgHTML = (txt) => (typeof md === 'function' ? md(String(txt || '')) : esc(String(txt || '')));
+  const resizeInput = () => {
+    inEl.style.height = '';
+    if (inEl.value) inEl.style.height = `${inEl.scrollHeight + inEl.offsetHeight - inEl.clientHeight}px`;
+  };
 
-  const paint = () => {
+  const paint = (follow = false) => {
     if (!d.isConnected) return;
     const cur = curChat();
-    if (cur && agPick && !activeTurn) agPick.value = cur.agent || cfg.agent || 'codex';
-    const tabsHTML = chats.map((c, idx) =>
-      `<button type="button" class="pj-subchat-tab${c.id === activeChatId ? ' on' : ''}" data-sc-tab="${esc(c.id)}" title="${esc(c.title)}">#${idx + 1} ${esc(c.title)}</button>`
-    ).join('');
-    headEl.innerHTML = `<div class="pj-subchat-tabs">
-        ${tabsHTML}
-        <button type="button" class="ghost btn-sm" data-sc-new="1" title="이 태스크 안에 새 서브 개발 채팅 시작">${ico.plus || ''} 새 채팅</button>
+    const pendingHere = submission && submission.chatId === activeChatId;
+    const turn = (activeTurn?.chatId && (activeTurn.chatId === activeChatId || (pendingHere && !activeChatId)))
+      ? activeTurn : pendingHere ? submission : null;
+    sendBtn.disabled = !!(submission || activeTurn || branching);
+    if (cur && agPick) agPick.value = cur.agent || cfg.agent || 'codex';
+    if (agPick) agPick.disabled = !!cur || !!pendingHere;
+    const query = search.value.trim().toLocaleLowerCase();
+    search.parentElement.hidden = chats.length < 2;
+    const tabsHTML = chats.map((c, idx) => !query || c.title.toLocaleLowerCase().includes(query) ||
+      (c.messages || []).some(m => m.text.toLocaleLowerCase().includes(query)) ?
+      `<button type="button" class="pj-subchat-tab${c.id === activeChatId ? ' on' : ''}" aria-pressed="${c.id === activeChatId}" data-sc-tab="${esc(c.id)}" title="${esc(c.title)}">#${idx + 1} ${esc(c.title)}</button>`
+      : '').join('');
+    const header = `<div class="pj-subchat-tabs">
+        ${tabsHTML || (query ? '<span class="ums" role="status">일치하는 채팅이 없습니다.</span>' : '')}
+        <button type="button" class="ghost btn-sm" data-sc-new="1" aria-pressed="${activeChatId === ''}" title="이 태스크 안에 새 서브 개발 채팅 시작">${ico.plus || ''} 새 채팅</button>
       </div>
       <div class="row" style="gap:4px">
-        ${cur?.sessionId ? `<button type="button" class="ghost btn-sm" data-sc-open-term="${esc(cur.sessionId)}" data-sc-open-ag="${esc(cur.agent)}" title="이 대화를 대화형 터미널에서 이어서 열기">${ico.external || ''} 터미널로</button>` : ''}
-        ${cur ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-del="${esc(cur.id)}" title="이 서브 채팅 삭제" aria-label="서브 채팅 삭제">${ico.close || '✕'}</button>` : ''}
+        ${cur?.sessionId ? `<button type="button" class="ghost btn-sm" data-sc-open-term="${esc(cur.sessionId)}" data-sc-open-ag="${esc(cur.agent)}"${turn ? ' disabled' : ''} title="이 대화를 대화형 터미널에서 이어서 열기">${ico.external || ''} 터미널로</button>` : ''}
+        ${cur && messageActions ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-rename aria-label="채팅 이름 변경" title="채팅 이름 변경"${turn ? ' disabled' : ''}>${ico.edit || '이름 변경'}</button>` : ''}
+        ${cur ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-del="${esc(cur.id)}"${turn ? ' disabled' : ''} title="이 서브 채팅 삭제" aria-label="서브 채팅 삭제">${ico.close || '✕'}</button>` : ''}
       </div>`;
+    if (header !== lastHeader) {
+      const focusedTab = headEl.contains(document.activeElement) ? document.activeElement.dataset.scTab : '';
+      headEl.innerHTML = lastHeader = header;
+      if (focusedTab) [...headEl.querySelectorAll('[data-sc-tab]')].find(button => button.dataset.scTab === focusedTab)?.focus({ preventScroll: true });
+    }
+    headEl.hidden = !chats.length;
 
     const msgs = cur?.messages || [];
-    const rows = msgs.map((m) => {
+    const lastUser = msgs.findLast(msg => msg.role === 'user');
+    const optimistic = pendingHere && (!lastUser || lastUser.text !== submission.prompt || lastUser.ts === submission.lastTs);
+    const rows = (optimistic ? [...msgs, { role: 'user', text: submission.prompt }] : msgs).map((m, index) => {
+      if (m.error) return `<div class="pj-sc-msg assistant pj-sc-error">
+        <b>실행 실패</b><span>${esc(m.error)}</span>
+        ${index === msgs.length - 1 && !submission && !activeTurn ? `<button type="button" class="btn-sm" data-sc-retry="${esc(m.ts)}">다시 시도</button>` : ''}
+      </div>`;
+      const actions = index < msgs.length && m.text ? `<div class="pj-sc-actions">
+        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="copy" aria-label="${esc('메시지 복사')} #${index + 1}" title="메시지 복사">${ico.copy || '복사'}</button>
+        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="quote" aria-label="${esc('이 메시지 참조')} #${index + 1}" title="${esc('이 메시지 참조')}"${submission ? ' disabled' : ''}>${ico.reply || '참조'}</button>
+        ${messageActions ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="branch" aria-label="${esc('이 메시지에서 분기')} #${index + 1}" title="${esc('이 메시지에서 분기')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.branch || '분기'}</button>` : ''}
+        ${messageActions && m.role === 'user' ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="edit" aria-label="${esc('수정 후 재실행')} #${index + 1}" title="${esc('수정 후 재실행')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.edit || '수정'}</button>` : ''}
+      </div>` : '';
       if (m.role === 'user') {
-        return `<div class="pj-sc-msg user">${esc(m.text)}</div>`;
+        return `<div class="pj-sc-msg user"><div>${esc(m.text)}</div>${actions}</div>`;
       }
       const agName = providerName(cur?.agent || agPick?.value || cfg.agent);
       return `<div class="pj-sc-msg assistant">
-        <div class="pj-sc-meta">${typeof agentIcon === 'function' ? agentIcon(cur?.agent || cfg.agent) : ''}<b>${esc(agName)}</b></div>
+        <div class="pj-sc-meta">${typeof agentIcon === 'function' ? agentIcon(cur?.agent || cfg.agent) : ''}<b>${esc(agName)}</b>${actions}</div>
         <div>${renderMsgHTML(m.text)}</div>
       </div>`;
     });
 
-    if (activeTurn) {
-      const sec = Math.max(0, Math.floor((activeTurn.elapsedMs || 0) / 1000));
-      const logs = (activeTurn.logs || []).map((l) => `<div>${esc(l)}</div>`).join('');
-      rows.push(`<div class="pj-sc-msg assistant">
-        <div class="pj-sc-meta"><span class="dot busy"></span><b>${esc(providerName(activeTurn.agent || cfg.agent))}</b> · ${esc(activeTurn.stage || '작업 중…')} (${sec}초)</div>
-        ${logs ? `<div class="pj-plan-log" style="margin-top:4px">${logs}</div>` : ''}
-      </div>`);
-    }
-
-    msgsEl.innerHTML = rows.length
-      ? rows.join('')
-      : `<div class="empty" style="margin:auto;text-align:center;padding:24px 12px"><b>이 태스크 전용 서브 개발 채팅창입니다.</b><br>코드 작성·수정·디버깅·부분 기능 실험을 아래 입력창에 바로 지시해 보세요.</div>`;
-    msgsEl.scrollTop = msgsEl.scrollHeight;
+    const messages = rows.join('');
+    const previousScroll = msgsEl.scrollTop;
+    const atBottom = msgsEl.scrollHeight - previousScroll - msgsEl.clientHeight < 36;
+    if (messages !== lastMessages) msgsEl.innerHTML = lastMessages = messages;
+    if (turn) {
+      const sec = Math.max(0, Math.floor((turn.elapsedMs || 0) / 1000));
+      const logs = (turn.logs || []).map((l) => `<div>${esc(l)}</div>`).join('');
+      progress.innerHTML = `<div class="pj-sc-meta"><span class="dot busy"></span><b>${esc(providerName(turn.agent || cfg.agent))}</b> · ${esc(turn.stage || '작업 중…')} (${sec}초)</div>
+        ${turn.reply ? `<div class="pj-sc-partial">${esc(turn.reply)}</div>` : ''}
+        ${logs ? `<div class="pj-plan-log" style="margin-top:4px">${logs}</div>` : ''}`;
+      if (progress.parentNode !== msgsEl) msgsEl.append(progress);
+    } else progress.remove();
+    msgsEl.hidden = !rows.length && !turn;
+    msgsEl.scrollTop = follow || atBottom ? msgsEl.scrollHeight : previousScroll;
   };
 
+  msgsEl.addEventListener('click', event => {
+    const retry = event.target.closest('[data-sc-retry]');
+    if (retry) { void submitMsg(retry.dataset.scRetry); return; }
+    const button = event.target.closest('[data-sc-message]');
+    if (!button) return;
+    const index = Number(button.dataset.scMessage);
+    const message = curChat()?.messages?.[index];
+    if (!message?.text) return;
+    if (button.dataset.scAction === 'copy') { void copyText(message.text); return; }
+    if (['branch', 'edit'].includes(button.dataset.scAction)) {
+      void branchChat(index, message, button.dataset.scAction === 'edit');
+      return;
+    }
+    if (inEl.disabled) return;
+    const quote = window.messageQuote.normalize(message.text);
+    inEl.value = `${window.messageQuote.block({ ...quote, index: index + 1 })}\n\n${inEl.value}`;
+    resizeInput();
+    inEl.focus();
+    inEl.setSelectionRange(inEl.value.length, inEl.value.length);
+    if (quote.truncated) toast('긴 메시지의 처음 2,400자를 인용했습니다.');
+  });
+
   const syncFromServer = async () => {
-    if (!d.isConnected) { clearInterval(pollTimer); return; }
+    if (!d.isConnected) { clearTimeout(pollTimer); return; }
+    if (syncing) return;
+    syncing = true;
+    const revision = chatRevision;
     try {
       const r = await api(`/api/projects/task-chat?projectId=${encodeURIComponent(p.id)}&taskId=${encodeURIComponent(task.id)}`);
+      if (!d.isConnected || revision !== chatRevision) return;
       if (Array.isArray(r.vaultRuns) && vaultRunCount !== r.vaultRuns.length) {
         vaultRunCount = r.vaultRuns.length;
         paintTaskVaultRuns(vaultHost, r.vaultRuns);
@@ -510,32 +598,88 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
       if (Array.isArray(r.chats)) {
         chats = r.chats;
         if (p.subChats) p.subChats[task.id] = chats;
-        if (!activeChatId && chats.length) activeChatId = chats[chats.length - 1].id;
+        if (activeChatId === null) {
+          activeChatId = chats.some(chat => chat.id === savedView?.id) ? savedView.id : chats[chats.length - 1]?.id ?? '';
+          inEl.value = drafts.get(activeChatId) || '';
+          resizeInput();
+        }
       }
       activeTurn = r.active || null;
+      messageActions = r.messageActions === true;
       paint();
     } catch {
       if (vaultRunCount < 0) vaultHost.textContent = 'Vault 적용 기록을 불러오지 못했습니다.';
+    } finally {
+      syncing = false;
+      clearTimeout(pollTimer);
+      if (d.isConnected && (submission || activeTurn)) pollTimer = setTimeout(syncFromServer, 900);
     }
   };
 
+  const moveToChat = (id) => {
+    drafts.set(activeChatId, inEl.value);
+    activeChatId = id;
+    inEl.value = drafts.get(id) || '';
+    resizeInput();
+    saveView();
+    paint(true);
+  };
+  const branchChat = async (index, message, edit) => {
+    if (submission || activeTurn || branching) return;
+    const sourceId = activeChatId;
+    branching = true;
+    paint();
+    try {
+      const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+        projectId: p.id, taskId: task.id, chatId: sourceId, branchFrom: { index, ts: message.ts, edit },
+      } });
+      chatRevision++;
+      chats = r.chats;
+      if (p.subChats) p.subChats[task.id] = chats;
+      if (edit) drafts.set(r.chat.id, message.text);
+      if (d.isConnected && activeChatId === sourceId) {
+        moveToChat(r.chat.id);
+        inEl.focus();
+      }
+    } catch (error) { toast(error.message, 5000, 'danger'); }
+    finally { branching = false; paint(); }
+  };
   headEl.onclick = async (e) => {
     const tabBtn = e.target.closest('[data-sc-tab]');
-    if (tabBtn) { activeChatId = tabBtn.dataset.scTab; paint(); return; }
+    if (tabBtn) { moveToChat(tabBtn.dataset.scTab); return; }
     if (e.target.closest('[data-sc-new]')) {
-      activeChatId = '';
-      paint();
+      search.value = '';
+      moveToChat('');
       inEl.focus();
+      return;
+    }
+    if (e.target.closest('[data-sc-rename]')) {
+      const chat = curChat();
+      if (!chat) return;
+      projectDialog('채팅 이름 변경', `<label>채팅 이름<input name="title" required maxlength="120" value="${esc(chat.title)}" autofocus></label>`, async form => {
+        const r = await api('/api/projects/task-chat', { method: 'PATCH', requireOk: true, body: {
+          projectId: p.id, taskId: task.id, chatId: chat.id, title: form.get('title'),
+        } });
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        search.value = '';
+        paint();
+      });
       return;
     }
     const delBtn = e.target.closest('[data-sc-del]');
     if (delBtn) {
       const cid = delBtn.dataset.scDel;
       const r = await api('/api/projects/task-chat', { method: 'DELETE', body: { projectId: p.id, taskId: task.id, chatId: cid } });
+      if (r.error) return toast(r.error, 5000, 'danger');
       if (Array.isArray(r.chats)) {
+        chatRevision++;
         chats = r.chats;
         if (p.subChats) p.subChats[task.id] = chats;
-        activeChatId = chats[chats.length - 1]?.id || '';
+        if (activeChatId === cid) moveToChat(chats[chats.length - 1]?.id || '');
+        drafts.delete(cid);
+        saveView();
         paint();
       }
       return;
@@ -544,8 +688,10 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
     if (termBtn) {
       const sid = termBtn.dataset.scOpenTerm;
       const ag = termBtn.dataset.scOpenAg || cfg.agent || 'codex';
+      const chat = curChat();
       termBtn.disabled = true;
-      const t = await api('/api/term/new', { method: 'POST', body: { kind: ag, resume: sid, cwd: p.scope?.version?.workspace || p.cwd, skipPermissions: true } });
+      const t = await api('/api/term/new', { method: 'POST', body: { kind: ag, resume: sid,
+        cwd: chat?.cwd || p.scope?.version?.workspace || task.worktreePath || p.cwd, ...(chat?.account ? { account: chat.account } : {}), skipPermissions: true } });
       termBtn.disabled = false;
       if (t.error) return toast(t.error, 5000, 'danger');
       d.close();
@@ -554,30 +700,26 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
     }
   };
 
-  const submitMsg = async () => {
-    const prompt = inEl.value.trim();
-    if (!prompt || sendBtn.disabled) return;
+  const submitMsg = async (retryTs = '') => {
+    const prompt = retryTs ? curChat()?.messages?.at(-2)?.text : inEl.value.trim();
+    if (!prompt || submission || activeTurn || branching) return;
     const chosenAgent = agPick ? agPick.value : (cfg.agent || 'codex');
+    const current = curChat();
+    if (current && current.agent !== chosenAgent) return toast('다른 CLI로 작업하려면 새 채팅을 시작하세요.', 4000, 'danger');
     const tokenValue = $('#projectTokens b');
-    inEl.value = '';
-    inEl.style.height = '';
-    sendBtn.disabled = true;
-    inEl.disabled = true;
-
-    // Optimistic user bubble + active indicator
-    let cur = curChat();
-    if (!cur) {
-      cur = { id: 'pending', title: prompt.slice(0, 40), agent: chosenAgent, messages: [{ role: 'user', text: prompt }] };
-      chats.push(cur);
-      activeChatId = 'pending';
-    } else {
-      cur.messages = [...(cur.messages || []), { role: 'user', text: prompt }];
+    const chatId = activeChatId = current?.id || '';
+    let completedChatId = chatId;
+    submission = { chatId, prompt, lastTs: current?.messages?.findLast(msg => msg.role === 'user')?.ts, agent: chosenAgent, stage: 'CLI 실행 준비 중…' };
+    if (!retryTs) {
+      drafts.delete(chatId);
+      inEl.value = '';
+      resizeInput();
     }
-    activeTurn = { agent: chosenAgent, stage: 'CLI 실행 준비 중…', elapsedMs: 0, logs: [] };
-    paint();
-
-    clearInterval(pollTimer);
-    pollTimer = setInterval(syncFromServer, 900);
+    saveView();
+    inEl.disabled = true;
+    paint(true);
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(syncFromServer, 900);
 
     try {
       const r = await api('/api/projects/task-chat', {
@@ -585,55 +727,68 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat) {
         body: {
           projectId: p.id,
           taskId: task.id,
-          chatId: activeChatId === 'pending' ? '' : activeChatId,
+          chatId,
           prompt,
+          ...(retryTs ? { retryTs } : {}),
           agent: chosenAgent,
-          account: chosenAgent === cfg.agent ? cfg.account : '',
-          model: chosenAgent === cfg.agent ? cfg.model : '',
-          effort: chosenAgent === cfg.agent ? cfg.effort : '',
+          ...(!chatId && chosenAgent === cfg.agent ? { account: cfg.account, model: cfg.model, effort: cfg.effort } : {}),
         },
       });
-      activeTurn = null;
+      if (r.error && !r.chat) throw new Error(r.error);
+      chatRevision++;
+      submission = activeTurn = null;
       if (Array.isArray(r.chats)) {
         chats = r.chats;
         if (p.subChats) p.subChats[task.id] = chats;
       }
-      if (r.chat?.id) activeChatId = r.chat.id;
+      completedChatId = r.chat?.id || chatId;
+      if (activeChatId === chatId) activeChatId = completedChatId;
+      saveView();
       if (r.tokens) {
         p.tokens = r.tokens;
         if (tokenValue?.isConnected) tokenValue.textContent = tokFmt(projectTokenTotals(p).total?.total || 0);
       }
       paint();
-      await syncFromServer();
+      void syncFromServer();
+      if (r.error) toast(r.error, 5000, 'danger');
       if (typeof refreshProjects === 'function') refreshProjects();
     } catch (er) {
-      activeTurn = null;
-      await syncFromServer();
+      chatRevision++;
+      submission = activeTurn = null;
+      if (d.isConnected && !retryTs) {
+        if (activeChatId === chatId) {
+          inEl.value = prompt;
+          resizeInput();
+        }
+        else drafts.set(chatId, prompt);
+        saveView();
+      }
+      void syncFromServer();
       toast(er.message, 5000, 'danger');
     } finally {
-      clearInterval(pollTimer);
       if (d.isConnected) {
-        sendBtn.disabled = false;
         inEl.disabled = false;
-        inEl.focus();
+        paint();
+        if (activeChatId === completedChatId) inEl.focus();
       }
     }
   };
 
   formEl.onsubmit = (e) => { e.preventDefault(); submitMsg(); };
-  inEl.addEventListener('input', () => {
-    inEl.style.height = 'auto';
-    inEl.style.height = `${Math.min(110, inEl.scrollHeight)}px`;
-  });
+  inEl.addEventListener('input', () => { resizeInput(); saveView(); });
+  search.addEventListener('input', () => paint());
   inEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submitMsg();
     }
   });
 
+  inEl.value = drafts.get(activeChatId) || '';
+  resizeInput();
   paint();
   syncFromServer();
+  d.addEventListener('close', () => clearTimeout(pollTimer), { once: true });
   if (focusSubChat) setTimeout(() => inEl.focus(), 60);
 }
 
@@ -862,7 +1017,7 @@ async function viewProjects() {
           <button id="projectHarness" class="btn-sm" title="Role 프리셋 · 에이전트별 하네스 설정">Role 하네스</button>
           ${projectTab === 'versions' ? '' : unopened
             ? '<button id="projectOpenWorkspace" class="primary">이 버전에서 이어 작업</button>'
-            : `<button id="projectFollowup" class="btn-sm">개선·버전업</button>
+            : `<button id="projectFollowup" class="btn-sm">여러 작업 설계</button>
               <button id="projectAdd" class="primary">${ico.plus || ''} 작업</button>`}
           <button id="projectMore" class="ghost icon-btn" aria-label="Project 메뉴" aria-haspopup="menu" aria-expanded="false" title="새 Project · 설계 수정 · 삭제">${ico.more || '⋯'}</button>
         </div>
@@ -891,9 +1046,11 @@ async function viewProjects() {
           ${readyN > 0 ? `<button type="button" class="btn-sm primary" id="projectKickoff">${p.autopilot ? `준비된 작업 ${readyN}개 즉시 실행` : `전체 자동 실행 시작 (${readyN}개)`}</button>` : ''}
         </div>`;
       })()}
+      ${!unopened && (['board', 'flow'].includes(projectTab) || (projectTab === 'versions' && current)) ? projectImprovementHTML(p) : ''}
       <p class="pj-view-description">${projectViews.find(([id]) => id === projectTab)[2]}</p>
       <div id="projectContent" role="tabpanel" aria-labelledby="project-tab-${projectTab}" tabindex="0"></div>
     </div>`;
+    mountProjectImprovement($('#projectContent').closest('.pj'), p);
     $('#projectPick').onchange = e => openProject(e.target.value);
     $('[data-copy-cwd]')?.addEventListener('click', (e) => copyText(e.currentTarget.dataset.copyCwd));
     $('#projectVersionPick')?.addEventListener('change', async (e) => {

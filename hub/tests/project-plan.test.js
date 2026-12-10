@@ -70,6 +70,35 @@ test('follow-up plan separates the new goal from existing work', () => {
   assert.match(prompt, /Build the dashboard/);
 });
 
+test('reviewable plan attaches a baseline only for eligible existing cards', () => {
+  const original = { id: 'planned', title: 'Old title', detail: 'Old instructions', stage: 'planned' };
+  const project = { name: 'App', cwd: 'D:\\demo', goal: 'Improve', agent: 'codex', reviewChanges: true,
+    existingPlan: { tasks: [original, { title: 'Running', stage: 'doing' }] } };
+  const revision = { title: 'Updated title', detail: 'New instructions', after: [], kind: 'dev', existingTaskId: original.id };
+  const read = (...tasks) => readPlan(JSON.stringify({ tasks }), project, { minItems: 1 });
+  const [edit, addition] = read(revision, { ...revision, existingTaskId: '', after: [1] });
+  assert.deepEqual(edit.planTarget, { id: original.id, title: original.title, detail: original.detail });
+  assert.deepEqual(addition.after, [edit.id]);
+  assert.equal(addition.planTarget, undefined);
+  assert.equal(read(revision).length, 1);
+  assert.throws(() => read(revision, revision), /수정 대상/);
+  assert.throws(() => read({ ...revision, existingTaskId: 'unlisted' }), /수정 대상/);
+  assert.throws(() => read({ ...revision, existingTaskId: '' }, { ...revision, after: [1] }), /선행 작업/);
+  assert.match(buildPlanPrompt(project, { isExistingProject: false }), /Revise each card at most once/);
+});
+
+test('the production server serves the project scripts referenced by the application page', () => {
+  const hub = path.join(__dirname, '..');
+  const page = fs.readFileSync(path.join(hub, 'public', 'index.html'), 'utf8');
+  const server = fs.readFileSync(path.join(hub, 'server.js'), 'utf8');
+  const registered = new Map(Array.from(server.matchAll(/'\/(project[\w-]*\.js)':\s*'(public\/[^']+)'/g),
+    ([, url, file]) => [url, file]));
+  for (const [, url] of page.matchAll(/<script\s+src="\/(project[\w-]*\.js)"/g)) {
+    assert.ok(registered.has(url), `/${url} is missing from the production static routes`);
+    assert.ok(fs.statSync(path.join(hub, registered.get(url))).isFile(), `/${url} is not a file`);
+  }
+});
+
 test('local versions keep a reusable snapshot and route tasks to the restored files', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-local-version-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

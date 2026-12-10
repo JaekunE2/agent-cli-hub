@@ -61,6 +61,21 @@ test('non-Git execution archives both file states and resumes completion from th
   await checkAutopilotCompletions(hub);
   assert.equal(hash(path.join(end, 'notes.txt')), after);
   assert.equal(latest().tasks[0].stage, 'done');
+  let comparison;
+  await routes.handleProjectRoutes('/api/projects/task-result', new URL(`http://test/api/projects/task-result?projectId=${id}&taskId=task&changes=1`),
+    { method: 'GET' }, null, null, (_res, status, result) => { comparison = { status, result }; }, () => true);
+  assert.equal(comparison.status, 200);
+  assert.equal(comparison.result.source, 'snapshot');
+  assert.deepEqual(comparison.result.files, [{ path: 'notes.txt', status: 'M' }]);
+  const preview = async file => {
+    let response;
+    const query = new URLSearchParams({ projectId: id, taskId: 'task', run: comparison.result.snapshotId, path: file });
+    await routes.handleProjectRoutes('/api/projects/task-result-file', new URL(`http://test/api/projects/task-result-file?${query}`),
+      { method: 'GET' }, null, null, (_res, status, data) => { response = { status, data }; }, () => true);
+    return response;
+  };
+  assert.equal((await preview('notes.txt')).data.path, path.join(end, 'notes.txt'));
+  assert.equal((await preview('../notes.txt')).status, 400);
   assert.equal(latest().fileRuns[0].reviewStatus, 'approved');
   const revision = latest().revision;
   await Promise.all([completeAutopilotTask(hub, id, task.id), completeAutopilotTask(hub, id, task.id)]);
@@ -106,6 +121,12 @@ test('non-Git execution archives both file states and resumes completion from th
   assert.equal(hub.terms.size, 0);
   hub.projects.save = save;
 
+  await assert.rejects(hub.fileRuns.prepare(id, task.id, cwd, false), /스냅샷을 준비할 작업/);
+  const improvement = await hub.fileRuns.prepare(id, task.id, cwd, false, { reopen: true });
+  assert.notEqual(improvement.id, runId);
+  assert.equal(latest().tasks[0].stage, 'done');
+  assert.equal(hash(path.join(fileRunPath(root, id, improvement.id, 'start'), 'notes.txt')), hash(notes));
+
   execFileSync('git', ['init', '-q'], { cwd });
   const ignored = path.join(cwd, 'projects', 'non-git');
   fs.writeFileSync(path.join(cwd, '.gitignore'), 'projects/\n');
@@ -113,4 +134,51 @@ test('non-Git execution archives both file states and resumes completion from th
   assert.equal(await isGit(ignored), false);
   assert.equal(await isGit(cwd), true);
   assert.equal(await hub.fileRuns.prepare(id, task.id, cwd, false), undefined);
+});
+
+test('project snapshot comparison detects same-length edits, additions and deletions', async t => {
+  const { compareProjectSnapshots } = require('../project-result-files');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-project-snapshot-compare-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const start = path.join(dir, 'start'), finish = path.join(dir, 'finish');
+  fs.mkdirSync(start);
+  fs.mkdirSync(finish);
+  for (const [name, content] of [['edited.txt', 'old'], ['same.txt', 'same'], ['removed.txt', 'remove']]) fs.writeFileSync(path.join(start, name), content);
+  for (const [name, content] of [['edited.txt', 'new'], ['same.txt', 'same'], ['added.txt', 'add']]) fs.writeFileSync(path.join(finish, name), content);
+  assert.deepEqual(await compareProjectSnapshots(start, finish), [
+    { path: 'added.txt', status: 'A' }, { path: 'edited.txt', status: 'M' }, { path: 'removed.txt', status: 'D' },
+  ]);
+});
+
+test('version summary separates committed changes and pending work and binds finalization to previewed HEAD', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-version-summary-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'base');
+  const baseCommit = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(cwd, 'tracked.txt'), 'version change');
+  git('add', 'tracked.txt');
+  git('commit', '-q', '-m', 'change');
+  const projects = openStore(path.join(cwd, '.git', 'hub-projects.json'));
+  const p = projects.save({ name: 'Version', cwd, termIds: [], goal: '',
+    versions: [{ number: '1.0.0', goal: 'Version check', baseCommit }],
+    tasks: [{ id: 'finished', title: 'Integrated change', detail: '', stage: 'done', termId: '', after: [], version: '1.0.0' }] });
+  const { handleProjectRoutes } = createProjectRoutes({ baseDir: cwd, config: {}, projects });
+  const invoke = async (route, search, input) => {
+    let response;
+    await handleProjectRoutes(route, new URL(`http://test${route}?${search}`), { method: input ? 'POST' : 'GET' }, null,
+      async () => input, (_r, status, result) => { response = { status, result }; }, () => true);
+    return response;
+  };
+  const query = new URLSearchParams({ projectId: p.id, version: '1.0.0' });
+  const preview = await invoke('/api/projects/version-summary', query);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.result.dirty, false);
+  assert.deepEqual(preview.result.files, [{ status: 'A', path: 'tracked.txt' }]);
+  assert.equal(preview.result.tasks[0].title, 'Integrated change');
+  git('commit', '-q', '--allow-empty', '-m', 'different HEAD');
+  const finalize = await invoke('/api/projects', '', { id: p.id, revision: p.revision, finalizeVersion: '1.0.0', expectedHead: preview.result.head });
+  assert.equal(finalize.status, 409);
+  assert.match(finalize.result.error, /미리보기 이후/);
 });

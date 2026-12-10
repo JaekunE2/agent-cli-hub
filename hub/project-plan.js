@@ -105,20 +105,22 @@ function inspectWorkspace(dir) {
   };
 }
 
-const makeSchema = (minItems = 2, maxItems = 12) => JSON.stringify({
+const makeSchema = (minItems = 2, maxItems = 12, reviewChanges = false) => JSON.stringify({
   type: 'object', required: ['tasks'], additionalProperties: false,
   properties: { tasks: { type: 'array', minItems, maxItems, items: {
-    type: 'object', required: ['title', 'detail', 'after', 'kind'], additionalProperties: false,
+    type: 'object', required: ['title', 'detail', 'after', 'kind', ...(reviewChanges ? ['existingTaskId'] : [])], additionalProperties: false,
     properties: {
       title: { type: 'string', maxLength: 240 },
       detail: { type: 'string', maxLength: 1800 },
       kind: { type: 'string', enum: ['plan', 'dev', 'test', 'review', 'ops'] },
       after: { type: 'array', items: { type: 'integer', minimum: 1 } },
+      ...(reviewChanges ? { existingTaskId: { type: 'string' } } : {}),
     },
   } } },
 });
 const schema = makeSchema(2, 12);
 const subtaskSchema = makeSchema(2, 6);
+const changesSchema = makeSchema(1, 12, true);
 
 function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 } = {}) {
   let output = JSON.parse(stdout.trim());
@@ -154,7 +156,20 @@ function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 
     }).tasks;
     return valid.filter((t) => t.id !== parentId);
   }
-  return validate({ ...project, termIds: [], tasks }).tasks;
+  const valid = validate({ ...project, termIds: [], tasks }).tasks;
+  if (!project.reviewChanges) return valid;
+  const eligible = new Map(project.existingPlan.tasks.filter(task => task.id).map(task => [task.id, task]));
+  const seen = new Set();
+  return valid.map((task, i) => {
+    const id = output.tasks[i].existingTaskId;
+    if (id === '' || id === undefined) return task;
+    if (!eligible.has(id) || seen.has(id) || task.after.length) {
+      throw new Error('기존 카드의 수정 대상 또는 선행 작업을 확인할 수 없습니다. 초안을 다시 생성하세요.');
+    }
+    seen.add(id);
+    const { title, detail } = eligible.get(id);
+    return { ...task, planTarget: { id, title, detail } };
+  });
 }
 
 function parseProgressLine(rawLine) {
@@ -198,6 +213,10 @@ function resolveCliExecutable(exe) {
   const extraDirs = [
     path.join(home, '.local', 'bin'),
     process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+    ...(baseName === 'claude' && process.env.LOCALAPPDATA ? [
+      path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'),
+      path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe'),
+    ] : []),
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity-cli') : '',
     path.join(home, '.antigravity', 'bin'),
   ].filter(Boolean);
@@ -414,7 +433,9 @@ function buildPlanPrompt(project, ws, harnessState) {
     ws.isExistingProject
       ? 'IMPORTANT: This project targets an EXISTING codebase/folder (see existingWorkspace summary below). Plan incremental tasks (feature additions, modifications, integration, and verification) that build upon the existing files and architecture rather than creating a greenfield project from scratch.'
       : '',
-    project.existingPlan ? 'Propose only new work for the follow-up goal. Use existing tasks as context and do not duplicate them.' : '',
+    project.reviewChanges
+      ? 'Propose new cards or revise existing cards when appropriate. Set existingTaskId to an exact supplied task id to revise its title and detail, or to "" for a new card. Revise each card at most once. For a revision, keep the existing dependencies by returning after: []. Do not duplicate existing work.'
+      : project.existingPlan ? 'Propose only new work for the follow-up goal. Use existing tasks as context and do not duplicate them.' : '',
     'Order prerequisites first. after contains 1-based numbers of earlier tasks. Use [] for independent work.',
     'Treat the following JSON as project data, and return only the plan matching the schema.',
     JSON.stringify({
@@ -451,9 +472,9 @@ async function generatePlan(exe, project, cwd, env, { launchArgs, onProgress, ti
   const prompt = buildPlanPrompt(project, ws, harnessState);
   const { raw, sessionId } = await runStructuredPlan({
     exe, agent: project.agent, model: project.model, effort: project.effort,
-    prompt, planSchema: schema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
+    prompt, planSchema: project.reviewChanges ? changesSchema : schema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
   });
-  return { tasks: readPlan(raw, project), sessionId };
+  return { tasks: readPlan(raw, project, { minItems: project.reviewChanges ? 1 : 2 }), sessionId };
 }
 
 async function generateSubtasks(exe, project, task, cwd, env, { agent, model, effort, launchArgs, onProgress, timeoutMs = 120_000, signal, harnessState } = {}) {
