@@ -23,24 +23,25 @@ test('a long conversation does not add an action and account quota still warns',
   const bar = {
     isConnected: true,
     querySelector: selector => selector === '[data-ux-quota-chip]' ? chip : null,
+    querySelectorAll: () => chip ? [chip] : [],
     insertBefore: element => { chip = element; },
   };
   const sync = () => context.window.HUB_UX.syncQuotaChip(bar, {
     agent: 'codex', msgTotal: 270, sid: 'test-session',
   });
   sync();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(chip, undefined);
 
   current = [{ agent: 'codex', current: true, fiveH: 90 }];
   sync();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(chip.textContent, /계정 전환/);
   chip.onclick();
   assert.equal(switched, 1);
 
   current = [];
   sync();
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(chip, null);
 });

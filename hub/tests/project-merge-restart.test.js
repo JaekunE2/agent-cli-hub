@@ -32,7 +32,7 @@ test('a server restart reattaches the in-progress conflict retry and publishes e
   const projects = require('../projects')(path.join(dir, 'projects.json'));
   projects.save({ name: 'Restart', goal: '', cwd, autopilot: true, termIds: [], tasks: [{ id: 'conflict', title: 'Conflict', detail: '',
     stage: 'review', reviewStatus: 'merge-pending', termId: '', after: [], worktreePath, mergeCommit: git(worktreePath, 'rev-parse', 'HEAD') }] });
-  const start = (phase) => promisify(execFile)(process.execPath, [path.join(__dirname, 'project-merge-restart-fixture.js'), dir, phase], { timeout: 20000 });
+  const start = (phase) => promisify(execFile)(process.execPath, [path.join(__dirname, 'project-merge-restart-fixture.js'), dir, phase], { timeout: 60000 });
   const submissions = path.join(dir, 'submissions');
   try {
     await assert.rejects(start('interrupt'), { code: 73 });

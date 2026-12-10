@@ -592,7 +592,9 @@ async function previewProjectPlan(dialog, draft, showPreview) {
   if (draft.agent === 'cursor') throw new Error('Cursor는 작업 실행에 사용할 수 있습니다. 자동 설계에는 AGY, Claude Code 또는 Codex를 선택하세요.');
   if (draft.reviewChanges) {
     const status = await api('/api/projects/plan/status', { requireOk: true });
-    if (!status.reviewChanges) throw new Error('카드 변경 초안은 최신 Hub 서버가 실행된 후에 사용할 수 있습니다.');
+    if (!status.reviewChanges || (draft.newVersionPlan && !status.newVersionPlan)) {
+      throw new Error('카드 변경 초안은 최신 Hub 서버가 실행된 후에 사용할 수 있습니다.');
+    }
   }
 
   const cliName = typeof providerName === 'function' ? providerName(draft.agent) : draft.agent;

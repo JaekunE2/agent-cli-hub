@@ -198,7 +198,7 @@ test('pickle: Pickle starts a conversation, asks for a hub session, works only i
     assert.strictEqual(x.state, 'idle');
     assert.strictEqual(x.messages[0].text, 'done: 3 files');
     assert.strictEqual((await post('/s/40/send', { text: '엑셀로도 저장해 줘' })).status, 200);
-    assert.ok(calls.includes('send t:40 [Pickle] 엑셀로도 저장해 줘'));
+    assert.ok(calls.includes('send t:40 [Pickle] 엑셀로도 저장해 줘 --clear-draft --resend'));
     assert.ok(store.find(r.task).messages.some((m) => m.from === 'pickle-act' && /엑셀로도/.test(m.text)));
 
     // a session the user shared can be used but not closed by Pickle; unsharing cuts it off

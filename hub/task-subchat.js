@@ -222,6 +222,9 @@ async function runTaskSubChatTurn({
                 partial = (partial + event.delta.text).slice(0, 12000);
                 onProgress?.({ stage: '응답 작성 중…', reply: partial });
               }
+            } else if (agent === 'claude' && ev.type === 'system' && ev.subtype === 'init' && ev.session_id) {
+              assignedSid = ev.session_id;
+              onProgress?.({ stage: '세션 준비 완료 · 분석 중…', sessionId: assignedSid });
             } else if (ev.type === 'thread.started' && ev.thread_id) {
               assignedSid = ev.thread_id;
               onProgress?.({ stage: '세션 준비 완료 · 분석 중…', sessionId: assignedSid });

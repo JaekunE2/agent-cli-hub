@@ -5,6 +5,36 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { parseClaudeStream } = require('../task-subchat');
+const { execFileSync } = require('node:child_process');
+
+test('Git chat isolation keeps edits separate and only fast-forwards committed changes', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-subchat-isolation-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source');
+  fs.mkdirSync(source);
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd });
+  const file = path.join(source, 'task.txt');
+  git(source, 'init', '-q');
+  fs.writeFileSync(file, 'baseline');
+  git(source, 'add', '.');
+  git(source, 'commit', '-qm', 'base');
+  const { createSubChatWorkspace, applySubChatWorkspace } = require('../project-subchat-workspace');
+  const branch = await createSubChatWorkspace(source, path.join(root, 'isolated'), 'first');
+  const branchedFile = path.join(branch.cwd, 'task.txt');
+  fs.writeFileSync(branchedFile, 'branch result');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'baseline');
+  await assert.rejects(applySubChatWorkspace(branch.isolation, source), /먼저 커밋/);
+  git(branch.cwd, 'commit', '-qam', 'change');
+  await applySubChatWorkspace(branch.isolation, source);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'branch result');
+  const diverged = await createSubChatWorkspace(source, path.join(root, 'isolated'), 'second');
+  fs.writeFileSync(file, 'source change');
+  git(source, 'commit', '-qam', 'source change');
+  fs.writeFileSync(path.join(diverged.cwd, 'task.txt'), 'different');
+  git(diverged.cwd, 'commit', '-qam', 'branch change');
+  await assert.rejects(applySubChatWorkspace(diverged.isolation, source), /갈라졌습니다/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'source change');
+});
 
 test('Claude sub-chat keeps the final JSONL result and reports CLI errors', () => {
   const final = { type: 'result', result: '완료', session_id: 'session', usage: { input_tokens: 2, output_tokens: 3 } };
@@ -39,26 +69,41 @@ test('sub-chat routes publish partial answers, retry only the latest failure, an
       return { sessionId: 'test-session', reply: '완료' };
     },
   };
-  const { handleProjectRoutes } = require('../routes-projects').createProjectRoutes(hub);
+  const { createProjectRoutes } = require('../routes-projects');
+  const { handleProjectRoutes } = createProjectRoutes(hub);
   const endpoint = new URL(`http://test/api/projects/task-chat?projectId=${project.id}&taskId=task`);
-  const invoke = async (method, payload = {}) => {
+  const invoke = async (method, payload = {}, handler = handleProjectRoutes) => {
     let response;
-    await handleProjectRoutes(endpoint.pathname, endpoint, { method }, null,
+    await handler(endpoint.pathname, endpoint, { method }, null,
       async () => ({ projectId: project.id, taskId: 'task', ...payload }),
       (_res, status, result) => { response = { status, ...result }; }, () => true);
     return response;
   };
-  const first = invoke('POST', { prompt: 'Original instruction' });
+  const requestId = '1'.repeat(32);
+  const first = invoke('POST', { prompt: 'Original instruction', requestId });
   await Promise.race([began, first.then(result => assert.fail(`Runner did not start: ${JSON.stringify(result)}`))]);
   t.after(() => finish?.());
   const active = await invoke('GET');
   assert.equal(active.active.reply, '작성 중인 응답');
+  assert.equal(active.active.requestId, requestId);
+  assert.equal(active.chats[0].messages[0].turn.state, 'running');
+  const duplicate = await invoke('POST', { prompt: 'Original instruction', requestId });
+  assert.equal(duplicate.chat.id, active.active.chatId);
+  assert.equal(runnerCalls.length, 1);
+  const restarted = createProjectRoutes(hub).handleProjectRoutes;
+  const recovered = await invoke('GET', {}, restarted);
+  assert.equal(recovered.active, null);
+  assert.equal(recovered.chats[0].messages[0].turn.state, 'unconfirmed');
+  const replayed = await invoke('POST', { prompt: 'Original instruction', requestId }, restarted);
+  assert.equal(replayed.chat.messages[0].turn.state, 'unconfirmed');
+  assert.equal(runnerCalls.length, 1);
   assert.equal((await invoke('DELETE', { chatId: active.active.chatId })).status, 409);
   finish();
   const failure = await first;
   assert.equal(failure.status, 502);
   const original = failure.chat;
   assert.equal(original.messages.at(-1).error, '테스트 실패 원인');
+  assert.equal(original.messages[0].turn.state, 'failed');
   const retry = await invoke('POST', { chatId: original.id, retryTs: original.messages.at(-1).ts, prompt: 'Ignore this override' });
   assert.equal(retry.status, 200);
   assert.equal(runnerCalls[1].prompt, 'Original instruction');
@@ -69,6 +114,7 @@ test('sub-chat routes publish partial answers, retry only the latest failure, an
   assert.notEqual(branch.chat.id, source.id);
   assert.equal(branch.chat.sessionId, '');
   assert.equal(branch.chat.messages.length, 4);
+  assert.equal(branch.chat.messages.some(message => message.turn), false);
   const edit = await invoke('POST', { chatId: source.id, branchFrom: { index: 2, ts: source.messages[2].ts, edit: true } });
   assert.equal(edit.chat.messages.length, 2);
   const renamed = await invoke('PATCH', { chatId: branch.chat.id, title: 'Named branch' });

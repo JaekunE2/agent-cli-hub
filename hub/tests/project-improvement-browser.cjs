@@ -33,7 +33,10 @@ const improve = require('../project-improvement');
         verification: { status: 'pass', older: true }, source: 'snapshot',
         files: [{ path: 'button.css', status: 'M' }], total: 1, snapshotId: 'fixture-snapshot',
       });
-      if (url.pathname === '/api/projects/plan/status') return json(200, { reviewChanges });
+      if (url.pathname === '/api/projects/plan/status') return json(200, { reviewChanges, newVersionPlan: reviewChanges });
+      if (url.pathname === '/api/projects/task-chat-status') return json(200, { states: [
+        { taskId: 'existing', chatId: 'old-chat', state: 'failed' },
+      ] });
       if (url.pathname === '/api/projects/plan') {
         planRequests++;
         let body = '';
@@ -44,6 +47,10 @@ const improve = require('../project-improvement');
           return json(400, { error: 'Expected reviewable project changes' });
         }
         const task = { stage: 'planned', detail: 'After instructions', termId: '', after: [] };
+        if (draft.newVersionPlan) {
+          if (draft.projectVersion) return json(400, { error: 'Expected a new version scope' });
+          return json(200, { tasks: [{ ...task, id: 'new-version-card', title: 'New feature card' }] });
+        }
         if (draft.goal === 'Version-only update') {
           if (draft.projectVersion !== '1.2.0') return json(400, { error: 'Expected version 1.2.0' });
           return json(200, { tasks: [{ ...task, id: 'version-add', title: 'Version card' }] });
@@ -61,11 +68,11 @@ const improve = require('../project-improvement');
         if (req.method === 'GET') {
           const projectId = url.searchParams.get('projectId');
           const taskId = url.searchParams.get('taskId');
-          return json(200, { chats: store.listSubChats(projectId, taskId), active: subChatActive, messageActions: true });
+          return json(200, { chats: store.listSubChats(projectId, taskId), active: subChatActive, messageActions: true, requestReceipts: true });
         }
         let raw = '';
         for await (const chunk of req) raw += chunk;
-        const { projectId, taskId, chatId, prompt, agent, branchFrom, title, retryTs } = JSON.parse(raw);
+        const { projectId, taskId, chatId, prompt, agent, branchFrom, title, retryTs, requestId } = JSON.parse(raw);
         const current = store.listSubChats(projectId, taskId).find(chat => chat.id === chatId);
         if (req.method === 'PATCH') {
           const chat = store.saveSubChat(projectId, taskId, { ...current, title });
@@ -78,6 +85,13 @@ const improve = require('../project-improvement');
           return json(200, { chat, chats: store.listSubChats(projectId, taskId) });
         }
         if (chatId === 'new-chat') {
+          if (prompt === 'Accepted before connection loss') {
+            current.messages.push({ role: 'user', text: prompt, turn: { id: requestId, state: 'unconfirmed' } });
+            store.saveSubChat(projectId, taskId, current);
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{');
+            return true;
+          }
           const failure = prompt === 'Force failure' && !retryTs;
           current.messages.push({ role: 'user', text: prompt }, failure ? { role: 'assistant', text: 'CLI failure', error: 'CLI failure' }
             : { role: 'assistant', text: retryTs ? 'Retried successfully' : 'Quoted reply' });
@@ -153,7 +167,7 @@ const improve = require('../project-improvement');
     assert.equal(runs, 1);
     await composer.getByRole('button', { name: '이어서 실행' }).click();
     await composer.getByRole('status').filter({ hasText: '추가 지시를 대기열에 넣었습니다' }).waitFor();
-    await page.locator('[data-task="existing"]').click();
+    await page.locator('[data-task="existing"] [data-subchat-status]').click();
     const drawer = page.getByRole('dialog', { name: 'Existing work' });
     await drawer.getByText('추가 지시 1건').waitFor();
     await drawer.getByText(/이전 실행 검증 통과/).waitFor();
@@ -210,6 +224,27 @@ const improve = require('../project-improvement');
     await messages.getByRole('button', { name: '다시 시도' }).click();
     await messages.getByText('Retried successfully').waitFor();
     assert.equal(await subInput.inputValue(), 'Keep this draft');
+    await subInput.fill('Accepted before connection loss');
+    await subInput.press('Enter');
+    await messages.getByText('응답 확인 불가 · CLI 실행 여부를 확인할 수 없습니다.').waitFor();
+    assert.equal(await messages.getByText('Accepted before connection loss', { exact: true }).count(), 1);
+    const resendIds = [];
+    await page.route('**/api/projects/task-chat', async route => {
+      const req = route.request();
+      if (req.method() !== 'POST' || req.postDataJSON()?.prompt !== 'First attempt not received') return route.continue();
+      resendIds.push(req.postDataJSON().requestId);
+      if (resendIds.length === 1) await route.abort();
+      else await route.continue();
+    });
+    await subInput.fill('First attempt not received');
+    await subInput.press('Enter');
+    const resendButton = drawer.getByRole('button', { name: '같은 요청 다시 보내기' });
+    await resendButton.waitFor();
+    assert.equal(resendIds.length, 1);
+    await resendButton.click();
+    await messages.getByText('First attempt not received', { exact: true }).waitFor();
+    assert.equal(resendIds.length, 2);
+    assert.equal(resendIds[0], resendIds[1]);
     await messages.getByRole('button', { name: '이 메시지에서 분기 #2' }).click();
     await drawer.getByRole('button', { name: /Branched answer/ }).waitFor();
     assert.equal(await messages.getByText('Quoted reply', { exact: true }).count(), 0);
@@ -318,6 +353,18 @@ const improve = require('../project-improvement');
     await versionSave.locator('[data-version-result="version-add"] summary').click();
     await versionSave.getByText('카드 실행의 변경 파일 1개', { exact: true }).waitFor();
     await versionSave.getByText('이전 실행 검증 · 통과', { exact: true }).waitFor();
+    await versionSave.getByRole('button', { name: '닫기', exact: true }).click();
+    if (!await composer.evaluate(el => el.open)) await composer.locator('summary').click();
+    await composer.getByRole('textbox').fill('New feature in another version');
+    await composer.getByRole('button', { name: '여러 카드로 나누기' }).click();
+    await plan.getByRole('combobox', { name: '작업 구분' }).selectOption('version');
+    assert.equal(await plan.getByRole('textbox', { name: '버전 번호' }).inputValue(), '1.2.1');
+    await generate.click();
+    await plan.getByRole('checkbox', { name: /New feature card/ }).waitFor();
+    await apply.click();
+    await plan.waitFor({ state: 'detached' });
+    assert.equal(store.list()[0].tasks.find(task => task.id === 'new-version-card').version, '1.2.1');
+    assert.ok(store.list()[0].versions.some(version => version.number === '1.2.1'));
     assert.deepEqual(errors, []);
     console.log('PASS: mobile project composer, sub-chat polling and scroll, draft restoration, selective application and version scope');
   } finally {

@@ -13,6 +13,7 @@ const { versionFolder, copyVersion, versionWorkspace, scanVersion } = require('.
 const { createFileRuns, fileRunPath } = require('./project-file-runs');
 const { compareProjectSnapshots } = require('./project-result-files');
 const { projectDeliveryResult } = require('./project-history');
+const { createSubChatWorkspace, applySubChatWorkspace } = require('./project-subchat-workspace');
 const { VERSION_RE } = require('./project-validation');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { inspectGit } = require('./git-inspector');
@@ -62,6 +63,7 @@ function createProjectRoutes(hub) {
   };
   let projectPlanState = { active: false, agent: '', name: '', startedAt: 0, stage: '', pct: 0, logs: [] };
   const taskChatActive = new Map();
+  const subChatWorkspaceLocks = new Set();
   const pendingPlanRecords = new Map();
   const deletingProjects = new Set();
 
@@ -71,6 +73,29 @@ function createProjectRoutes(hub) {
       throw new Error('저장된 작업 스냅샷을 찾을 수 없습니다.');
     }
     return fileRunPath(VERSION_DIR, project.id, run.id, phase);
+  }
+
+  async function captureVersionResults(project, number, tasks, sourceRunId = '') {
+    const results = [];
+    for (const task of tasks) {
+      const run = project.fileRuns?.find(item => item.id === (sourceRunId || task.lastRun?.fileRunId));
+      const term = hub.terms?.get(task.lastRun?.termId);
+      const output = (sourceRunId && sourceRunId !== task.lastRun?.fileRunId ? '' :
+        (term && projectDeliveryResult(hub, term, { includeReply: true })?.text) || task.lastOutput || '').slice(0, 6000);
+      const check = hub.verificationRuns?.forTask(project.id, task.id)?.[0];
+      let files = [];
+      let fileError;
+      if (run?.finishedAt) {
+        try { files = await compareProjectSnapshots(savedFileRunPath(project, run.id, 'start'), savedFileRunPath(project, run.id, 'finish')); }
+        catch { fileError = '실행 스냅샷의 변경 파일을 확인할 수 없습니다.'; }
+      }
+      results.push({ id: task.id, title: run?.title || task.title, stage: task.stage, runId: run?.id || '', output,
+        verification: !sourceRunId || sourceRunId === task.lastRun?.fileRunId ? (check ? {
+          status: check.status, older: check.createdAt < (task.lastRun?.startedAt || 0),
+        } : null) : null, files: files.slice(0, 100), total: files.length, fileError,
+        source: run?.finishedAt && !fileError ? 'snapshot' : 'unknown' });
+    }
+    return { number, savedAt: Date.now(), tasks: results };
   }
 
   function findVersion(projectId, number) {
@@ -117,7 +142,10 @@ function createProjectRoutes(hub) {
         copied.push(workspace);
       }
       const version = { number, goal, createdAt: Date.now(), ...existing, snapshotId, ...(workspace ? { workspace } : {}) };
-      return projects.save({ ...project, versions: existing ? versions.map((item) => item === existing ? version : item) : [...versions, version] });
+      const sourceRun = project.fileRuns?.find(run => run.id === draft.sourceFileRun?.id);
+      const sourceTasks = project.tasks.filter(task => sourceRun ? task.id === sourceRun.taskId : (task.version || '') === (draft.sourceVersion || ''));
+      const versionResults = restoring ? undefined : await captureVersionResults(project, number, sourceTasks, sourceRun?.id);
+      return projects.save({ ...project, versions: existing ? versions.map((item) => item === existing ? version : item) : [...versions, version] }, { versionResults });
     } catch (error) {
       for (const directory of copied) await fs.promises.rm(directory, { recursive: true, force: true });
       throw error;
@@ -575,6 +603,12 @@ function createProjectRoutes(hub) {
       return true;
     }
 
+    if (p === '/api/projects/version-results' && req.method === 'GET') {
+      const results = projects.versionResults(url.searchParams.get('projectId'), url.searchParams.get('version'));
+      send(res, 200, { results });
+      return true;
+    }
+
     if (p === '/api/projects/version-summary' && req.method === 'GET') {
       const project = projects.list().find(item => item.id === url.searchParams.get('projectId'));
       const version = project?.versions?.find(item => item.number === url.searchParams.get('version'));
@@ -596,7 +630,8 @@ function createProjectRoutes(hub) {
             verification: check && check.createdAt >= (task.lastRun?.startedAt || 0) ? check.status : '' };
         });
         send(res, 200, { base: version.baseCommit, head, baseIncluded, dirty: Boolean(status?.stdout.trim()),
-          tasks, files: files.slice(0, 100), total: files.length });
+          tasks, files: files.slice(0, 100), total: files.length,
+          ...(version.completedCommit && { savedResults: projects.versionResults(project.id, version.number) }) });
       } catch (error) { send(res, 409, { error: '버전 시작점과 현재 커밋의 변경을 비교하지 못했습니다.' }); }
       return true;
     }
@@ -776,7 +811,7 @@ function createProjectRoutes(hub) {
 
     if (p === '/api/projects/plan/status' && req.method === 'GET') {
       const st = projectPlanState;
-      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true });
+      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true, newVersionPlan: true });
       return true;
     }
 
@@ -815,6 +850,7 @@ function createProjectRoutes(hub) {
       const cwd = existing ? versionWorkspace(existing, b.projectVersion) : b.cwd;
       if (!cwd || (version?.snapshotId && !fs.existsSync(cwd))) { send(res, 409, { error: '버전 작업 폴더를 열어주세요.' }); return true; }
       const reviewChanges = !!existing && b.reviewChanges === true;
+      const newVersionPlan = reviewChanges && b.newVersionPlan === true;
       const draft = existing ? { ...b, cwd, reviewChanges, existingPlan: {
         goal: version?.goal || existing.goal,
         ...(version ? { version: version.number } : {}),
@@ -822,13 +858,13 @@ function createProjectRoutes(hub) {
           .filter(task => reviewChanges ? (task.version || '') === (version?.number || '') : !version || task.version === version.number)
           .slice(-40)
           .map(({ id, title, stage, detail, termId, lastRun }) => ({
-            title, stage, ...(reviewChanges && stage === 'planned' && !termId && !lastRun ? { id, detail } : {}),
+            title, stage, ...(reviewChanges && !newVersionPlan && stage === 'planned' && !termId && !lastRun ? { id, detail } : {}),
           })),
       } } : { ...b, reviewChanges };
       let auth;
       try { auth = hub.projectAccounts.resolve(b.agent, b.account); } catch (e) { send(res, 400, { error: e.message }); return true; }
 
-      const sig = JSON.stringify([b.projectId || '', b.name.trim(), cwd, b.goal.trim(), b.agent, b.account || '', b.model || '', b.effort || '', b.projectVersion || '', reviewChanges, reviewChanges ? existing.revision : '']);
+      const sig = JSON.stringify([b.projectId || '', b.name.trim(), cwd, b.goal.trim(), b.agent, b.account || '', b.model || '', b.effort || '', b.projectVersion || '', reviewChanges, newVersionPlan, reviewChanges ? existing.revision : '']);
       const priorRun = activePlanRuns.get(lockKey);
       if (priorRun) {
         if (priorRun.sig === sig) {
@@ -893,13 +929,39 @@ function createProjectRoutes(hub) {
       return true;
     }
 
+    if (p === '/api/projects/task-chat-status' && req.method === 'GET') {
+      const id = url.searchParams.get('projectId');
+      const chats = projects.allSubChats(id);
+      const states = Object.entries(chats).flatMap(([taskId, list]) => {
+        const active = taskChatActive.get(`${id}:${taskId}`);
+        if (active) return [{ taskId, chatId: active.chatId, state: 'running' }];
+        const last = list.map(chat => ({ chatId: chat.id, message: chat.messages.at(-1) }))
+          .filter(item => item.message).sort((a, b) => Date.parse(b.message.ts) - Date.parse(a.message.ts))[0];
+        if (!last) return [];
+        const { chatId, message } = last;
+        const state = message.error ? 'failed' : ['running', 'accepted'].includes(message.turn?.state) ? 'unconfirmed'
+          : message.role === 'assistant' ? 'reply' : '';
+        return state ? [{ taskId, chatId, state, ts: message.ts }] : [];
+      });
+      send(res, 200, { states });
+      return true;
+    }
+
     if (p === '/api/projects/task-chat') {
+      const chatSnapshot = (projectId, taskId, active) => projects.listSubChats(projectId, taskId).map(chat => {
+        const messages = chat.messages.map(message => {
+          const turn = message.turn;
+          if (!turn || !['accepted', 'running'].includes(turn.state) || (active?.requestId === turn.id && active.chatId === chat.id)) return message;
+          return { ...message, turn: { ...turn, state: 'unconfirmed' } };
+        });
+        return { ...chat, messages };
+      });
       if (req.method === 'GET') {
         const projectId = url.searchParams.get('projectId') || '';
         const taskId = url.searchParams.get('taskId') || '';
         const act = taskChatActive.get(`${projectId}:${taskId}`) || null;
-        send(res, 200, { chats: projects.listSubChats(projectId, taskId), vaultRuns: projects.vaultRuns(projectId, taskId),
-          messageActions: true, active: act ? { ...act, elapsedMs: Date.now() - act.startedAt } : null });
+        send(res, 200, { chats: chatSnapshot(projectId, taskId, act), vaultRuns: projects.vaultRuns(projectId, taskId),
+          messageActions: true, requestReceipts: true, isolatedBranches: true, active: act ? { ...act, elapsedMs: Date.now() - act.startedAt } : null });
         return true;
       }
       if (req.method === 'DELETE') {
@@ -929,20 +991,54 @@ function createProjectRoutes(hub) {
         const task = project?.tasks.find((x) => x.id === b.taskId);
         if (!project || !task) { send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' }); return true; }
         const actKey = `${project.id}:${task.id}`;
-        if (taskChatActive.has(actKey)) { send(res, 409, { error: '이 태스크의 서브 개발 응답을 생성 중입니다. 잠시 기다려 주세요.' }); return true; }
-
+        const active = taskChatActive.get(actKey);
+        const requestId = b.requestId ?? crypto.randomUUID().replaceAll('-', '');
+        if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
+          send(res, 400, { error: '요청 ID가 올바르지 않습니다.' }); return true;
+        }
         const existingChats = projects.listSubChats(project.id, task.id);
+        const previous = b.requestId && existingChats.find(item => item.messages.some(message => message.turn?.id === requestId));
+        if (previous) {
+          const chats = chatSnapshot(project.id, task.id, active);
+          send(res, 200, { ok: true, chat: chats.find(item => item.id === previous.id), chats });
+          return true;
+        }
+        if (active || subChatWorkspaceLocks.has(actKey)) { send(res, 409, { error: '이 태스크의 서브 개발 응답을 생성 중입니다. 잠시 기다려 주세요.' }); return true; }
         let chat = b.chatId ? existingChats.find((c) => c.id === b.chatId) : null;
         if (b.chatId && !chat) { send(res, 404, { error: '서브 개발 채팅을 찾을 수 없습니다.' }); return true; }
+        const versionCwd = versionWorkspace(project, task.version);
+        const taskCwd = (versionCwd === project.cwd && task.worktreePath) || versionCwd;
+        if (b.applyBranch) {
+          if (!chat?.isolation || !taskCwd) { send(res, 400, { error: '적용할 격리 분기를 찾을 수 없습니다.' }); return true; }
+          subChatWorkspaceLocks.add(actKey);
+          try {
+            const head = await applySubChatWorkspace(chat.isolation, taskCwd);
+            const saved = projects.saveSubChat(project.id, task.id, { ...chat, isolation: { ...chat.isolation, appliedHead: head } });
+            send(res, 200, { chat: saved, chats: projects.listSubChats(project.id, task.id) });
+          } catch (error) { send(res, 409, { error: error.message }); }
+          finally { subChatWorkspaceLocks.delete(actKey); }
+          return true;
+        }
         if (b.branchFrom) {
           const { index: position, ts, edit } = b.branchFrom;
           const message = Number.isInteger(position) && position >= 0 ? chat?.messages[position] : null;
           if (!message || message.ts !== ts || message.error || (edit && message.role !== 'user')) {
             send(res, 409, { error: '원본 메시지가 바뀌었습니다. 다시 열어주세요.' }); return true;
           }
+          const id = crypto.randomUUID();
+          let isolated;
+          if (b.branchFrom.isolated) {
+            subChatWorkspaceLocks.add(actKey);
+            try {
+              if (!taskCwd) throw new Error('이 작업의 버전 또는 격리 작업 폴더를 열어주세요.');
+              isolated = await createSubChatWorkspace(chat.cwd || taskCwd, path.join(VERSION_DIR, 'subchats', project.id), id, taskCwd);
+            } catch (error) { send(res, 409, { error: error.message }); return true; }
+            finally { subChatWorkspaceLocks.delete(actKey); }
+          }
           const branch = projects.saveSubChat(project.id, task.id, {
-            ...chat, id: crypto.randomUUID(), title: `${chat.title.slice(0, 105)} · ${edit ? '수정' : '분기'}`,
-            sessionId: '', createdAt: Date.now(), messages: chat.messages.slice(0, position + (edit ? 0 : 1)),
+            ...chat, ...isolated, id, title: `${chat.title.slice(0, 105)} · ${edit ? '수정' : '분기'}`,
+            sessionId: '', createdAt: Date.now(), messages: chat.messages.slice(0, position + (edit ? 0 : 1))
+              .map(({ turn, ...message }) => message),
           });
           send(res, 200, { ok: true, chat: branch, chats: projects.listSubChats(project.id, task.id) });
           return true;
@@ -965,8 +1061,7 @@ function createProjectRoutes(hub) {
         try { auth = hub.projectAccounts.resolve(effAgent, effAccount); } catch (e) { send(res, 400, { error: e.message }); return true; }
 
         ensureProjectDir(project.cwd);
-        const workspace = versionWorkspace(project, task.version);
-        const workCwd = (workspace === project.cwd && task.worktreePath) || workspace;
+        const workCwd = chat?.isolation ? chat.cwd : taskCwd;
         if (!workCwd || !fs.statSync(workCwd, { throwIfNoEntry: false })?.isDirectory()) {
           send(res, 409, { error: '이 작업의 버전 또는 격리 작업 폴더를 열어주세요.' }); return true;
         }
@@ -981,19 +1076,23 @@ function createProjectRoutes(hub) {
           ? { ...chat, agent: effAgent, account: effAccount || '', model: effModel || '', effort: effEffort || '' }
           : { id: crypto.randomUUID(), title: prompt.split(/\r?\n/)[0].slice(0, 48) || `서브 채팅 #${existingChats.length + 1}`, agent: effAgent, account: effAccount || '', model: effModel || '', effort: effEffort || '', sessionId: '', createdAt: Date.now(), messages: [] };
         chat.cwd = workCwd;
-        chat.messages = [...(chat.messages || []), { role: 'user', text: prompt, ts: nowIso }];
+        const receipt = { id: requestId, state: 'accepted' };
+        chat.messages = [...history, { role: 'user', text: prompt, ts: nowIso, turn: receipt }];
         projects.saveSubChat(project.id, task.id, chat);
 
-        const actState = { chatId: chat.id, agent: effAgent, stage: 'CLI 실행 중…', startedAt: Date.now(), logs: [] };
+        const actState = { chatId: chat.id, requestId, agent: effAgent, stage: 'CLI 실행 준비 중…', startedAt: Date.now(), logs: [] };
         taskChatActive.set(actKey, actState);
-        const exe = effAgent === 'agy' ? hub.agyExe() : effAgent === 'claude' ? 'claude.exe' : hub.codexExe();
+        let resTurn, savedChat;
         try {
+          const exe = effAgent === 'agy' ? hub.agyExe() : effAgent === 'claude' ? 'claude.exe' : hub.codexExe();
           await hub.ensureAgySwap(auth);
           const env = { ...hub.cleanEnv(), ...auth.env };
           const prep = await unifiedVault.prepareLaunch(effAgent, { env, cwd: workCwd, resume: !!chat.sessionId });
           projects.recordVaultRun(project.id, [task.id], 'subchat', effAgent, prep.vault);
           if (prep.blocked) throw new Error(`필수 MCP 준비 실패 · ${requiredMcpMessage(prep.blocked)}`);
-          const resTurn = await runTaskSubChatTurn({
+          receipt.state = 'running';
+          projects.saveSubChat(project.id, task.id, chat);
+          resTurn = await runTaskSubChatTurn({
             exe, agent: effAgent, cwd: workCwd, env: { ...env, ...prep.env }, launchArgs: prep.extraArgs,
             model: effModel, effort: effEffort, sessionId: chat.sessionId, prompt, project, task, harnessState, history,
             refsBlock: hub.projectRefs?.promptBlock ? hub.projectRefs.promptBlock(project.id, task.version) : '',
@@ -1001,25 +1100,35 @@ function createProjectRoutes(hub) {
               if (ev?.stage) actState.stage = ev.stage;
               if (ev?.log) actState.logs = [...actState.logs, ev.log].slice(-5);
               if (typeof ev?.reply === 'string') actState.reply = ev.reply;
-              if (ev?.sessionId && !chat.sessionId) chat.sessionId = ev.sessionId;
+              if (ev?.sessionId && !chat.sessionId) {
+                chat.sessionId = ev.sessionId;
+                projects.saveSubChat(project.id, task.id, chat);
+              }
             },
           });
           if (resTurn.sessionId) chat.sessionId = resTurn.sessionId;
+          Object.assign(receipt, { state: 'completed', finishedAt: new Date().toISOString() });
           chat.messages = [...chat.messages, { role: 'assistant', text: resTurn.reply, ts: new Date().toISOString() }];
+          savedChat = projects.saveSubChat(project.id, task.id, chat);
+        } catch (e) {
+          Object.assign(receipt, { state: 'failed', finishedAt: new Date().toISOString() });
+          chat.messages = [...chat.messages, { role: 'assistant', text: e.message, error: e.message, ts: new Date().toISOString() }];
           const savedChat = projects.saveSubChat(project.id, task.id, chat);
+          send(res, 502, { ok: false, error: e.message, chat: savedChat, chats: projects.listSubChats(project.id, task.id) });
+          return true;
+        } finally {
+          taskChatActive.delete(actKey);
+        }
+        let tokens;
+        try {
           if (chat.sessionId) {
             const doc = index.get(chat.sessionId);
             if (doc?.file) await index.updateFile(doc.file).catch(() => {});
             projects.remember([{ projectId: project.id, taskId: task.id, sessionId: chat.sessionId, agent: effAgent, accountId: effAccount || 'default', tokens: resTurn.tokens || index.get(chat.sessionId)?.tokens }]);
           }
-          send(res, 200, { ok: true, chat: savedChat, chats: projects.listSubChats(project.id, task.id), tokens: projects.tokenSummary(project.id, (sid) => index.get(sid)?.tokens) });
-        } catch (e) {
-          chat.messages = [...chat.messages, { role: 'assistant', text: e.message, error: e.message, ts: new Date().toISOString() }];
-          const savedChat = projects.saveSubChat(project.id, task.id, chat);
-          send(res, 502, { ok: false, error: e.message, chat: savedChat, chats: projects.listSubChats(project.id, task.id) });
-        } finally {
-          taskChatActive.delete(actKey);
-        }
+          tokens = projects.tokenSummary(project.id, (sid) => index.get(sid)?.tokens);
+        } catch (error) { console.warn('[project-task-chat] token bookkeeping failed:', error.name); }
+        send(res, 200, { ok: true, chat: savedChat, chats: projects.listSubChats(project.id, task.id), tokens });
         return true;
       }
     }
@@ -1092,8 +1201,12 @@ function createProjectRoutes(hub) {
             if (status.stdout.trim() || head !== (await gitVersion('git', ['rev-parse', 'HEAD'], gitOptions)).stdout.trim()) {
               throw new Error('버전을 확정하기 전에 작업 폴더의 Git 변경을 커밋하세요.');
             }
+            const versionResults = await captureVersionResults(previous, version.number, versionTasks);
+            if (head !== (await gitVersion('git', ['rev-parse', 'HEAD'], gitOptions)).stdout.trim()) {
+              send(res, 409, { error: '미리보기 이후 Git 커밋이 바뀌었습니다. 변경을 다시 확인하세요.' }); return true;
+            }
             const project = projects.save({ ...previous, revision: draft.revision,
-              versions: previous.versions.map((x) => x === version ? { ...x, completedCommit: head } : x) });
+              versions: previous.versions.map((x) => x === version ? { ...x, completedCommit: head } : x) }, { versionResults });
             cleanupCompletedProjectTerminals(hub, project, { versionNumber: version.number, force: true });
             hub.overviewStale?.();
             send(res, 200, { project, autoStarted: [] });

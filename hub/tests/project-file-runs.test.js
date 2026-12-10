@@ -181,4 +181,13 @@ test('version summary separates committed changes and pending work and binds fin
   const finalize = await invoke('/api/projects', '', { id: p.id, revision: p.revision, finalizeVersion: '1.0.0', expectedHead: preview.result.head });
   assert.equal(finalize.status, 409);
   assert.match(finalize.result.error, /미리보기 이후/);
+  const saved = await invoke('/api/projects', '', { id: p.id, revision: p.revision, finalizeVersion: '1.0.0' });
+  assert.equal(saved.status, 200, saved.result.error);
+  const oldTitle = saved.result.project.tasks[0].title;
+  projects.save({ ...saved.result.project, tasks: saved.result.project.tasks.map(task => ({ ...task, title: 'Changed later' })) });
+  const frozen = await invoke('/api/projects/version-results', query);
+  assert.equal(frozen.status, 200);
+  assert.equal(frozen.result.results.tasks[0].title, oldTitle);
+  const historical = await invoke('/api/projects/version-summary', query);
+  assert.equal(historical.result.savedResults.tasks[0].title, oldTitle);
 });

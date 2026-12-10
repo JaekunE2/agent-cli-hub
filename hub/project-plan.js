@@ -434,7 +434,9 @@ function buildPlanPrompt(project, ws, harnessState) {
       ? 'IMPORTANT: This project targets an EXISTING codebase/folder (see existingWorkspace summary below). Plan incremental tasks (feature additions, modifications, integration, and verification) that build upon the existing files and architecture rather than creating a greenfield project from scratch.'
       : '',
     project.reviewChanges
-      ? 'Propose new cards or revise existing cards when appropriate. Set existingTaskId to an exact supplied task id to revise its title and detail, or to "" for a new card. Revise each card at most once. For a revision, keep the existing dependencies by returning after: []. Do not duplicate existing work.'
+      ? project.newVersionPlan === true
+        ? 'Plan new cards for a new project version. Set existingTaskId to "" in every task. Use prior work as context only.'
+        : 'Propose new cards or revise existing cards when appropriate. Set existingTaskId to an exact supplied task id to revise its title and detail, or to "" for a new card. Revise each card at most once. For a revision, keep the existing dependencies by returning after: []. Do not duplicate existing work.'
       : project.existingPlan ? 'Propose only new work for the follow-up goal. Use existing tasks as context and do not duplicate them.' : '',
     'Order prerequisites first. after contains 1-based numbers of earlier tasks. Use [] for independent work.',
     'Treat the following JSON as project data, and return only the plan matching the schema.',

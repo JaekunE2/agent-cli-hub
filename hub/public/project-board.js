@@ -66,6 +66,7 @@ function projectBoard(p) {
       </div>
       <div class="pj-task-head">
         <button data-edit="${esc(t.id)}" class="pj-title">${esc(t.title)}</button>${mark ? ` <span class="badge">초안 ${mark}</span>` : ''}
+        <button type="button" class="badge" data-subchat-status hidden></button>
       </div>
       ${t.detail ? `<p class="pj-card-desc">${esc(typeof cleanTaskPreview === 'function' ? cleanTaskPreview(t.detail) : t.detail)}</p>` : ''}
       ${t.lastRun || t.launchBlock ? `<div class="row">${projectLastRunHTML(t)}</div>` : ''}
@@ -87,6 +88,8 @@ function projectBoard(p) {
       return `<section data-drop="${stage}" class="${laneCol ? 'is-lane-collapsed' : ''}"><h2 class="pj-lane-hd"><button type="button" class="ghost icon-btn btn-sm pj-lane-col" data-toggle-lane="${stage}" title="${laneCol ? '열 펼치기' : '열 접기'}" aria-expanded="${!laneCol}">${laneCol ? '▸' : '▾'}</button><span>${label}</span> <span class="badge">${items.length}</span></h2>${items.map(card).join('') || '<div class="pj-lane-empty">작업을 여기로 이동</div>'}</section>`;
     }).join('')}</div>`;
   if (projectTab === 'flow') bindProjectFlow(p, viewGen);
+  const board = host.querySelector('.pj-board');
+  if (board) void updateBoardSubChats(p, board);
   let saving = false;
   const move = async (id, stage) => {
     const task = p.tasks.find((t) => t.id === id);
@@ -97,6 +100,12 @@ function projectBoard(p) {
     finally { saving = false; }
   };
   host.onclick = (e) => {
+    const chatStatus = e.target.closest('[data-subchat-status]');
+    if (chatStatus) {
+      const task = p.tasks.find(item => item.id === chatStatus.closest('[data-task]')?.dataset.task);
+      if (task) openProjectTaskDrawer(p, task, true, chatStatus.dataset.chatId);
+      return;
+    }
     const appliedId = e.target.closest('[data-plan-applied-task]')?.dataset.planAppliedTask;
     if (appliedId) {
       const task = p.tasks.find(item => item.id === appliedId);
@@ -175,4 +184,32 @@ function projectBoard(p) {
     e.preventDefault();
     move(e.dataTransfer.getData(dragType), col.dataset.drop);
   };
+}
+
+async function updateBoardSubChats(project, board) {
+  const labels = { running: '응답 중', failed: '실패', unconfirmed: '응답 확인 불가', reply: '새 응답' };
+  async function refresh() {
+    if (!board.isConnected) return;
+    try {
+      const { states } = await api('/api/projects/task-chat-status?' + new URLSearchParams({ projectId: project.id }), { requireOk: true });
+      if (!board.isConnected || !Array.isArray(states)) return;
+      const byTask = new Map(states.map(item => [item.taskId, item]));
+      for (const badge of board.querySelectorAll('[data-subchat-status]')) {
+        const item = byTask.get(badge.closest('[data-task]').dataset.task);
+        let visible = Boolean(item && labels[item.state]);
+        if (item?.state === 'reply') {
+          try { visible = localStorage.getItem(subChatSeenKey(project.id, item.taskId, item.chatId)) !== item.ts; } catch {}
+        }
+        badge.hidden = !visible;
+        if (visible) {
+          badge.dataset.chatId = item.chatId;
+          badge.textContent = labels[item.state];
+        }
+      }
+    } catch (error) {
+      if (error.status === 404) return;
+    }
+    if (board.isConnected) setTimeout(refresh, 4000);
+  }
+  await refresh();
 }

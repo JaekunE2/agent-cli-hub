@@ -601,6 +601,7 @@ function createTermManager(hub) {
   }
 
   function codexDocOf(t) {
+    if (!index?.docs) return null;
     const id = codexResumeId(t);
     if (id) return index.get(id);
     return (codexResumeArg(t) === '--last' && codexLastDocAtLaunch(t)) || matchCodexLaunch(t, index.docs.values());
