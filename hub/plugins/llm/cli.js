@@ -2,6 +2,7 @@
 // ccd commands of this plugin. ctx = the helpers ccd.js shares (see plugins.js).
 const fs = require('fs');
 const path = require('path');
+const { isQwen4 } = require('./llm-agent-core');
 module.exports = function cli(ctx) {
   const { api, die, flags, pos, DIR, BASE, PORT, token, usageDir, readTarget, overview, resolve, sessionIdOf, ago, termLabel, SELF_PID } = ctx;
   let { rest } = ctx;
@@ -53,6 +54,7 @@ module.exports = function cli(ctx) {
     const show = await holdFetch(`${base}/api/show`, { method: 'POST', body: JSON.stringify({ model }) }).then((x) => x.json()).catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
     if (show.error) die(`LLM: ${show.error} (models: ccd llm models)`);
     const canThink = (show.capabilities || []).includes('thinking');
+    const think = flags.think ? true : flags['no-think'] ? false : isQwen4(model) ? 'low' : true;
     // server default keeps models loaded forever; non-resident ones (abliterated, coder...) get 10 min
     const keep = [cfg.model, cfg.fastModel].includes(model) ? {} : { keep_alive: '10m' };
     // images (--image a.png,b.jpg): Ollama 0.34's native /api/chat rejects them for qwen3.8
@@ -63,7 +65,7 @@ module.exports = function cli(ctx) {
       const last = messages[messages.length - 1];
       last.content = [{ type: 'text', text: last.content }, ...String(flags.image).split(',').map((f) => f.trim()).map((f) => ({ type: 'image_url', image_url: { url: `data:${mime(f)};base64,${fs.readFileSync(f).toString('base64')}` } }))];
       const r = await holdFetch(`${base}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, messages, ...keep, ...(flags.json ? { response_format: { type: 'json_object' } } : {}) }) })
+        body: JSON.stringify({ model, messages, ...keep, ...(canThink && think === 'low' ? { reasoning_effort: think } : {}), ...(flags.json ? { response_format: { type: 'json_object' } } : {}) }) })
         .catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
       const j = await r.json();
       if (!r.ok || j.error) die(`LLM error ${r.status}: ${JSON.stringify(j.error || j)}`);
@@ -74,7 +76,7 @@ module.exports = function cli(ctx) {
       return;
     }
     const res = await holdFetch(`${base}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true, ...keep, ...(canThink ? { think: !!flags.think || !flags['no-think'] } : {}), ...(flags.json ? { format: 'json' } : {}) }) })
+      body: JSON.stringify({ model, messages, stream: true, ...keep, ...(canThink ? { think } : {}), ...(flags.json ? { format: 'json' } : {}) }) })
       .catch((e) => die(`LLM server unreachable (${base}): ${e.message}`));
     if (!res.ok) die(`LLM error ${res.status}: ${await res.text()}`);
     let buf = '', stats = null;

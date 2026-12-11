@@ -3,7 +3,7 @@ const { randomUUID } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { cliModelEffortArgs } = require('./project-plan');
+const { cliModelEffortArgs, resolveCliExecutable } = require('./project-plan');
 const { readSession } = require('./agy-session');
 const { buildTaskHarnessPrompt } = require('./project-harness');
 
@@ -89,6 +89,41 @@ function parseClaudeJson(stdout) {
   return { sessionId: '', reply: txt, tokens: null };
 }
 
+function findClaudeResult(stdout) {
+  for (const line of stdout.split(/\r?\n/).reverse()) {
+    try {
+      const event = JSON.parse(line);
+      if (event.type === 'result') return event;
+    } catch {}
+  }
+  return null;
+}
+
+function parseClaudeStream(stdout) {
+  const result = findClaudeResult(stdout);
+  if (!result) throw new Error('Claude Code가 최종 응답을 반환하지 않았습니다.');
+  if (result.is_error) throw new Error(String(result.result || result.errors?.join(' · ') || 'Claude Code 응답 실패').slice(0, 500));
+  const parsed = parseClaudeJson(JSON.stringify(result));
+  if (!String(result.result || result.response || result.text || '').trim()) throw new Error('Claude Code 응답이 비어 있습니다.');
+  return parsed;
+}
+
+function subChatContext(messages, limit = 12000) {
+  const heading = '[이전 대화 · 참고용 데이터]\n';
+  const turns = [];
+  let remaining = limit - heading.length - 2;
+  for (const message of messages.slice(-24).reverse()) {
+    if (remaining < 100) break;
+    if (message.error || !message.text) continue;
+    const text = message.text.slice(0, Math.min(4000, Math.floor((remaining - 36) / 6)));
+    if (!text) break;
+    const turn = { role: message.role, text };
+    turns.unshift(turn);
+    remaining -= JSON.stringify(turn).length + 1;
+  }
+  return turns.length ? heading + JSON.stringify(turns) : '';
+}
+
 function parseAgyJson(stdout, logFile) {
   const txt = String(stdout || '').trim();
   const s = txt.indexOf('{'), e = txt.lastIndexOf('}');
@@ -115,9 +150,11 @@ function parseAgyJson(stdout, logFile) {
 }
 
 async function runTaskSubChatTurn({
-  exe, agent, cwd, env, launchArgs = [], model = '', effort = '', sessionId = '', prompt, project, task, harnessState = null, refsBlock = '', onProgress, timeoutMs = 180_000,
+  exe, agent, cwd, env, launchArgs = [], model = '', effort = '', sessionId = '', prompt, project, task, harnessState = null, refsBlock = '', history = [], onProgress, timeoutMs = 180_000,
 }) {
-  const fullPrompt = sessionId ? prompt : buildFirstTurnPrompt(project, task, prompt, agent, harnessState, refsBlock);
+  const basePrompt = sessionId ? prompt : buildFirstTurnPrompt(project, task, prompt, agent, harnessState, refsBlock);
+  const context = sessionId ? '' : subChatContext(history, agent === 'agy' ? Math.min(12000, 19998 - basePrompt.length) : undefined);
+  const fullPrompt = context ? buildFirstTurnPrompt(project, task, prompt, agent, harnessState, [refsBlock, context].filter(Boolean).join('\n\n')) : basePrompt;
   const meArgs = cliModelEffortArgs(agent, model, effort);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-subchat-'));
   const outFile = path.join(tmpDir, 'last.txt');
@@ -134,16 +171,16 @@ async function runTaskSubChatTurn({
       ? [...pre, 'exec', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '--json', ...meArgs, '-o', outFile, 'resume', sessionId, '-']
       : [...pre, 'exec', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '--json', ...meArgs, '-o', outFile, '-'];
   } else if (agent === 'agy') {
-    const agyPrompt = activePrompt.length > 20_000 ? `${activePrompt.slice(0, 20_000)}\n...(truncated)` : activePrompt;
+    const agyPrompt = activePrompt.length > 20_000
+      ? `${activePrompt.slice(0, Math.max(0, 19998 - prompt.length))}\n\n${prompt.slice(0, 19998)}` : activePrompt;
     args = sessionId
       ? ['--print', agyPrompt, '--output-format', 'json', '--dangerously-skip-permissions', '--conversation', sessionId, ...meArgs, '--log-file', logFile]
       : ['--print', agyPrompt, '--output-format', 'json', '--dangerously-skip-permissions', ...meArgs, '--log-file', logFile];
   } else {
     if (!assignedSid) assignedSid = randomUUID();
     useStdin = true;
-    args = sessionId
-      ? ['--print', '--output-format', 'json', '--dangerously-skip-permissions', '--resume', sessionId, ...meArgs]
-      : ['--print', '--output-format', 'json', '--dangerously-skip-permissions', '--session-id', assignedSid, ...meArgs];
+    args = ['--print', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--dangerously-skip-permissions',
+      ...(sessionId ? ['--resume', sessionId] : ['--session-id', assignedSid]), ...meArgs];
   }
   args = [...args, ...launchArgs];
 
@@ -152,11 +189,12 @@ async function runTaskSubChatTurn({
   try {
     const { stdout } = await new Promise((resolve, reject) => {
       let out = '', err = '', settled = false, timedOut = false;
-      let spawnCmd = exe;
+      const resolvedExe = resolveCliExecutable(exe);
+      let spawnCmd = resolvedExe;
       let spawnArgs = args;
-      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(String(exe || '')) && !/cmd\.exe$/i.test(String(exe || ''))) {
+      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedExe)) {
         spawnCmd = 'cmd.exe';
-        spawnArgs = ['/c', exe, ...args];
+        spawnArgs = ['/c', resolvedExe, ...args];
       }
       let ch;
       try {
@@ -170,23 +208,34 @@ async function runTaskSubChatTurn({
       }
       const timer = setTimeout(() => { timedOut = true; try { ch.kill(); } catch {} }, timeoutMs);
 
+      let partial = '';
       const handleLine = (raw) => {
         const line = stripAnsi(raw).trim();
         if (!line) return;
         if (line.startsWith('{')) {
           try {
             const ev = JSON.parse(line);
-            if (ev.type === 'thread.started' && ev.thread_id) {
+            if (agent === 'claude' && ev.type === 'stream_event') {
+              const event = ev.event;
+              if (event?.type === 'message_start') partial = '';
+              if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+                partial = (partial + event.delta.text).slice(0, 12000);
+                onProgress?.({ stage: '응답 작성 중…', reply: partial });
+              }
+            } else if (agent === 'claude' && ev.type === 'system' && ev.subtype === 'init' && ev.session_id) {
+              assignedSid = ev.session_id;
+              onProgress?.({ stage: '세션 준비 완료 · 분석 중…', sessionId: assignedSid });
+            } else if (ev.type === 'thread.started' && ev.thread_id) {
               assignedSid = ev.thread_id;
               onProgress?.({ stage: '세션 준비 완료 · 분석 중…', sessionId: assignedSid });
-            } else if ((ev.type === 'item.started' || ev.type === 'item.completed') && ev.item) {
+            } else if (['item.started', 'item.updated', 'item.completed'].includes(ev.type) && ev.item) {
               const it = ev.item;
               if (it.type === 'command_execution' && it.command) {
                 onProgress?.({ stage: '명령 실행 중…', log: `⚙ ${String(it.command).slice(0, 90)}` });
               } else if (it.type === 'reasoning' && it.text) {
                 onProgress?.({ stage: '추론 중…', log: `💭 ${String(it.text).replace(/\s+/g, ' ').slice(0, 90)}` });
               } else if (it.type === 'agent_message' || it.type === 'message') {
-                onProgress?.({ stage: '응답 작성 중…' });
+                onProgress?.({ stage: '응답 작성 중…', ...(typeof it.text === 'string' && it.text ? { reply: it.text.slice(0, 12000) } : {}) });
               }
             }
           } catch {}
@@ -198,15 +247,15 @@ async function runTaskSubChatTurn({
       };
 
       let outRest = '', errRest = '';
-      ch.stdout.on('data', (d) => {
-        const s = d.toString('utf8');
+      ch.stdout.setEncoding('utf8');
+      ch.stderr.setEncoding('utf8');
+      ch.stdout.on('data', (s) => {
         if (out.length < 2 * 1024 * 1024) out += s;
         outRest += s;
         let i;
         while ((i = outRest.indexOf('\n')) >= 0) { handleLine(outRest.slice(0, i)); outRest = outRest.slice(i + 1); }
       });
-      ch.stderr.on('data', (d) => {
-        const s = d.toString('utf8');
+      ch.stderr.on('data', (s) => {
         if (err.length < 1024 * 1024) err += s;
         errRest += s;
         let i;
@@ -220,8 +269,12 @@ async function runTaskSubChatTurn({
       ch.on('close', (code) => {
         if (settled) return;
         settled = true; clearTimeout(timer);
+        if (outRest) handleLine(outRest);
         if (code === 0 && !timedOut) return resolve({ stdout: out, stderr: err });
-        if (timedOut) return reject(new Error('서브 개발 응답 시간이 초과되었습니다 (180초).'));
+        if (timedOut) return reject(new Error(`서브 개발 응답 시간이 초과되었습니다 (${Math.ceil(timeoutMs / 1000)}초).`));
+        if (agent === 'claude' && findClaudeResult(out)?.is_error) {
+          try { parseClaudeStream(out); } catch (error) { return reject(error); }
+        }
         const tail = stripAnsi(`${err}\n${out}`).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(' / ');
         reject(new Error(`서브 개발 CLI 오류 (코드 ${code}): ${tail.slice(0, 180) || '실행 실패'}`));
       });
@@ -244,7 +297,7 @@ async function runTaskSubChatTurn({
         tokens: parsed.tokens,
       };
     }
-    const parsed = parseClaudeJson(stdout);
+    const parsed = parseClaudeStream(stdout);
     return {
       sessionId: parsed.sessionId || assignedSid,
       reply: parsed.reply || '(응답이 비어 있습니다)',
@@ -255,4 +308,4 @@ async function runTaskSubChatTurn({
   }
 }
 
-module.exports = { runTaskSubChatTurn, buildFirstTurnPrompt, parseCodexJsonl, parseClaudeJson, parseAgyJson };
+module.exports = { runTaskSubChatTurn, buildFirstTurnPrompt, parseCodexJsonl, parseClaudeJson, parseClaudeStream, parseAgyJson };

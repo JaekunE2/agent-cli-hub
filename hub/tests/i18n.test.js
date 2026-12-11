@@ -81,6 +81,8 @@ test('i18n unit & UI translations produce clean English spacing and key labels',
   assert.equal(i18n.translateText('개 파일'), ' files');
   assert.equal(i18n.translateText('자)'), ' chars)');
   assert.equal(i18n.translateText('분 전'), 'm ago');
+  assert.equal(i18n.translateJs("const help = 'ccd notebook ask <노트북ID> <질문> --save-note';"),
+    "const help = 'ccd notebook ask <notebook-id> <question> --save-note';");
 
   const html = i18n.translateHtml('<html lang="ko"><title>Agent CLI Hub</title><button title="허브 및 사용량 서버 상태 확인">허브 ON</button></html>');
   assert.match(html, /^<html lang="en">/);

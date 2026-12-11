@@ -169,7 +169,8 @@ function createScheduleEngine({
     const current = data.runs.find(ownsSlot);
     if (!current) return;
     const worker = current.targetSnapshot?.appId ? appRunner : runner;
-    const evidence = await worker.recover(current.id, current.targetSnapshot);
+    const evidence = await worker.recover(current.id, { ...current.targetSnapshot,
+      sessionId: current.sessionId || current.targetSnapshot?.sessionId, startedAt: current.startedAt });
     const item = itemFor(data, current.scheduleId);
     if (evidence.state === 'finished') {
       const result = evidence.result;
@@ -246,6 +247,7 @@ function createScheduleEngine({
         ...(sessionLabel ? { sessionLabel } : {}),
         cli, accountId,
         primaryCwd: spec.cwd, referenceDirs: resolved.referenceDirs ?? referenceDirs,
+        ...(item.verification && { verification: item.verification }),
       };
       if (effectiveSessionId && !run.sessionId) run.sessionId = effectiveSessionId;
     } catch (cause) {

@@ -35,7 +35,8 @@ function scheduleTargetFields() {
     </div>
     <div class="sch-grid-2" data-sch-cli>
       <label>CLI <select name="cli" required></select></label>
-      <label>계정 <select name="accountId" required></select></label>
+      <label><span data-sch-account-label>계정</span> <select name="accountId" required></select></label>
+      <label data-sch-local-model hidden>모델 <select name="localModel"></select></label>
     </div>
   </fieldset>`;
 }
@@ -44,6 +45,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   const { projectId, version, taskId, cwd, sessionPick, projectSessionPick, cli, accountId, referenceDirs,
     appId, appActionId, prompt } = fields;
   const form = projectId.form;
+  const localModel = form.elements.localModel;
+  const modelField = $('[data-sch-local-model]', form);
   const sessionPane = $('[data-sch-pane="session"]', form);
   const projectPane = $('[data-sch-pane="project"]', form);
   const sessionHint = $('[data-sch-session-hint]', form);
@@ -59,13 +62,24 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     if (current !== undefined) select.value = current;
   };
   const selectedProject = () => projects.find(item => item.id === projectId.value);
+  const models = (current = '', useExisting = false) => {
+    const local = cli.value === 'local' && mode !== 'app';
+    $('[data-sch-account-label]', form).textContent = local ? '서버' : '계정';
+    const server = capabilities.find(item => item.id === 'local')?.accounts?.find(item => item.id === accountId.value);
+    const options = server?.models || [];
+    modelField.hidden = !local || useExisting;
+    localModel.disabled = !local || useExisting;
+    localModel.required = local && !useExisting;
+    fill(localModel, options.map(id => [id, id]), options.includes(current) ? current : options[0]);
+  };
   const accounts = current => {
     const capability = capabilities.find(item => item.id === cli.value);
     const defaultLabel = cli.value === 'agy' ? '현재 로그인 계정' : '기본 계정';
     const choices = new Map((capability?.accountIds || ['default']).map(id => [id, id === 'default' ? defaultLabel : id]));
     for (const item of capability?.accounts || []) choices.set(item.id, item.label);
     if (current && !choices.has(current)) choices.set(current, '세션에 저장된 계정');
-    fill(accountId, [...choices], current || 'default');
+    fill(accountId, [...choices], choices.has(current) ? current : [...choices.keys()][0]);
+    models(previous.model);
   };
 
   // Build selectable session entries (open terminals + recent sessions)
@@ -223,6 +237,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     if (!picked) {
       if (hasPickedSession) accounts('default');
       hasPickedSession = false;
+      models(previous.model);
       if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
       return;
     }
@@ -230,7 +245,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     if (mode === 'session' && picked.cwd) cwd.value = picked.cwd;
     if (picked.structured) {
       cli.value = picked.cli;
-      accountId.replaceChildren(new Option('대화에 지정된 계정', picked.accountId || 'default'));
+      accountId.replaceChildren(new Option('대화 설정 사용', picked.accountId || 'default'));
+      models('', true);
     } else if (picked.cli && supportedCliIds.has(picked.cli)) {
       cli.value = picked.cli;
       accounts(picked.accountId || (previous.sessionId === picked.sessionId ? previous.accountId : '') || 'default');
@@ -266,6 +282,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     for (const btn of modeBtns) btn.classList.toggle('on', btn.dataset.schMode === mode);
     if (isProj) applyPickedSession(projectSessionPick, projSessionHint);
     else if (mode === 'session') applyPickedSession(sessionPick, sessionHint);
+    else models();
   };
   for (const btn of modeBtns) btn.onclick = () => { mode = btn.dataset.schMode; syncMode(); };
   const pickBtn = $('[data-sch-pick-cwd]', form);
@@ -302,6 +319,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   projectId.onchange = () => { versions(); populateProjectSessions(''); applyPickedSession(projectSessionPick, projSessionHint); };
   version.onchange = () => tasks();
   cli.onchange = () => accounts();
+  accountId.onchange = () => models();
   sessionPick.onchange = () => applyPickedSession(sessionPick, sessionHint);
   projectSessionPick.onchange = () => applyPickedSession(projectSessionPick, projSessionHint);
   syncMode();
@@ -324,7 +342,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       cli: activePick?.structured ? activePick.cli : cli.value,
       accountId: activePick?.structured || activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
       referenceDirs: referenceDirs.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean),
-      model: previous.model, effort: previous.effort,
+      model: !activePick && cli.value === 'local' ? localModel.value : previous.model, effort: previous.effort,
     };
   };
 }

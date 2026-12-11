@@ -30,8 +30,12 @@ async function integrateBatch({ cwd, entries, git, resolve, check, progress, cur
   };
   try {
     if ((await Promise.all(entries.map(({ commit }) => ancestor(cwd, commit)))).every(Boolean)) {
+      if (await call(cwd, ['status', '--porcelain', '-uno'])) throw new Error('이미 반영된 커밋을 검증하려면 작업 폴더에 커밋되지 않은 변경이 없어야 합니다.');
+      await check(cwd);
+      if (await call(cwd, ['rev-parse', 'HEAD']) !== headAtStart || await call(cwd, ['symbolic-ref', 'HEAD']) !== ref ||
+          await call(cwd, ['status', '--porcelain', '-uno'])) throw new Error('통합 테스트 중 대상 브랜치 또는 작업 폴더가 변경되었습니다.');
       if (target?.base) await cleanup();
-      return { ok: true, tip: headAtStart };
+      return { ok: true, tip: headAtStart, ref };
     }
     if (!target?.base) saveTarget({ base, ref });
     if (!fs.existsSync(worktree)) {
@@ -104,7 +108,7 @@ async function integrateBatch({ cwd, entries, git, resolve, check, progress, cur
     const publish = await git(cwd, ['merge', '--ff-only', '--no-overwrite-ignore', tip], 30_000);
     if (!publish.ok) throw new Error(`대상 브랜치 반영 실패: ${(publish.stderr || publish.stdout).trim().slice(-1300)}`);
     await cleanup();
-    return { ok: true, tip };
+    return { ok: true, tip, ref };
   } catch (error) { return { error: error.message, code: error.code, worktree }; }
 }
 

@@ -236,7 +236,7 @@
   .ast-slide-text .ast-icon-lg { width: 68px; height: 68px; }
 }
 @media (max-width: 600px) {
-  #bar:has(.ast-tabs, #btnAppList) { height: auto; flex-wrap: wrap; }
+  #bar:has(.ast-tabs, #btnAppList, #btnAndroidTestDevice) { height: auto; flex-wrap: wrap; }
   #bar:has(.ast-tabs) > .sp { flex: 1; margin: 0; }
   .ast-tabs { order: 1; flex: 1 0 100%; }
   .ast-tab { flex: 1; }

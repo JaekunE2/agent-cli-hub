@@ -28,6 +28,33 @@ function extractModels(desc) {
   return m ? m[1].trim() : '';
 }
 
+function agyGroupHeadroom(group) {
+  return 100 - Math.max(group?.fiveH ?? 0, group?.weekly ?? 0);
+}
+
+function bestAgyQuotaGroup(groups = []) {
+  return groups.reduce((best, group) => {
+    if (group.fiveH == null && group.weekly == null) return best;
+    return !best || agyGroupHeadroom(group) > agyGroupHeadroom(best) ? group : best;
+  }, null);
+}
+
+function agyQuotaGroupForModel(groups, model) {
+  const normalize = (value) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const id = normalize(model);
+  if (!id) return null;
+  return groups.find((group) => (group.models || '').split(',').some((name) => {
+    const prefix = normalize(name);
+    return prefix && id.startsWith(prefix);
+  })) || groups.find((group) => {
+    const name = (group.name || '').toLowerCase();
+    if (id.startsWith('gemini')) return /\bgemini\b/.test(name);
+    if (id.startsWith('claude')) return /\b(?:claude|other|3p)\b/.test(name);
+    if (id.startsWith('gpt')) return /\b(?:gpt|other|3p)\b/.test(name);
+    return false;
+  }) || null;
+}
+
 function parseAgyUsageJson(raw, prevAccount = null) {
   const txt = String(raw || '').trim();
   if (!txt) return null;
@@ -257,6 +284,9 @@ function createAgyQuotaService({ file, agyExe, envFn, ttlMs = 120_000, staleMs =
 }
 
 module.exports = {
+  agyGroupHeadroom,
+  agyQuotaGroupForModel,
+  bestAgyQuotaGroup,
   parseAgyUsageJson,
   parseAgyUsageTsv,
   parseAgyQuotaTui,

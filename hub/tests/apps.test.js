@@ -45,7 +45,7 @@ function makeHarness(overrides = {}) {
     secretsDir: path.join(tmp, 'secrets'),
     terms,
     liveSessions: () => live,
-    writeInteractiveTerm: async (t, text) => { sentMessages.push({ termId: t.id, text }); return true; },
+    sendTerminalPrompt: async (t, text) => { sentMessages.push({ termId: t.id, text }); },
     artifactsMod,
     ...overrides,
   });
@@ -282,16 +282,60 @@ test('a pinned live session takes priority over a different terminal in the app 
       cwd: h.appDir,
       session: { pinnedSessionId: 'pinned-live' },
     });
-    assert.equal(app.payload.app.linkedSession.term.id, '1');
+    assert.equal(app.payload.app.linkedSession.term, null);
     h.live.push({ sessionId: 'pinned-live', cwd: h.appDir, status: 'idle' });
     const opened = await h.call('POST', '/api/apps/pinned-app/session/open');
     assert.deepEqual(opened.payload, { ok: true, sessionId: 'pinned-live', existing: true });
     const linked = await h.call('GET', '/api/apps/pinned-app');
-    assert.equal(linked.payload.app.linkedSession.actionTermId, '1');
+    assert.equal(linked.payload.app.linkedSession.actionTermId, null);
   } finally {
     h.mod.stop();
     fs.rmSync(h.tmp, { recursive: true, force: true });
   }
+});
+
+test('opening an app session waits for the PTY and retries a failed launch without reusing it', async t => {
+  const specs = [];
+  let finishSpawn;
+  const h = makeHarness({
+    codexLaunch: args => ({ cmd: 'codex-test.exe', args }),
+    createTerm: spec => {
+      specs.push(spec);
+      const id = String(specs.length + 10);
+      const term = { id, agent: spec.agent, exited: null, meta: { appId: spec.appId },
+        spawnResult: new Promise(resolve => { finishSpawn = resolve; }) };
+      h.terms.set(id, term);
+      return term;
+    },
+  });
+  t.after(() => {
+    h.mod.stop();
+    const target = fs.realpathSync(h.tmp);
+    if (path.dirname(target) === fs.realpathSync(os.tmpdir()) && path.basename(target).startsWith('ach-apps-test-')) {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+  await h.call('POST', '/api/apps', {
+    id: 'launch-app', name: 'Launch App', cwd: h.appDir,
+    session: { preferredAgent: 'codex', autoMatchCwd: false },
+  });
+  const open = () => h.call('POST', '/api/apps/launch-app/session/open');
+  let returned = false;
+  const first = open().then(result => { returned = true; return result; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(returned, false);
+  finishSpawn({ error: 'Fixture PTY refused the launch' });
+  assert.equal((await first).status, 502);
+  const retry = open();
+  const simultaneous = open();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(specs.length, 2);
+  assert.equal(specs[1].cmd, 'codex-test.exe');
+  assert.equal(specs[1].appId, 'launch-app');
+  finishSpawn({ pid: 123 });
+  assert.equal((await retry).payload.term.id, '12');
+  assert.equal((await simultaneous).payload.term.id, '12');
+  assert.equal((await open()).payload.existing, true);
 });
 
 test('action run, run lock, cancellation, and logs', async () => {
@@ -371,7 +415,7 @@ test('agent actions require a connected agent terminal and report prompt deliver
     t.agent = 'agy';
     const sent = await h.call('POST', '/api/apps/summary/run');
     assert.equal(sent.payload.run.status, 'ok');
-    assert.deepEqual(h.sentMessages, [{ termId: '1', text: 'Summarize app data\r' }]);
+    assert.deepEqual(h.sentMessages, [{ termId: '1', text: 'Summarize app data' }]);
   } finally {
     h.mod.stop();
     fs.rmSync(h.tmp, { recursive: true, force: true });

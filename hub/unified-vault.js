@@ -23,6 +23,7 @@ const {
   getCliPaths,
 } = require('./vault-formats');
 const { createVaultCliOps } = require('./vault-cli-ops');
+const vaultTargets = [...ALL_CLIS, 'local'];
 
 /** Create a Unified Vault manager for skills, MCP servers, shared harness, and CLI rules. */
 function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', configPath = '' }) {
@@ -181,7 +182,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
         description: meta.description || '',
         hasSkillMd: hasMd,
         enabled: m.enabled !== false,
-        targets: Array.isArray(m.targets) ? m.targets.filter((x) => ALL_CLIS.includes(x)) : [...ALL_CLIS],
+        targets: Array.isArray(m.targets) ? m.targets.filter(x => vaultTargets.includes(x)) : [...ALL_CLIS],
         sources: Array.isArray(m.sources) ? m.sources : [],
         requiredMcps: Array.isArray(m.requiredMcps) ? m.requiredMcps : [],
         path: skillPath,
@@ -213,7 +214,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
   const maskedMcps = () => {
     return Object.entries(readMcps()).map(([name, cfg]) => maskMcpForView(name, cfg, {
       enabled: cfg.enabled !== false,
-      targets: Array.isArray(cfg.targets) ? cfg.targets.filter((x) => ALL_CLIS.includes(x)) : [...ALL_CLIS],
+      targets: Array.isArray(cfg.targets) ? cfg.targets.filter(x => vaultTargets.includes(x)) : [...ALL_CLIS],
       source: cfg.source || 'vault',
       cliOnly: !!cfg.cliOnly,
       autoEnable: cfg.autoEnable === true,
@@ -260,7 +261,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     manifest.skills[clean] = {
       ...(manifest.skills[clean] || {}),
       enabled: enabled !== false,
-      targets: Array.isArray(targets) ? targets.filter((x) => ALL_CLIS.includes(x)) : [...ALL_CLIS],
+      targets: Array.isArray(targets) ? targets.filter(x => vaultTargets.includes(x)) : [...ALL_CLIS],
       ...(requiredMcps === undefined ? {} : { requiredMcps: [...new Set(requiredMcps)] }),
     };
     manifest.removedSkills = manifest.removedSkills.filter(name => name.toLowerCase() !== clean.toLowerCase());
@@ -326,8 +327,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       autoEnable: (autoEnable ?? prev.autoEnable) === true,
       lazy: (lazy ?? prev.lazy) === true,
       sessionIsolation: isoMode,
-      targets: Array.isArray(targets) ? targets.filter((x) => ALL_CLIS.includes(x)) : [...ALL_CLIS],
-      source: prev.source || 'vault',
+      targets: Array.isArray(targets) ? targets.filter(x => (prev.cliOnly ? ALL_CLIS : vaultTargets).includes(x)) : [...ALL_CLIS],
+      source: prev.source || 'vault', ...(prev.cliOnly ? { cliOnly: true } : {}),
       managed: true,
     };
     writeMcps(mcps);
@@ -407,6 +408,15 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
 
   return {
     getState,
+    localResources() {
+      const { removedSkills } = readManifest();
+      const skills = listSkills().filter(skill => skill.hasSkillMd && skill.enabled && skill.targets.includes('local') &&
+        !removedSkills.includes(skill.name.toLowerCase()) && !isSymlinkOrJunction(skill.path) &&
+        !isSymlinkOrJunction(path.join(skill.path, 'SKILL.md')));
+      const mcps = Object.entries(readMcps()).filter(([, cfg]) => cfg && !cfg.cliOnly && cfg.enabled !== false &&
+        Array.isArray(cfg.targets) && cfg.targets.includes('local'));
+      return { skills, mcps, root: layout().skillsDir };
+    },
     getVaultDir: () => currentVaultDir,
     inspectCli: ops.inspectCli,
     importFromCli: ops.importFromCli,

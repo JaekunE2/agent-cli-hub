@@ -167,7 +167,7 @@ function serve(req, res, file, focus) {
   fs.createReadStream(file).pipe(res);
 }
 
-module.exports = function artifacts({ dir, index, terms = null, termSessionId }) {
+module.exports = function artifacts({ dir, index, terms = null, termSessionId, loadStructuredChat }) {
   const reviews = require('./artifact-reviews').createArtifactReviews(path.join(dir, 'data', 'artifact-reviews'), { list, index, terms, termSessionId, serve });
   const STORE = path.join(dir, 'artifacts-store.json');
   let store = {};
@@ -309,6 +309,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     sid ||= liveTerm && termSessionId?.(liveTerm);
     const d = sid ? index.get(sid) : null;
     if (d) await index.updateFile(d.file);
+    const local = !d && sid ? loadStructuredChat?.(sid) : null;
     const effCwd = opts.cwd || d?.cwd || liveTerm?.cwd || '';
     const firstMsgTs = d?.msgs?.[0]?.ts ? Date.parse(d.msgs[0].ts) : 0;
     const lastMsgTs = d?.msgs?.at(-1)?.ts ? Date.parse(d.msgs.at(-1).ts) : 0;
@@ -318,7 +319,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
     const storeKey = artifactKey(sid, termId);
     const e = entry(storeKey);
     const c = cache.get(storeKey);
-    const dOffset = d ? d.offset : 0;
+    const dOffset = d ? d.offset : local?.messages.length || 0;
     const hasSoffice = !!findSoffice();
     if (c && c.size === dOffset && Date.now() - c.at < 8_000 && c.pinnedN === e.pinned.length && c.hiddenN === e.hidden.length && c.hasSoffice === hasSoffice) return c.items;
 
@@ -328,6 +329,19 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId })
         for (const p of candidates(m.text, effCwd)) {
           const k = p.toLowerCase();
           if (!seen.has(k)) seen.set(k, { path: p, source: 'auto', msg: i, role: m.role });
+        }
+      });
+    }
+    if (local?.agent === 'local') {
+      local.messages.forEach((message, msg) => {
+        for (const result of message.fileResults || []) {
+          const match = result.ok && /^(?:wrote|edited) (.+?) \(\d+ (?:chars|replacements?)\)/.exec(result.text);
+          if (!match) continue;
+          let file;
+          try { file = fs.realpathSync(path.resolve(local.cwd, match[1])); } catch { continue; }
+          const relative = path.relative(local.cwd, file);
+          if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+          seen.set(file.toLowerCase(), { path: file, source: 'auto', msg, role: 'assistant' });
         }
       });
     }

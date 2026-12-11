@@ -10,11 +10,13 @@ function createVerificationRuns(file) {
   catch (err) { if (err.code !== 'ENOENT') throw err; }
   records = records.map(run => run.status === 'running' ? { ...run, status: 'unknown' } : run);
   const list = sid => records.filter(run => run.sid === sid);
-  const forTask = (project, task) => records.filter(run => run.project === project && run.task === task);
+  const forTask = (project, task, candidateId) => records.filter(run =>
+    run.project === project && run.task === task && run.candidateId === candidateId);
   function add(input) {
     const previous = records.find(run => run.id === input.previousId);
     if (input.previousId && (!previous || previous.sid !== input.sid || previous.project !== input.project
-      || previous.task !== input.task || previous.path !== input.path
+      || previous.task !== input.task || previous.scheduleRunId !== input.scheduleRunId ||
+      previous.candidateId !== input.candidateId || previous.path !== input.path
       || previous.kind !== input.kind || JSON.stringify(previous.criteria) !== JSON.stringify(input.criteria))) {
       throw Object.assign(new Error('Verification criteria changed'), { status: 409 });
     }
@@ -34,7 +36,7 @@ function createVerificationRuns(file) {
   function attention() {
     const seen = new Set();
     return records.filter(run => {
-      if (seen.has(run.group) || !['pass', 'fail'].includes(run.status)) return false;
+      if (run.candidateId || seen.has(run.group) || !['pass', 'fail'].includes(run.status)) return false;
       seen.add(run.group);
       return run.status === 'fail';
     });

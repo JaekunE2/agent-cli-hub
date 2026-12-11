@@ -76,7 +76,7 @@ test('resolveTaskConfig prefers task and project CLIs and preserves legacy fallb
     const legacy = resolveTaskConfig({ ...project, agent: '' }, reviewTask, harness);
     assert.equal(legacy.agent, 'agy');
     assert.equal(legacy.agentSource, 'role');
-    assert.equal(legacy.model, 'gemini-4-argon-high');
+    assert.equal(legacy.model, 'gemini-4-neon-high');
     assert.equal(resolveTaskConfig(project, reviewTask, harness, { preferProject: false }).agent, 'agy');
 
     const overrideTask = { id: 't2', title: '직접 지정 리뷰', detail: '', kind: 'review', agent: 'claude', model: 'opus', effort: 'max' };

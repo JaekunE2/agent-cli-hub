@@ -20,6 +20,7 @@
     eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>', 14),
     code: svg('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>', 14),
     copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 13),
+    reply: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>', 13, 2),
     close: svg('<path d="M18 6 6 18M6 6l12 12"/>', 14, 2),
     clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 12, 2),
     settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>', 14),
@@ -418,6 +419,102 @@
   }
   window.bindEnterSubmit = bindEnterSubmit;
 
+  function messageQuoteText(value) {
+    const characters = Array.from(String(value || '').trim());
+    return { text: characters.slice(0, 2400).join(''), truncated: characters.length > 2400 };
+  }
+  function messageQuoteBlock(quote) {
+    return `> [참조 #${quote.index}]\n${quote.text.split(/\r?\n/).map(line => '> ' + line).join('\n')}`;
+  }
+  function parseMessageQuote(text) {
+    const match = /^> \[참조 #(\d+)(?: · [^\r\n\]]+)?\]\r?\n((?:>[^\r\n]*(?:\r?\n|$))+)(?:\r?\n|$)/.exec(text);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index < 1) return null;
+    return {
+      index,
+      text: match[2].split(/\r?\n/).filter(line => line.startsWith('>')).map(line => line.replace(/^> ?/, '')).join('\n'),
+      rest: text.slice(match[0].length),
+    };
+  }
+  function messageQuoteHTML(quote, action = '') {
+    const label = `참조 #${quote.index}`;
+    return `<blockquote class="msg-reference-quote">${action ? `<button type="button" class="ghost btn-sm msg-reference" ${action}>${label}</button>` : `<span class="msg-reference">${label}</span>`}<div>${esc(quote.text)}</div></blockquote>`;
+  }
+  function selectedMessageText(row) {
+    const selection = window.getSelection();
+    const bubble = row?.querySelector('.msg-bubble');
+    if (!bubble || !selection || selection.isCollapsed || !bubble.contains(selection.anchorNode) || !bubble.contains(selection.focusNode)) return '';
+    return selection.toString().trim();
+  }
+  const selectionHosts = new WeakMap();
+  let activeSelectionHost;
+  let draggingMessageSelection = false;
+  const updateMessageSelection = () => {
+    if (draggingMessageSelection) return;
+    const node = window.getSelection()?.anchorNode;
+    const host = (node?.nodeType === 1 ? node : node?.parentElement)?.closest('[data-message-selection]');
+    if (activeSelectionHost && activeSelectionHost !== host) selectionHosts.get(activeSelectionHost)?.clear();
+    activeSelectionHost = host;
+    if (host) selectionHosts.get(host)?.update();
+  };
+  document.addEventListener('selectionchange', updateMessageSelection);
+  document.addEventListener('pointerdown', event => {
+    if (event.button === 0 && !event.target.closest('.chat-selection-actions')) {
+      draggingMessageSelection = !!event.target.closest('[data-message-selection] .msg-bubble');
+    }
+  }, true);
+  const finishMessageSelection = () => {
+    if (!draggingMessageSelection) return;
+    draggingMessageSelection = false;
+    requestAnimationFrame(updateMessageSelection);
+  };
+  document.addEventListener('pointerup', finishMessageSelection);
+  document.addEventListener('pointercancel', finishMessageSelection);
+  window.addEventListener('blur', finishMessageSelection);
+  function bindMessageSelection(host, rowSelector, selectQuote, askSideQuestion) {
+    const actions = document.createElement('div');
+    actions.className = 'chat-selection-actions';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', '선택한 텍스트 작업');
+    let selectedRow, text, sideText;
+    const clear = () => { actions.remove(); selectedRow = null; };
+    const addAction = (label, run) => {
+      const button = Object.assign(document.createElement('button'), { type: 'button', className: 'ghost btn-sm', textContent: label });
+      button.onpointerdown = event => event.preventDefault();
+      button.onclick = () => {
+        if (selectedRow?.isConnected) run();
+        clear();
+        window.getSelection()?.removeAllRanges();
+      };
+      actions.append(button);
+      return button;
+    };
+    const quoteButton = addAction('이 부분에 답장', () => selectQuote(selectedRow, text));
+    const sideButton = askSideQuestion && addAction('사이드 질문', () => askSideQuestion(sideText));
+    const update = () => {
+      const selection = window.getSelection();
+      const node = selection?.anchorNode;
+      const row = (node?.nodeType === 1 ? node : node?.parentElement)?.closest(rowSelector);
+      const bubble = host.contains(row) && row.querySelector('.msg-bubble');
+      if (!bubble || selection.isCollapsed) return clear();
+      text = selectedMessageText(row);
+      sideText = sideButton && host.contains(selection.focusNode) ? selection.toString().trim() : '';
+      const showSide = sideText.length >= 2;
+      if (!text && !showSide) return clear();
+      quoteButton.hidden = !text;
+      if (sideButton) sideButton.hidden = !showSide;
+      selectedRow = row;
+      if (bubble.nextElementSibling !== actions) bubble.after(actions);
+    };
+    host.dataset.messageSelection = '';
+    selectionHosts.set(host, { update, clear });
+    host.addEventListener('keyup', event => {
+      if (event.key === 'Escape') clear();
+    });
+  }
+  window.messageQuote = { normalize: messageQuoteText, block: messageQuoteBlock, parse: parseMessageQuote, html: messageQuoteHTML, selection: selectedMessageText, bind: bindMessageSelection };
+
   // Prompt boxes remember, per session, the unsent draft and what was sent: ↑ on the first line
   // recalls earlier prompts (newest first, then the shared history of all sessions), ↓ on the last
   // line goes forward and back to the draft. Shift/Alt/Ctrl+↑↓, IME composition and an open picker
@@ -442,7 +539,7 @@
     list.push(text);
     lsWrite(k, list.slice(-HISTORY_MAX));
   }
-  function bindPromptHistory(el, key, { onChange, getValue = () => el.value } = {}) {
+  function bindPromptHistory(el, key, { onChange, getValue = () => el.value, getHistory = () => [] } = {}) {
     if (!el || !key) return { sent() {} };
     const draftKey = `ccd.draft.${key}`;
     const changed = () => { try { onChange?.(); } catch {} };
@@ -466,7 +563,7 @@
         if (e.key === 'ArrowUp' && v.lastIndexOf('\n', a - 1) !== -1) return; // not on the first line: move the caret
         if (e.key === 'ArrowDown') return; // nothing to go forward to
       }
-      const h = promptHistoryList(key);
+      const h = [...new Set([...promptHistoryList(key), ...getHistory()])].slice(0, HISTORY_MAX);
       if (!h.length) return;
       let next;
       if (e.key === 'ArrowUp') {
@@ -486,10 +583,11 @@
       shown = pos === -1 ? '' : el.value;
     }, true);
     return {
-      sent(text) {
+      sent(text, { preserveNewerDraft = false } = {}) {
         pos = -1; stash = ''; shown = '';
         rememberPrompt(key, text);
-        lsWrite(draftKey, null);
+        const savedDraft = lsRead(draftKey, '');
+        if (!preserveNewerDraft || (typeof savedDraft === 'string' && savedDraft.trim() === text)) lsWrite(draftKey, null);
       },
     };
   }

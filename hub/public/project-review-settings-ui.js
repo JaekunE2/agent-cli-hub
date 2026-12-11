@@ -1,0 +1,91 @@
+function projectReviewSettingsForm(project) {
+  const stored = project.reviewSettings || { source: 'task', autoFallback: false, fallbacks: [] };
+  const dialog = projectDialog('프로젝트 검토 설정', `
+    <label>기본 검토<select name="reviewSource">
+      <option value="task">카드의 CLI·계정·모델 사용</option>
+      <option value="custom">검토 실행 방식 지정</option>
+      <option value="role">공통 교차 리뷰 역할 사용</option>
+    </select></label>
+    <div data-review-primary></div>
+    <p class="ums">기본 검토부터 실행하고, 연결·인증·한도 오류가 나면 아래 순서로 이어갑니다.</p>
+    <div data-review-fallbacks></div>
+    <button type="button" class="btn-sm" data-review-add>대체 검토 추가</button>
+    <label class="row"><input type="checkbox" name="reviewFallback">설정한 순서 이후 여유 모델·등록 계정도 자동 시도</label>`, async () => {
+    const read = row => {
+      const value = name => row.querySelector(`[name="${name}"]`)?.value || '';
+      const agent = value('agent');
+      if (projectApiMode(agent)) return { agent, model: value('apiModel'), effort: value('apiEffort'),
+        ...(agent === 'local' ? { serverId: value('apiServer') } : {}) };
+      return { agent, account: value('account') === 'inherit' ? project.account || '' : value('account'),
+        model: value('model').trim(), effort: value('effort') };
+    };
+    const reviewSettings = { source: source.value, autoFallback: auto.checked,
+      ...(source.value === 'custom' ? { target: read(primary.firstElementChild) } : {}),
+      fallbacks: [...fallbacks.children].map(read) };
+    const latest = (await api('/api/projects', { requireOk: true })).projects.find(p => p.id === project.id);
+    if (!latest) throw new Error('프로젝트를 찾을 수 없습니다.');
+    await api('/api/projects', { method: 'POST', requireOk: true, body: { ...latest, reviewSettings } });
+    await refreshProjects();
+    toast('프로젝트 검토 설정을 저장했습니다.');
+  });
+  const source = dialog.querySelector('[name=reviewSource]');
+  const auto = dialog.querySelector('[name=reviewFallback]');
+  const primary = dialog.querySelector('[data-review-primary]');
+  const fallbacks = dialog.querySelector('[data-review-fallbacks]');
+  const add = dialog.querySelector('[data-review-add]');
+  const renumber = () => [...fallbacks.children].forEach((row, i) => {
+    row.querySelector('legend').textContent = `${i + 2}번째 검토`;
+    row.querySelector('[data-review-order]').textContent = `${i + 2}번째 검토`;
+    row.querySelector('[data-review-up]').disabled = i === 0;
+    row.querySelector('[data-review-down]').disabled = i === fallbacks.children.length - 1;
+  });
+  const editor = (host, settings, label, removable, open = false) => {
+    const row = document.createElement('fieldset');
+    row.className = 'pj-review-target';
+    row.innerHTML = `<legend class="sr-only">${esc(label)}</legend>
+      <details${open ? ' open' : ''}><summary><span data-review-order>${esc(label)}</span><small class="ums" data-review-summary></small></summary>
+      <div class="pj-review-target-fields">
+      <label>검토 실행 방식<select name="agent">${['codex', 'claude', 'agy', 'claude-api', 'local'].map(agent =>
+        `<option value="${agent}"${agent === settings.agent ? ' selected' : ''}>${esc(projectApiName(agent))}</option>`).join('')}</select></label>
+      <div data-review-cli>${projectAccountField}${projectModelEffortFields}</div>${projectApiFields}
+      ${removable ? '<div class="row"><button type="button" data-review-up>위로</button><button type="button" data-review-down>아래로</button><button type="button" data-review-remove>제거</button></div>' : ''}
+      </div></details>`;
+    host.append(row);
+    const agent = row.querySelector('[name=agent]');
+    const cli = row.querySelector('[data-review-cli]');
+    for (const [name, label] of [['account', '계정'], ['apiModel', '모델'], ['apiEffort', '추론 성능']]) {
+      row.querySelector(`[name="${name}"]`).closest('label').firstChild.textContent = label;
+    }
+    const summary = row.querySelector('[data-review-summary]');
+    const summarize = () => {
+      const selected = name => row.querySelector(`[name="${name}"]`)?.selectedOptions?.[0]?.textContent || '';
+      const apiMode = projectApiMode(agent.value);
+      const model = row.querySelector(`[name="${apiMode ? 'apiModel' : 'model'}"]`)?.value || '기본 모델';
+      const account = agent.value === 'local' ? selected('apiServer') : agent.value === 'claude-api' ? 'Hub API 키' : selected('account');
+      summary.textContent = [projectApiName(agent.value), account, model, selected(apiMode ? 'apiEffort' : 'effort')].filter(Boolean).join(' · ');
+      summary.title = summary.textContent;
+    };
+    row.addEventListener('change', summarize);
+    row.addEventListener('input', summarize);
+    new MutationObserver(summarize).observe(row.querySelector('.pj-review-target-fields'), { childList: true, subtree: true });
+    row.addEventListener('invalid', () => { row.querySelector('details').open = true; }, true);
+    bindProjectAccounts(row, settings.account || '', project, settings.model, settings.effort,
+      { autoPickAccount: false, ignoreAgent: projectApiMode });
+    bindProjectApiFields(row, agent, cli, settings);
+    summarize();
+    if (removable) {
+      row.querySelector('[data-review-remove]').onclick = () => { row.remove(); renumber(); };
+      row.querySelector('[data-review-up]').onclick = () => { if (row.previousElementSibling) host.insertBefore(row, row.previousElementSibling); renumber(); };
+      row.querySelector('[data-review-down]').onclick = () => { if (row.nextElementSibling) host.insertBefore(row.nextElementSibling, row); renumber(); };
+      renumber();
+    }
+  };
+  source.value = stored.source;
+  auto.checked = stored.autoFallback;
+  editor(primary, stored.target || { agent: project.agent || 'codex', account: project.account, model: project.model, effort: project.effort }, '기본 검토 실행', false);
+  for (const target of stored.fallbacks) editor(fallbacks, target, '대체 검토', true);
+  add.onclick = () => editor(fallbacks, { agent: 'local' }, '대체 검토', true, true);
+  const sync = () => { primary.hidden = source.value !== 'custom'; primary.firstElementChild.disabled = primary.hidden; };
+  source.onchange = sync;
+  sync();
+}

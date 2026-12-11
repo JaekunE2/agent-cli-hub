@@ -15,7 +15,7 @@ const { localSource, assetFile, unmet } = require('./app-store-local');
 const HUB_VERSION = (() => { try { return require('./package.json').version; } catch { return '0.0.0'; } })();
 
 const VALID_TYPES = new Set(['report', 'url', 'command']);
-const VALID_KINDS = new Set(['command', 'agent', 'pipeline']);
+const VALID_KINDS = new Set(['command', 'agent', 'pipeline', 'local']);
 const ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 const SETTING_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const SETTING_TYPES = new Set(['text', 'path', 'url', 'number', 'secret', 'bool', 'select', 'cli-account']);
@@ -148,7 +148,7 @@ module.exports = function appsModule(deps = {}) {
   const terms = deps.terms || new Map();
   const createTerm = deps.createTerm || null;
   const liveSessions = deps.liveSessions || (() => []);
-  const writeInteractiveTerm = deps.writeInteractiveTerm || null;
+  const sendTerminalPrompt = deps.sendTerminalPrompt || null;
   const artifactsMod = deps.artifactsMod || null;
   const termInfo = deps.termInfo || ((t) => ({
     id: t.id, title: t.title, cwd: t.cwd, exited: t.exited, sessionId: t.sessionId, agent: t.agent,
@@ -156,6 +156,7 @@ module.exports = function appsModule(deps = {}) {
 
   const activeProcs = new Map(); // appId -> { runId, proc, cancelRequested }
   const preparing = new Set();
+  const openingSessions = new Map();
   const appBusy = id => preparing.has(id) || activeProcs.has(id);
   const exportJobs = new Map(); // jobId -> job state
 
@@ -679,7 +680,7 @@ module.exports = function appsModule(deps = {}) {
       const kind = String(a.kind || 'command').trim();
       if (!VALID_KINDS.has(kind)) throw new Error(`지원하지 않는 액션 kind입니다: ${kind}`);
       const accountSetting = a.accountSetting;
-      if (accountSetting && (kind === 'agent' || !settings.some(s => s.type === 'cli-account' && s.key === accountSetting))) {
+      if (accountSetting && (['agent', 'local'].includes(kind) || !settings.some(s => s.type === 'cli-account' && s.key === accountSetting))) {
         throw new Error(`잘못된 CLI 계정 설정입니다: ${aid}`);
       }
       return {
@@ -691,6 +692,7 @@ module.exports = function appsModule(deps = {}) {
         params: Array.isArray(a.params) ? a.params : [],
         timeoutSec: Number(a.timeoutSec) > 0 ? Number(a.timeoutSec) : 180,
         useGpuQueue: Boolean(a.useGpuQueue),
+        ...(kind === 'local' && { serverId: String(a.serverId || '').slice(0, 128), model: String(a.model || '').slice(0, 200) }),
         ...(accountSetting && { accountSetting }),
       };
     });
@@ -750,25 +752,70 @@ module.exports = function appsModule(deps = {}) {
     let agentTerm = null;
     for (const t of terms.values()) {
       if (t.exited !== null) continue;
-      const isPinned = pinned && t.sessionId === pinned;
-      const sameCwd = app.session?.autoMatchCwd && normCwd && t.cwd && path.resolve(t.cwd).toLowerCase() === normCwd;
-      if (!isPinned && !sameCwd) continue;
-      if (isPinned || !matchedTerm) matchedTerm = t;
-      if (writeInteractiveTerm && (isPinned || !agentTerm)) {
+      const isPinned = pinned && (deps.termSessionId?.(t) || t.sessionId) === pinned;
+      const ownSession = !pinned && t.meta?.appId === app.id;
+      const sameCwd = !pinned && !t.meta?.appId && app.session?.autoMatchCwd && normCwd && t.cwd
+        && path.resolve(t.cwd).toLowerCase() === normCwd;
+      if (!isPinned && !ownSession && !sameCwd) continue;
+      if (isPinned || ownSession || !matchedTerm) matchedTerm = t;
+      if (sendTerminalPrompt && (isPinned || ownSession || !agentTerm)) {
         const info = termInfo(t);
-        if (info.agent && !info.startupBlock) agentTerm = info;
+        if (info.agent) agentTerm = info;
       }
     }
     const pinnedLive = pinned ? live.find((s) => s.sessionId === pinned) : null;
-    const matchedLive = pinnedLive || live.find((s) => app.session?.autoMatchCwd && normCwd && s.cwd && path.resolve(s.cwd).toLowerCase() === normCwd);
-    const displayTerm = pinnedLive && matchedTerm?.sessionId !== pinned ? null : matchedTerm;
+    const matchedLive = pinnedLive || (!pinned && live.find((s) => app.session?.autoMatchCwd && normCwd && s.cwd && path.resolve(s.cwd).toLowerCase() === normCwd));
+    const displayTerm = matchedTerm ? termInfo(matchedTerm) : null;
     return {
-      term: displayTerm ? termInfo(displayTerm) : null,
+      term: displayTerm,
       actionTermId: agentTerm ? String(agentTerm.id) : null,
       live: matchedLive ? { sessionId: matchedLive.sessionId, status: matchedLive.status || 'idle', cwd: matchedLive.cwd } : null,
       sessionId: pinned || displayTerm?.sessionId || matchedLive?.sessionId || null,
       status: matchedLive?.status || (displayTerm ? 'idle' : 'offline'),
     };
+  }
+
+  async function openAppTerminal(app) {
+    if (openingSessions.has(app.id)) return openingSessions.get(app.id);
+    const opening = (async () => {
+      const linked = findLinkedSession(app);
+      if (linked.term) return { ok: true, term: linked.term, existing: true };
+      if (linked.live) return { ok: true, sessionId: linked.live.sessionId, existing: true };
+      if (!createTerm || !app.cwd) throw Object.assign(new Error('새 세션을 시작할 작업 폴더가 없습니다.'), { status: 400 });
+      const resume = app.session?.pinnedSessionId;
+      const source = resume && deps.sessionInfo?.(resume);
+      const selectedAgent = resume ? source?.agent : app.session?.preferredAgent;
+      if (resume && (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(resume) || !['codex', 'claude', 'agy'].includes(selectedAgent))) {
+        throw Object.assign(new Error('앱에 연결된 CLI 대화 기록을 확인하지 못했습니다.'), { status: 409 });
+      }
+      const agent = ['codex', 'agy'].includes(selectedAgent) ? selectedAgent : 'claude';
+      const args = resume ? [agent === 'codex' ? 'resume' : agent === 'agy' ? '--conversation' : '--resume', resume] : [];
+      const spec = agent === 'codex' ? (deps.codexLaunch?.(args) || { cmd: 'cmd.exe', args: ['/c', 'codex.cmd', ...args] })
+        : { cmd: agent === 'agy' ? deps.agyExe?.() || 'agy.exe' : 'claude.exe', args };
+      const cwd = source?.cwd || app.cwd;
+      const workspaceLaunch = await deps.planTerminalWorkspace?.(agent, cwd, resume);
+      const term = createTerm({ ...spec, cwd, title: `🧩 ${app.name}`, agent, appId: app.id, workspaceLaunch, workspaceCli: agent });
+      const spawn = await term.spawnResult;
+      if (!spawn || spawn.error || term.exited !== null) {
+        if (!term.pid && terms.get(String(term.id)) === term) terms.delete(String(term.id));
+        throw Object.assign(new Error(spawn?.error || '앱 터미널을 시작하지 못했습니다.'), { status: 502 });
+      }
+      return { ok: true, term: termInfo(term), existing: false };
+    })().finally(() => openingSessions.delete(app.id));
+    openingSessions.set(app.id, opening);
+    return opening;
+  }
+
+  async function deliverAppPrompt(app, text) {
+    const linked = findLinkedSession(app);
+    let term = terms.get(linked.actionTermId);
+    if (!term && createTerm && sendTerminalPrompt) {
+      const opened = await openAppTerminal(app);
+      term = opened.term && terms.get(String(opened.term.id));
+    }
+    if (!term || !sendTerminalPrompt) throw new Error('연결된 실행 중 터미널 세션이 없습니다. 먼저 세션을 열어 주세요.');
+    await sendTerminalPrompt(term, text);
+    return term.id;
   }
 
   function getAppFiles(app) {
@@ -907,8 +954,32 @@ module.exports = function appsModule(deps = {}) {
     };
     appendRun(app.id, runObj);
 
+    if (action.kind === 'local') {
+      const controller = new AbortController();
+      const entry = { runId, controller };
+      activeProcs.set(app.id, entry);
+      const timer = setTimeout(() => cancelAction(entry, 'TIMEOUT'), Math.min(action.timeoutSec, scheduled?.timeoutSec ?? Infinity) * 1000);
+      timer.unref?.();
+      void Promise.resolve().then(async () => {
+        const prompt = applyTemplate(action.prompt, paramVars).trim();
+        if (!prompt || !deps.runLocalAction) throw new Error('로컬 LLM 실행 경로 또는 프롬프트를 확인하세요.');
+        runObj.stdout = (await deps.runLocalAction({ cwd: app.cwd, serverId: action.serverId, model: action.model,
+          prompt, signal: controller.signal })).slice(0, 32000);
+        runObj.status = 'ok'; runObj.exitCode = 0;
+      }).catch(error => {
+        runObj.status = 'error';
+        runObj.reason = entry.cancelReason || 'APP_FAILED';
+        runObj.stderr = error.message;
+      }).finally(() => {
+        clearTimeout(timer);
+        if (activeProcs.get(app.id) === entry) activeProcs.delete(app.id);
+        runObj.finishedAt = new Date().toISOString();
+        appendRun(app.id, runObj);
+      });
+      return runObj;
+    }
+
     if (action.kind === 'agent') {
-      const linked = findLinkedSession(app);
       const promptText = applyTemplate(action.prompt || '', paramVars).trim();
       if (!promptText) {
         runObj.status = 'error';
@@ -917,11 +988,17 @@ module.exports = function appsModule(deps = {}) {
         appendRun(app.id, runObj);
         return runObj;
       }
-      const termObj = terms.get(linked.actionTermId);
-      const delivered = termObj ? await writeInteractiveTerm(termObj, promptText + '\r').catch(() => false) : false;
-      runObj.status = delivered ? 'ok' : 'error';
-      if (delivered) runObj.stdout = `[세션 t:${linked.actionTermId}로 프롬프트 전달 완료]\n${promptText}`;
-      else runObj.stderr = termObj ? '세션에 요청을 전달하지 못했습니다.' : '연결된 실행 중 터미널 세션이 없습니다. 먼저 세션을 열어 주세요.';
+      preparing.add(app.id);
+      try {
+        const termId = await deliverAppPrompt(app, promptText);
+        runObj.status = 'ok';
+        runObj.stdout = `[세션 t:${termId}로 프롬프트 전달 완료]\n${promptText}`;
+      } catch (error) {
+        runObj.status = 'error';
+        runObj.stderr = error.message;
+      } finally {
+        preparing.delete(app.id);
+      }
       runObj.finishedAt = new Date().toISOString();
       appendRun(app.id, runObj);
       return runObj;
@@ -996,15 +1073,19 @@ module.exports = function appsModule(deps = {}) {
         if (scheduled && output) runObj.appOutput = { path: output.path, size: output.size, mtimeMs: output.mtimeMs };
         runObj.pinnedArtifacts = autoPinOutputs(app, [...views.slice(0, 3), ...data.slice(0, 2)]);
         if (action.kind === 'pipeline' && action.prompt) {
-          const linked = findLinkedSession(app);
-          const termObj = terms.get(linked.actionTermId);
-          if (termObj && writeInteractiveTerm) {
-            const promptText = applyTemplate(action.prompt, {
-              ...paramVars,
-              latestViewFile: nextFiles.views[0]?.path || '',
-              latestDataFile: nextFiles.data[0]?.path || '',
-            });
-            await writeInteractiveTerm(termObj, promptText + '\r').catch(() => {});
+          const promptText = applyTemplate(action.prompt, {
+            ...paramVars,
+            latestViewFile: nextFiles.views[0]?.path || '',
+            latestDataFile: nextFiles.data[0]?.path || '',
+          });
+          preparing.add(app.id);
+          try { await deliverAppPrompt(app, promptText); }
+          catch (error) {
+            runObj.stderr += `\n${error.message}`;
+            runObj.status = 'error';
+            runObj.exitCode = 1;
+          } finally {
+            preparing.delete(app.id);
           }
         }
       }
@@ -1015,6 +1096,14 @@ module.exports = function appsModule(deps = {}) {
   }
 
   function cancelAction(entry, reason) {
+    if (entry.controller) {
+      if (!entry.cancelRequested) {
+        entry.cancelRequested = true;
+        entry.cancelReason = reason;
+        entry.controller.abort();
+      }
+      return;
+    }
     if (entry.cancelRequested || entry.proc.exitCode !== null || entry.proc.signalCode !== null) return;
     entry.cancelRequested = true;
     entry.cancelReason = reason;
@@ -1026,8 +1115,9 @@ module.exports = function appsModule(deps = {}) {
     } catch {}
   }
 
-  const canSchedule = action => action.id.length <= 128 && action.cmd && !action.useGpuQueue &&
-    (action.kind === 'command' || (action.kind === 'pipeline' && !action.prompt)) &&
+  const canSchedule = action => action.id.length <= 128 && !action.useGpuQueue &&
+    (action.kind === 'local' ? action.prompt && action.serverId && action.model : action.cmd &&
+      (action.kind === 'command' || (action.kind === 'pipeline' && !action.prompt))) &&
     (action.params || []).every(param => param?.default != null && param.default !== '');
 
   function scheduleApps() {
@@ -1739,14 +1829,8 @@ module.exports = function appsModule(deps = {}) {
     }
 
     if (sub === 'session/open' && req.method === 'POST') {
-      const linked = findLinkedSession(app);
-      if (linked.term) return send(200, { ok: true, term: linked.term, existing: true });
-      if (linked.live) return send(200, { ok: true, sessionId: linked.live.sessionId, existing: true });
-      if (!createTerm || !app.cwd) return send(400, { error: '새 세션을 시작할 작업 폴더(cwd)가 없습니다' });
-      const agent = app.session?.preferredAgent === 'codex' ? 'codex' : 'claude';
-      const cmd = agent === 'codex' ? 'codex.cmd' : 'claude.exe';
-      const t = createTerm({ cwd: app.cwd, cmd, args: [], title: `🧩 ${app.name}`, agent });
-      return send(200, { ok: true, term: termInfo(t), existing: false });
+      try { return send(200, await openAppTerminal(app)); }
+      catch (error) { return send(error.status || 502, { ok: false, error: error.message }); }
     }
 
     if (sub === 'send-to-chat' && req.method === 'POST') {
@@ -1762,10 +1846,13 @@ module.exports = function appsModule(deps = {}) {
       }
       const prompt = String(b.prompt || '').trim();
       const msg = [fileObj ? `"${fileObj.path}"` : '', prompt || `[${app.name}] 결과물을 확인하고 요약·분석해 주세요.`].filter(Boolean).join(' ');
-      if (targetTermId && writeInteractiveTerm) {
+      if (targetTermId && sendTerminalPrompt) {
         const termObj = terms.get(String(targetTermId));
-        if (termObj?.exited === null && await writeInteractiveTerm(termObj, msg + '\r').catch(() => false)) {
-          return send(200, { ok: true, delivered: true, termId: targetTermId, file: fileObj?.path || null });
+        if (termObj?.exited === null) {
+          try {
+            await sendTerminalPrompt(termObj, msg);
+            return send(200, { ok: true, delivered: true, termId: targetTermId, file: fileObj?.path || null });
+          } catch (error) { return send(409, { ok: false, error: error.message, delivery: error.delivery }); }
         }
       }
       return send(200, { ok: true, delivered: false, message: msg, file: fileObj?.path || null, sessionId: targetSid });
@@ -1778,7 +1865,8 @@ module.exports = function appsModule(deps = {}) {
     clearTimeout(firstCheck); clearInterval(updateTimer);
     for (const active of activeProcs.values()) {
       active.cancelRequested = true;
-      try { active.proc.kill('SIGTERM'); } catch {}
+      if (active.controller) active.controller.abort();
+      else { try { active.proc.kill('SIGTERM'); } catch {} }
     }
     activeProcs.clear();
   }

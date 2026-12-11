@@ -63,3 +63,72 @@ test('manual and automatic launches persist the selected CLI and its source', as
   assert.equal(launched.at(-1), 'agy.exe');
   assert.deepEqual(legacy.tasks[3].lastRun, { agent: 'agy', source: 'role', termId: '5' });
 });
+
+test('a project improvement reopens a completed card and submits once to its matching CLI', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-improvement-launch-'));
+  const file = path.join(cwd, 'projects.json');
+  t.after(() => { fs.rmSync(file, { force: true }); fs.rmdirSync(cwd); });
+  const projects = openProjects(file);
+  const task = { id: 'a', title: 'Change', detail: '', stage: 'done', termId: '', after: [] };
+  const project = projects.save({ name: 'CLI project', cwd, goal: '', agent: 'codex', termIds: [], tasks: [task] });
+  const term = { id: '1', cwd, exited: null, meta: { projectTask: { projectId: project.id, taskId: task.id } }, spawnResult: Promise.resolve({}) };
+  let submits = 0;
+  let draft = '';
+  let busy = false;
+  const prompt = 'Continue the change.';
+  const stage = () => busy ? 'busy' : 'idle';
+  const hub = {
+    baseDir: cwd, projects, terms: new Map([[term.id, term]]), deletingProjects: new Set(),
+    projectAgents: ['codex'], projectAccounts: { resolve: () => ({}) }, ensureProjectDir() {},
+    fingerprint: require('../project-history').fingerprint,
+    cliModelEffortArgs: () => [], codexLaunch: () => ({ cmd: 'codex.exe', args: [] }), agySwap: { available: () => false },
+    agentOf: () => 'codex', codexStatus: stage, termInfo: () => ({ id: term.id, status: stage() }),
+    readTerm: () => busy ? ['Esc to interrupt', '› Ask Codex to do anything'] : [`› ${draft || 'Ask Codex to do anything'}`],
+    stripAnsi: text => text, inputReady: () => true, waitFor: async check => check(), sleep: async () => {},
+    createTerm: () => assert.fail('the original terminal should be reused'),
+    ptyPost: async (_id, op, { data }) => {
+      if (op === '/write') {
+        if (data === '\r') { submits++; busy = true; draft = ''; }
+        else draft = data.replace(/^\x1b\[200~|\x1b\[201~$/g, '');
+      }
+      return { ok: true };
+    },
+  };
+  const { handleSessionRoutes, drainQueuedChat } = createSessionRoutes(hub);
+  const post = async requestId => {
+    let response;
+    await handleSessionRoutes('/api/projects/improvement', null, { method: 'POST' }, null,
+      async () => ({ projectId: project.id, taskId: task.id, requestId, prompt, action: 'run' }),
+      (_res, status, result) => { response = { status, result }; }, () => true);
+    return response;
+  };
+  const first = await post('a'.repeat(32));
+  assert.equal(first.result.state, 'sent', first.result.error);
+  assert.equal(projects.list()[0].tasks[0].stage, 'doing');
+  assert.equal(submits, 1);
+  assert.deepEqual(await post('a'.repeat(32)), first);
+  const queued = await post('b'.repeat(32));
+  assert.equal(queued.result.state, 'queued');
+  assert.deepEqual(await post('b'.repeat(32)), queued);
+  await drainQueuedChat();
+  assert.equal(submits, 1);
+  busy = false;
+  await drainQueuedChat();
+  assert.equal(submits, 2);
+  assert.equal(term.meta.queuedChat.length, 0);
+  assert.equal(term.meta.queuedChatReceipt.id, queued.result.queueId);
+  const cancellable = await post('c'.repeat(32));
+  assert.equal(cancellable.result.state, 'queued');
+  await handleSessionRoutes('/api/term/chat-queue', new URL('http://test/api/term/chat-queue'), { method: 'POST' }, null,
+    async () => ({ termId: term.id, id: cancellable.result.queueId, action: 'skip', expectedState: 'queued' }),
+    (_res, status) => assert.equal(status, 200), () => true);
+  assert.equal(term.meta.queuedChat.length, 0);
+  assert.equal(submits, 2);
+  const changedFolder = await post('d'.repeat(32));
+  assert.equal(changedFolder.result.state, 'queued');
+  busy = false;
+  term.cwd = path.join(cwd, 'other');
+  await drainQueuedChat();
+  assert.equal(term.meta.queuedChat[0].state, 'not-sent');
+  assert.equal(submits, 2);
+});

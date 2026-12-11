@@ -158,7 +158,7 @@ window.HUB_UX = (() => {
     const badges = [];
     if (edits) badges.push(`<span class="tg-mini edit">수정 ${edits}</span>`);
     if (reads) badges.push(`<span class="tg-mini read">읽기 ${reads}</span>`);
-    if (runs) badges.push(`<span class="tg-mini run">실행 ${runs}</span>`);
+    if (runs) badges.push(`<span class="tg-mini run">명령 ${runs}건</span>`);
     if (searches) badges.push(`<span class="tg-mini search">검색 ${searches}</span>`);
     const fileChips = files.map((f) => {
       const tip = `${f.rawPath} 열기`;
@@ -1190,7 +1190,8 @@ window.HUB_UX = (() => {
         );
         return;
       }
-      const copyBtn = e.target.closest('[data-copy], .code-copy, button[aria-label*="복사"]');
+      const copyLabel = '복사';
+      const copyBtn = e.target.closest(`[data-copy], .code-copy, button[aria-label*="${CSS.escape(copyLabel)}"]`);
       if (copyBtn && !copyBtn.disabled) {
         copyBtn.animate(
           [{ transform: 'scale(0.88)' }, { transform: 'scale(1.06)' }, { transform: 'scale(1)' }],

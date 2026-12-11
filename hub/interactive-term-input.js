@@ -3,7 +3,7 @@
 const { useTermScreen } = require('./term-screen-cache');
 
 // xterm emits automatic reports on the same onData channel as typing and paste.
-const TERMINAL_REPORT = /^(?:\x1b(?:\[(?:[IO]|0n|\??\d+;\d+R|[?>][\d;]+c|\??\d+;\d+\$y|[468];\d+;\d+t)|\](?:1[012]|4;\d+);rgb:(?:[\da-fA-F]{1,4}\/){2}[\da-fA-F]{1,4}(?:\x07|\x1b\\)|P(?:0\$r|1\$r\d+(?:;\d+)*(?:[mqr]|[ "][qp]))\x1b\\))+$/;
+const TERMINAL_REPORT = /^(?:\x1b(?:\[(?:[IO]|0n|\??\d+;\d+R|[?>][\d;]+c|\??\d+;\d+\$y|[468];\d+;\d+t|<3[2-9];\d+;\d+M)|\](?:1[012]|4;\d+);rgb:(?:[\da-fA-F]{1,4}\/){2}[\da-fA-F]{1,4}(?:\x07|\x1b\\)|P(?:0\$r|1\$r\d+(?:;\d+)*(?:[mqr]|[ "][qp]))\x1b\\))+$/;
 
 async function writeInteractiveTerm(hub, term, data) {
   if (!term || term.exited !== null || typeof data !== 'string' || !data || data.length > 400_000) return false;

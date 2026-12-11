@@ -7,6 +7,22 @@ const recover = require('../terminal-recovery');
 const { createTermManager, sessionStartupBlock, dispatchTerminalPrompt, waitForTerminalInput } = require('../term-manager');
 const id = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
 
+test('new terminal IDs never reuse historical session group references after restart', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-term-ids-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'terms-state.json'), JSON.stringify({ termSeq: 23, terms: [{ id: '29' }] }));
+  fs.writeFileSync(path.join(dir, 'session-groups.json'), JSON.stringify({
+    groups: [{ id: 'work', name: 'Work' }], assignments: { 'term:258': 'work', 'term:30': 'work' },
+    groupOrders: { work: ['term:260'] },
+  }));
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const manager = createTermManager({ baseDir: dir, port: 7777, cleanModelEffort: () => ({}) });
+  const term = manager.createTerm({ cmd: 'codex.exe', projectTask: { projectId: 'project', taskId: 'task' } });
+  await term.spawnResult;
+  assert.equal(term.id, '261');
+  assert.equal(manager.loadSessionGroups().assignments['term:' + term.id], undefined);
+});
+
 test('managed PTY launch replaces TERM=dumb and keeps valid terminal types', async (t) => {
   const sent = [];
   t.mock.method(globalThis, 'fetch', async (url, request) => {
@@ -20,6 +36,31 @@ test('managed PTY launch replaces TERM=dumb and keeps valid terminal types', asy
     assert.deepEqual(await term.spawnResult, { ok: true });
   }
   assert.deepEqual(sent, ['xterm-256color', 'xterm-256color', 'xterm']);
+});
+
+test('managed CLI creation starts the same startup confirmation without an HTTP launch route', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-managed-startup-'));
+  t.after(() => {
+    const target = fs.realpathSync(dir);
+    if (path.dirname(target) === fs.realpathSync(os.tmpdir()) && path.basename(target).startsWith('hub-managed-startup-')) {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const calls = [];
+  const hub = {
+    baseDir: dir, port: 7777, cleanModelEffort: () => ({}),
+    async confirmTerminalStartup(term, { trustHooks }) {
+      await term.spawnResult;
+      calls.push([term.cmd, trustHooks]);
+    },
+  };
+  Object.assign(hub, createTermManager(hub));
+  for (const [cmd, trustStartupHooks] of [['codex.exe', undefined], ['claude.exe', undefined], ['agy.exe', false]]) {
+    const term = hub.createTerm({ cmd, trustStartupHooks });
+    await term.startupResult;
+  }
+  assert.deepEqual(calls, [['codex.exe', true], ['claude.exe', true], ['agy.exe', false]]);
 });
 
 test('new PTY answers CLI startup queries before a terminal viewer or PID is available', async (t) => {
@@ -76,6 +117,48 @@ test('Codex startup closes the new hooks menu and chooses only the explicit skip
   assert.equal(codexHookStartupInput('Hooks need review\n› Review hooks\n  Continue without trusting'), '\x1b[B\r');
   assert.equal(codexHookStartupInput('Hooks need review\n  Review hooks\n› Continue without trusting'), '\r');
   assert.equal(codexHookStartupInput('Hooks need review\n› Trust all\n  Continue without trusting'), '');
+  const choices = ['1. Review hooks', '2. Trust all and continue', "3. Continue without trusting (hooks won't run)"];
+  for (const [index, keys] of [[0, '\x1b[B\r'], [1, '\r'], [2, '\x1b[A\r']]) {
+    const screen = ['Hooks need review', ...choices.map((label, i) => (i === index ? '› ' : '  ') + label)].join('\n');
+    assert.equal(codexHookStartupInput(screen, { trust: true }), keys);
+  }
+  assert.equal(codexHookStartupInput(menu, { trust: true }), 't');
+});
+
+for (const agent of ['agy', 'codex', 'claude']) {
+  test(`${agent} waits for startup confirmations before checking prompt readiness`, async () => {
+    let release;
+    const term = { id: '1', exited: null, _startupConfirmation: new Promise(resolve => { release = resolve; }) };
+    let reads = 0;
+    const hub = {
+      terms: new Map([[term.id, term]]), agentOf: () => agent,
+      readTerm: () => { reads++; return ['› Ask Codex to do anything']; },
+      waitFor: async check => check(), inputReady: () => true,
+    };
+    const waiting = waitForTerminalInput(hub, term);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 0);
+    release();
+    await waiting;
+    assert.ok(reads > 0);
+  });
+}
+
+test('a scheduled Codex send trusts the listed hooks on a reused terminal', async () => {
+  const term = { id: '1', exited: null };
+  let lines = ['Hooks need review', '  Review hooks', '  Trust all and continue', '› Continue without trusting'];
+  const writes = [];
+  const hub = {
+    terms: new Map([[term.id, term]]), agentOf: () => 'codex', readTerm: () => lines,
+    waitFor: async check => { assert.equal(await check(), false); return check(); },
+    ptyPost: async (_id, _path, { data }) => {
+      writes.push(data);
+      lines = ['› Ask Codex to do anything'];
+      return { ok: true };
+    },
+  };
+  await waitForTerminalInput(hub, term, 5000, { trustStartupHooks: true });
+  assert.deepEqual(writes, ['\x1b[A\r']);
 });
 
 test('chat-only send recovers the composer omitted by a Hub restart snapshot', async (t) => {
@@ -149,8 +232,9 @@ test('headless Codex can redraw after widening leaves the composer missing', asy
   assert.deepEqual(sizes, [[200, 70], [200, 69], [200, 70]]);
 });
 
-for (const cli of ['codex', 'claude', 'agy']) test(`${cli} redraws a visible terminal to verify the same paste before pressing Enter`, async () => {
-  const term = { id: '1', cols: 101, rows: 70, clients: new Set([{}]), exited: null };
+for (const [cli, visible] of [['codex', false], ['codex', true], ['claude', true], ['agy', true]])
+test(`${cli} redraws a ${visible ? 'visible' : 'hidden'} terminal to verify the same paste before pressing Enter`, async () => {
+  const term = { id: '1', cols: 101, rows: 70, clients: new Set(visible ? [{}] : [{ hiddenTermViewer: true }]), exited: null };
   const sizes = [], writes = [];
   let screen = '› Ask Codex to do anything';
   const hub = {
@@ -161,7 +245,7 @@ for (const cli of ['codex', 'claude', 'agy']) test(`${cli} redraws a visible ter
     resizeTerm: (term, cols, rows) => {
       sizes.push([cols, rows]);
       Object.assign(term, { cols, rows });
-      if (rows === 70) screen = '› Verify redraw';
+      if (rows === 70 && sizes.some(([, height]) => height === 69)) screen = '› Verify redraw';
     },
     ptyPost: async (_id, _path, { data }) => {
       writes.push(data);
@@ -170,7 +254,7 @@ for (const cli of ['codex', 'claude', 'agy']) test(`${cli} redraws a visible ter
     },
   };
   await dispatchTerminalPrompt(hub, term, 'Verify redraw', { cli });
-  assert.deepEqual(sizes, [[101, 69], [101, 70]]);
+  assert.deepEqual(sizes, visible ? [[101, 69], [101, 70]] : [[200, 70], [200, 69], [200, 70]]);
   assert.equal(writes.length, 2);
   assert.equal(writes[0].replace(/^\x1b\[200~|\x1b\[201~$/g, ''), 'Verify redraw');
   assert.equal(writes[1], '\r');
@@ -232,7 +316,7 @@ test('Codex input inspection ignores a prompt that has scrolled off the active s
 
 test('termInfo reports a Codex project draft only while the paste badge is in the composer', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
-  const manager = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: (text) => text });
+  const manager = createTermManager({ baseDir: os.tmpdir(), port: 7777, index: { docs: new Map() }, cleanModelEffort: () => ({}), stripAnsi: (text) => text });
   const term = manager.createTerm({ cmd: 'codex.exe', projectTask: { projectId: 'p', taskId: 't' } });
   await term.spawnResult;
   const screen = (text) => new Promise((resolve) => term.vt.write(text, resolve));
@@ -244,6 +328,43 @@ test('termInfo reports a Codex project draft only while the paste badge is in th
   assert.equal(manager.termInfo(term).inputDraft, false);
   term.exited = 0;
   assert.equal(manager.termInfo(term).inputDraft, false);
+});
+
+test('Codex stops reporting work at the prompt after completion even if old progress or warnings are visible', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const manager = createTermManager({ baseDir: os.tmpdir(), port: 7777, index: { docs: new Map() }, cleanModelEffort: () => ({}), stripAnsi: text => text });
+  const term = manager.createTerm({ cmd: 'codex.exe' });
+  await term.spawnResult;
+  const write = text => new Promise(resolve => term.vt.write(text, resolve));
+  await write('Working (esc to interrupt)\r\nWorked for 22s · 11:26 AM\r\n› Ask Codex to do anything\r\n⚠ 3 warnings · f2 to view');
+  assert.equal(manager.termInfo(term).status, 'idle');
+  await write('\r\nWorking (esc to interrupt)\r\n› Ask Codex to do anything');
+  assert.equal(manager.termInfo(term).status, 'busy');
+});
+
+test('Codex turn events outlast a redraw and settle a stale running screen', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-turn-events-'));
+  t.after(() => {
+    const target = fs.realpathSync(dir);
+    if (path.dirname(target) === fs.realpathSync(os.tmpdir()) && path.basename(target).startsWith('hub-turn-events-')) {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+  const file = path.join(dir, 'rollout.jsonl');
+  const docs = new Map([[id, { id, agent: 'codex', file }]]);
+  const hub = createTermManager({ baseDir: dir, port: 7777, index: { docs, get: key => docs.get(key) },
+    cleanModelEffort: () => ({}), stripAnsi: text => text });
+  const term = hub.createTerm({ cmd: 'codex.exe', args: ['resume', id] });
+  const event = type => JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload: { type } }) + '\n';
+  fs.writeFileSync(file, event('task_started'));
+  await new Promise(resolve => term.vt.write('Worked for 1s\r\n› Ask Codex to do anything', resolve));
+  assert.equal(hub.termInfo(term).status, 'busy');
+  fs.appendFileSync(file, JSON.stringify({ data: 'x'.repeat(70000) }) + '\n');
+  assert.equal(hub.termInfo(term).turnActive, true);
+  await new Promise(resolve => term.vt.write('\r\nWorking (esc to interrupt)', resolve));
+  fs.appendFileSync(file, event('task_complete'));
+  assert.equal(hub.termInfo(term).status, 'idle');
 });
 
 test('Codex project dispatch retries Enter without repasting and preserves an existing draft', async () => {

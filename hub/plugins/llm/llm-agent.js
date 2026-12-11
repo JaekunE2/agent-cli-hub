@@ -10,7 +10,7 @@
 //   node llm-agent.js rules [show | edit "text"]
 const fs = require('fs');
 const path = require('path');
-const { createAgent } = require('./llm-agent-core');
+const { createAgent, isQwen4 } = require('./llm-agent-core');
 
 const DIR = path.join(__dirname, '..', '..'); // the hub folder (config.json, ccd.js, llm-tools/, llm-rules.md)
 const argv = process.argv.slice(2);
@@ -74,7 +74,8 @@ async function main() {
   if (!flags.quiet) process.stderr.write(`[agent] ${model} · workspace ${roots.map((r) => r.path).join(', ')}\n`);
   const messages = [{ role: 'user', content: task }];
   await agent.run({
-    model, messages, tools: true, think: caps.includes('thinking') ? (flags.think ? 'medium' : false) : undefined,
+    model, messages, tools: true,
+    think: caps.includes('thinking') ? (flags.think ? 'medium' : isQwen4(model) ? 'low' : false) : undefined,
     maxSteps: Number(flags.steps || 24), system: flags.system,
     // hub actions (send/keys/new) only when the caller explicitly allows them for this run
     confirm: flags['allow-hub-actions'] ? async ({ name, args }) => { process.stderr.write(`[agent] hub action allowed by flag: ${name} ${JSON.stringify(args).slice(0, 120)}\n`); return true; } : undefined,

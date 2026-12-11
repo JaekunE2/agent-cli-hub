@@ -68,10 +68,9 @@ window.HubPlugins = HubPlugins;
   renderSide = function renderSideGuarded() {
     try {
       const side = $('#side');
-      inner();
-      // the plugin entries go in at the top after the sidebar restored its scroll position; scroll
-      // anchoring then pushed the list down by their height on every re-render (each poll), so put it back
       const top = side?.scrollTop;
+      inner();
+      // Restore only after app entries return: the incomplete list can clamp scrollTop.
       try { addPluginNav(); } catch (e) { uiErr('사이드바 연동 메뉴', e); }
       if (side && top != null && side.scrollTop !== top) side.scrollTop = top;
     } catch (e) {
@@ -424,6 +423,7 @@ function addPluginNav(force = false) {
   const cls = host.classList.contains('snav-sublist') ? 'snav-subitem' : 'snav-item';
   const cur = state.sel || {};
   const visible = window.HubSidebarApps.listAllItems().filter((it) => it.pinned);
+  const editLabel = '명칭 · 아이콘 변경';
   if (!visible.length) {
     host.innerHTML = '<div class="srow-empty" style="padding:3px 6px;font-size:11.5px">Apps에서 ★로 고정하세요</div>';
     return;
@@ -435,7 +435,7 @@ function addPluginNav(force = false) {
     const shownLabel = window.HubSidebarApps.displayLabel(it.key, it.label);
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
     const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
-    const editBtn = `<span class="snav-sub-edit" role="button" tabindex="0" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="명칭 · 아이콘 변경" aria-label="${esc(shownLabel)} 명칭·아이콘 변경">✎</span>`;
+    const editBtn = `<span class="snav-sub-edit" role="button" tabindex="0" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="${esc(editLabel)}" aria-label="${esc(`${shownLabel} ${editLabel}`)}">✎</span>`;
     return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(shownLabel)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(shownLabel)}</span>${editBtn}${grip}</button>`;
   }).join('');
 

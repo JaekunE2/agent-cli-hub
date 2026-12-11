@@ -15,7 +15,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   const file = id => path.join(dir, id + '.json');
   const load = id => validId(id) ? readJsonSafe(file(id), null) : null;
   const save = chat => { writeJsonAtomic(file(chat.id), chat); listings = null; };
-  const busy = new Set();
+  const busy = new Map();
   const accounts = () => hub.geminiAccounts();
   const images = createGeminiImages(hub.baseDir);
   const modelLists = new Map();
@@ -39,7 +39,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   function summary({ id, contents, model, account, cwd, updatedAt, cli, group }) {
     const first = contents[0] && messages([contents[0]])[0];
     const title = first?.text.split('\n')[0].slice(0, 100) || first?.attachments?.[0]?.name || '';
-    return { id, title, model, account, cwd, updatedAt, cli, ...(group ? { group } : {}) };
+    return { id, title, model, account, cwd, updatedAt, cli, hasReply: contents.at(-1)?.role === 'model', ...(group ? { group } : {}) };
   }
 
   let listings = null;
@@ -74,7 +74,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   async function update(chat, revision, work) {
     if (busy.has(chat.id)) throw new Error('이 대화에서 요청을 처리 중입니다.');
     if (revision !== chat.contents.length) throw new Error('대화가 갱신됐습니다. 다시 열고 시도하세요.');
-    busy.add(chat.id);
+    busy.set(chat.id, chat);
     try { return await work(); } finally { busy.delete(chat.id); }
   }
 
@@ -122,7 +122,11 @@ function createGeminiChat(hub, generate = generateGemini) {
   }
 
   const start = input => send(newChat(input), { ...input, revision: 0 });
-  return { load, list, view, create, start, send, handoff, models, images, accounts: () => accounts().map(({ id, label }) => ({ id, label })) };
+  return { load, list, view, create, start, send, handoff, models, images,
+    completedChats: since => list().filter(chat => !chat.cli && chat.hasReply && chat.updatedAt > since)
+      .map(chat => ({ ...chat, agent: 'gemini', status: 'done' })),
+    activeChats: () => [...busy.values()].filter(chat => !chat.cli).map(chat => ({ ...summary(chat), agent: 'gemini', status: 'working' })),
+    accounts: () => accounts().map(({ id, label }) => ({ id, label })) };
 }
 
 module.exports = { createGeminiChat, validId };

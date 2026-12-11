@@ -68,43 +68,59 @@ test('a result follow-up attaches referenced files from the last response and sk
   assert.deepEqual(await setup({ items, output: 'raw.bin', role: 'user' }).infer('이 결과 설명해줘'), []);
 });
 
-test('Markdown links preview registered outputs and require confirmation for new external files', async () => {
+test('Markdown links open read-only content and session snapshots open the original conversation', async () => {
   const outside = 'D:\\shared\\meeting notes.md';
   const inside = 'D:\\project\\notes.md';
-  const item = { path: outside, kind: 'markdown' };
+  const ref = 'session-ref-' + 'a'.repeat(24) + '.md';
   const calls = [];
-  const controls = { '#apPath': {}, '#apTitle': { value: '' }, '#apOk': {} };
-  let click, listed = false;
+  const controls = {
+    '[data-markdown-body]': { querySelectorAll: () => [] }, '[role="dialog"]': { setAttribute() {} },
+    '.drw-head h2': {}, '[data-open-source]': {},
+  };
+  let click;
   const ctx = vm.createContext({
     document: { addEventListener: (type, handler) => { if (type === 'click') click = handler; } },
     location: { hostname: '127.0.0.1' },
     matchMedia: () => ({ matches: false }),
     window: {
       addEventListener() {},
-      HUB_CODE: { activeWorkspaceCwd: () => 'D:\\project', open: ({ path }) => calls.push(['code', path]) },
-      ACH_PREVIEW: { hasActive: () => true, openArtifact: (sid, it) => calls.push(['preview', sid, it.path]) },
+      HUB_CODE: { activeWorkspaceCwd: () => 'D:\\project' },
     },
     state: { sel: { kind: 'recent', id: 's1' } }, viewGen: 1, AbortSignal,
+    URLSearchParams, TOKEN: '',
     $: (selector) => controls[selector],
-    openDrawer: () => { calls.push(['dialog']); return { close() {} }; },
-    api: async (url, options) => {
-      if (url !== '/api/artifacts/add') return { items: listed ? [item] : [] };
-      calls.push(['add', options.body.session, options.body.path]);
-      listed = true;
-      return { path: outside };
+    md: content => '<p>' + content + '</p>',
+    openDrawer: () => ({ isConnected: true, close() {} }),
+    select: ({ id }, tab) => calls.push(['open', id, tab]),
+    api: async (url) => {
+      const [endpoint, search] = url.split('?');
+      const params = new URLSearchParams(search);
+      calls.push(endpoint);
+      if (endpoint === '/api/code/file' && params.get('path') === inside) return { content: 'Workspace note' };
+      if (endpoint === '/api/code/file') throw new Error('Workspace access required');
+      if (endpoint === '/api/artifacts') return { items: [{ path: outside, size: 100 }] };
+      if (endpoint === '/api/session/reference' && params.get('name') === ref) {
+        return { sessionId: 'source-session', title: 'Source title', content: 'Saved messages' };
+      }
+      throw new Error('Unexpected request');
     },
+    fetch: async () => ({ ok: true, text: async () => 'External note' }),
   });
   vm.runInContext(source, ctx);
   ctx.attachFileInput = () => {};
   ctx.toast = () => {};
-  const follow = (apath, fileUrl = '') => click({ target: { closest: () => ({ dataset: { apath, fileUrl, aline: '12' } }) }, preventDefault() {} });
+  const follow = (apath, fileUrl = '') => click({
+    target: { closest: () => ({ dataset: { apath, fileUrl, aline: '12' }, closest: () => null }) },
+    preventDefault() {},
+  });
 
   await follow(inside);
+  assert.equal(controls['[data-markdown-body]'].innerHTML, '<p>Workspace note</p>');
   await follow('/D:/shared/meeting%20notes.md', '1');
-  assert.deepEqual(calls, [['code', inside], ['dialog']]);
-  assert.equal(controls['#apPath'].value, outside);
-
-  await controls['#apOk'].onclick({ currentTarget: controls['#apOk'] });
-  await ctx.openLinkedFile(outside, 0, { cwd: 'D:\\project', workspaceDenied: true });
-  assert.deepEqual(calls.slice(2), [['add', 's1', outside], ['preview', 's1', outside], ['preview', 's1', outside]]);
+  assert.equal(controls['[data-markdown-body]'].innerHTML, '<p>External note</p>');
+  await follow('D:\\hub\\data\\project-prompts\\' + ref);
+  assert.equal(controls['.drw-head h2'].textContent, 'Source title');
+  assert.equal(controls['[data-markdown-body]'].innerHTML, '<p>Saved messages</p>');
+  controls['[data-open-source]'].onclick();
+  assert.deepEqual(calls, ['/api/code/file', '/api/code/file', '/api/artifacts', '/api/session/reference', ['open', 'source-session', 'chat']]);
 });

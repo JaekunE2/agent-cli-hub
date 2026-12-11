@@ -7,6 +7,28 @@ const IS_MOBILE = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
 const IS_REMOTE = !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
 if (IS_REMOTE) document.body.classList.add('remote');
 const IMAGE_EXT_RE = /\.(?:png|apng|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+const sessionReferenceName = path => /(?:^|[\\/])(session-ref-[a-f0-9]{24}\.md)$/i.exec(path || '')?.[1] || '';
+const referenceTitles = new Map();
+function hydrateSessionReferenceLinks(host) {
+  for (const link of host.querySelectorAll('[data-session-ref], [data-open-reference-session]')) {
+    if (link.dataset.referenceLoaded) continue;
+    link.dataset.referenceLoaded = '1';
+    const key = link.dataset.sessionRef ? 'name=' + encodeURIComponent(link.dataset.sessionRef)
+      : 'id=' + encodeURIComponent(link.dataset.openReferenceSession);
+    if (!referenceTitles.has(key)) {
+      if (referenceTitles.size >= 128) referenceTitles.clear();
+      referenceTitles.set(key, api('/api/session/reference?meta=1&' + key, { requireOk: true }).catch(() => {
+        referenceTitles.delete(key);
+        return null;
+      }));
+    }
+    void referenceTitles.get(key).then(result => {
+      if (!link.isConnected || !result?.title) return;
+      (link.querySelector('.art-chip-name') || link).textContent = result.title;
+      link.title = result.title;
+    });
+  }
+}
 function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pathThumbnail } = {}) {
   let items = [];
   let seq = 0;
@@ -22,11 +44,13 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
     stripEl.hidden = false;
     const readyIds = new Set([...stripEl.querySelectorAll('[data-att-ready]')].map(chip => Number(chip.dataset.attReady)));
     stripEl.innerHTML = items.map((it) => {
+      const ready = it.path && !it.loading && !it.failed;
+      const reference = ready && !it.isDir && sessionReferenceName(it.path);
       const visual = it.thumbUrl
         ? `<img class="att-thumb" src="${esc(it.thumbUrl)}" alt="">`
         : it.isDir
           ? `<span class="att-chip-ext dir">${ICO.folder || ''} FOLDER</span>`
-          : `<span class="att-chip-ext">${esc(it.ext)}</span>`;
+          : reference ? ICO.file || '' : `<span class="att-chip-ext">${esc(it.ext)}</span>`;
       const meta = it.loading
         ? '<span class="att-chip-sz">준비 중…</span>'
         : it.failed
@@ -35,10 +59,14 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
             : '<span class="att-chip-sz" style="color:var(--danger)">실패</span>')
           : (it.size ? `<span class="att-chip-sz">${esc(fmtSize(it.size))}</span>` : '');
       const rmLbl = it.isDir ? '첨부 폴더 제거' : '첨부 파일 제거';
-      const ready = it.path && !it.loading && !it.failed;
       const check = ready ? '<span class="att-chip-ready" role="img" aria-label="첨부 완료" title="첨부 완료">✓</span>' : '';
-      return `<span class="att-chip${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(it.path || it.name)}">${visual}<span class="att-chip-name">${esc(it.name)}</span>${meta}${check}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">×</button></span>`;
+      const label = reference && it.name.toLowerCase() === reference.toLowerCase() ? '세션 참조' : it.name;
+      const name = ready && !it.isDir && /\.md$/i.test(it.path)
+        ? `<a href="#" class="att-chip-name artlink" data-apath="${esc(it.path)}"${reference ? ` data-session-ref="${reference}"` : ''}>${esc(label)}</a>`
+        : `<span class="att-chip-name">${esc(label)}</span>`;
+      return `<span class="att-chip${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${visual}${name}${meta}${check}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">×</button></span>`;
     }).join('');
+    hydrateSessionReferenceLinks(stripEl);
     stripEl.querySelectorAll('[data-att-pick]').forEach((b) => {
       b.onclick = () => {
         const id = Number(b.dataset.attPick);
@@ -463,7 +491,9 @@ function linkPaths(html) {
     const extM = /\.([a-z0-9]+)$/i.exec(file);
     const ext = extM ? extM[1].toUpperCase() : 'FILE';
     const isImg = IMAGE_EXT_RE.test(file);
-    return `<a class="artlink art-chip" data-apath="${clean}" draggable="true" title="${clean}">${isImg ? (ICO.image || ICO.file) : ICO.file}<span class="art-chip-name">${file}</span><span class="art-chip-ext">${ext}</span></a>`;
+    const icon = (isImg && ICO.image) || ICO.file || ICO.clip || '';
+    const reference = sessionReferenceName(file);
+    return `<a href="#" class="artlink art-chip" data-apath="${clean}" ${reference ? `data-session-ref="${reference}"` : `draggable="true" title="${clean}"`}>${icon}<span class="art-chip-name">${reference ? '세션 참조' : file}</span>${reference ? '' : `<span class="art-chip-ext">${ext}</span>`}</a>`;
   };
   return String(html || '')
     .replace(new RegExp(`&quot;((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^&"\`<>|*?]+?\\.(?:${extPattern}))&quot;`, 'gi'), (_, p) => mkChip(p))
@@ -477,7 +507,7 @@ const DRAG_MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
-const chipPath = (el) => String(el?.dataset?.apath || '').replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
+const chipPath = (el) => String((el?.dataset?.fileUrl ? decodeFileLink(el.dataset.apath) : el?.dataset?.apath) || '').replace(/&amp;/g, '&').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
 async function pinChatPath(sid, file) {
   const r = await api('/api/artifacts/add', { method: 'POST', body: { session: sid, path: file } }).catch((err) => ({ error: err?.message || String(err) }));
   if (r?.path) return r.path;
@@ -508,28 +538,83 @@ document.addEventListener('dragstart', (e) => {
   }
 });
 document.addEventListener('click', (e) => {
-  const a = e.target.closest('.artlink');
+  const a = e.target.closest('.artlink, [data-open-reference-session]');
   if (!a) return;
   e.preventDefault();
+  if (a.dataset.openReferenceSession) return select({ kind: 'recent', id: a.dataset.openReferenceSession }, 'chat');
   const path = a.dataset.fileUrl ? decodeFileLink(a.dataset.apath) : a.dataset.apath;
-  return openLinkedFile(path, Number(a.dataset.aline || 0));
+  return openLinkedFile(path, Number(a.dataset.aline || 0), { cwd: a.closest('[data-link-cwd]')?.dataset.linkCwd });
 }, true);
 
 function decodeFileLink(path) {
   try { return decodeURIComponent(path); } catch { return path; }
 }
 
-async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false } = {}) {
+async function openMarkdownLink(file, { cwd, sid, termId }) {
+  const reference = sessionReferenceName(file);
+  const title = reference ? '세션 참조' : file.split(/[\\/]/).pop();
+  const drawer = openDrawer({ title, width: 720, focus: true,
+    bodyHTML: '<div data-markdown-body role="region" tabindex="0"><p role="status">불러오는 중…</p></div>',
+    footerHTML: reference ? '<button type="button" class="primary" data-open-source hidden>원본 세션 열기</button>' : '',
+  });
+  const body = $('[data-markdown-body]', drawer);
+  try {
+    let content;
+    if (reference) {
+      const result = await api('/api/session/reference?name=' + encodeURIComponent(reference), { requireOk: true });
+      const displayTitle = result.title || title;
+      $('[role="dialog"]', drawer).setAttribute('aria-label', displayTitle);
+      $('.drw-head h2', drawer).textContent = displayTitle;
+      const source = $('[data-open-source]', drawer);
+      source.hidden = false;
+      source.onclick = () => {
+        drawer.close();
+        select({ kind: 'recent', id: result.sessionId }, 'chat');
+      };
+      content = result.content;
+    } else {
+      const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.() || '';
+      const fileKey = pathKey(file);
+      const absolute = /^(?:[a-z]:\\|\\\\)/i.test(file);
+      const params = new URLSearchParams({ path: file, preview: 'markdown' });
+      if (!absolute || (root && fileKey.startsWith(pathKey(root).replace(/\\+$/, '') + '\\'))) params.set('cwd', root);
+      try {
+        ({ content } = await api('/api/code/file?' + params, { requireOk: true }));
+      } catch (error) {
+        if (!sid && !termId) throw error;
+        const items = await loadChatArtifactItems(sid, termId);
+        const item = items.find(x => pathKey(x.path) === fileKey);
+        if (!item || item.size > 1_048_576) throw error;
+        const response = await fetch(artUrl(sid, item.path, termId));
+        if (!response.ok) throw error;
+        content = await response.text();
+      }
+    }
+    if (!drawer.isConnected) return;
+    body.innerHTML = md(content);
+    hydrateSessionReferenceLinks(body);
+    window.ACH_PREVIEW?.hydrateMermaid?.(body);
+  } catch (error) {
+    if (!drawer.isConnected) return;
+    body.textContent = error.message;
+    body.setAttribute('role', 'alert');
+  }
+}
+
+const pathKey = value => value.replace(/\//g, '\\').toLowerCase();
+async function openLinkedFile(path, lineNum = 0, { cwd } = {}) {
   const sid = currentSessionId();
   const termId = state.sel.kind === 'term' ? state.sel.id : '';
   const gen = viewGen;
-  if (!sid && !termId) return toast('세션을 알 수 없습니다');
   const rawPath = path.replace(/^[\\/](?=[a-z]:[\\/])/i, '').replace(/^\/([a-z])\//i, (_, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
-  const markdown = /\.md$/i.test(rawPath);
-  if (!markdown && lineNum > 0 && window.HUB_CODE) {
+  if (/\.md$/i.test(rawPath)) {
+    const sourceId = sid || (['structured', 'gemini'].includes(state.sel.kind) ? state.sel.id : '');
+    return openMarkdownLink(rawPath, { cwd, sid: sourceId, termId });
+  }
+  if (!sid && !termId) return toast('세션을 알 수 없습니다');
+  if (lineNum > 0 && window.HUB_CODE) {
     return window.HUB_CODE.open({ path: rawPath, line: lineNum });
   }
-  const pathKey = (value) => value.replace(/\//g, '\\').toLowerCase();
   const isAbsolute = /^(?:[a-z]:\\|\\\\)/i.test(rawPath);
   const previewListed = async (file) => {
     const want = pathKey(file);
@@ -548,8 +633,7 @@ async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false 
     if (await previewListed(rawPath)) return;
     // a file named in the chat but not auto-detected (e.g. written outside the session folder):
     // register it as this session's output so it previews like any other result
-    // (Markdown keeps its own path below: code viewer inside the workspace, confirmation outside)
-    if (sid && !markdown && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
+    if (sid && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
       const added = await pinChatPath(sid, rawPath);
       if (gen !== viewGen) return;
       if (added && await previewListed(added)) return;
@@ -557,12 +641,6 @@ async function openLinkedFile(path, lineNum = 0, { cwd, workspaceDenied = false 
   } catch (error) {
     if (gen === viewGen) toast(error.message, 5000, 'danger');
     return;
-  }
-  const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.();
-  if (markdown && isAbsolute && (workspaceDenied || !root || !pathKey(rawPath).startsWith(pathKey(root).replace(/\\+$/, '') + '\\'))) {
-    return addArtifactDialog(sid, async (file) => {
-      if (!await previewListed(file)) toast('등록한 파일을 미리 볼 수 없습니다.', 5000, 'danger');
-    }, rawPath);
   }
   if (window.HUB_CODE && !/\.(png|jpe?g|gif|webp|bmp|ico|pdf|mp4|webm|mov|mp3|wav|zip|tar|gz|exe|dll|woff2?)$/i.test(rawPath)) {
     return window.HUB_CODE.open({ cwd, path: rawPath, line: lineNum || 1 });

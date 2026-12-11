@@ -1,7 +1,7 @@
 function scheduleRunBadge(run) {
   if (!run) return '—';
   const labels = {
-    queued: '대기 중', starting: '시작 중', running: '실행 중', succeeded: '성공',
+    queued: '대기 중', starting: '시작 중', running: '실행 중', succeeded: '실행 완료',
     failed: '실패', skipped: '건너뜀', cancelled: '취소됨', interrupted: '중단됨',
   };
   const status = run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요' : labels[run.status] || run.status;
@@ -58,23 +58,32 @@ function openScheduleHistory(item, onClose) {
 function scheduleRunRow(run) {
   const summary = [run.outputSummary, run.errorSummary].filter(Boolean)
     .map(text => `<pre>${esc(text)}</pre>`).join('');
+  const result = summary ? `<details${run.errorSummary ? ' open' : ''}><summary>실행 결과 요약</summary>${summary}</details>` : '';
   const termId = run.targetSnapshot?.termId ? String(run.targetSnapshot.termId) : '';
   const liveTerm = termId && (state.terms || []).find(t => String(t.id) === termId && t.exited === null);
   const termLink = liveTerm
     ? `<a href="#term:${encodeURIComponent(termId)}" data-schedule-term="${esc(termId)}">세션 보기</a>` : '';
   const sessionLink = run.sessionId
     ? `<a href="#recent:${encodeURIComponent(run.sessionId)}:chat" data-schedule-session="${esc(run.sessionId)}" data-schedule-cli="${esc(run.targetSnapshot?.cli || '')}">대화 열기</a>` : '';
+  const verify = run.sessionId && run.finishedAt && run.targetSnapshot?.canVerify
+    ? `<button type="button" class="ghost btn-sm" data-schedule-verify="${esc(run.id)}" data-verification-session="${esc(run.sessionId)}">동작 검증</button>` : '';
   const resultLink = run.hasAppOutput
     ? `<a href="/api/schedules/${encodeURIComponent(run.scheduleId)}/runs/${encodeURIComponent(run.id)}/result?t=${encodeURIComponent(TOKEN)}" target="_blank" rel="noopener noreferrer" data-schedule-result>결과 열기</a>` : '';
   const durSec = run.startedAt && run.finishedAt ? Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)) : null;
   const durTxt = durSec == null ? '' : durSec >= 60 ? ` · ${Math.floor(durSec / 60)}분 ${durSec % 60}초` : ` · ${durSec}초`;
+  const check = { pass: '자동 검증 통과', fail: '자동 검증 실패', unknown: '자동 검증 확인 필요' }[run.verificationStatus];
   return `<li><div class="schedule-row">
     <strong>${run.trigger === 'manual' ? '즉시 실행' : '예약 실행'}</strong>
     ${scheduleRunBadge(run)} <time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>
-    </div>${run.reason ? `<p><code>${esc(run.reason)}</code></p>` : ''}${summary}${termLink || sessionLink || resultLink ? `<div class="schedule-row">${termLink}${sessionLink}${resultLink}</div>` : ''}</li>`;
+    </div>${check ? `<p>${check}</p>` : run.status === 'succeeded' ? '<p class="structured-tool-detail">실행 종료 상태입니다. 수정·테스트 성공 여부는 실제 도구 결과를 확인하세요.</p>' : ''}${run.reason && !check ? `<p><code>${esc(run.reason)}</code></p>` : ''}${result}${termLink || sessionLink || resultLink || verify ? `<div class="schedule-row">${termLink}${sessionLink}${resultLink}${verify}</div>` : ''}</li>`;
 }
 
 document.addEventListener('click', event => {
+  const verify = event.target.closest('[data-schedule-verify]');
+  if (verify) {
+    openSessionVerification(verify.dataset.verificationSession, verify.dataset.scheduleVerify);
+    return;
+  }
   const result = event.target.closest('[data-schedule-result]');
   if (result && window.isTauriHost?.() && window.openExternalUrl) {
     event.preventDefault();

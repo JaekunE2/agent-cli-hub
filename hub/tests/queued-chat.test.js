@@ -2,7 +2,12 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { createSessionRoutes } = require('../routes-sessions');
+const { PTY_KEYS } = require('../immediate-send');
 
 function fixture() {
   const empty = '› Ask Codex to do anything';
@@ -12,7 +17,7 @@ function fixture() {
   const meta = new Map();
   let acknowledge = false;
   const hub = {
-    terms, agentOf: () => 'codex', isCodexTerm: () => true, inputReady: t => t.screen.includes('›'),
+    terms, PTY_KEYS, agentOf: () => 'codex', isCodexTerm: () => true, inputReady: t => t.screen.includes('›'),
     readTerm: t => [t.screen], codexStatus: t => t.busy ? 'busy' : 'idle',
     sleep: async () => {}, waitFor: async check => check(), touchUserInput: () => {},
     ptyPost: async (id, route, payload) => {
@@ -45,13 +50,14 @@ function fixture() {
     return result;
   };
   return {
-    term, other, hub,
+    term, other, hub, call,
     send: (t, text, options = {}) => call('/api/term/send', { id: t.id, text, submit: true, queueIfBusy: true, waitForReady: true, defer: true, ...options }),
     list: t => call('/api/term/chat-queue?term=' + t.id),
     resolve: (t, id, action, expectedState) => call('/api/term/chat-queue', { termId: t.id, id, action, expectedState }),
     tick: () => routes.drainQueuedChat(),
     ready: () => { acknowledge = true; },
     clear: t => { t.screen = empty; t.busy = false; },
+    restartRoutes: () => { routes = createSessionRoutes(hub); },
     restart() {
       for (const t of terms.values()) {
         t.meta = structuredClone(meta.get(t.id) || {});
@@ -61,6 +67,192 @@ function fixture() {
     },
   };
 }
+
+test('a late Codex hook confirmation holds the chat until choice keys clear it without a terminal viewer', async () => {
+  const f = fixture();
+  const menu = '3 hooks are new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n'
+    + '  3. Continue without trusting (hooks won\'t run)\nEnter to select · Esc to skip';
+  const post = f.hub.ptyPost;
+  let appeared = false;
+  f.hub.ptyPost = async (id, route, payload) => {
+    if (!appeared && route === '/meta' && payload.meta.queuedChat?.[0]?.sending) {
+      appeared = true;
+      f.term.screen = menu;
+    }
+    return post(id, route, payload);
+  };
+  const keys = [];
+  f.term.proc = { async write(data) {
+    keys.push(data);
+    if (data === PTY_KEYS.enter) f.clear(f.term);
+    return { ok: true };
+  } };
+  f.ready();
+  await f.send(f.term, 'Continue the queued task');
+  await f.tick();
+  assert.equal((await f.list(f.term)).items[0].state, 'queued');
+  assert.deepEqual(f.term.writes, []);
+  await f.tick();
+  assert.deepEqual(f.term.writes, []);
+  assert.equal((await f.call('/api/term/send', { id: f.term.id, keys: ['down', 'enter'] })).ok, true);
+  assert.deepEqual(keys, [PTY_KEYS.down, PTY_KEYS.enter]);
+  await f.tick();
+  await f.tick();
+  assert.equal((await f.list(f.term)).items.length, 0);
+  assert.deepEqual(f.term.writes, ['\x1b[200~Continue the queued task\x1b[201~', PTY_KEYS.enter]);
+});
+
+test('Codex copy mode holds a quoted message and sends it once when the input returns', async () => {
+  const f = fixture();
+  const { term, hub } = f;
+  const text = '> [참조 #4972]\n> 개별 메시지 참조는 인용 블록으로 표시합니다.\n\n테스트';
+  const paste = '\x1b[200~' + text + '\x1b[201~';
+  term.screen += '\n  GPT high · D:\\demo\n  ctrl+c copy · enter copy & follow · esc clear';
+  const post = hub.ptyPost;
+  hub.ptyPost = async (id, route, payload) => {
+    const result = await post(id, route, payload);
+    if (route === '/write' && payload.data === paste) term.screen = `› [Pasted Content ${text.length} chars]`;
+    return result;
+  };
+  f.ready();
+  const sent = await f.send(term, text, { waitForReady: false, defer: false });
+  assert.equal(sent.queued, true);
+  await f.tick();
+  const [held] = (await f.list(term)).items;
+  assert.equal(held.text, text);
+  assert.equal(held.state, 'queued');
+  assert.match(held.error, /복사 모드.*Esc/);
+  assert.deepEqual(term.writes, []);
+  f.clear(term);
+  await f.tick();
+  await f.tick();
+  assert.equal((await f.list(term)).items.length, 0);
+  assert.deepEqual(term.writes, [paste, PTY_KEYS.enter]);
+});
+
+test('card replies reuse the current run, keep scoped receipts and reject changed sessions', async () => {
+  const f = fixture();
+  const { hub, term, other } = f;
+  const events = [];
+  const docs = new Map();
+  const tasks = [term, other].map((t, i) => {
+    const id = 'card-' + i;
+    t.sid = 'session-' + i;
+    docs.set(t.sid, { msgs: [
+      { role: 'assistant', text: 'Reply for ' + id },
+      ...Array.from({ length: 4 }, (_, n) => ({ role: 'user', text: 'Later input ' + n })),
+    ] });
+    t.meta.projectTask = { projectId: 'project', taskId: id };
+    return { id, stage: 'doing', lastRun: { termId: t.id } };
+  });
+  hub.projects = { list: () => [{ id: 'project', cwd: term.cwd, tasks }], save() {} };
+  hub.fingerprint = s => s;
+  hub.index = docs;
+  hub.termSessionId = t => t.sid;
+  hub.termInfo = t => ({ status: hub.codexStatus(t) });
+  hub.publishEvent = (type, event) => events.push({ type, ...event });
+  const route = '/api/projects/task-reply';
+  const first = { projectId: 'project', taskId: tasks[0].id, text: 'Follow-up', termId: term.id, sessionId: term.sid };
+  const view = task => f.call(route + '?projectId=project&taskId=' + task.id);
+  const post = (char, mode, overrides) => f.call(route, { ...first, mode, requestId: char.repeat(32), ...overrides });
+  f.restartRoutes();
+  assert.equal((await view(tasks[0])).messages[0].text, 'Reply for card-0');
+  f.ready();
+  assert.equal((await post('a', 'now')).state, 'accepted');
+  const writes = term.writes.length;
+  assert.equal((await post('a', 'now')).state, 'accepted');
+  assert.equal(term.writes.length, writes);
+  assert.equal((await post('b', 'after')).state, 'queued');
+  await f.tick();
+  assert.equal(term.writes.length, writes);
+  assert.equal((await post('c', 'now', { sessionId: other.sid })).status, 409);
+  assert.equal((await view(tasks[1])).receipts.length, 0);
+  assert.deepEqual(other.writes, []);
+  f.clear(term);
+  term.failPaste = true;
+  await f.tick();
+  assert.deepEqual((await view(tasks[0])).receipts.map(r => r.state), ['accepted', 'not-sent']);
+  assert.ok(events.length > 2);
+  assert.ok(events.every(e => e.type === 'project-reply' && e.projectId === 'project' && e.taskId === tasks[0].id
+    && e.termId === term.id && e.sessionId === term.sid && e.requestId.length === 32));
+  term.sid = 'new-session';
+  const reconnected = await view(tasks[0]);
+  assert.equal(reconnected.sessionId, 'new-session');
+  assert.deepEqual(reconnected.receipts, []);
+  assert.equal((await post('d', 'now', { sessionId: undefined })).status, 409);
+  assert.equal((await post('d', 'now')).status, 409);
+});
+
+test('terminal card comparisons take each checkpoint at dispatch and confirmed idle', async () => {
+  const f = fixture();
+  const { hub, term } = f;
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-terminal-reply-'));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trimEnd();
+  git('init', '-q');
+  git('config', 'core.autocrlf', 'false');
+  const file = path.join(cwd, 'shared.txt');
+  fs.writeFileSync(file, 'staged\n');
+  git('add', 'shared.txt');
+  fs.writeFileSync(file, 'first baseline\n');
+  Object.assign(term, { cwd, sid: 'native-session' });
+  term.meta.projectTask = { projectId: 'project', taskId: 'task' };
+  await hub.ptyPost(term.id, '/meta', { meta: term.meta });
+  const task = { id: 'task', stage: 'doing', lastRun: { termId: term.id } };
+  hub.projects = { list: () => [{ id: 'project', cwd, tasks: [task] }], save() {} };
+  const msgs = [];
+  hub.index = new Map([[term.sid, { msgs }]]);
+  hub.fingerprint = require('../project-history').fingerprint;
+  hub.termSessionId = t => t.sid;
+  hub.termInfo = t => ({ status: hub.codexStatus(t) });
+  hub.gitCheckpoints = require('../git-checkpoints').createGitCheckpoints({ dataDir: cwd + '-data' });
+  f.restartRoutes();
+  f.ready();
+  const route = '/api/projects/task-reply';
+  const scope = { ...term.meta.projectTask, termId: term.id, sessionId: term.sid };
+  const id = i => String(i).repeat(32);
+  for (const [i, mode] of [[1, 'now'], [2, 'after']]) {
+    const text = 'Request ' + i;
+    const result = await f.call(route, { ...scope, requestId: id(i), text, mode });
+    assert.equal(result.state, i === 1 ? 'accepted' : 'queued');
+    if (i === 2) {
+      fs.writeFileSync(file, 'second baseline\n');
+      await f.tick();
+    }
+    assert.equal(term.busy, true);
+    await f.tick();
+    fs.writeFileSync(file, 'result ' + i + '\n');
+    const ts = new Date().toISOString();
+    msgs.push({ role: 'user', text, ts }, { role: 'assistant', text: 'Answer ' + i, ts });
+    f.clear(term);
+    await f.tick();
+  }
+  f.restart();
+  for (const i of [1, 2]) {
+    const result = await f.call(route + '?' + new URLSearchParams({ ...scope, requestId: id(i) }));
+    assert.equal(result.state, 'available', result.error);
+    assert.deepEqual(result.files, ['shared.txt']);
+    assert.match(result.diff, new RegExp(i === 1 ? '-first baseline\\n\\+result 1' : '-second baseline\\n\\+result 2'));
+  }
+  const lookup = await f.call(route + '?' + new URLSearchParams(scope));
+  assert.deepEqual(lookup.answers.map(m => m.requestId), [id(1), id(2)]);
+  assert.equal(git('show', ':shared.txt'), 'staged');
+  assert.equal(git('status', '--porcelain'), 'AM shared.txt');
+  const wrongSession = await f.call(route + '?' + new URLSearchParams({ ...scope, sessionId: 'foreign-session', requestId: id(1) }));
+  assert.equal(wrongSession.status, 404);
+});
+
+test('terminal composer follow-up queues while a Codex submission is in flight', async () => {
+  const f = fixture();
+  f.term._promptSubmission = true;
+  const result = await f.send(f.term, 'Next prompt', { defer: false, waitForReady: false, fromTerminalInput: true });
+  assert.equal(result.queued, true);
+  assert.deepEqual(f.term.writes, []);
+  f.term._promptSubmission = false;
+  f.ready();
+  await f.tick();
+  assert.equal(f.term.writes.at(-2), '\x1b[200~Next prompt\x1b[201~');
+  assert.equal((await f.list(f.term)).receipt.state, 'confirmed');
+});
 
 test('an unconfirmed head survives a Hub restart and does not block another session in the same folder', async () => {
   const f = fixture();

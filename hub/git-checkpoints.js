@@ -78,14 +78,18 @@ function createGitCheckpoints({ dataDir } = {}) {
     return { ok: true, root, checkpoints: list };
   }
 
-  async function createCheckpoint(cwd, { label = '', source = 'manual', termId = '', dedupe = false } = {}) {
+  async function createCheckpoint(cwd, { label = '', source = 'manual', termId = '', dedupe = false, distinct = false } = {}) {
     const root = await resolveRepoRoot(cwd);
     const key = repoKey(root);
     const now = Date.now();
     if (dedupe && now - (lastAutoAtByRepo.get(key) || 0) < AUTO_DEDUPE_MS) {
       return { ok: true, skipped: true, reason: 'dedupe' };
     }
-    if (inFlightByRepo.has(key)) return inFlightByRepo.get(key);
+    while (inFlightByRepo.has(key)) {
+      const pending = inFlightByRepo.get(key);
+      if (!distinct && !pending.distinct) return pending.task;
+      await pending.task.catch(() => {});
+    }
 
     const task = (async () => {
       const id = `${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -94,7 +98,7 @@ function createGitCheckpoints({ dataDir } = {}) {
       try {
         let headSha = '';
         let branch = '';
-        try { headSha = (await gitExec(root, ['rev-parse', 'HEAD'])).trim(); } catch {}
+        try { headSha = (await gitExec(root, ['rev-parse', '--verify', 'HEAD'])).trim(); } catch {}
         try { branch = (await gitExec(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim(); } catch {}
 
         // Seed temporary index from HEAD (if any) without touching the user's real .git/index
@@ -156,8 +160,18 @@ function createGitCheckpoints({ dataDir } = {}) {
       }
     })();
 
-    inFlightByRepo.set(key, task);
+    inFlightByRepo.set(key, { task, distinct });
     try { return await task; } finally { inFlightByRepo.delete(key); }
+  }
+
+  async function compareCheckpoints(cwd, before, after) {
+    const { root, checkpoints } = await listCheckpoints(cwd).catch(() => ({}));
+    const trees = [before, after].map(id => checkpoints?.find(row => row.id === id)?.treeSha);
+    if (trees.some(sha => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))) return null;
+    const gitDiff = (...flags) => gitExec(root, ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff',
+      '--no-textconv', '--no-renames', ...flags, ...trees, '--']);
+    const names = await gitDiff('--name-only', '-z');
+    return { files: names.split('\0').filter(Boolean), diff: names ? await gitDiff() : '' };
   }
 
   async function restoreCheckpoint(cwd, checkpointId) {
@@ -462,6 +476,8 @@ function createGitCheckpoints({ dataDir } = {}) {
   }
 
   return {
+    resolveRepoRoot,
+    compareCheckpoints,
     listCheckpoints,
     createCheckpoint,
     restoreCheckpoint,

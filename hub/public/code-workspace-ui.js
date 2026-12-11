@@ -302,7 +302,7 @@
         if (!ta.isConnected || ticket !== opening) return;
         if (/^(?:[a-z]:[\\/]|[\\/]{2}).*\.md$/i.test(relOrAbsPath) &&
             ['작업 폴더 밖의 파일에는 접근할 수 없습니다.', 'Files outside the workspace cannot be accessed.'].includes(err.message)) {
-          return openLinkedFile(relOrAbsPath, goLine, { cwd: curCwd, workspaceDenied: true });
+          return openLinkedFile(relOrAbsPath, goLine, { cwd: curCwd });
         }
         toast(err.message || '파일을 열지 못했습니다.', 5000, 'danger');
       }

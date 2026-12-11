@@ -31,6 +31,7 @@ function defaultConfig() {
     maxCallsPerDay: 30,
     maxDepth: MAX_DEPTH_HARD,
     redactSecrets: true,
+    afterApi: [],
     defaults: {
       before: 'codex',
       after: 'claude',
@@ -73,6 +74,10 @@ function normalizeConfig(raw) {
     maxCallsPerDay: clamp(raw.maxCallsPerDay, 1, 500, base.maxCallsPerDay),
     maxDepth: MAX_DEPTH_HARD, // always hard-capped to prevent infinite recursion
     redactSecrets: raw.redactSecrets !== false,
+    afterApi: Array.isArray(raw.afterApi) ? raw.afterApi.slice(0, 8)
+      .filter(pair => typeof pair?.serverId === 'string' && pair.serverId.length <= 100 &&
+        typeof pair.model === 'string' && pair.model.length <= 200)
+      .map(({ serverId, model }) => ({ serverId, model })) : [],
     defaults: {
       before: normAgent(rawDef.before, base.defaults.before),
       after: normAgent(rawDef.after, base.defaults.after),

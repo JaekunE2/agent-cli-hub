@@ -75,12 +75,17 @@ async function worker(dir) {
   catch (error) { if (error.code === 'EEXIST') return; throw error; }
   let result;
   try {
-    const { stdout } = await require('./project-plan').spawnCli(spec.cmd, spec.args, spec.options);
-    result = spec.conflictResolution ? {} : {
-      ...require('./project-autopilot').readReviewResult(spec, stdout), agent: spec.agent, account: spec.account,
-    };
+    if (spec.apiReview) result = await require('./project-review-api').runApiReview(spec);
+    else {
+      const { stdout } = await require('./project-plan').spawnCli(spec.cmd, spec.args, spec.options);
+      result = spec.conflictResolution ? {} : {
+        ...require('./project-autopilot').readReviewResult(spec, stdout), agent: spec.agent, account: spec.account,
+      };
+    }
   } catch (error) {
-    result = { error: error.message, code: error.code };
+    const failure = spec.apiReview ? require('./cli-failure').cliFailure(error.message, '', 1) : error;
+    if (spec.apiReview && failure.code === 'CLI_FAILED') failure.code = error.code || 'CLI_API_FAILED';
+    result = { error: failure.message, code: failure.code };
   }
   write(path.join(dir, 'result.json'), result);
   for (const file of spec.files || []) fs.rmSync(file, { force: true });

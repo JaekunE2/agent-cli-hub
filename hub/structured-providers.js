@@ -7,8 +7,10 @@ const { resolveCliExecutable, enrichedCliEnv } = require('./project-plan');
 const { runCodex } = require('./structured-codex');
 const { runAcp } = require('./structured-acp');
 const { runClaude } = require('./structured-claude');
+const { runLocal } = require('./structured-local');
+const { localServers } = require('./local-llm-servers');
 
-const agents = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', cursor: 'Cursor' };
+const agents = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', cursor: 'Cursor', local: 'Local LLM' };
 
 function cliLaunch(executable, args, cwd, env) {
   let cmd = resolveCliExecutable(executable);
@@ -41,8 +43,10 @@ function cursorLaunch(executable, cwd, env) {
 }
 
 function providers(hub) {
+  const servers = localServers(hub);
   const activeAgy = () => hub.agySwap?.getFast().accounts.find(account => account.active)?.id;
-  function accounts(agent) {
+  function accounts(agent, serverId) {
+    if (agent === 'local') return (servers.get(serverId)?.models || []).map(id => ({ id, label: id }));
     if (agent === 'claude') return [{ id: 'api', label: 'Anthropic API 키' }];
     if (agent === 'cursor') return [{ id: 'local', label: 'Cursor CLI 계정 또는 실행 환경 API 키' }];
     const entries = hub.projectAccounts.list(agent);
@@ -54,6 +58,22 @@ function providers(hub) {
   }
   async function run(chat, text, control) {
     const { agent, account, cwd } = chat;
+    if (agent === 'local' && chat.messages.at(-1)?.origin === 'operator') {
+      const { localDirectTarget, runLocalDirect } = require('./structured-local-direct');
+      const controller = new AbortController();
+      control.onStop(() => controller.abort());
+      if (control.stopped()) return 'stopped';
+      try {
+        const target = await localDirectTarget(hub, chat.serverId, account, chat.effort);
+        const reply = await runLocalDirect(hub, target, cwd, text, controller.signal, control.delta, true);
+        control.finishText(reply);
+        return 'done';
+      } catch (error) {
+        if (controller.signal.aborted) return 'stopped';
+        throw error;
+      }
+    }
+    if (agent === 'local') return runLocal(servers.get(chat.serverId), chat, control, undefined, hub.unifiedVault, hub, chat.messages.at(-1)?.text);
     const env = enrichedCliEnv();
     if (agent === 'claude') {
       delete env.CLAUDE_CODE_OAUTH_TOKEN;
@@ -79,7 +99,7 @@ function providers(hub) {
     delete env.GOOGLE_API_KEY;
     return runAcp(cliLaunch(exe, args, cwd, env), chat, text, control);
   }
-  return { accounts, run };
+  return { accounts, run, localAvailable: () => servers.list().some(server => server.models.length > 0) };
 }
 
 module.exports = { agents, providers };

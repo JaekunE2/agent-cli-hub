@@ -9,7 +9,11 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
   const client = connect(launch, async ({ id, method, params }, reply) => {
     if (receiving && params?.threadId === threadId) {
       if (method === 'item/agentMessage/delta') control.delta(params.delta);
-      if (method === 'turn/completed') complete(params.turn);
+      if (method === 'item/completed' && params.item?.type === 'agentMessage') control.questions?.(params.item);
+      if (method === 'turn/completed') {
+        for (const item of params.turn?.items || []) if (item.type === 'agentMessage') control.questions?.(item);
+        complete(params.turn);
+      }
       if (id != null && ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
         const choices = [{ value: 'accept', label: '이번만 허용' }, { value: 'decline', label: '거부' }];
         const allowed = params.availableDecisions;

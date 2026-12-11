@@ -11,8 +11,28 @@ const {
   editClaudeJsonlAt,
   editCodexJsonlAt,
   writeBranchContextFile,
+  writeSessionReferenceFile,
+  readSessionReferenceFile,
   createBranchStore,
 } = require('../conversation-branches');
+
+test('session reference reads the saved title and messages from a generated snapshot', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ach-session-ref-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const file = writeSessionReferenceFile(dir, sessionId, {
+    title: '원래 세션 제목',
+    messages: [{ role: 'user', text: '기록된 메시지' }],
+  });
+  const name = path.basename(file);
+  const snapshot = readSessionReferenceFile(dir, name);
+  assert.equal(snapshot.sessionId, sessionId);
+  assert.equal(snapshot.title, '원래 세션 제목');
+  assert.match(snapshot.content, /기록된 메시지/);
+  assert.equal(readSessionReferenceFile(dir, '../' + name), null);
+  fs.appendFileSync(file, 'modified');
+  assert.equal(readSessionReferenceFile(dir, name), null);
+});
 
 function writeTempClaudeJsonl(dir, sid, turns) {
   const file = path.join(dir, `${sid}.jsonl`);
@@ -281,14 +301,14 @@ test('sessionStartupBlock detects multi-line folder-trust prompts within bottom 
 
 test('autoConfirmBranchStartupPrompts handles trust, bypass, allow-codex, hooks-menu, and skips login', async () => {
   const { autoConfirmBranchStartupPrompts } = require('../routes-sessions');
-  const runScenario = async (screens) => {
+  const runScenario = async (screens, restored = false, trustHooks = true) => {
     let idx = 0;
     const writes = [];
     const term = {
       id: 1,
       rows: 40,
       exited: null,
-      spawnResult: Promise.resolve({ pid: 1234 }),
+      spawnResult: restored ? undefined : Promise.resolve({ pid: 1234 }),
       proc: {
         write: async (data) => {
           writes.push(data);
@@ -307,7 +327,7 @@ test('autoConfirmBranchStartupPrompts handles trust, bypass, allow-codex, hooks-
       },
       sleep: () => Promise.resolve(),
     };
-    await autoConfirmBranchStartupPrompts(hub, term, 2500);
+    await autoConfirmBranchStartupPrompts(hub, term, 2500, { trustHooks });
     return writes;
   };
 
@@ -334,6 +354,27 @@ test('autoConfirmBranchStartupPrompts handles trust, bypass, allow-codex, hooks-
     '> \n? for shortcuts',
   ]);
   assert.ok(w4.includes('\x1b'));
+
+  const hooks = await runScenario([
+    'Hooks need review\n› Review hooks\n  Continue without trusting',
+    'Hooks\nLifecycle hooks from config and enabled plugins.\n> PostToolUse\nt trust all · enter review · esc close',
+    '> \n? for shortcuts',
+  ]);
+  assert.deepEqual(hooks, ['\r', 't']);
+
+  const reused = await runScenario([
+    'Trust this folder?\nCodex can read, edit, and run files here.\n  1. Trust and continue\n› 2. Back to Agent Command Center\nenter continue · esc back',
+    'Hooks need review\n  Review hooks\n  Trust all and continue\n› Continue without trusting',
+    '> \n? for shortcuts',
+  ], true);
+  assert.deepEqual(reused, ['\x1b[A\r', '\x1b[A\r']);
+
+  const numbered = '3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.\n'
+    + '› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won\'t run)\nEnter to select · Esc to skip';
+  const ready = '> Ask Codex to do anything\n? for shortcuts';
+  assert.deepEqual(await runScenario([numbered, ready]), ['\x1b[B\r']);
+  assert.deepEqual(await runScenario([numbered, ready], false, false), ['\x1b[B\x1b[B\r']);
+  assert.equal(require('../term-manager').sessionStartupBlock(`${numbered}\n${ready}`), '');
 
   const w5 = await runScenario([
     'Sign in with ChatGPT\nPress Enter to open browser',

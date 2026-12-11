@@ -2,6 +2,10 @@
 
 const IDLE_MS = 60 * 60 * 1000;
 
+function terminalActivityAt(info) {
+  return Number(info.lastActivityAt) || Math.max(info.lastOutputAt || 0, info.lastInputAt || 0, info.startedAt || 0);
+}
+
 async function canCloseDormantTerm(hub, term, startedAt, checkProcesses) {
   if (!term || term.exited !== null || !term.pid || term.meta?.operator || term.research
       || term.meta?.research || term.meta?.projectTask || term.meta?.projectMerge) return false;
@@ -16,7 +20,7 @@ async function canCloseDormantTerm(hub, term, startedAt, checkProcesses) {
   };
   if (checkProcesses && !checkProcesses(processes, owns)) return false;
   const info = hub.termInfo(term);
-  const activity = Math.max(info.lastOutputAt || 0, info.lastInputAt || 0, info.startedAt || 0);
+  const activity = terminalActivityAt(info);
   if (info.exited !== null || info.startedAt !== startedAt || !activity || Date.now() - activity < IDLE_MS
       || info.restoring || info.startupBlock || info.needsInput || info.queuedChatCount || info.directBusy || term._promptSubmission
       || term._projectDispatchPending || (info.agent && info.status !== 'idle')) return false;
@@ -31,4 +35,4 @@ async function canCloseDormantTerm(hub, term, startedAt, checkProcesses) {
   return !gpu.gpus.some(g => g.host === 'local' && g.procs?.some(p => owns(p.pid)));
 }
 
-module.exports = { canCloseDormantTerm, IDLE_MS };
+module.exports = { canCloseDormantTerm, terminalActivityAt, IDLE_MS };

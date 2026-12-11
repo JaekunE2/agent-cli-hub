@@ -17,3 +17,11 @@ test('agyStatusFromScreen distinguishes idle, busy, and exited AGY terminals acc
   // ANSI cursor/OSC noise strips to empty string so it won't falsely mark output as busy
   assert.equal(stripAnsi('\x1b[?25h\x1b[?25l\x1b]0;agy\x07').trim(), '');
 });
+
+test('AGY shows a still-running command with an available composer as busy', () => {
+  const quiet = { lastOutputAt: 1000, spawnedAt: 10, now: 30000 };
+  const screen = '\x1b[36m⣯  Running command... 12s\x1b[0m\n└ Tip: Use /skills\n> ';
+  assert.equal(agyStatusFromScreen(screen, quiet), 'busy');
+  assert.equal(agyStatusFromScreen('● Ran command (ctrl+o to expand)\n> ', quiet), 'idle');
+  assert.equal(agyStatusFromScreen('The tool printed Running command...\n> ', quiet), 'idle');
+});

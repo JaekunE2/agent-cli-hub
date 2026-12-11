@@ -45,7 +45,7 @@ function hl(text, terms) {
 }
 const base = (p) => (p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
 
-async function api(path, { requireOk = false, ...opts } = {}) {
+async function api(path, { requireOk = false, responseAsBlob = false, ...opts } = {}) {
   const r = await fetch(path, {
     ...opts,
     headers: { 'x-token': TOKEN, 'content-type': 'application/json', ...(opts.headers || {}) },
@@ -54,9 +54,9 @@ async function api(path, { requireOk = false, ...opts } = {}) {
   if (r.status === 401) throw Object.assign(new Error('토큰이 없거나 틀립니다. 서버 콘솔/url.txt의 주소로 여세요.'), { status: 401 });
   if (requireOk && !r.ok) {
     const result = await r.json().catch(() => null);
-    throw new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim());
+    throw Object.assign(new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim()), { status: r.status });
   }
-  return r.json();
+  return responseAsBlob ? (r.status === 204 ? null : r.blob()) : r.json();
 }
 
 let booted = false;
@@ -413,6 +413,7 @@ window.notifyAttention = notifyAttention;
 function terminalStartupLabel(t) {
   if (t?.startupBlock === 'folder-trust') return '폴더 신뢰 확인 필요';
   if (t?.startupBlock === 'term-dumb') return '터미널 환경 확인 필요';
+  if (t?.startupBlock === 'copy-mode') return '터미널 복사 모드';
   if (t?.startupBlock === 'login') return 'CLI 로그인 필요';
   if (t?.startupBlock === 'permission' || t?.startupBlock === 'confirmation') return '터미널에서 확인 필요';
   if (t?.dispatchPending) return '작업 시작 확인 중';
@@ -464,7 +465,10 @@ function shouldSuppressTermDoneNotice(t, busyInfo, now = Date.now()) {
   return false;
 }
 
+let overviewRequest = 0;
+let overviewApplied = 0;
 async function refreshOverview() {
+  const request = ++overviewRequest;
   let projectRevisions;
   let previousTerms = state.terms;
   const wasHubDown = state.hubDown;
@@ -477,6 +481,8 @@ async function refreshOverview() {
       await new Promise((r) => setTimeout(r, 500));
       o = await api('/api/overview');
     }
+    if (request < overviewApplied) return;
+    overviewApplied = request;
     state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     if (o.buildId) {
@@ -503,6 +509,15 @@ async function refreshOverview() {
     previousTerms = state.terms;
     state.attention = o.attention || [];
     state.directBusy = o.directBusy || { sessions: [], terms: [] };
+    state.structuredStates = o.structuredStates || {};
+    if (state.sel.kind === 'projects' && typeof projectApiStatusLabel === 'function') {
+      for (const badge of document.querySelectorAll('[data-pj-api-state]')) {
+        const label = projectApiStatusLabel(state.structuredStates[badge.dataset.pjApiState]);
+        if (badge.textContent !== label) badge.textContent = label;
+        badge.hidden = !label;
+      }
+    }
+    state.activeApiChats = o.activeApiChats || [];
     Object.assign(state, { live: o.live || [], consoles: o.consoles || [], terms: o.terms || [], err: o.consoleError || null, services: o.services || state.services, hubDown: false });
     syncTerminalAttention();
     if (o.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(o.accountPrefs);
@@ -514,6 +529,8 @@ async function refreshOverview() {
     state.features = o.features || state.features || { agy: true };
     if (o.pluginState && typeof o.pluginState === 'object') Object.assign(state, o.pluginState); // fields the enabled plugins add (plugins.js)
   } catch (e) {
+    if (request < overviewApplied) return;
+    overviewApplied = request;
     state.err = e.message;
     state.hubAuthRequired = e.status === 401;
     state.hubDown = true;
@@ -654,7 +671,7 @@ const consoleOf = (pid) => state.consoles.find((c) => c.pids.includes(pid));
 const sessionOfConsole = (c) => state.live.find((s) => c.pids.includes(s.pid));
 // claude sets its terminal title to the session name ("✳ task"); strip the status glyph
 const stripGlyph = (s) => String(s || '').replace(/^[^\p{L}\p{N}]+\s*/u, '');
-const providerName = agent => ({ claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor', gflow: 'Google Flow' })[agent] || '터미널';
+const providerName = agent => ({ claude: 'Claude Code', 'claude-api': 'Claude API', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor', gflow: 'Google Flow', local: '로컬 LLM' })[agent] || '터미널';
 function recentSession(id) {
   if (!id) return undefined;
   return state.recent.find(r => r.sessionId === id)
@@ -771,7 +788,7 @@ function consoleStateOf(c) {
 const TERM_DORMANT_MS = 60 * 60 * 1000;
 function isTermDormant(t, now = Date.now()) {
   if (!t || termStateOf(t) !== 'idle') return false;
-  const ts = Math.max(Number(t.lastOutputAt) || 0, Number(t.lastInputAt) || 0, Number(t.startedAt) || 0);
+  const ts = termActivityTs(t);
   return ts > 0 && (now - ts) >= TERM_DORMANT_MS;
 }
 function termStatusMeta(t, now = Date.now()) {
@@ -780,7 +797,7 @@ function termStatusMeta(t, now = Date.now()) {
   if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
   if (st === 'busy') return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
-  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb'].includes(t.startupBlock) || !!t.needsInput;
+  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode'].includes(t.startupBlock) || !!t.needsInput;
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 입력·출력 활동 없음' };
@@ -856,20 +873,21 @@ const STATE_RANK = { busy: 0, idle: 1, exited: 2 };
 const SIDE_LIVE_RANK = { busy: 0, idle: 0, exited: 2 };
 function termActivityTs(t, recentMap = null) {
   if (!t) return 0;
-  const own = Number(t.lastInputAt) || Number(t.startedAt) || 0;
+  const own = Number(t.lastActivityAt)
+    || Math.max(Number(t.lastInputAt) || 0, Number(t.lastOutputAt) || 0, Number(t.startedAt) || 0);
   if (own) return own;
   const r = t.sessionId ? (recentMap ? recentMap.get(t.sessionId) : (state.recent || []).find((x) => x.sessionId === t.sessionId)) : null;
-  return Number(r?.lastUserAt) || 0;
+  return Math.max(Number(r?.lastUserAt) || 0, Number(r?.mtime) || 0);
 }
 function consoleActivityTs(c) {
   const cs = sessionOfConsole(c);
-  return Number(c?.lastInputAt) || Number(cs?.lastUserAt) || Number(cs?.mtime) || Number(c?.mtime) || Number(c?.pid) || 0;
+  return Math.max(Number(c?.lastInputAt) || 0, Number(cs?.lastUserAt) || 0, Number(cs?.mtime) || 0, Number(c?.mtime) || 0);
 }
 function entryActivityTs(entry, recentMap = null) {
   if (!entry) return 0;
   if (entry.kind === 'term') return termActivityTs(entry.item, recentMap);
   if (entry.kind === 'console') return consoleActivityTs(entry.item);
-  return Number(entry.item?.lastUserAt) || Number(entry.item?.mtime) || 0;
+  return Math.max(Number(entry.item?.lastUserAt) || 0, Number(entry.item?.mtime) || 0);
 }
 function compareUnifiedEntries(a, b, recentMap = null) {
   const rd = (a.rank ?? 9) - (b.rank ?? 9);
@@ -895,7 +913,7 @@ function sortConsolesByState(list) {
   });
 }
 // Sidebar order. 'activity' (default): the most recently used session first, so rows move as
-// sessions get input. 'stable': rows stay where they are while sessions work; terminals in the
+// sessions get input or produce output. 'stable': rows stay where they are while sessions work; terminals in the
 // order they were opened, status changes only update badges. Set per hub with config.json
 // "sidebar": { "order": "stable" }. Keep reading the preference saved by previous versions.
 const SIDE_ORDER_KEY = 'ach-side-order';
@@ -1004,6 +1022,7 @@ function agentIcon(agent, dot = '') {
   if (agent === 'operator') return wrap(`<span class="ag-ico operator" title="관제 세션">${AG_SVG.operator}</span>`);
   if (agent === 'shell') return wrap(`<span class="ag-ico shell" title="터미널">${AG_SVG.shell}</span>`);
   if (agent === 'bot') return wrap(`<span class="ag-ico bot" title="AI 계정">${AG_SVG.bot}</span>`);
+  if (agent === 'local') return wrap(`<span class="ag-ico bot" title="로컬 LLM">${AG_SVG.bot}</span>`);
   if (agent === 'codex') return wrap(`<span class="ag-ico codex" title="ChatGPT / Codex">${AG_SVG.codex}</span>`);
   if (agent === 'cursor') return wrap(`<span class="ag-ico cursor" title="Cursor">${AG_SVG.cursor}</span>`);
   if (agent === 'agy') {

@@ -159,7 +159,7 @@ async function writeWorkspaceFile(cwd, filePath, content, { expectedHash = '', e
   };
 }
 
-async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = false, maxResults = 80 } = {}) {
+async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = false, maxResults = 80, allowPath, matchFile, signal } = {}) {
   const root = normalizeRoot(cwd);
   const q = String(query || '').trim();
   if (!q) return { ok: true, root, query: '', matches: [], truncated: false };
@@ -171,10 +171,12 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
     catch (e) { throw new Error(`정규식 오류: ${e.message}`); }
   }
   const needle = caseSensitive ? q : q.toLowerCase();
+  let scannedBytes = 0;
   const scanSingleFile = (full, relFile, matches) => {
     let st;
     try { st = fs.statSync(full); } catch { return false; }
     if (!st.isFile() || st.size === 0 || st.size > 512 * 1024) return false;
+    if (allowPath && (scannedBytes += st.size) > 32 * 1024 * 1024) return true;
     let buf;
     try { buf = fs.readFileSync(full); } catch { return false; }
     if (isProbablyBinary(buf)) return false;
@@ -193,7 +195,7 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   let isGitRepo = false;
   const gitMatches = [];
   let gitTruncated = false;
-  try {
+  if (!allowPath) try {
     const args = ['grep', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q];
     const { stdout } = await execFileAsync('git', args, {
       cwd: root,
@@ -248,19 +250,22 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
     let ents;
     try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of ents) {
+      signal?.throwIfAborted();
       if (truncated || visited > 1500) return;
+      const relative = relBase ? `${relBase}/${ent.name}` : ent.name;
+      if (allowPath && !allowPath(relative)) continue;
       if (ent.isDirectory()) {
-        if (!SKIP_DIRS.has(ent.name)) walk(path.join(dir, ent.name), relBase ? `${relBase}/${ent.name}` : ent.name);
+        if (!SKIP_DIRS.has(ent.name.toLowerCase())) walk(path.join(dir, ent.name), relative);
       } else if (ent.isFile()) {
         visited++;
+        if (matchFile && !matchFile(relative)) continue;
         const full = path.join(dir, ent.name);
-        const relFile = relBase ? `${relBase}/${ent.name}` : ent.name;
-        if (scanSingleFile(full, relFile, matches)) { truncated = true; return; }
+        if (scanSingleFile(full, relative, matches)) { truncated = true; return; }
       }
     }
   };
   walk(root, '');
-  return { ok: true, root, query: q, matches, truncated, engine: 'fs-scan' };
+  return { ok: true, root, query: q, matches, truncated: truncated || visited > 1500, engine: 'fs-scan' };
 }
 
 module.exports = {

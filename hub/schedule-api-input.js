@@ -2,7 +2,7 @@
 
 const { error, UUID } = require('./schedule-fields');
 
-const editable = ['name', 'trigger', 'target', 'prompt', 'overlap', 'misfire', 'timeoutSec'];
+const editable = ['name', 'trigger', 'target', 'prompt', 'overlap', 'misfire', 'timeoutSec', 'verification'];
 const maxBytes = 64 * 1024;
 
 function checkFields(value, allowed) {
@@ -53,6 +53,7 @@ async function scheduleInput(req, operation) {
   if (Object.hasOwn(input, 'target')) {
     checkFields(input.target, ['projectId', 'version', 'taskId', 'cwd', 'sessionId', 'termId', 'sessionLabel', 'cli', 'accountId', 'referenceDirs', 'model', 'effort', 'appId', 'actionId']);
   }
+  if (input.verification != null) checkFields(input.verification, ['path', 'behavior']);
   return input;
 }
 

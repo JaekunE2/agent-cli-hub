@@ -31,8 +31,15 @@ module.exports = async language => {
   const store = { list: () => [project], hidden: () => new Set(), tokenSummary: () => ({}), allSubChats: () => ({}) };
   const sockets = new Set();
   const upgrades = new EventEmitter();
-  const app = await require('./browser-fixture')(store, (url, req, res) =>
-    routes(url.pathname, url, req, res, send, auth), {
+  const app = await require('./browser-fixture')(store, (url, req, res) => {
+    if (url.pathname === '/api/transcript/behavior-verification') {
+      assert.equal(url.searchParams.get('sid'), 'archived-session');
+      assert.equal(url.searchParams.get('scheduleRunId'), [...evidence.keys()][0]);
+      send(res, 200, { runs: [] });
+      return true;
+    }
+    return routes(url.pathname, url, req, res, send, auth);
+  }, {
     language,
     handleUpgrade(req, socket, head) {
       const url = new URL(req.url, 'http://localhost');

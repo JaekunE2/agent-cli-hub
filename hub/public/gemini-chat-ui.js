@@ -36,15 +36,16 @@ async function viewGeminiChat({ id, cwd = '', group = '' }) {
 }
 
 function mountGeminiChat(view, chat, gen, accounts = []) {
-  view.innerHTML = `<div class="chat-shell">
+  view.innerHTML = `<div class="chat-shell api-chat-workspace">
     <div class="chat-scroll"><div class="chat" data-gemini-messages></div></div>
     <div class="chat-reply-bar">
       <div class="chat-conn-bar">
         <span class="chat-conn-pill" title="${esc(chat.cwd)}"><span>Gemini API${chat.cwd ? ` · ${esc(chat.cwd)}` : ''}</span></span>
         ${chat.cli ? '<button class="ghost btn-sm" data-gemini-open-cli>이어받은 CLI 열기</button>'
           : '<button class="ghost btn-sm" data-gemini-settings aria-expanded="false" aria-controls="gemini-cli-settings">실행 설정</button>'}
+        ${chat.id ? '<button class="ghost btn-sm" type="button" data-gemini-verify>동작 검증</button>' : ''}
       </div>
-      <div class="chat-me-bar" role="status" data-gemini-status hidden></div>
+      <div class="chat-me-bar" role="status" data-gemini-status hidden><span data-gemini-status-text></span><span class="typing-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span></div>
       ${chat.cli ? '' : `<div class="chat-me-bar">
         ${chat.id ? '' : `<label class="chat-me-field">Gemini API 키 <select data-gemini-account>
           ${accounts.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}
@@ -65,9 +66,14 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       </form>`}
     </div>
   </div>`;
+  $('[data-gemini-verify]', view)?.addEventListener('click', () => openSessionVerification(chat.id));
   const host = $('[data-gemini-messages]', view);
   const status = $('[data-gemini-status]', view);
-  const show = message => { status.textContent = message; status.hidden = !message; };
+  const show = (message, pending = false) => {
+    $('[data-gemini-status-text]', status).textContent = message;
+    $('.typing-dots', status).hidden = !pending;
+    status.hidden = !message;
+  };
   const paint = (draft = null) => {
     const turns = draft ? [...chat.messages, draft] : chat.messages;
     host.innerHTML = turns.map(message => `<div class="msg ${message.origin ? 'assistant' : message.role}${message === draft ? ' msg-pending' : ''}">
@@ -78,6 +84,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
         }).join('')}
       </div></div></div>`).join('')
       || '<div class="empty">Gemini API에 첫 메시지를 보내세요.</div>';
+    hydrateSessionReferenceLinks(host);
     host.parentElement.scrollTop = host.parentElement.scrollHeight;
   };
   paint();
@@ -154,7 +161,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     if (pending || attachmentLoading || attachmentFailed) return;
     setBusy(true);
     if (draft) paint(draft);
-    show(message);
+    show(message, true);
     try {
       const result = await geminiChatPost(chat.id ? { ...body, id: chat.id, revision: chat.messages.length }
         : { ...body, action: 'start', account: getAccount(), cwd: chat.cwd, group: chat.group });

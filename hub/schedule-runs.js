@@ -22,6 +22,7 @@ function finish(run, status, reason, now, result = {}, sensitive = []) {
     outputSummary: summarize(result.outputSummary, sensitive), errorSummary: summarize(result.errorSummary, sensitive),
   });
   if (result.termId && run.targetSnapshot) run.targetSnapshot.termId = String(result.termId);
+  if (result.verificationStatus) run.verificationStatus = result.verificationStatus;
   delete run.cancelRequestedAt;
   if (status === 'succeeded' && result.appOutput && run.targetSnapshot?.appId) run.appOutput = result.appOutput;
 }

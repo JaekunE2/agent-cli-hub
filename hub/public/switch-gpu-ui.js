@@ -869,10 +869,10 @@ function openGpuServerDrawer(existing = null) {
 
 async function mountOperatorSettings(host) {
   if (!host) return;
-  const render = (data, cliOpts) => {
-    const t = data.term;
+  const render = (data, cliOpts, localServers) => {
+    const t = data.term, apiChat = data.apiChat;
     const optsMap = cliOpts?.options || {};
-    const agents = [['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['agy', 'Antigravity (AGY)']].filter(([k]) => k !== 'agy' || state.features?.agy !== false);
+    const agents = [['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['agy', 'Antigravity (AGY)'], ...(localServers.length ? [['local', '로컬 LLM API']] : [])].filter(([k]) => k !== 'agy' || state.features?.agy !== false);
     const fillModels = (agent, selectedModel, selectedEffort) => {
       const o = optsMap[agent] || {};
       const models = o.models || [];
@@ -884,7 +884,7 @@ async function mountOperatorSettings(host) {
       return { modelHtml, effortHtml };
     };
     const { modelHtml, effortHtml } = fillModels(data.agent, data.model, data.effort);
-    const statusBadge = t
+    const statusBadge = apiChat ? '<span class="badge ok">API 관제 연결됨</span>' : t
       ? `<span class="badge ok">실행 중 · t:${esc(t.id)} (${esc(t.agent || data.agent)})</span>`
       : '<span class="badge">실행 중 아님</span>';
     const badgeHost = document.getElementById('opStatusBadgeSlot');
@@ -893,11 +893,11 @@ async function mountOperatorSettings(host) {
       <div class="ums" style="margin:0">PC 환경·GPU·계정 한도·디스크를 점검하고 다른 세션에 공지를 전달하는 관제 세션의 CLI와 주기를 설정합니다.</div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
         <span class="ums" style="margin:0">작업 폴더: <code class="mono">${esc(data.dir || '')}</code></span>
-        ${t ? `<button type="button" class="btn-sm" id="opOpenTerm">관제 터미널 열기 ↗</button><button type="button" class="btn-sm danger ghost" id="opStop">중지</button>` : ''}
+        ${t || apiChat ? `<button type="button" class="btn-sm" id="opOpenTerm">관제 ${apiChat ? '대화' : '터미널'} 열기 ↗</button><button type="button" class="btn-sm danger ghost" id="opStop">중지</button>` : ''}
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
         <label style="display:flex;flex-direction:column;gap:5px">
-          <span class="ums" style="margin:0">관제 CLI</span>
+          <span class="ums" style="margin:0">관제 실행 방식</span>
           <select id="opAgent">${agents.map(([id, lbl]) => `<option value="${id}"${data.agent === id ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select>
         </label>
         <label style="display:flex;flex-direction:column;gap:5px">
@@ -908,6 +908,7 @@ async function mountOperatorSettings(host) {
           <span class="ums" style="margin:0">추론 성능</span>
           <select id="opEffort">${effortHtml}</select>
         </label>
+        <label data-op-server hidden>로컬 LLM 서버 <select id="opServer"></select></label>
         <label style="display:flex;flex-direction:column;gap:5px">
           <span class="ums" style="margin:0">정기 점검 주기 (분, 0=끔)</span>
           <input type="number" id="opInterval" min="0" max="1440" value="${esc(String(data.checkEveryMin ?? 180))}">
@@ -921,12 +922,15 @@ async function mountOperatorSettings(host) {
       ${data.hasCustomCommand ? '<div class="ums" style="margin:0;color:var(--warn)">현재 config.json의 사용자 지정 command가 적용 중입니다. 저장하면 선택한 CLI 설정으로 전환됩니다.</div>' : ''}
       <div class="row" style="gap:8px;justify-content:flex-end">
         <button type="button" id="opSaveOnly">설정만 저장</button>
-        <button type="button" class="primary" id="opSaveRestart">${t ? '저장 후 관제 세션 재시작' : '저장 후 관제 세션 시작'}</button>
+        <button type="button" class="primary" id="opSaveRestart">${t || apiChat ? '저장 후 관제 세션 재시작' : '저장 후 관제 세션 시작'}</button>
       </div>
     </div>`;
 
     host.onclick = async (e) => {
-      if (e.target.closest('#opOpenTerm') && t) return select({ kind: 'term', id: t.id });
+      if (e.target.closest('#opOpenTerm')) {
+        if (apiChat) return select({ kind: 'structured', id: apiChat.id });
+        if (t) return select({ kind: 'term', id: t.id });
+      }
       if (e.target.closest('#opStop')) {
         await api('/api/operator', { method: 'POST', body: { action: 'stop' } });
         toast('관제 세션을 중지했습니다.');
@@ -943,6 +947,7 @@ async function mountOperatorSettings(host) {
             action: restartBtn ? 'restart' : 'save',
             agent: $('#opAgent', host)?.value || 'claude',
             model: $('#opModel', host)?.value || '',
+            ...($('#opAgent', host)?.value === 'local' ? { serverId: $('#opServer', host)?.value || '' } : {}),
             effort: $('#opEffort', host)?.value || '',
             checkEveryMin: Number($('#opInterval', host)?.value ?? 180),
             enabled: !!$('#opEnabled', host)?.checked,
@@ -960,21 +965,37 @@ async function mountOperatorSettings(host) {
         }
       }
     };
-    const agSel = $('#opAgent', host);
-    if (agSel) {
-      agSel.onchange = () => {
-        const { modelHtml: mh, effortHtml: eh } = fillModels(agSel.value, '', '');
-        if ($('#opModel', host)) $('#opModel', host).innerHTML = mh;
-        if ($('#opEffort', host)) $('#opEffort', host).innerHTML = eh;
-      };
-    }
+    const agSel = $('#opAgent', host), server = $('#opServer', host);
+    const model = $('#opModel', host), effort = $('#opEffort', host);
+    server.replaceChildren(...localServers.map(item => new Option(item.label || item.id, item.id)));
+    if (localServers.some(item => item.id === data.serverId)) server.value = data.serverId;
+    const sync = (selectedModel, selectedEffort) => {
+      const local = agSel.value === 'local';
+      $('[data-op-server]', host).hidden = !local;
+      effort.disabled = local;
+      $('#opSkipPerms', host).disabled = local;
+      if (local) {
+        const models = localServers.find(item => item.id === server.value)?.models || [];
+        model.replaceChildren(...models.map(id => new Option(id, id)));
+        if (models.includes(selectedModel)) model.value = selectedModel;
+        effort.replaceChildren(new Option('자동', ''));
+      } else {
+        const values = fillModels(agSel.value, selectedModel, selectedEffort);
+        model.innerHTML = values.modelHtml;
+        effort.innerHTML = values.effortHtml;
+      }
+    };
+    agSel.onchange = () => sync();
+    server.onchange = () => sync();
+    sync(data.model, data.effort);
   };
-  const [data, cliOpts] = await Promise.all([
+  const [data, cliOpts, localData] = await Promise.all([
     api('/api/operator'),
     api('/api/projects/cli-options').catch(() => ({})),
+    api('/api/local-llm/servers').catch(() => ({})),
   ]);
   if (!host.isConnected) return;
-  render(data, cliOpts);
+  render(data, cliOpts, (localData.servers || []).filter(item => item.models?.length));
 }
 window.mountOperatorSettings = mountOperatorSettings;
 window.viewOperator = () => viewAppearance({ focusSection: 'operator' });

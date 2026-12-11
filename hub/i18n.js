@@ -37,8 +37,10 @@ function dictionary() {
 const PIECE = /[^<>\n]*[가-힣][^<>\n]*/g;
 // whole tags, plus a tag cut by a ${...} expression: its end at the start of a run, its start at the end
 const TAG = /<[^<>]*>|^[^<>]*>|<[^<>]*$/g;
+const CLI_PLACEHOLDER = /^<(?=[^<>\n]*[가-힣])[^<>"'=\n]+>$/;
 function* pieces(text) {
   for (const tag of text.match(TAG) || []) {
+    if (CLI_PLACEHOLDER.test(tag)) yield tag;
     for (const m of tag.matchAll(/=\s*"([^"]*[가-힣][^"]*)"/g)) yield m[1].trim();
   }
   const outside = text.replace(TAG, '\n').replace(/\\n/g, '\n');
@@ -66,7 +68,11 @@ function translateText(text, quote = '') {
   // attribute values inside tags, then the text between tags (split on \n escapes as well)
   // tags (and cut tags) are set aside first so their text is only touched through attribute values
   const tags = [];
-  let out = text.replace(TAG, (tag) => { tags.push(tag.replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b)); return `\u0001${tags.length - 1}\u0002`; });
+  let out = text.replace(TAG, (tag) => {
+    tags.push(CLI_PLACEHOLDER.test(tag) ? one(tag, false)
+      : tag.replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b));
+    return `\u0001${tags.length - 1}\u0002`;
+  });
   out = out.split(/(\u0001\d+\u0002)/).map((seg) => (/^\u0001\d+\u0002$/.test(seg) ? seg
     : seg.split('\\n').map((part) => part.replace(PIECE, (m) => one(m, false))).join('\\n'))).join('');
   return out.replace(/\u0001(\d+)\u0002/g, (_, k) => tags[Number(k)]);

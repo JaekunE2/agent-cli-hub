@@ -3,7 +3,21 @@ const agents = ['claude', 'codex', 'agy', 'cursor'];
 const kinds = ['plan', 'dev', 'test', 'review', 'ops'];
 const efforts = ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max'];
 const MODEL_RE = /^[\w.\-:/\[\]]{0,120}$/;
+const { cleanReviewSettings } = require('./project-review-settings');
 const VERSION_RE = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
+const isProjectApi = agent => agent === 'local' || agent === 'claude-api';
+function cleanProjectApi(value) {
+  if (value?.agent === 'claude-api' && typeof value.model === 'string' && MODEL_RE.test(value.model)
+    && ['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.effort)) {
+    return { agent: value.agent, model: value.model, effort: value.effort };
+  }
+  if (value?.agent === 'local' && typeof value.serverId === 'string' && /^[a-zA-Z\d-]{1,80}$/.test(value.serverId)
+    && typeof value.model === 'string' && value.model.trim() && value.model.length <= 200
+    && ['auto', 'off', 'on', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.effort)) {
+    return { agent: value.agent, serverId: value.serverId, model: value.model, effort: value.effort };
+  }
+  throw new Error('API 실행 설정을 확인하세요.');
+}
 
 function inferTaskKind(title = '', detail = '') {
   const t = String(title || '').trim();
@@ -91,6 +105,7 @@ function validate(p) {
     account: p.account || '',
     model: String(p.model || '').trim(),
     effort: String(p.effort || ''),
+    ...(p.reviewSettings !== undefined ? { reviewSettings: cleanReviewSettings(p.reviewSettings, cleanProjectApi) } : {}),
     termIds: [...new Set(p.termIds)],
     versions: cleanVersions,
     tasks: p.tasks.map(t => ({
@@ -106,6 +121,7 @@ function validate(p) {
       effort: String(t.effort || ''),
       parentId: t.parentId ? String(t.parentId) : '',
       version: versionOf(t),
+      ...(t.apiExecution ? { apiExecution: cleanProjectApi(t.apiExecution) } : {}),
       autoExclude: !!t.autoExclude,
       reviewStatus: ['reviewing', 'approved', 'rejected', 'error', 'merge-pending', 'merge-integrating', 'merge-session', 'merge-blocked'].includes(t.reviewStatus) ? t.reviewStatus : '',
       mergeCommit: commit(t.mergeCommit),
@@ -123,4 +139,4 @@ function validate(p) {
     })),
   };
 }
-module.exports = { validate, stages, agents, kinds, efforts, MODEL_RE, VERSION_RE, inferTaskKind };
+module.exports = { validate, stages, agents, kinds, efforts, MODEL_RE, VERSION_RE, inferTaskKind, isProjectApi, cleanProjectApi };

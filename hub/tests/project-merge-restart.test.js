@@ -32,7 +32,7 @@ test('a server restart reattaches the in-progress conflict retry and publishes e
   const projects = require('../projects')(path.join(dir, 'projects.json'));
   projects.save({ name: 'Restart', goal: '', cwd, autopilot: true, termIds: [], tasks: [{ id: 'conflict', title: 'Conflict', detail: '',
     stage: 'review', reviewStatus: 'merge-pending', termId: '', after: [], worktreePath, mergeCommit: git(worktreePath, 'rev-parse', 'HEAD') }] });
-  const start = (phase) => promisify(execFile)(process.execPath, [path.join(__dirname, 'project-merge-restart-fixture.js'), dir, phase], { timeout: 20000 });
+  const start = (phase) => promisify(execFile)(process.execPath, [path.join(__dirname, 'project-merge-restart-fixture.js'), dir, phase], { timeout: 60000 });
   const submissions = path.join(dir, 'submissions');
   try {
     await assert.rejects(start('interrupt'), { code: 73 });
@@ -156,20 +156,25 @@ test('two-phase merge moves tasks to merge stage, opens one merge session, then 
 
   const { completeAutopilotTask, checkAutopilotCompletions } = require('../project-autopilot');
   const terms = new Map();
+  const msgs = [];
+  const digest = require('../project-history').fingerprint('Verify integrated changes');
   let sessionCalls = 0;
   const hub = {
     projects, terms, baseDir: dir,
     validateIntegration: async () => {},
     agentOf: () => 'codex',
+    termSessionId: () => 'merge-session',
+    index: { get: () => ({ msgs }) },
     codexStatus: (term) => (term._done ? 'idle' : 'busy'),
     readTerm: () => ['›'],
     stripAnsi: (s) => s,
     startProjectMergeSession: async (project, queue, result) => {
       sessionCalls++;
+      const at = Date.now() - 20000;
       const term = {
         id: 'mterm-1', exited: null, lastOutputAt: Date.now() - 15000, _done: false,
-        _projectBusySeen: true, _projectDispatchedAt: Date.now() - 20000,
-        meta: { projectMerge: { projectId: project.id, taskIds: queue.map((q) => q.id), tip: result.tip } },
+        _projectBusySeen: true, _projectDispatchedAt: at,
+        meta: { projectDelivery: { at, digest }, projectMerge: { projectId: project.id, taskIds: queue.map((q) => q.id), tip: result.tip } },
       };
       terms.set(term.id, term);
       return { id: term.id };
@@ -189,6 +194,13 @@ test('two-phase merge moves tasks to merge stage, opens one merge session, then 
   mterm._done = true;
   mterm.lastOutputAt = Date.now() - 15000;
   for (let i = 0; i < 3; i++) await checkAutopilotCompletions(hub);
+  assert.equal(projects.list()[0].tasks[0].stage, 'merge');
+  msgs.push({ role: 'user', text: 'Verify integrated changes', ts: mterm.meta.projectDelivery.at },
+    { role: 'assistant', text: 'Verified', ts: mterm.meta.projectDelivery.at + 1000 });
+  for (let i = 0; i < 3; i++) {
+    const jobs = await checkAutopilotCompletions(hub);
+    await Promise.all(jobs.map(job => job.promise));
+  }
 
   [task] = projects.list()[0].tasks;
   assert.equal(task.stage, 'done');

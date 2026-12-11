@@ -27,6 +27,7 @@ function projectTaskTerm(p, task) {
   const fallback = task.lastRun?.mcpFallback?.from === agent && task.lastRun.agent === p.mcpFallbackAgent
     && sameTask.find((t) => t.id === task.lastRun.termId && t.agent === task.lastRun.agent);
   return fallback
+    || sameTask.find(t => String(t.id) === String(task.lastRun?.termId))
     || sameTask.findLast((t) => t.agent === agent) || (task.stage !== 'planned' ? sameTask.at(-1) : null) || null;
 }
 
@@ -82,7 +83,10 @@ function projectReviewBadgeHTML(task, showHandoff = true) {
     rev = `<span class="badge warn"${tip}>↻ 반려 재시도 ${task.retryCount}회</span>`;
   } else if (st === 'rejected') rev = `<span class="badge lim"${tip}>⚠ 검토 반려</span>`;
   else if (st === 'error') rev = `<span class="badge lim"${tip}>⚠ 검토 오류</span>`;
-  return `${versionBadge}${rev}${task.reviewPaused && !st.startsWith('merge-') ? '<span class="badge warn">수정 대기</span>' : ''}${wtBadge}`;
+  const target = task.reviewExecution;
+  const reviewer = target ? `<span class="badge" title="${esc(target.account || target.serverId || 'CLI 로그인')}">검토 실행 ${esc(projectApiName(target.agent))}${target.model ? ` · ${esc(target.model)}` : ''}</span>` : '';
+  const pausedLabel = task.stage === 'review' ? '검토 대기' : '수정 대기';
+  return `${versionBadge}${rev}${reviewer}${task.reviewPaused && !st.startsWith('merge-') ? `<span class="badge warn">${pausedLabel}</span>` : ''}${wtBadge}`;
 }
 
 function projectTaskTextHTML(text) {
@@ -126,7 +130,7 @@ function projectReviewNoteHTML(task, compact = false) {
     label = '검토 통과 · 병합 차단';
   } else if (st === 'error') {
     tone = 'danger';
-    label = '검토 실행 오류';
+    label = task.stage === 'review' ? '작업 완료 · 검토 실행 오류' : '검토 실행 오류';
   } else if (st === 'approved') {
     tone = 'ok';
     label = '검토 완료 사유';
@@ -141,7 +145,16 @@ function projectReviewNoteHTML(task, compact = false) {
     : `<section class="pj-review-note is-${tone}"><b>${esc(label)}</b>${projectTaskTextHTML(text)}</section>`;
 }
 
+function projectApiStatusLabel(status) {
+  return { waiting: '승인·입력 대기', working: 'API 작업 중', stopping: '중단 중' }[status] || '';
+}
+
 function projectLiveStatusBadgeHTML(p, task) {
+  const apiChatId = task.lastRun?.apiChatId;
+  if (apiChatId && task.stage === 'doing') {
+    const label = projectApiStatusLabel(state.structuredStates?.[apiChatId]);
+    return `<span class="badge warn" data-pj-api-state="${esc(apiChatId)}"${label ? '' : ' hidden'}>${label}</span>`;
+  }
   const term = projectTaskTerm(p, task);
   if (!term) return '';
   const startup = terminalStartupLabel(term);
@@ -169,6 +182,9 @@ function projectStartBtnHTML(p, task) {
 function projectStageActionHTML(task, p) {
   if (p?.scope?.version?.snapshotId && !p.scope.version.workspace) return '';
   const id = esc(task.id);
+  if (task.stage === 'doing' && task.lastRun?.apiChatId && !task.reviewPaused) {
+    return `<button type="button" class="btn-sm" data-start-task="${id}" data-open-task-api>작업 대화 열기</button>`;
+  }
   if (task.stage === 'doing') return `<button type="button" class="btn-sm primary" data-start-task="${id}">작업 다시 진행</button>`;
   if ((task.stage === 'merge' || task.stage === 'review') && task.reviewStatus === 'merge-integrating') return `<button type="button" class="btn-sm" disabled>1차 통합 중</button>`;
   if ((task.stage === 'merge' || task.stage === 'review') && task.reviewStatus === 'merge-session') return `<button type="button" class="btn-sm" disabled>병합 세션 중</button>`;
@@ -200,6 +216,7 @@ async function requestProjectReview(p, task, button, drawer) {
 }
 
 function runProjectCardAction(p, task, button) {
+  if (button?.hasAttribute('data-open-task-api') && task.lastRun?.apiChatId) return select({ kind: 'structured', id: task.lastRun.apiChatId });
   if (p.scope?.version?.snapshotId && !p.scope.version.workspace) return toast('이 버전에서 이어 작업을 먼저 시작하세요.', 5000, 'danger');
   if (task.stage === 'review' || task.stage === 'merge') return requestProjectReview(p, task, button);
   return startProjectTask(p, task, button, { retry: task.stage === 'doing', openTerminal: !!button?.hasAttribute('data-open-task-terminal') });
@@ -245,6 +262,11 @@ async function startProjectTask(p, task, button, { retry = false, openTerminal =
     const current = retry ? null : projectTaskTerm(p, task);
     const t = current || await api('/api/projects/start', { method: 'POST', body: { projectId: p.id, taskId: task.id, ...(retry ? { retry: true } : {}) } });
     if (t.error || !t.id) throw new Error(t.error || '터미널을 열 수 없습니다.');
+    if (t.apiChatId) {
+      if (gen === viewGen) select({ kind: 'structured', id: t.apiChatId });
+      void refreshProjects();
+      return;
+    }
     if (t.alreadyRunning) toast('작업이 이미 실행 중입니다.');
     if (gen !== viewGen) return;
     if (!state.terms.some((term) => term.id === t.id)) state.terms = [t, ...state.terms];

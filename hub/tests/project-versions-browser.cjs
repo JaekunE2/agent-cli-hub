@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 
 (async () => {
@@ -22,7 +23,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const { handleProjectRoutes } = require('../routes-projects').createProjectRoutes(hub);
   const fixture = await require('./browser-fixture')(projects, (url, req, res) => {
     if (!(url.pathname === '/api/projects' && req.method === 'POST') &&
-      !/^\/api\/projects\/(refs|floorplan|file-snapshots)(\/|$)/.test(url.pathname)) return false;
+      !/^\/api\/projects\/(refs|floorplan|file-snapshots|version-summary)(\/|$)/.test(url.pathname)) return false;
     return handleProjectRoutes(url.pathname, url, req, res, async () => {
       let data = '';
       for await (const chunk of req) data += chunk;
@@ -40,6 +41,10 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const button = (name) => page.getByRole('button', { name, exact: true });
+    const menu = async name => {
+      await button('Project 메뉴').click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    };
     const saveSnapshot = button('작업 파일 스냅샷 저장');
     const capture = (name) => process.env.HUB_SCREENSHOT_DIR
       ? page.screenshot({ path: path.join(process.env.HUB_SCREENSHOT_DIR, name + '.png'), fullPage: true }) : null;
@@ -107,7 +112,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       const response = await page.request.post(refsUrl, { data: { projectId: project.id, version, name, text: name } });
       assert.equal(response.status(), 200);
     }
-    for (const tab of ['design', 'board', 'flow', 'floorplan', 'refs', 'terms', 'versions']) {
+    for (const tab of ['board', 'flow', 'floorplan', 'refs', 'terms', 'versions']) {
       const control = page.locator(`[data-pjtab="${tab}"]`);
       await control.click();
       await control.and(page.locator('[aria-selected=true]')).waitFor();
@@ -146,12 +151,13 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.reload();
     await page.locator('#projectVersionPick').selectOption('2.0.0');
     await page.locator('#projectContent').getByText('Next version task', { exact: true }).waitFor();
-    assert.equal(await page.locator('#projectTokens b').textContent(), '45');
+    await button('Project 메뉴').click();
+    await page.getByRole('menuitem', { name: '누적 토큰 45', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     assert.equal(await page.locator('#projectContent').getByText('Version task', { exact: true }).count(), 0);
     await page.locator('#projectVersionPick').selectOption('1.0.0');
     await page.locator('#projectContent').getByText('Version task', { exact: true }).waitFor();
-    assert.equal(await page.locator('#projectTokens b').textContent(), '123');
-    await page.locator('#projectTokens').click();
+    await menu('누적 토큰 123');
     await page.getByText('Versions example · v1.0.0 · 누적 토큰', { exact: true }).waitFor();
     await page.keyboard.press('Escape');
     await page.locator('#projectPick').selectOption(other.id);
@@ -178,7 +184,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.locator('#btnBackProject').click();
     await page.locator('[data-pjtab=terms][aria-selected=true]').waitFor();
     assert.equal(await page.locator('#projectVersionPick').inputValue(), '1.0.0');
-    await page.locator('[data-pjtab=design]').click();
+    await page.evaluate(() => openProject(state.sel.id, 'design'));
     await page.locator('[data-plan-task]').getByText('Version task', { exact: true }).click();
     assert.equal(await button('시작 스냅샷').count(), 0);
     await page.keyboard.press('Escape');
@@ -207,8 +213,34 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await button('이 버전에 작업 추가').waitFor();
     const restored = projects.list()[0].versions.find((item) => item.number === '2.0.1');
     assert.equal(fs.readFileSync(path.join(restored.workspace, 'run-output.txt'), 'utf8'), 'snapshot result');
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'base');
+    const baseCommit = git('rev-parse', 'HEAD');
+    git('add', 'notes.txt');
+    git('commit', '-q', '-m', 'version change');
+    const head = git('rev-parse', 'HEAD');
+    const latest = projects.list().find(item => item.id === project.id);
+    projects.save({ ...latest, versions: [...latest.versions, { number: '4.0.0', goal: 'Git version', baseCommit }],
+      tasks: [...latest.tasks, { ...baseTask, id: 'git-task', title: 'Git version task', version: '4.0.0', stage: 'done' }] });
+    await page.goto(url + ':4.0.0');
+    await page.reload();
+    await button('버전 변경 확인').click();
+    const review = page.getByRole('dialog', { name: 'v4.0.0 변경 확인' });
+    await review.getByText(/Git version task/).waitFor();
+    await review.getByText('커밋에 포함된 변경 파일 1개').click();
+    await review.getByText('notes.txt', { exact: true }).waitFor();
+    assert.equal(await review.getByRole('button', { name: '이 커밋으로 확정' }).count(), 0);
+    git('add', 'current.js');
+    git('commit', '-q', '-m', 'complete');
+    await page.keyboard.press('Escape');
+    await button('버전 변경 확인').click();
+    assert.notEqual(git('rev-parse', 'HEAD'), head);
+    await review.getByRole('button', { name: '이 커밋으로 확정' }).click();
+    await review.waitFor({ state: 'detached' });
+    assert.equal(projects.list().find(item => item.id === project.id).versions.find(item => item.number === '4.0.0').completedCommit, git('rev-parse', 'HEAD'));
     assert.deepEqual(errors, []);
-    console.log('PASS: version save and restore, mobile controls, task snapshot links, and snapshot continuation');
+    console.log('PASS: version save and restore, task snapshot links, and Git version confirmation preview');
   } finally {
     await browser?.close();
     await fixture.close();

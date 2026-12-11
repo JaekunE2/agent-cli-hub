@@ -1,4 +1,5 @@
 'use strict';
+const codexQueuedPromptAdded = require('./codex-queued-prompt');
 
 const fs = require('fs');
 const os = require('os');
@@ -6,12 +7,14 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { resolveTaskConfig, buildTaskHarnessPrompt } = require('./project-harness');
+const projectImprovement = require('./project-improvement');
 const { versionWorkspace } = require('./version-files');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { AGY_ALTM_RE, agyQueuedPromptAdded, codexHistorySearchActive, dispatchImmediatePrompt, flushNewAgyQueue } = require('./immediate-send');
 const { composerText, isPlaceholder, submitPrompt } = require('./prompt-submission');
 const { prepareAgyPrompt, prepareProjectPrompt } = require('./project-prompt');
 const { projectDeliveryResult, deliveryError } = require('./project-history');
+const { createProjectReplyRoute } = require('./project-reply');
 const { claudeCommandNote, claudeToolResultNote } = require('./searchindex');
 const { spawnCli } = require('./project-plan');
 const { listSubagents, readSubagentDetail } = require('./subagent-monitor');
@@ -34,52 +37,64 @@ const { hibernateTerm, hasNativeRecord } = require('./term-hibernation');
 const { useTermScreen } = require('./term-screen-cache');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, codexResumeSessionId, missingCodexSource } = require('./codex-resume');
 const { createQueuedChat } = require('./queued-chat');
-const { writeSessionReferenceFile } = require('./conversation-branches');
+const { writeSessionReferenceFile, readSessionReferenceFile } = require('./conversation-branches');
 const { isCodexGoalCommand, codexGoalContext } = require('./codex-goal');
+const { validId: validStructuredId } = require('./structured-chat');
+const { validId: validGeminiId } = require('./gemini-chat');
+const { chatHandoffMessages, apiReviewTargets, runApiReview } = require('./api-chat-handoff');
+const { localDirectTarget, runLocalDirect } = require('./structured-local-direct');
+const { uuid: validNativeRecordId } = require('./delete-cli-record');
 
-async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
+function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000, { trustHooks = true } = {}) {
+  if (term._startupConfirmation) return term._startupConfirmation;
+  term._startupConfirmation = confirmStartupPrompts(hub, term, maxMs, trustHooks).finally(() => {
+    delete term._startupConfirmation;
+  });
+  return term._startupConfirmation;
+}
+
+async function confirmStartupPrompts(hub, term, maxMs, trustHooks) {
+  const initialInputSeq = term._interactiveInputSeq;
   try {
-    const spawned = await term.spawnResult;
-    if (!spawned || spawned.error || term.exited !== null) return;
+    const spawned = term.spawnResult ? await term.spawnResult : null;
+    if (spawned?.error || term.exited !== null) return;
   } catch {
     return;
   }
   const startedAt = Date.now();
   const deadline = startedAt + maxMs;
   let trustSent = 0;
-  let hooksEscaped = false;
+  const hookKeysSent = new Set();
   let confirmSent = 0;
-  while (Date.now() < deadline && term.exited === null && hub.terms.has(term.id)) {
+  while (Date.now() < deadline && term.exited === null && hub.terms.get(term.id) === term
+    && term._interactiveInputSeq === initialInputSeq) {
     const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
     const scr = hub.stripAnsi?.(raw) || raw;
     const block = sessionStartupBlock(scr);
+    const hookInput = ['hooks-menu', 'confirmation'].includes(block) && codexHookStartupInput(scr, { trust: trustHooks });
     if (!block) {
       if (Date.now() - startedAt >= 1500 && hub.inputReady?.(term)) return;
     } else if (block === 'folder-trust' && trustSent < 3) {
-      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
+      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?(?:No\b|Back to Agent Command Center\b)/im.test(scr);
       if (noSelected) {
-        await term.proc.write('\x1b[B\r').catch(() => {});
+        await term.proc.write('\x1b[A\r').catch(() => {});
       } else {
         await term.proc.write('\r').catch(() => {});
       }
       trustSent += 1;
       await hub.sleep(650);
       continue;
-    } else if (block === 'hooks-menu' && !hooksEscaped) {
-      hooksEscaped = true;
-      await term.proc.write('\x1b').catch(() => {});
+    } else if (hookInput && !hookKeysSent.has(hookInput)) {
+      hookKeysSent.add(hookInput);
+      await term.proc.write(hookInput).catch(() => {});
       await hub.sleep(500);
       continue;
-    } else if (block === 'permission' && confirmSent < 2 && (/Allow Codex to/i.test(scr) || /Do you want to allow/i.test(scr))) {
+    } else if (block === 'permission' && confirmSent < 2 &&
+        /(?:Allow Codex to work|Do you want to allow Codex to work) in this (?:folder|workspace)\?/i.test(scr.split('\n').slice(-14).join(' '))) {
       const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
       await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
       confirmSent += 1;
       await hub.sleep(600);
-      continue;
-    } else if (block === 'confirmation' && confirmSent < 2 && codexHookStartupInput(scr)) {
-      await term.proc.write(codexHookStartupInput(scr)).catch(() => {});
-      confirmSent += 1;
-      await hub.sleep(550);
       continue;
     } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Update available/i.test(scr) || (/Bypass Permissions/i.test(scr) && /Yes,\s*I accept/i.test(scr)))) {
       const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
@@ -95,6 +110,7 @@ async function autoConfirmBranchStartupPrompts(hub, term, maxMs = 18000) {
 }
 
 const OV_TTL = 2500;
+const projectAccountKey = id => id === 'default' ? '' : (id || '');
 const isNativeSlash = b => b.nativeSlash === true && typeof b.text === 'string'
   && /^\/[\p{L}\p{N}_.:-]+(?: +[^\r\n\t]*)?$/u.test(b.text);
 
@@ -109,6 +125,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
   const transcriptIndex = new Map();
   const startingTasks = new Set();
+  const terminalTrace = require('./terminal-delivery-trace').createTerminalDeliveryTrace();
   function discardUnusedProjectTerm(t) {
     if (!t?.meta?.projectAutoClose || t.exited !== null || t.clients?.size || Date.now() - (t.lastHttpViewerAt || 0) < 1500 || t.meta.projectSubmitted
       || t.lastInputAt !== t.meta.spawnedAt || t._interactiveInputSeq || t._promptSubmission || t._projectDispatchPending
@@ -132,7 +149,48 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   let diskLow = null;
 
   const overviewStale = () => { ovAt = 0; recentCache.clear(); };
-  const queuedChat = createQueuedChat(hub, overviewStale, savePromptCheckpoint);
+  const queuedChat = createQueuedChat(hub, overviewStale, async (term, prompt, item) => {
+    const followup = item.projectFollowup;
+    if (followup) {
+      if (projects.hasUnconfirmedSubChat?.(followup.projectId, followup.taskId)) {
+        throw new Error('이 카드의 미확인 실행이 끝났는지 확인한 뒤 계속하세요.');
+      }
+      const project = projects.list().find(row => row.id === followup.projectId);
+      const task = project?.tasks.find(row => row.id === followup.taskId);
+      const { projectTask } = term.meta;
+      const workspace = task && versionWorkspace(project, task.version);
+      const cwd = (workspace === project?.cwd && task?.worktreePath) || workspace;
+      if (projectTask?.projectId !== followup.projectId || projectTask.taskId !== followup.taskId
+        || task?.lastRun?.termId !== term.id || task.stage !== 'doing' || task.reviewPaused || (task.version || '') !== followup.version
+        || hub.agentOf(term) !== followup.agent || projectAccountKey(term.account?.id) !== followup.account
+        || (followup.sessionId && hub.termSessionId?.(term) !== followup.sessionId)
+        || !cwd || !term.cwd || path.relative(followup.cwd, cwd) || path.relative(followup.cwd, term.cwd)) {
+        throw new Error('원래 작업 또는 CLI 세션이 바뀌었습니다. 작업 카드를 확인하세요.');
+      }
+      const handoff = task.handoff;
+      if ((project.autopilot || task.leaderTurnId) && handoff?.termId === term.id && handoff.history.at(-1)?.phase === 'confirmed') {
+        const previous = projectDeliveryResult(hub, term);
+        if (!previous || !projects.advanceHandoff(projectTask, term.id, previous.at, 'received')) {
+          throw new Error('앞선 프로젝트 요청의 결과부터 확인하세요.');
+        }
+      }
+    }
+    if (!followup?.cardReply) await savePromptCheckpoint(term, prompt);
+  }, async (term, prompt, { projectFollowup }, at) => {
+    const projectDelivery = { at, digest: fingerprint(prompt) };
+    const saved = await hub.ptyPost(term.id, '/meta', { id: term.id, meta: { projectDelivery } });
+    if (!saved?.ok) throw new Error('전송은 확인했지만 요청 기록을 저장하지 못했습니다.');
+    term.meta.projectDelivery = projectDelivery;
+    term._projectDispatchedAt = at;
+    term._projectBusySeen = true;
+    term._idleStreak = 0;
+    const project = projects.list().find(row => row.id === projectFollowup.projectId);
+    const task = project?.tasks.find(row => row.id === projectFollowup.taskId);
+    if (task?.lastRun?.termId === term.id && task.stage === 'doing') {
+      projects.save(project, { taskRun: { taskId: task.id, run: { ...task.lastRun, startedAt: at } } });
+    }
+  });
+  const projectReply = createProjectReplyRoute(hub, queuedChat, projectAccountKey);
   async function savePromptCheckpoint(term, text) {
     if (!term.cwd) return;
     if (isGitWorkspace(term.cwd)) {
@@ -500,6 +558,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const projectList = projects.list();
     const projectRevisions = Object.fromEntries(projectList.map((p) => [p.id, p.revision]));
     const attention = [
+      ...(hub.structuredChat?.list?.('codex') || [])
+        .filter(chat => chat.pendingQuestionId && !projects.hidden().has(chat.id))
+        .map(chat => ({ kind: 'structured', id: chat.id, event: chat.pendingQuestionId,
+          title: chat.title || 'Codex', reason: '답변할 질문' })),
       ...projectList.flatMap(p => (p.tasks || []).filter(t => t.stage === 'review' && t.reviewStatus !== 'reviewing' || t.reviewStatus === 'merge-blocked')
         .map(t => ({ kind: 'projects', id: p.id, task: t.id, version: t.version, title: t.title,
           reason: t.reviewStatus === 'merge-blocked' ? '병합 확인 필요' : '프로젝트 검토 대기' }))),
@@ -516,7 +578,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     ].slice(0, 60);
     const pluginState = hub.plugins?.overview() || {};
     const directBusy = { sessions: [...directBusySessions], terms: [...directBusyTerms] };
-    return { pluginState, attention, features: { agy: !!hub.agyEnabled, hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
+    const apiProviders = [hub.structuredChat, hub.geminiChat];
+    const runningApi = apiProviders.flatMap(provider => provider?.activeChats?.() || []);
+    const runningIds = new Set(runningApi.map(chat => chat.id));
+    const since = Date.now() - 2 * 60 * 60_000;
+    const recentApi = apiProviders.flatMap(provider => provider?.completedChats?.(since) || [])
+      .filter(chat => !runningIds.has(chat.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const hidden = projects.hidden();
+    const activeApiChats = [...runningApi, ...recentApi].filter(chat => !hidden.has(chat.id))
+      .map(chat => ({ sessionId: chat.id, title: chat.title, cwd: chat.cwd,
+        agent: chat.agent, accountId: chat.agent === 'gemini' ? chat.model : chat.account,
+        mtime: chat.updatedAt, status: chat.status }));
+    const structuredStates = Object.fromEntries(runningApi.filter(chat => !hidden.has(chat.id))
+      .map(chat => [chat.id, chat.status]));
+    return { pluginState, attention, activeApiChats, structuredStates, features: { agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
   function overviewSnapshot() {
@@ -528,7 +603,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return ovBuilding;
   }
 
-  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false } = {}) {
+  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false, improvement } = {}) {
     let b = await body(req);
     const failed = p === '/api/term/new' && b.kind === 'codex' && b.failedTermId
       ? hub.terms.get(String(b.failedTermId)) : null;
@@ -541,6 +616,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return send(res, 409, { error: 'Codex 복구에 필요한 원본 누락을 확인할 수 없습니다.', delivery: 'not-sent' });
     }
     const folders = b.folders;
+    const windowParent = p === '/api/term/new' && windowParentOf(hub, b.windowParent);
+    const parentSid = windowParent?.sessionId;
+    if (parentSid && !windowParent.termId && !b.cwd && ['cmd', 'powershell', 'pwsh', 'ubuntu', 'gitbash'].includes(b.kind) &&
+        (validStructuredId(parentSid) || validGeminiId(parentSid))) {
+      const parent = validStructuredId(parentSid) ? hub.structuredChat?.load(parentSid) : hub.geminiChat?.load(parentSid);
+      if (!parent || projects.hidden().has(parentSid)) return send(res, 404, { error: 'API ?? ??? ?? ? ????.' });
+      b = { ...b, cwd: path.resolve(baseDir || __dirname, '..') };
+    }
     const requestedCwd = b.cwd;
     const skipPermissions = b.skipPermissions;
     const execution = hub.workspaceExecution;
@@ -550,7 +633,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (parentTermId && (!/^\d+$/.test(parentTermId) || !hub.terms.has(parentTermId))) {
       return send(res, 400, { error: '터미널 ID가 올바르지 않습니다.' });
     }
-    const windowParent = p === '/api/term/new' && windowParentOf(hub, b.windowParent);
+
     const retry = p === '/api/projects/start' && b.retry === true;
     const submitDraft = retry && b.submitDraft === true;
     let projectTask, projectPrompt, launchAccount, projectRefsBlock = '';
@@ -579,8 +662,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const project = projects.list().find((x) => x.id === b.projectId);
       const task = project?.tasks.find((x) => x.id === b.taskId);
       if (!task) return send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' });
-      if (task.stage === 'done') return send(res, 409, { error: '완료된 작업입니다. 상태를 바꾼 뒤 시작하세요.' });
-      if (retry && task.stage !== 'doing') return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
+      if (improvement && ((task.version || '') !== improvement.version || ['review', 'merge'].includes(task.stage))) {
+        return send(res, 409, { error: '작업의 버전 또는 상태가 바뀌었습니다. 카드를 다시 확인하세요.' });
+      }
+      if (improvement && task.after.some(id => project.tasks.find(item => item.id === id)?.stage !== 'done')) {
+        return send(res, 409, { error: '선행 작업이 완료된 뒤 개선 요청을 보낼 수 있습니다.', canRetry: true });
+      }
+      if (task.stage === 'done' && !improvement) return send(res, 409, { error: '완료된 작업입니다. 상태를 바꾼 뒤 시작하세요.' });
+      if (retry && task.stage !== 'doing' && !improvement) return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
       projectTask = { projectId: project.id, taskId: task.id };
       const harnessState = hub.projectHarness?.get ? hub.projectHarness.get() : null;
       const resolved = resolveTaskConfig(project, task, harnessState);
@@ -593,6 +682,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const workspace = versionWorkspace(project, task.version);
       if (!workspace) return send(res, 409, { error: '이 버전에서 이어 작업을 먼저 시작하세요.' });
       const isolated = workspace !== project.cwd;
+      const worktree = !isolated && task.worktreePath;
+      const plannedCwd = worktree || workspace;
       if (isolated && !fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) return send(res, 409, { error: '버전 작업 폴더를 찾을 수 없습니다.' });
       if (isolated && b.resume) {
         const prior = index.get(b.resume);
@@ -600,21 +691,36 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       const existing = [...hub.terms.values()].findLast((t) => {
         const agent = hub.agentOf(t);
-        const sameCli = agent === kind && (t.account?.id || '') === (accountId || '');
+        const sameCli = agent === kind && projectAccountKey(t.account?.id) === projectAccountKey(accountId);
         const sameFallback = task.lastRun?.termId === t.id && task.lastRun?.mcpFallback?.from === kind && agent === project.mcpFallbackAgent;
         return t.exited === null && t.meta.projectTask?.projectId === project.id && t.meta.projectTask.taskId === task.id
-          && (sameCli || sameFallback) && (!isolated || (t.cwd && path.relative(workspace, t.cwd) === ''));
+          && (sameCli || (!improvement && sameFallback))
+          && (!(isolated || improvement) || (t.cwd && path.relative(plannedCwd, t.cwd) === ''));
       });
       const last = hub.terms.get(task.lastRun?.termId);
       projectRoot = project.cwd || workspace;
       projectSource = task.lastRun?.folderSource || (last && execution?.forTerm(last));
-      const worktree = !isolated && task.worktreePath;
-      const plannedCwd = worktree || workspace;
+      if (improvement && !existing && [...hub.terms.values()].some(term => term.exited === null
+        && term.meta?.projectTask?.projectId === project.id && term.meta.projectTask.taskId === task.id)) {
+        return send(res, 409, { error: '이 카드에 다른 CLI 계정이나 작업 폴더의 세션이 열려 있습니다. 해당 터미널을 먼저 확인하세요.' });
+      }
+      if (improvement && !existing && task.lastRun) {
+        const chats = new Set(projects.listSubChats(project.id, task.id).map(chat => chat.sessionId));
+        const recorded = projects.records(project.id).findLast(sid => !chats.has(sid) && projects.recordTask(project.id, sid) === task.id);
+        const sid = (last && hub.termSessionId?.(last)) || task.lastSessionId || recorded;
+        const previous = sid && index?.get(sid);
+        const previousAccount = sid && (projects.recordAccount(project.id, sid) || last?.account?.id || '');
+        if (!previous?.cwd || previous.agent !== kind || projectAccountKey(previousAccount) !== projectAccountKey(accountId)
+          || path.relative(plannedCwd, previous.cwd) !== '') {
+          return send(res, 409, { error: '같은 CLI 계정과 작업 폴더의 이전 세션을 확인할 수 없습니다. 별도 작업으로 시작하세요.' });
+        }
+        b.resume = sid;
+      }
       if (folders !== undefined && requestedCwd) {
         await execution.plan({ folders, cwd: requestedCwd, projectRoot, skipPermissions });
       }
       if (!existing || folders !== undefined) await plan(kind, plannedCwd, b.resume);
-      if (retry && last && task.reviewPaused && deliveryError(task.reviewNote) && projectDeliveryResult(hub, last)) {
+      if (retry && !improvement && last && task.reviewPaused && deliveryError(task.reviewNote) && projectDeliveryResult(hub, last)) {
         return send(res, 200, { ...hub.termInfo(last), existing: true, resultReceived: true });
       }
       if (existing) {
@@ -622,6 +728,23 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (result?.error) return send(res, 502, { error: 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.' });
         const info = await existingInfo(existing);
         if (result || existing.pid) hub.fileRuns?.recoverStart(existing);
+        if (improvement && (info.status === 'busy' || info.needsInput || info.startupBlock || existing._projectDispatchPending
+          || existing._promptSubmission || existing._queuedChatSubmitting || queuedChat.items(existing).length)) {
+          if (improvement.prompt && ['codex', 'claude', 'agy'].includes(kind) && task.stage === 'doing' && !task.reviewPaused
+            && task.lastRun?.termId === existing.id && !info.startupBlock) {
+            try {
+              await execution?.guardTerm(existing);
+              const item = await queuedChat.enqueue(existing, improvement.prompt,
+                prepareProjectPrompt(baseDir, improvement.prompt, existing.meta?.cmd, true), false,
+                { id: improvement.requestId, projectId: project.id, taskId: task.id, version: improvement.version,
+                  agent: kind, account: projectAccountKey(accountId), cwd: plannedCwd });
+              return send(res, 200, { ...info, id: existing.id, queued: true, queueId: item.id });
+            } catch (error) {
+              return send(res, 409, { error: error.message, canRetry: true, termId: existing.id });
+            }
+          }
+          return send(res, 409, { error: '현재 세션의 작업이나 입력이 끝난 뒤 다시 보내세요.', canRetry: true, termId: existing.id });
+        }
         if (!retry || existing._projectDispatchPending) return send(res, 200, { ...info, existing: true });
         if (info.status === 'busy') {
           if (!info.startupBlock && !submitDraft && task.reviewPaused && ['error', 'rejected'].includes(task.reviewStatus)) {
@@ -649,11 +772,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           (draft && !isPlaceholder(draft) && !knownDraft) ||
           (draft == null && task.reviewPaused && task.reviewStatus === 'error')
         );
+        if (improvement && preserveDraft) return send(res, 409, { error: '터미널에 작성 중인 입력이 있습니다.', canRetry: true, termId: existing.id });
         if (info.startupBlock !== 'term-dumb' && !preserveDraft) {
           reuseTerm = existing;
           kind = hub.agentOf(existing);
           mcpFallback = task.lastRun?.mcpFallback;
         }
+        if (improvement && !reuseTerm) return send(res, 409, { error: '기존 터미널에서 입력 상태를 먼저 확인하세요.', canRetry: true, termId: existing.id });
       }
       if (submitDraft && (kind !== 'codex' || String(b.termId || '') !== reuseTerm?.id)) {
         return send(res, 409, { error: 'Codex 입력창에서 작업 내용이 확인되지 않았습니다.' });
@@ -674,7 +799,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         try { launchAccount = hub.projectAccounts.resolve(kind, accountId); } catch (e) { return send(res, 400, { error: e.message }); }
         preparedVault = await prepare(kind);
         const fallback = project.mcpFallbackAgent;
-        if (preparedVault?.blocked?.every(({ reason }) => reason === 'mcp-unsupported')
+        if ((!improvement || improvement.newTask) && preparedVault?.blocked?.every(({ reason }) => reason === 'mcp-unsupported')
           && fallback && fallback !== kind && hub.projectAgents.includes(fallback)
           && (!b.resume || (index?.get(b.resume)?.agent || task.lastRun?.agent) === fallback)) {
           mcpFallback = { from: kind, reason: requiredMcpMessage(preparedVault.blocked) };
@@ -823,7 +948,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     let fileRun;
     if (projectTask && hub.fileRuns) {
       try {
-        fileRun = await hub.fileRuns.prepare(projectTask.projectId, projectTask.taskId, cwd, continueFileRun);
+        fileRun = await hub.fileRuns.prepare(projectTask.projectId, projectTask.taskId, cwd, continueFileRun, { reopen: !!improvement });
       } catch (error) {
         const message = `시작 스냅샷 저장 실패: ${error.message}`;
         const latest = projects.list().find((p) => p.id === projectTask.projectId);
@@ -862,6 +987,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         return send(res, error.status || 400, { error: error.message });
       }
     }
+    const trustStartupHooks = b.trustStartupHooks === true || (b.trustStartupHooks !== false
+      && b.skipPermissions !== false && (b.fork || !workspaceLaunch));
     const t = reuseTerm || (remoteLaunch
       ? hub.createTerm({
         cwd: os.homedir(),
@@ -875,8 +1002,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         parentTermId,
         windowParent,
         agent: b.kind,
+        remoteRun: remoteLaunch.remoteMeta,
       })
-      : hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind }));
+      : hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind, trustStartupHooks }));
     const result = await t.spawnResult;
     if (result?.error || (!result && !reuseTerm)) {
       if (!reuseTerm) hub.terms.delete(t.id);
@@ -884,8 +1012,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ? 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.'
         : '터미널 호스트의 응답이 없습니다. 상태를 확인하세요.', ...(recovery && { delivery: 'not-sent' }) });
     }
-    if (!reuseTerm && (b.fork || (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind)))) {
-      autoConfirmBranchStartupPrompts(hub, t, 18000).catch(() => {});
+    if (!reuseTerm && !t.startupResult && (b.fork || (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind))
+        || (projectTask && b._autoDispatch && b.skipPermissions !== false))) {
+      autoConfirmBranchStartupPrompts(hub, t, 18000, {
+        trustHooks: trustStartupHooks,
+      }).catch(() => {});
     }
     if (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
       accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: b.kind, model: b.model || '', effort: b.effort || '' });
@@ -921,15 +1052,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const latest = projects.list().find((p) => p.id === projectTask.projectId);
       const latestTask = latest?.tasks.find((x) => x.id === projectTask.taskId);
       if (!latestTask) return send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' });
-      if (retry && latestTask.stage !== 'doing') return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
-      const run = { agent: hub.agentOf(t) || b.kind, source: agentSource, termId: t.id, ...(mcpFallback ? { mcpFallback } : {}) };
+      if (improvement && ((latestTask.version || '') !== improvement.version || ['review', 'merge'].includes(latestTask.stage))) {
+        return send(res, 409, { error: '작업 시작 중 버전 또는 상태가 바뀌었습니다. 카드를 다시 확인하세요.' });
+      }
+      if (retry && latestTask.stage !== 'doing' && !improvement) return send(res, 409, { error: '진행 단계의 작업만 다시 시작할 수 있습니다.' });
+      const run = { agent: hub.agentOf(t) || b.kind, source: agentSource, termId: t.id, ...(mcpFallback ? { mcpFallback } : {}),
+        ...(improvement ? { startedAt: Date.now() } : {}) };
       if (t.meta?.spawnedAt) run.folderSource = { termKey: `term:${t.id}`, generation: t.meta.spawnedAt };
       if (fileRun) run.fileRunId = fileRun.id;
       projects.save({
         ...latest,
         tasks: latest.tasks.map((x) => x.id === projectTask.taskId ? {
           ...x,
-          stage: x.stage === 'planned' ? 'doing' : x.stage,
+          stage: improvement || x.stage === 'planned' ? 'doing' : x.stage,
+          ...(improvement?.newTask ? { autoExclude: false } : {}),
           ...(retry ? retryReset : {}),
         } : x),
       }, { taskRun: { taskId: projectTask.taskId, run, trackHandoff },
@@ -947,6 +1083,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const rawPrompt = b._rawPrompt;
         t._projectDispatchPending = true;
         t._projectDispatchResult = (async () => {
+          await t._startupConfirmation;
           let confirmationSeen = false;
           const readyOrBlocked = async () => {
             if (t.exited !== null || !hub.terms.has(t.id)) return true;
@@ -989,7 +1126,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             }
             overviewStale();
           }
-          t._projectBusySeen = await dispatchTerminalPrompt(hub, t, rawPrompt, { cli, submitDraft, resend: retry });
+          t._projectBusySeen = await dispatchTerminalPrompt(hub, t, rawPrompt, { cli, submitDraft, resend: retry && !improvement });
           t._projectDispatchedAt = dispatchedAt;
           if (trackHandoff && projects.advanceHandoff?.(projectTask, t.id, dispatchedAt, 'confirmed')) overviewStale();
         })().catch((e) => {
@@ -1017,9 +1154,25 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
   async function startProjectTask(req, res, draft, send, options) {
     const key = `${draft.projectId}:${draft.taskId}`;
-    if (startingTasks.has(key)) return send(res, 409, { error: '작업을 시작하는 중입니다.' });
+    if (projects.hasUnconfirmedSubChat?.(draft.projectId, draft.taskId)) {
+      return send(res, 409, { error: '이 카드의 미확인 실행이 끝났는지 확인한 뒤 계속하세요.', canRetry: true });
+    }
+    if (startingTasks.has(key)) return send(res, 409, { error: '작업을 시작하는 중입니다.', ...(options?.improvement ? { canRetry: true } : {}) });
     startingTasks.add(key);
-    try { return await handleStartOrNewTerm('/api/projects/start', req, res, async () => draft, send, options); }
+    try {
+      const project = projects.list().find(item => item.id === draft.projectId);
+      const task = project?.tasks.find(item => item.id === draft.taskId);
+      if (task?.apiExecution) {
+        try {
+          const result = await require('./project-api-task').startProjectApiTask(hub, project, task, draft, options?.improvement);
+          return send(res, 200, result);
+        } catch (error) { return send(res, 409, { error: error.message, canRetry: true }); }
+      }
+      if (task?.lastRun?.apiChatId && hub.structuredChat?.wait(task.lastRun.apiChatId)) {
+        return send(res, 409, { error: '이 카드의 API 대화가 끝난 뒤 CLI로 실행하세요.', canRetry: true });
+      }
+      return await handleStartOrNewTerm('/api/projects/start', req, res, async () => draft, send, options);
+    }
     catch (error) {
       if (!(error instanceof WorkspaceError)) throw error;
       return send(res, error.status, workspaceFailure(error, req));
@@ -1027,6 +1180,22 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     finally { startingTasks.delete(key); }
   }
 
+  hub.isProjectTaskStarting = (projectId, taskId) => startingTasks.has(`${projectId}:${taskId}`);
+  hub.submitProjectImprovement = input => projectImprovement(projects, input, async improvement => {
+    const { projectId, taskId, prompt, newTask } = improvement;
+    let response;
+    await startProjectTask(null, null, { projectId, taskId, retry: !newTask, skipPermissions: false, _rawPrompt: prompt },
+      (_res, status, data) => { response = { status, data }; }, { improvement });
+    const { status, data } = response;
+    if (status >= 400) return { state: data.canRetry ? 'waiting' : 'failed', error: data.error, termId: data.termId };
+    if (data.apiChatId) return { state: 'sent', apiChatId: data.apiChatId };
+    if (data.queued) return { state: 'queued', termId: data.id, queueId: data.queueId };
+    const term = hub.terms.get(data.id);
+    if (!term?._projectDispatchResult || data.existing) return { state: 'uncertain', termId: data.id, error: '기존 터미널에서 전송을 확인하세요.' };
+    const error = await term._projectDispatchResult;
+    return term.exited !== null || error ? { state: 'uncertain', termId: term.id, error: error || '터미널 연결이 끊어졌습니다.' }
+      : { state: 'sent', termId: term.id };
+  });
   hub.startProjectTaskById = async (projectId, taskId, { autoDispatch = true, resume = '', rawPrompt: overridePrompt = '', trackHandoff = false } = {}) => {
     let status = 200;
     let payload = null;
@@ -1069,7 +1238,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     let cmd, args = [];
     if (agent === 'claude') {
       cmd = 'claude.exe';
-      args = ['--dangerously-skip-permissions', ...cliModelEffortArgs('claude', model, effort)];
+      args = ['--session-id', crypto.randomUUID(), '--dangerously-skip-permissions', ...cliModelEffortArgs('claude', model, effort)];
     } else if (agent === 'codex') {
       ({ cmd, args } = hub.codexLaunch(['-c', `shell_environment_policy.set.HUB_PROJECT_RUN_ID="${crypto.randomUUID()}"`, '--dangerously-bypass-approvals-and-sandbox', ...cliModelEffortArgs('codex', model, effort)]));
     } else if (agent === 'agy') {
@@ -1082,7 +1251,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     const taskIds = queue.map((t) => t.id);
     const tip = result?.tip || '';
-    const projectMerge = { projectId: project.id, runId: queue[0]?.mergeRun?.id || tip || crypto.randomUUID(), taskIds, tip };
+    const projectMerge = { projectId: project.id, runId: queue[0]?.mergeRun?.id || tip || crypto.randomUUID(), taskIds, tip, ref: result?.ref || '' };
     const t = hub.createTerm({
       cwd: project.cwd, cmd, args, title: `[병합] ${project.name}`, ...launchAccount, model, effort, agent, projectMerge,
     });
@@ -1336,19 +1505,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           ...(!workspaceLaunch ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
           ...cliModelEffortArgs('codex', reqME.model, reqME.effort),
           ...(forkId ? ['fork', forkId] : resumeId ? ['resume', resumeId] : []),
-          ...(!resumeId && promptToSend ? [promptToSend] : []),
         ]));
       } else if (agent === 'agy') {
         cmd = hub.agyExe();
         if (resumeId) args.push('--conversation', resumeId);
         args.push(...(!workspaceLaunch ? ['--dangerously-skip-permissions'] : []), ...cliModelEffortArgs('agy', reqME.model, reqME.effort));
-        if (!resumeId && promptToSend) args.push('--prompt-interactive', promptToSend);
       } else {
         cmd = 'claude.exe';
         if (resumeId) args.push('--resume', resumeId);
         args.push(...(!workspaceLaunch ? ['--dangerously-skip-permissions'] : []), ...cliModelEffortArgs('claude', reqME.model, reqME.effort));
       }
-      const term = hub.createTerm({ cwd: targetCwd, cmd, args, env: { ...(launchAccount?.env || {}), ...extraEnv }, title, account: launchAccount?.account || null, model: reqME.model, effort: reqME.effort, workspaceLaunch, workspaceCli: agent });
+      const term = hub.createTerm({ cwd: targetCwd, cmd, args, env: { ...(launchAccount?.env || {}), ...extraEnv }, title, account: launchAccount?.account || null, model: reqME.model, effort: reqME.effort, workspaceLaunch, workspaceCli: agent, trustStartupHooks: true });
       const spawned = await term.spawnResult;
       if (spawned?.error || !spawned) {
         hub.terms.delete(term.id);
@@ -1361,24 +1528,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (resumeId && resumeId !== id) groups.assignments[`sid:${resumeId}`] = groupId;
         hub.saveSessionGroups(groups);
       }
-      if (promptToSend && agent === 'codex' && resumeId) {
+      const startup = term.startupResult || autoConfirmBranchStartupPrompts(hub, term);
+      if (promptToSend && agent === 'codex') {
         if (term.exited !== null) throw new Error('CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.');
-        await autoConfirmBranchStartupPrompts(hub, term, 12000).catch(() => {});
+        await startup.catch(() => {});
         await queuedChat.enqueue(term, promptToSend, prepareProjectPrompt(baseDir, promptToSend, term.meta?.cmd, true));
-      } else if (promptToSend && (agent === 'claude' || resumeId)) {
+      } else if (promptToSend) {
         (async () => {
-          await autoConfirmBranchStartupPrompts(hub, term, 18000);
           await waitForTerminalInput(hub, term, 45000);
-          await hub.sleep(400);
-          const payload = /\r|\n/.test(promptToSend) ? `\x1b[200~${promptToSend.replace(/\r\n/g, '\n')}\x1b[201~` : promptToSend;
-          const pasted = await term.proc.write(payload);
-          if (!pasted?.ok) throw pasted?.guardError || new Error(pasted?.error || 'Terminal input failed');
-          await hub.sleep(hub.SUBMIT_DELAY);
-          const submitted = await term.proc.write('\r');
-          if (!submitted?.ok) throw submitted?.guardError || new Error(submitted?.error || 'Terminal input failed');
+          await dispatchTerminalPrompt(hub, term, promptToSend, { cli: agent });
         })().catch((error) => console.error('[transcript] follow-up:', error.message));
       } else {
-        autoConfirmBranchStartupPrompts(hub, term, 18000).catch(() => {});
+        startup.catch(() => {});
       }
       return term;
     };
@@ -1556,7 +1717,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const overview = await overviewSnapshot();
       const terms = await folderList(overview.terms, req, (item) => `term:${item.id}`);
       const live = await folderList(overview.live, req, listedFolderKey);
-      send(res, 200, { ...overview, terms, live });
+      const activeApiChats = await folderList(overview.activeApiChats, req, listedFolderKey);
+      const structuredStates = Object.fromEntries(activeApiChats.filter(chat => Object.hasOwn(overview.structuredStates, chat.sessionId))
+        .map(chat => [chat.sessionId, chat.status]));
+      send(res, 200, { ...overview, terms, live, activeApiChats, structuredStates });
       return true;
     }
     if (req.method === 'GET' && (p === '/api/session/subagents' || p === '/api/session/subagent-detail')) {
@@ -1893,6 +2057,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const txt = String(titleText || s.firstPrompt || s.title || '').trim();
         const cwd = String(s.cwd || '');
         if (isOpenClawManagedSession(cwd)) return true;
+        // AGY print mode can save a transcript without the subprocess working directory.
+        if (s.agent === 'agy' && /^입력 항목은 참고 자료입니다\. 외부 도구를 사용하지 마세요\. 오늘의 AI 기술 동향을 한국어로/.test(txt)) return true;
+        if (/^Answer the user's request concisely in the user's language\. Workspace directory: .+\. You MUST inspect the actual files, data, and git status\/diff\/log in the workspace directly/.test(txt)) return true;
+        if (s.agent === 'codex' && /^Reply exactly HUB-[A-F0-9]+ without tools\.?$/i.test(txt)) return true;
+        const appStoreRoot = path.resolve(baseDir || __dirname, 'data', 'store-apps') + path.sep;
+        if (cwd && path.resolve(cwd).toLowerCase().startsWith(appStoreRoot.toLowerCase()) && !hasCustomTitle && !s.branch?.isBranch) return true;
         if ((!s.branch?.isBranch && /[\\/]\.hub-worktrees[\\/]/i.test(cwd)) ||
             /[\\/]hub-(?:project-plan|accept-cli|badge-probe|subagent-probe|app-export)-[\w-]+/i.test(cwd)) return true;
         if (/\[OpenClaw 비서 시스템 지침\]|\[CHBot 기능 목록/.test(txt)) return true;
@@ -1929,7 +2099,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       for (const chat of persistedChats) {
         if (!hidden.has(chat.id)) raw.push({ sessionId: chat.id, cwd: chat.cwd, title: chat.title || '새 대화',
           firstPrompt: chat.title || '', mtime: chat.updatedAt, lastUserAt: chat.updatedAt, agent: chat.agent,
-          accountId: chat.account, structured: true });
+          accountId: chat.account, structured: true, ...(chat.branch ? { branch: chat.branch } : {}) });
       }
       if (persistedChats.length) raw.sort((a, b) => (b.lastUserAt || b.mtime) - (a.lastUserAt || a.mtime));
       const linkedIds = includeBranches ? conversationBranches.linkedSessionIds() : new Set();
@@ -1946,7 +2116,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
       }
       const mapped = raw.map((s) => {
-        const branch = conversationBranches.branchMetaFor({ sessionId: s.sessionId, lookupTitleFn: (id) => sessionDisplayTitle(id, index.get(id)) });
+        const branch = s.branch || conversationBranches.branchMetaFor({ sessionId: s.sessionId, lookupTitleFn: (id) => sessionDisplayTitle(id, index.get(id)) });
         const customTitle = conversationBranches.getTitle(s.sessionId);
         const fallbackBranchTitle = branch?.isBranch ? (branch.branchTitle || (branch.parentTitle ? `(분기) ${String(branch.parentTitle).slice(0, 36)}` : null)) : null;
         const owner = owners.get(s.sessionId) || owners.get(branch?.parentSessionId) || owners.get(branch?.rootSessionId);
@@ -1968,6 +2138,15 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/recent/hide' && req.method === 'POST') {
       const { id } = await body(req);
       if (!validSessionId(id)) { send(res, 400, { error: '대화 ID가 올바르지 않습니다.' }); return true; }
+      if (validStructuredId(id)) {
+        const result = hub.structuredChat?.removeLocal(id);
+        if (result === 'busy') { send(res, 409, { error: '대화가 실행 중입니다. 먼저 중단한 뒤 삭제하세요.' }); return true; }
+        if (result !== 'removed') { send(res, 404, { error: '로컬 LLM 대화를 찾을 수 없습니다.' }); return true; }
+        projects.hide(id);
+        overviewStale();
+        send(res, 200, { ok: true, deletedLocal: true });
+        return true;
+      }
       const activeTerm = [...hub.terms.values()].find((t) => t.exited === null && hub.termSessionId(t) === id);
       if (activeTerm || liveSessions().find((s) => s.sessionId === id)) { send(res, 409, { error: '이 대화가 현재 실행 중입니다. 먼저 터미널을 종료한 뒤 삭제하세요.' }); return true; }
       try {
@@ -1976,6 +2155,47 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         send(res, 200, { ok: true, deletedCli });
       }
       catch (e) { send(res, 500, { error: e.message || 'CLI 대화 기록 삭제에 실패했습니다.' }); }
+      return true;
+    }
+    if (p === '/api/transcript/behavior-verification' && ['GET', 'POST'].includes(req.method)) {
+      const execute = req.method === 'POST';
+      if (execute && !require('./schedule-api-input').localAccess(req)) {
+        send(res, 403, { error: '테스트 실행은 Hub가 설치된 PC에서 시작하세요.' });
+        return true;
+      }
+      try {
+        const input = execute ? await require('./verification-runs').readVerificationBody(req, 4096)
+          : Object.fromEntries(url.searchParams);
+        const { sid, scheduleRunId } = input;
+        const scheduled = typeof scheduleRunId === 'string' && hub.findScheduleRun?.(scheduleRunId);
+        if (!validSessionId(sid) || projects.hidden().has(sid) ||
+            (scheduleRunId !== undefined && (!scheduled || scheduled.sessionId !== sid))) {
+          send(res, 404, { error: '검증할 대화 또는 스케줄 실행을 찾을 수 없습니다.' });
+          return true;
+        }
+        if (execute && scheduled && !scheduled.finishedAt) {
+          send(res, 409, { error: '예약 실행이 끝난 뒤 같은 작업 폴더에서 검증을 시작하세요.' });
+          return true;
+        }
+        const chat = validStructuredId(sid) ? hub.structuredChat?.load(sid) : hub.geminiChat?.load(sid);
+        const term = [...hub.terms.values()].find(t => hub.termSessionId(t) === sid);
+        const doc = index.get(sid);
+        const cwd = scheduled ? scheduled.targetSnapshot?.primaryCwd : chat?.cwd || (!term?.meta?.remoteRun && term?.cwd) || doc?.cwd;
+        if (!execute) {
+          const records = hub.verificationRuns?.list(sid) || [];
+          const runs = records.filter(run => scheduleRunId === undefined || run.scheduleRunId === scheduleRunId)
+            .map(({ workspace, ...run }) => run);
+          send(res, 200, { runs });
+        } else if (!cwd || !hub.verifyProjectBehavior) {
+          send(res, 409, { error: '이 실행에서 사용할 수 있는 로컬 작업 폴더를 찾을 수 없습니다.' });
+        } else {
+          const { workspace, ...run } = await hub.verifyProjectBehavior(undefined, undefined, cwd, input, { sid, scheduleRunId });
+          send(res, 200, { run });
+        }
+      } catch (error) {
+        if (!error.status) throw error;
+        send(res, error.status, { error: error.message });
+      }
       return true;
     }
     if (p === '/api/transcript/verification' && req.method === 'POST') {
@@ -2056,6 +2276,21 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { ok: true, total: msgs.length, questions });
       return true;
     }
+    if (p === '/api/session/reference' && req.method === 'GET') {
+      const name = url.searchParams.get('name');
+      const reference = name && readSessionReferenceFile(path.join(baseDir, 'data', 'project-prompts'), name);
+      const id = name ? reference?.sessionId : url.searchParams.get('id');
+      if (!validSessionId(id) || projects.hidden().has(id)) {
+        send(res, 404, { error: '참조할 대화 기록이 없습니다.' });
+      } else {
+        const record = validStructuredId(id) ? hub.structuredChat?.load(id) :
+          validGeminiId(id) ? hub.geminiChat?.load(id) : index.get(id);
+        const title = sessionDisplayTitle(id, record) || reference?.title || record?.firstPrompt?.split('\n')[0].slice(0, 120);
+        const content = url.searchParams.get('meta') === '1' ? undefined : reference?.content;
+        send(res, 200, { ok: true, sessionId: id, title, content });
+      }
+      return true;
+    }
     if (p === '/api/session/reference' && req.method === 'POST') {
       const input = await body(req);
       const term = input?.termId ? hub.terms.get(String(input.termId)) : null;
@@ -2064,12 +2299,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         send(res, 404, { error: '참조할 대화 기록이 없습니다.' });
         return true;
       }
-      const source = index.get(id)?.file || transcriptFile(hub, id);
-      if (source) await index.updateFile(source);
-      const record = transcriptFromIndex(id, -1, 2000) || transcript(id, 2000);
-      const reference = writeSessionReferenceFile(path.join(baseDir, 'data', 'project-prompts'), id, record);
+      let record;
+      if (validStructuredId(id) || validGeminiId(id)) {
+        const chat = validStructuredId(id) ? hub.structuredChat?.load(id) : hub.geminiChat?.load(id);
+        if (chat) record = { ...chat, messages: chat.messages.slice(-2000), base: Math.max(0, chat.messages.length - 2000) };
+      } else {
+        const source = index.get(id)?.file || transcriptFile(hub, id);
+        if (source) await index.updateFile(source);
+        record = transcriptFromIndex(id, -1, 2000) || transcript(id, 2000);
+      }
+      const doc = index.get(id);
+      const title = sessionDisplayTitle(id, record) || doc?.firstPrompt?.split('\n')[0].slice(0, 120);
+      const reference = record && writeSessionReferenceFile(path.join(baseDir, 'data', 'project-prompts'), id, { ...record, title });
       send(res, reference ? 200 : 404, reference
-        ? { ok: true, path: reference, title: record.title || id }
+        ? { ok: true, path: reference, title, sessionId: id }
         : { error: '참조할 대화 기록이 없습니다.' });
       return true;
     }
@@ -2228,6 +2471,49 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { ok: true });
       return true;
     }
+    if (p === '/api/chat/handoff' && req.method === 'POST') {
+      try {
+        const input = await body(req);
+        const groups = hub.loadSessionGroups?.();
+        const id = typeof input.sessionId === 'string' ? input.sessionId : '';
+        if (id && projects.hidden().has(id)) throw new Error('대화 기록을 찾을 수 없습니다.');
+        if (input.target === 'api') {
+          const term = input.termId ? hub.terms.get(String(input.termId)) : null;
+          const sid = id || (term && hub.termSessionId(term));
+          if (!sid || projects.hidden().has(sid)) throw new Error('이어갈 CLI 대화 기록을 찾을 수 없습니다.');
+          const source = index.get(sid);
+          if (source?.file) await index.updateFile(source.file);
+          const record = transcriptFromIndex(sid, -1, 40);
+          if (!record?.messages?.length) throw new Error('이어갈 CLI 대화 기록을 찾을 수 없습니다.');
+          const group = groups?.assignments?.[`sid:${sid}`] || (term && groups?.assignments?.[`term:${term.id}`]) || '';
+          const messages = chatHandoffMessages(record.messages);
+          if (!messages.length) throw new Error('이어갈 메시지가 없습니다.');
+          if (input.effort !== undefined &&
+            !(await require('./local-llm-servers').localServers(hub).efforts(input.serverId || 'default', input.model)).includes(input.effort)) {
+            throw new Error('모델이 지원하는 추론 설정을 선택하세요.');
+          }
+          const chat = hub.structuredChat.create({ agent: 'local', cwd: record.cwd || term?.cwd, group,
+            serverId: input.serverId, account: input.model, effort: input.effort }, { title: record.title, messages });
+          if (group) require('./chat-session-group')(hub, chat);
+          send(res, 201, { ok: true, id: chat.id });
+          return true;
+        }
+        const source = validStructuredId(id) && hub.structuredChat?.load(id);
+        if (input.target !== 'cli' || source?.agent !== 'local') throw new Error('이어갈 API 대화를 찾을 수 없습니다.');
+        if (!['claude', 'codex', 'agy'].includes(input.agent)) throw new Error('이어갈 CLI를 선택하세요.');
+        if (hub.structuredChat.activeStates()[id] || source.queue?.length) throw new Error('현재 작업과 대기 메시지를 먼저 처리하세요.');
+        const msgs = chatHandoffMessages(source.messages);
+        if (!msgs.length) throw new Error('이어갈 메시지가 없습니다.');
+        const result = await hub.switchAccount({
+          account: `__cli__:${input.agent}`, requestedAgent: input.agent, skip: false, verifyFollowUp: true,
+          followUp: '이전 대화의 진행 상황을 파악하고 다음 지시를 기다려 주세요.',
+        }, { id, agent: 'local', cwd: source.cwd, title: source.title, msgs });
+        send(res, result.ok ? 200 : 400, result);
+      } catch (error) {
+        send(res, 400, { ok: false, error: error.message });
+      }
+      return true;
+    }
     if (p === '/api/delegation/config' && req.method === 'GET') {
       send(res, 200, { ok: true, config: hub.aiDelegation?.getConfig() || {} });
       return true;
@@ -2258,17 +2544,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const del = hub.aiDelegation;
       if (!del) { send(res, 503, { ok: false, error: 'aiDelegation unavailable' }); return true; }
       const delCfg = del.getConfig();
-      const rawAgents = Array.isArray(b.agents) && b.agents.length
+      const rawAgents = b.apiOnly === true ? [] : Array.isArray(b.agents) && b.agents.length
         ? b.agents
         : (b.agent ? [b.agent] : (delCfg.allowedAgents || ['claude', 'codex']).filter((a) => a !== 'gflow'));
       const targetAgents = [...new Set(rawAgents.map((a) => String(a || '').toLowerCase()).filter((a) => ['claude', 'codex', 'agy', 'gflow'].includes(a)))];
-      if (!targetAgents.length) targetAgents.push('claude');
+      const apiTargets = b.includeApi === false ? [] : apiReviewTargets(hub, delCfg.afterApi);
+      if (b.apiOnly === true && !apiTargets.length) { send(res, 400, { ok: false, error: '등록된 API 검토 모델을 선택하세요.' }); return true; }
+      if (!targetAgents.length && !apiTargets.length) targetAgents.push('claude');
       const question = String(b.question || '').trim().slice(0, 2000);
       if (!question) { send(res, 400, { ok: false, error: '검토/분석 지시를 입력하세요.' }); return true; }
       const termId = String(b.termId || '').trim();
       const sessionId = String(b.sessionId || '').trim();
       const cwd = String(b.cwd || '').trim();
-      const pipe = del.createPipeline({ kind: 'after', agent: targetAgents.join(','), question, sessionId, termId, cwd });
+      const pipe = del.createPipeline({ kind: 'after', agent: [...targetAgents, ...apiTargets.map(target => target.label)].join(','), question, sessionId, termId, cwd });
       const tok = req.headers['x-token'] || url.searchParams.get('t') || '';
       // Server-side watcher: waits for active terminal turn to finish, then runs ALL target reviewer AIs in parallel
       const started = Date.now();
@@ -2296,12 +2584,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
         const { redactSecrets } = require('./ai-delegation');
         const fullQ = [question, diffSnippet ? redactSecrets(diffSnippet) : ''].filter(Boolean).join('\n\n');
-        const compareId = targetAgents.length > 1 ? `cmp-after-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
-        const curDoc = sessionId ? index.get(sessionId) : null;
+        const compareId = targetAgents.length + apiTargets.length > 1 ? `cmp-after-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : '';
+        const reviewSid = sessionId || (t && hub.termSessionId(t));
+        const curDoc = reviewSid ? index.get(reviewSid) : null;
+        if (curDoc?.file) await index.updateFile(curDoc.file).catch(() => {});
         const afterIndex = curDoc?.msgs?.length ? curDoc.msgs.length - 1 : -1;
         const tRun = Date.now();
         try {
-          const settled = await Promise.all(targetAgents.map(async (ag) => {
+          const cliWork = targetAgents.map(async (ag) => {
             const pinnedAcc = String(b.account || delCfg.accounts?.[ag] || '').trim();
             const pinnedModel = String(b.model || delCfg.models?.[ag] || '').trim();
             const pinnedEffort = String(b.effort || delCfg.efforts?.[ag] || '').trim();
@@ -2330,11 +2620,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             });
             const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
             return { agent: ag, ok: resp.ok && data?.ok !== false, reply: String(data?.reply || ''), error: data?.error || '' };
-          }));
+          }).map((job, i) => job.catch(() => ({ agent: targetAgents[i], ok: false, error: 'CLI 검토 요청에 실패했습니다.' })));
+          const context = chatHandoffMessages(curDoc?.msgs || []).slice(-6)
+            .map(message => `${message.role}: ${message.text}`).join('\n\n');
+          const apiWork = apiTargets.map(target => runApiReview(target, [redactSecrets(fullQ), context].filter(Boolean).join('\n\n'),
+            () => del.getPipeline(pipe.id)?.status === 'cancelled'));
+          const settled = await Promise.all([...cliWork, ...apiWork]);
+          if (del.getPipeline(pipe.id)?.status === 'cancelled') return;
           const okCount = settled.filter((x) => x.ok).length;
-          if (!okCount) throw new Error(settled[0]?.error || '후행 검토 실패');
-          del.updatePipeline(pipe.id, { status: 'done', reply: settled.map((x) => `@${x.agent}: ${x.reply}`).join('\n\n'), ms: Date.now() - tRun });
+          const reply = settled.map(x => `@${x.agent}: ${x.ok ? x.reply : x.error || '후행 검토 실패'}`).join('\n\n');
+          del.updatePipeline(pipe.id, { status: okCount ? 'done' : 'error',
+            ...(okCount ? { reply } : { error: reply }), ms: Date.now() - tRun });
         } catch (err) {
+          if (del.getPipeline(pipe.id)?.status === 'cancelled') return;
           del.updatePipeline(pipe.id, { status: 'error', error: err.message || '후행 검토 실패', ms: Date.now() - tRun });
         }
       }, 1500);
@@ -2347,13 +2645,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const b = await body(req);
       const id = String(b.sessionId || '').trim();
       if (id && projects.hidden().has(id)) { send(res, 404, { ok: false, error: '허브에서 제거한 대화 기록입니다.' }); return true; }
-      const selectedText = String(b.selectedText || '').trim().slice(0, 2400);
+      const selectedText = Array.from(String(b.selectedText || '').trim()).slice(0, 2400).join('');
       let question = String(b.question || '').trim().slice(0, 6000);
       if (!question) { send(res, 400, { error: '질문을 입력하세요.' }); return true; }
       const d = id ? index.get(id) : null;
       const fallback = (!d && id) ? transcript(id, 24) : null;
       const msgs = d?.msgs || fallback?.messages || [];
-      const agent = ['claude', 'codex', 'agy', 'gflow'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
+      const agent = ['claude', 'codex', 'agy', 'gflow', 'local'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
       const caller = b.caller === 'ai' ? 'ai' : 'user';
       const depth = Math.max(0, Number(b.depth || 0) || 0);
       const termIdHint0 = String(b.termId || '').trim();
@@ -2384,14 +2682,25 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
       const wantStream = b.stream === true;
       const allowReadTools = b.allowReadTools === true;
-      const model = String(b.model || policy.pinnedModel || '').trim();
+      let model = String(b.model || policy.pinnedModel || '').trim();
       const requestedEffort = String(b.effort || policy.pinnedEffort || '').trim();
-      const effectiveEffort = requestedEffort || (agent === 'gflow' ? '16:9' : (b.fast === false ? '' : 'low'));
+      let effectiveEffort = requestedEffort || (agent === 'gflow' ? '16:9' : (b.fast === false ? '' : 'low'));
 
       const fallbackCodexHome = agent === 'codex' ? inferCodexHomeFromFile?.(d?.file) : '';
-      let resolvedAcc;
+      let resolvedAcc, directLocal;
       const effectiveAccInput = String(b.account || policy.pinnedAccount || '').trim();
-      if (agent === 'gflow') {
+      if (agent === 'local') {
+        if (caller !== 'user' || depth > 0) { send(res, 403, { ok: false, error: '로컬 직접 호출은 사용자 요청으로 실행하세요.' }); return true; }
+        try {
+          directLocal = await localDirectTarget(hub, effectiveAccInput, model, requestedEffort);
+          model = directLocal.model;
+          effectiveEffort = directLocal.effort;
+          resolvedAcc = { ok: true, accountId: directLocal.server.id, accountLabel: directLocal.server.label || directLocal.server.id };
+        } catch (error) {
+          send(res, 400, { ok: false, error: error.message });
+          return true;
+        }
+      } else if (agent === 'gflow') {
         const rawAcc = effectiveAccInput;
         const termIdHint = String(b.termId || '').trim();
         const linkedTerm = termIdHint ? hub.terms.get(termIdHint) : null;
@@ -2425,7 +2734,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       if (!resolvedAcc.ok) { send(res, 400, { ok: false, error: resolvedAcc.error }); return true; }
       const cliEnv = { ...process.env, ...(resolvedAcc.env || {}), HUB_SIDECHAT_DEPTH: String(depth + 1) };
-      const meArgs = agent === 'gflow' ? [] : cliModelEffortArgs(agent, model, effectiveEffort);
+      const meArgs = ['gflow', 'local'].includes(agent) ? [] : cliModelEffortArgs(agent, model, effectiveEffort);
 
       // Direct @CLI calls get richer context + read-only workspace inspection; drag-select sidechat stays compact
       const normSel = selectedText.replace(/\s+/g, ' ').slice(0, 80);
@@ -2515,6 +2824,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         directHistory.save(historyKey, {
           id: b.callId, jobId, sessionId: id, termId, agent, question, accountLabel: job.accountLabel,
           afterIndex: Number.isSafeInteger(b.afterIndex) ? b.afterIndex : -1,
+          ...(selectedText && Number.isSafeInteger(b.referenceIndex) && b.referenceIndex > 0
+            ? { referenceIndex: b.referenceIndex, referenceText: selectedText } : {}),
           compareId: typeof b.compareId === 'string' && /^cmp-[\w-]{1,80}$/.test(b.compareId) ? b.compareId : '',
           model, effort: effectiveEffort, ts: t0, startedAt: t0, status: job.status,
           reply: job.reply.slice(0, 150000), error: job.error, ms: job.ms,
@@ -2562,7 +2873,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       try {
         let reply = '';
         let native = false;
-        if (agent === 'gflow') {
+        if (directLocal) {
+          reply = await runLocalDirect(hub, directLocal, cwd, prompt, ac.signal, text => {
+            job.reply += text;
+            sendSse('delta', { text });
+          }, allowReadTools);
+        } else if (agent === 'gflow') {
           const { runGflowDirect } = require('./gflow-runner');
           const resFlow = await runGflowDirect({
             prompt: question,
@@ -2790,6 +3106,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
               queueKey: ({ busy, screen }) => b.immediate && cli === 'codex' && busy && /tab to (?:queue|steer)/i.test(screen) ? PTY_KEYS.tab : '',
               flushQueue: b.immediate && cli === 'agy' ? flushNewAgyQueue : undefined,
               started: (view, baseline) => (cli === 'agy' && agyQueuedPromptAdded(view.screen, baseline.screen, b.text))
+                || (cli === 'codex' && codexQueuedPromptAdded(view.screen, baseline.screen, b.text))
                 || (!baseline.busy && view.busy && view.screen !== baseline.screen),
             });
             consoleLastSubmission.set(pid, { text: b.text, title: initial.title });
@@ -2822,7 +3139,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/console/focus' && req.method === 'POST') { const b = await body(req); send(res, 200, await hub.helperCall({ op: 'focus', pid: Number(b.pid) })); return true; }
     if (p === '/api/term/read') {
       const t = hub.terms.get(url.searchParams.get('id') || '');
-      send(res, t ? 200 : 404, t ? { ok: true, ...hub.termInfo(t), lines: hub.readTerm(t, Number(url.searchParams.get('lines') || 60)) } : { ok: false, error: 'no such terminal' });
+      const lines = Number(url.searchParams.get('lines') || 60);
+      send(res, t ? 200 : 404, t ? { ok: true, ...hub.termInfo(t), lines: hub.readTerm(t, lines),
+        ...(url.searchParams.get('input') === '1' && hub.readTermForInput && { inputLines: hub.readTermForInput(t, lines) }),
+      } : { ok: false, error: 'no such terminal' });
       return true;
     }
     if (p === '/api/term/stream' && req.method === 'GET') {
@@ -2931,6 +3251,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, hwnd ? 200 : 400, hwnd ? await hub.helperCall({ op: 'focus_window', hwnd }) : { ok: false, error: 'hwnd가 필요합니다.' });
       return true;
     }
+    if (p === '/api/projects/task-reply' && ['GET', 'POST'].includes(req.method)) {
+      await projectReply(req, res, url, body, send);
+      return true;
+    }
     if (p === '/api/term/chat-queue' && ['GET', 'POST'].includes(req.method)) {
       const input = req.method === 'POST' ? await body(req) : null;
       const id = input?.termId ?? url.searchParams.get('term');
@@ -2959,19 +3283,46 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       return true;
     }
+    if (p === '/api/term/send-trace' && req.method === 'GET') {
+      const id = url.searchParams.get('id') || '';
+      const term = hub.terms.get(id);
+      const rows = terminalTrace.list(id, term?.lastOutputAt);
+      send(res, 200, { rows });
+      return true;
+    }
     if (p === '/api/term/send' && req.method === 'POST') {
       const b = await body(req); const t = hub.terms.get(String(b.id));
+      const mark = terminalTrace.begin(String(b.id), b.keys?.length ? 'keys' : 'message');
+      mark('received');
+      const respond = send;
+      send = (response, status, payload) => {
+        mark(payload?.queued ? 'queued' : payload?.ok ? 'accepted' : 'blocked', {
+          status, ...(typeof payload?.delivery === 'string' && { delivery: payload.delivery }),
+          ...(typeof payload?.code === 'string' && /^[\w-]{1,80}$/.test(payload.code) && { code: payload.code }),
+        });
+        return respond(response, status, payload);
+      };
       if (!t || t.exited !== null) {
         const failure = t && codexResumeFailure(hub, t);
         send(res, failure ? 409 : 404, { ok: false, error: failure || 'no such running terminal', delivery: 'not-sent', code: failure ? MISSING_SOURCE : 'TERMINAL_EXITED' });
         return true;
       }
+      const startedAt = t.startedAt || t.meta?.spawnedAt || 0;
+      if (b.expectedStartedAt && b.expectedStartedAt !== startedAt) {
+        send(res, 409, { ok: false, code: 'TERMINAL_CHANGED', delivery: 'not-sent', error: '선택한 터미널이 바뀌었습니다. 대화에서 연결을 다시 확인하세요.' });
+        return true;
+      }
+      if (b.keys !== undefined && (!Array.isArray(b.keys) || b.keys.length > 32 || b.keys.some(key => typeof key !== 'string' || !Object.hasOwn(PTY_KEYS, key)))) {
+        send(res, 400, { ok: false, delivery: 'not-sent', error: '지원하지 않는 터미널 키입니다.' }); return true;
+      }
+      mark('terminal-found');
       try { await hub.workspaceExecution?.guardTerm(t); }
       catch (error) {
         if (!(error instanceof WorkspaceError)) throw error;
         send(res, error.status, { ...workspaceFailure(error, req), delivery: 'not-sent' });
         return true;
       }
+      mark('workspace-ok');
       const agent = hub.agentOf?.(t) || (hub.isCodexTerm?.(t) ? 'codex' : hub.isAgyTerm?.(t) ? 'agy' : null);
       const nativeSlash = isNativeSlash(b) || (agent === 'codex' && isCodexGoalCommand(b.text));
       const queueAllowed = b.queueIfBusy === true && !b.immediate && b.submit && !nativeSlash
@@ -2996,11 +3347,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         return true;
       };
       if (mustWait()) return enqueueChat();
-      if (inputInFlight() && (b.text || b.immediate || b.submit)) {
+      const keyDuringSend = b.keys?.some(key => key !== 'esc' && key !== 'ctrl+c');
+      if (inputInFlight() && (b.text || b.immediate || b.submit || keyDuringSend)) {
         send(res, 409, { ok: false, error: '터미널 입력을 전송 중입니다.', delivery: 'not-sent' }); return true;
       }
       if (b.waitForReady === true && b.submit && typeof b.text === 'string' && b.text.trim()) {
-        try { await waitForTerminalInput(hub, t, queueAllowed ? 5000 : undefined); }
+        try {
+          if (b.trustStartupHooks === true) {
+            await autoConfirmBranchStartupPrompts(hub, t, 18000, { trustHooks: true });
+          }
+          await waitForTerminalInput(hub, t, queueAllowed ? 5000 : undefined, { trustStartupHooks: b.trustStartupHooks === true });
+        }
         catch (error) {
           if (error instanceof WorkspaceError) throw error;
           if (queueAllowed && !error.code && t.exited === null) return enqueueChat();
@@ -3016,6 +3373,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const confirmation = !(b.interactiveReply && (block === 'permission' || block === 'confirmation'))
           ? terminalConfirmationMessage(block) : '';
         if (confirmation) {
+          if (queueAllowed && ['confirmation', 'permission', 'folder-trust', 'copy-mode'].includes(block)) return enqueueChat();
           send(res, 409, { ok: false, error: confirmation, delivery: 'not-sent' }); return true;
         }
       }
@@ -3074,7 +3432,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (b.submit && typeof b.text === 'string' && b.text.trim() && !b.keys?.length && agent && !b.interactiveReply) {
         if (!nativeSlash) await savePromptCheckpoint(t, b.text);
         try {
-          await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate,
+          await dispatchTerminalPrompt(hub, t, b.text, { cli: agent, nativeSlash, immediate: b.immediate, onDeliveryStage: mark,
             resend: b.resendIfMissing, preparedPrompt: b.text !== originalText,
             repeatSubmit: false, dedupeConfirmed: true });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
@@ -3089,6 +3447,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const result = await t.proc.write(input);
         if (result?.guardError) throw result.guardError;
         if (!result?.ok) throw new Error(result?.error || '터미널 입력을 확인하지 못했습니다.');
+        mark('pty-write');
         if (input === '\x03') t._subagentsInterruptedAt = Date.now();
       };
       try {
@@ -3132,10 +3491,40 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, hub.launchExternalWindow({ cwd, title: `${kind} ${b.resume ? b.resume.slice(0, 8) : ''}`.trim(), cmd, args, openMode: b.openMode || 'external', admin: !!b.admin }));
       return true;
     }
+    if (p === '/api/projects/improvement' && req.method === 'POST') {
+      const { status, result } = await hub.submitProjectImprovement(await body(req));
+      send(res, status, result);
+      return true;
+    }
     if ((p === '/api/term/new' || p === '/api/projects/start') && req.method === 'POST') {
       const draft = await body(req);
       if (p === '/api/projects/start') await startProjectTask(req, res, draft, send);
       else await handleStartOrNewTerm(p, req, res, async () => draft, send);
+      return true;
+    }
+    if (p === '/api/term/remote-reattach' && req.method === 'POST') {
+      const { id } = await body(req);
+      const term = hub.terms.get(String(id));
+      const remoteRun = term?.meta?.remoteRun;
+      if (!remoteRun?.tmuxSession || !hub.remoteCli) { send(res, 404, { error: '다시 연결할 원격 작업을 찾을 수 없습니다.' }); return true; }
+      const attached = () => [...hub.terms.values()].find(entry => entry.exited === null &&
+        entry.meta?.remoteRun?.hostId === remoteRun.hostId && entry.meta.remoteRun.tmuxSession === remoteRun.tmuxSession);
+      const current = attached();
+      if (current) { send(res, 200, { id: current.id }); return true; }
+      try {
+        const config = await hub.remoteCli.reattach(remoteRun);
+        const existing = attached();
+        if (existing) { send(res, 200, { id: existing.id }); return true; }
+        const t = hub.createTerm({ ...config, cwd: os.homedir(), title: term.title,
+          account: term.account, agent: remoteRun.cli, remoteRun });
+        const spawn = await t.spawnResult;
+        if (!spawn || spawn.error) {
+          hub.terms.delete(t.id);
+          send(res, 502, { error: '원격 세션 연결용 터미널을 열 수 없습니다.' }); return true;
+        }
+        overviewStale();
+        send(res, 200, { id: t.id });
+      } catch (error) { send(res, error.status || 502, { error: error.status ? error.message : '원격 세션 연결에 실패했습니다.' }); }
       return true;
     }
     if (p === '/api/term/dedupe' && req.method === 'POST') {
@@ -3225,6 +3614,23 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     if ((p === '/api/term/close' || p === '/api/term/cleanup') && req.method === 'POST') {
       const b = await body(req); const t = hub.terms.get(String(b.id));
+      const deleteId = p === '/api/term/close' && b.deleteSessionId;
+      if (t?.closingWithRecord) { send(res, 409, { error: '이미 터미널 종료를 처리하고 있습니다.' }); return true; }
+      const linkedRecord = term => hub.termSessionId(term) || hub.termDocOf?.(term)?.id;
+      const sharedRecord = () => [...hub.terms.values()].some(other => other !== t && other.exited === null && linkedRecord(other) === deleteId);
+      if (deleteId && (!t || t.meta?.operator || !validNativeRecordId(deleteId) || linkedRecord(t) !== deleteId || sharedRecord())) {
+        send(res, 409, { error: '삭제할 대화가 이 터미널에 연결되어 있는지 확인할 수 없습니다.' }); return true;
+      }
+      let hostPid;
+      if (deleteId && t.exited === null) {
+        const host = await hub.ptyCall('/info').catch(() => null);
+        const owned = host?.pid === hub.getPtyHostPid() && host?.terms?.find(term => term.id === t.id);
+        if (!owned || hub.terms.get(t.id) !== t || linkedRecord(t) !== deleteId || (t.ptyPid && owned.pid !== t.ptyPid) ||
+            !Number.isSafeInteger(owned.pid) || owned.pid <= 0) {
+          send(res, 409, { error: '삭제할 터미널의 종료 대상을 확인할 수 없습니다.' }); return true;
+        }
+        if (owned.exited === null) hostPid = owned.pid;
+      }
       if (p === '/api/term/cleanup') {
         const allowed = b.cleanup === 'dormant' ? await canCloseDormantTerm(hub, t, b.startedAt).catch(() => false)
           : b.cleanup === 'exited' && t && t.exited !== null && !t.meta.hibernation;
@@ -3246,6 +3652,28 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (!keepChildren && killPids && killPids.length) {
           const { killProcessTrees } = require('./session-group-metrics');
           await killProcessTrees(killPids, { protectedPids: [process.pid, hub.getPtyHostPid?.()].filter(Boolean) }).catch(() => {});
+        }
+        if (deleteId) {
+          if (t.closingWithRecord || hub.terms.get(t.id) !== t || linkedRecord(t) !== deleteId) {
+            send(res, 409, { error: '이미 터미널 종료를 처리하고 있습니다.' }); return true;
+          }
+          t.closingWithRecord = true;
+          let closed;
+          try { closed = await hub.forgetTerm(t, { keepChildren, waitForHost: true }); }
+          finally { t.closingWithRecord = false; }
+          if (!closed?.ok) { send(res, 503, { error: '터미널 호스트에서 종료를 확인하지 못했습니다.' }); return true; }
+          overviewStale();
+          const knownPids = [...new Set([hostPid, t.pid].filter(pid => Number.isSafeInteger(pid) && pid > 0))];
+          if ((hostPid && !(await hub.waitFor(() => knownPids.every(pid => !hub.pidAlive(pid)), 3500, 100))) || sharedRecord() ||
+              (claudeDir && liveSessionsNow().some(session => session.sessionId === deleteId))) {
+            send(res, 200, { ok: true, historyError: '대화를 사용하는 프로세스가 남아 있어 기록을 보존했습니다.' }); return true;
+          }
+          try {
+            const removed = await hub.eraseSingleRecord(deleteId);
+            if (!removed) { send(res, 200, { ok: true, historyError: '삭제할 CLI 원본 기록을 찾을 수 없습니다.' }); return true; }
+            send(res, 200, { ok: true, deletedSessionId: deleteId });
+          } catch (error) { send(res, 200, { ok: true, historyError: error.message }); }
+          return true;
         }
         hub.forgetTerm(t, { keepChildren });
         if (typeof hub.refreshIndex === 'function') Promise.resolve(hub.refreshIndex()).catch(() => {});

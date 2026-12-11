@@ -33,6 +33,7 @@ function activeTerminalsKey() {
   return JSON.stringify([
     sessionListTerms().map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
     visibleConsoles().map(c => [c.id, consoleStateOf(c)]),
+    (state.activeApiChats || []).map(c => [c.sessionId, c.status, c.title, c.accountId, !['working', 'stopping', 'waiting'].includes(c.status) && ago(c.mtime)]),
   ]);
 }
 
@@ -422,7 +423,7 @@ function homeGroupResourcesHTML() {
     const netCell = !hasActive || loading
       ? `<span class="grp-res-val is-dim">${loading ? '…' : '—'}</span>`
       : ports.length
-        ? `<span class="grp-res-val is-act" title="리스닝 포트 · 활성 연결 ${netEst}">${ports.map((p) => `:${p}`).join(' ')}</span>`
+        ? `<span class="grp-res-val is-act" title="${esc(`${'리스닝 포트 · 활성 연결'} ${netEst}`)}">${ports.map((p) => `:${p}`).join(' ')}</span>`
         : netEst > 0
           ? `<span class="grp-res-val" title="활성 TCP 연결 수">연결 ${netEst}</span>`
           : '<span class="grp-res-val is-dim">—</span>';
@@ -806,7 +807,13 @@ function paintTermsBody() {
     activeTerminalListKey = activeTerminalsKey();
     const focusedFilter = host.contains(document.activeElement) ? document.activeElement.dataset.tviewFilt : undefined;
     const tf = state.termFilter || '';
-    const counts = { all: terms.length + cons.length, busy: 0, idle: 0, exited: 0 };
+    const apiChats = state.activeApiChats || [];
+    const pendingChats = apiChats.filter(chat => chat.status === 'waiting');
+    const finishedLabels = { done: '완료', failed: '실패', stopped: '중단' };
+    const runningChats = apiChats.filter(chat => ['working', 'stopping'].includes(chat.status));
+    const finishedChats = apiChats.filter(chat => Object.hasOwn(finishedLabels, chat.status));
+    const shownChats = tf === 'input' ? pendingChats : tf === 'busy' ? runningChats : tf === 'exited' ? finishedChats : tf ? [] : apiChats;
+    const counts = { all: terms.length + cons.length + apiChats.length, busy: runningChats.length, idle: 0, exited: finishedChats.length };
     for (const t of terms) counts[termStateOf(t)]++;
     for (const c of cons) counts[consoleStateOf(c)]++;
     const needingInput = terms.filter(sideAttentionReason);
@@ -821,13 +828,13 @@ function paintTermsBody() {
     const controls = `<div class="row terms-controls" style="justify-content:space-between;gap:10px">
       <div class="seg" role="group" aria-label="터미널 상태 필터">
         ${segBtn('', '전체', counts.all)}
-        ${segBtn('input', '입력 필요', needingInput.length)}
+        ${segBtn('input', '입력 필요', needingInput.length + pendingChats.length)}
         ${segBtn('busy', '실행 중', counts.busy)}
         ${segBtn('idle', '대기', counts.idle)}
         ${segBtn('exited', '종료됨', counts.exited)}
       </div>
       <div class="row" style="gap:8px">
-        ${counts.exited || state.terms.some(canOfferDormantCleanup) ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 터미널 정리</button>` : ''}
+        ${terms.some(t => termStateOf(t) === 'exited' || canOfferDormantCleanup(t)) ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 터미널 정리</button>` : ''}
         <div class="seg" role="tablist" aria-label="보기 방식">
           <button data-tview-mode="list" class="${state.termsView === 'list' ? 'on' : ''}">목록</button>
           <button data-tview-mode="cards" class="${state.termsView !== 'list' ? 'on' : ''}">미리보기</button>
@@ -836,7 +843,9 @@ function paintTermsBody() {
     </div>`;
 
     let body = '';
-    if (!mergedActive.length) {
+    if (!mergedActive.length && shownChats.length) {
+      body = '';
+    } else if (!mergedActive.length) {
       body = `<div class="h-empty-card"><b>${tf ? '선택한 상태의 터미널이 없습니다' : '열려 있는 터미널이 없습니다'}</b><div class="empty">${tf ? '다른 상태 탭을 선택하거나 새 터미널을 열어보세요.' : '우측 상단 ＋ 새 터미널 버튼으로 세션을 시작하세요.'}</div></div>`;
     } else if (state.termsView === 'list') {
       const rows = mergedActive.map((entry) => {
@@ -871,7 +880,11 @@ function paintTermsBody() {
     } else {
       body = `<div class="grid">${mergedActive.map((e) => (e.kind === 'term' ? termCardHTML(e.item) : conCardHTML(e.item))).join('')}</div>`;
     }
-    host.innerHTML = `${controls}${body}`;
+    const apiRows = shownChats.map(chat => `<button type="button" class="ghost m-row" data-open-api-chat="${esc(chat.sessionId)}">
+      ${agentIcon(chat.agent === 'gemini' ? 'bot' : chat.agent)}<span class="m-row-main"><span class="m-row-t">${esc(chat.title || '새 대화')}</span>
+      <span class="m-row-s">${esc(chat.accountId || providerName(chat.agent))}${Object.hasOwn(finishedLabels, chat.status) && chat.mtime ? ` · <span data-session-age>${esc(ago(chat.mtime))}</span>` : ''}</span></span>
+      ${Object.hasOwn(finishedLabels, chat.status) ? `<span class="srow-tag${chat.status === 'done' ? ' done' : ''}">` + finishedLabels[chat.status] + '</span>' : sideLiveStateTag(chat.status === 'waiting' ? 'approval' : 'busy')}</button>`).join('');
+    host.innerHTML = `${controls}${apiRows ? `<div class="sheet">${apiRows}</div>` : ''}${body}`;
     if (focusedFilter !== undefined) {
       [...host.querySelectorAll('[data-tview-filt]')].find(button => button.dataset.tviewFilt === focusedFilter)
         ?.focus({ preventScroll: true });
@@ -1033,6 +1046,8 @@ function viewTerms() {
     if (e.target.closest('#btnCleanExited')) {
       return openTerminalCleanup(() => { if (state.sel.kind === 'terms') viewTerms(); });
     }
+    const apiChat = e.target.closest('[data-open-api-chat]');
+    if (apiChat) return select({ kind: 'recent', id: apiChat.dataset.openApiChat });
     const closeBtn = e.target.closest('[data-term-close]');
     if (closeBtn) {
       e.stopPropagation();

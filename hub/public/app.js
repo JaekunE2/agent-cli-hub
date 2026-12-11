@@ -101,7 +101,7 @@ function select(sel, tab, persistTab = false) {
     $('#view').animate([{ opacity: 0.78 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
   }
   if (sel.kind === 'schedules') return viewSchedules();
-  if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : '' });
+  if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : sel.focusSection });
   if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
   if (sel.kind === 'structured' && typeof viewStructuredChat === 'function') return viewStructuredChat(sel);
   return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
@@ -616,10 +616,12 @@ document.addEventListener('keydown', async e => {
     const termId = kind === 'term' ? String(id) : '';
     const consoleWindow = kind === 'console' && state.consoles.find(c => String(c.id) === String(id));
     const consoleSession = consoleWindow && sessionOfConsole(consoleWindow);
+    const apiChat = kind === 'structured' || kind === 'gemini' ||
+      (kind === 'recent' && /^(?:chat|gemini)-[0-9a-f-]{36}$/i.test(id || ''));
     const sessionId = termId ? resolveTermSessionId(state.terms.find(t => String(t.id) === termId))
-      : ['recent', 'session'].includes(kind) ? id : kind === 'console' ? (consoleSession?.sessionId || session) : '';
+      : apiChat || ['recent', 'session'].includes(kind) ? id : kind === 'console' ? (consoleSession?.sessionId || session) : '';
     if (!termId && !sessionId) return toast('터미널 창을 열 세션을 먼저 선택하세요.', 3500);
-    const cwd = currentViewCwd() || consoleSession?.cwd || (sessionId && recentSession(sessionId)?.cwd) || '';
+    const cwd = apiChat ? '' : currentViewCwd() || consoleSession?.cwd || (sessionId && recentSession(sessionId)?.cwd) || '';
     await refreshOverview();
     if (gen !== viewGen) return;
     let term = state.terms.find(t => t.exited === null && !t.agent && t.windowParent
@@ -650,10 +652,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   let savedKind = 'claude';
   try { savedKind = localStorage.getItem('ach.lastNewTermKind') || 'claude'; } catch {}
   const preferredKind = initialKind || savedKind || 'claude';
-  const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor'].includes(kind);
+  const agentKind = (kind) => ['claude', 'codex', 'agy', 'cursor', 'local'].includes(kind);
   const chatAvailable = (!onCreated || groupId) && !windowParent;
   const showGemini = typeof viewGeminiChat === 'function' && chatAvailable;
   const showStructured = typeof viewStructuredChat === 'function' && chatAvailable;
+  const showLocalLlm = showStructured && state.features?.localLlm;
   const usageAccs = Array.isArray(state.usage?.accounts) ? state.usage.accounts : [];
   const agySwapCount = Array.isArray(state.agySwapAccounts) ? state.agySwapAccounts.length : 0;
   const usageKnown = usageAccs.length > 0 || agySwapCount > 0;
@@ -671,7 +674,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     gemini: showGemini && (!usageKnown || geminiCnt > 0),
   };
   let resolvedKind = (groupName && !agentKind(preferredKind)) ||
-    (preferredKind === 'gemini' && !showGemini) ? 'claude' : preferredKind;
+    (preferredKind === 'gemini' && !showGemini) ||
+    (preferredKind === 'local' && !showLocalLlm) ? 'claude' : preferredKind;
   if (resolvedKind in enabledAgent && !enabledAgent[resolvedKind]) {
     resolvedKind = ['claude', 'codex', 'agy', 'gemini', 'cursor'].find((k) => enabledAgent[k]) || 'claude';
   }
@@ -699,14 +703,19 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', agyCnt ? `Google CLI · 계정 ${agyCnt}` : 'Google 에이전트 CLI (agy)', '', enabledAgent.agy)}
         ${agTile('cursor', 'cursor', 'Cursor', cursorCnt ? `cursor-agent · 계정 ${cursorCnt}` : 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (계정 등록 필요)', enabledAgent.cursor)}
       </div>
+      ${showStructured ? `<label class="nt-chat-option" id="nStructuredRow" hidden>
+        <input type="checkbox" id="nStructured" aria-describedby="nStructuredHint">
+        <span class="nt-tile-txt"><span class="nt-tile-name">채팅 화면으로 열기</span>
+          <span class="nt-tile-sub" id="nStructuredHint">터미널 대신 Hub에서 답변과 승인 요청을 확인합니다.</span></span>
+      </label>` : ''}
     </div>
-    ${showGemini ? `<div class="nt-sec">
-      <div class="drw-lbl">API 전용 (로컬 CLI 프로세스 없이 실행)</div>
-      <div class="nt-grid">
-        ${agTile('gemini', 'agy', 'Gemini API', geminiCnt ? `API 키 ${geminiCnt}개 · CLI 없이 바로 대화` : 'API 대화 · CLI로 이어가기', '로컬 CLI 프로세스 없이 API 키만으로 가볍게 대화', enabledAgent.gemini)}
+    ${showGemini || showLocalLlm ? `<div class="nt-sec">
+      <div class="drw-lbl">터미널 없이 채팅</div>
+      <div class="nt-grid nt-grid-chat">
+        ${showGemini ? agTile('gemini', 'agy', 'Gemini API', 'Google 클라우드 · API 키 사용', '', enabledAgent.gemini) : ''}
+        ${showLocalLlm ? agTile('local', 'local', '로컬 LLM', '내 서버에서 실행 · 작업 폴더 파일 편집') : ''}
       </div>
     </div>` : ''}
-    ${showStructured ? '<label class="chat-me-field" id="nStructuredRow"><input type="checkbox" id="nStructured">구조화 채팅</label>' : ''}
     ${groupName ? '' : `<div class="nt-sec">
       <div class="drw-lbl">시스템 터미널 셸${state.researchEnabled ? ' · 자율 연구' : ''}</div>
       <div class="nt-grid shells">
@@ -798,7 +807,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   });
   const updateRemoteTiles = () => {
     const isRemote = !!remoteHostId();
-    const structured = !isRemote && !!$('#nStructured', d)?.checked;
+    const kind = kindOf();
+    const structured = !isRemote && agentKind(kind) && kind !== 'local' && !!$('#nStructured', d)?.checked;
     d.querySelectorAll('input[name=k]').forEach((r) => {
       const tile = r.closest('.nt-tile');
       const origDis = r.dataset.origDisabled === '1';
@@ -877,11 +887,12 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const k = kindOf();
     const isRes = k === 'research';
     const isGemini = k === 'gemini';
+    const isLocal = k === 'local';
     const isAgent = supportsME(k);
     const isRemote = !!remoteHostId() && !isRes && !isGemini;
     const structuredRow = $('#nStructuredRow', d);
     if (structuredRow) {
-      structuredRow.hidden = isRes || isGemini || isRemote || !!$('#nAdmin', d)?.checked;
+      structuredRow.hidden = !agentKind(k) || isLocal || isRemote || !!$('#nAdmin', d)?.checked;
       if (structuredRow.hidden) $('#nStructured', d).checked = false;
     }
     const structured = !!$('#nStructured', d)?.checked;
@@ -890,21 +901,21 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     $('#nRes', d).hidden = !isRes;
     $('#nRes', d).style.display = isRes ? 'flex' : 'none';
     const remoteRow = $('#nRemoteRow', d);
-    if (remoteRow) remoteRow.style.display = isRes || isGemini ? 'none' : 'flex';
+    if (remoteRow) remoteRow.style.display = isRes || isGemini || isLocal ? 'none' : 'flex';
     $('.new-term-options', d).hidden = !isAgent || structured;
     const skipRow = $('#nSkip', d)?.closest('label');
     if (skipRow) skipRow.hidden = !isAgent || structured;
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
-    if (extBtn) extBtn.style.display = isRes || isGemini || groupName || ownedShell || isRemote || structured ? 'none' : '';
+    if (extBtn) extBtn.style.display = isRes || isGemini || isLocal || groupName || ownedShell || isRemote || structured ? 'none' : '';
     const adminBox = $('#nAdmin', d);
     if (adminBox) {
-      adminBox.closest('label').hidden = ownedShell || isGemini || isRemote;
-      if (ownedShell || isGemini || isRemote) adminBox.checked = false;
+      adminBox.closest('label').hidden = ownedShell || isGemini || isLocal || isRemote;
+      if (adminBox.closest('label').hidden) adminBox.checked = false;
     }
     const okBtn = $('#nOk', d);
-    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : structured ? '구조화 채팅 열기' : isRemote ? '원격 세션 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
+    if (okBtn) okBtn.textContent = isRes ? '자율 연구 시작' : isGemini ? 'Gemini API 대화 열기' : isLocal ? '로컬 LLM 채팅 열기' : structured ? '채팅 열기' : isRemote ? '원격 세션 열기' : ($('#nAdmin', d)?.checked ? '관리자 외부 창으로 열기' : '대시보드에서 열기');
     renderRemoteStatus();
   };
   d.querySelectorAll('input[name=k]').forEach((r) => (r.onchange = syncKindUI));
@@ -997,6 +1008,13 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (kind === 'gemini') {
       d.close();
       return select({ kind: 'gemini', cwd: $('#nCwd', d).value.trim(), group: groupId });
+    }
+    if (kind === 'local') {
+      const cwd = $('#nCwd', d).value.trim();
+      if (!cwd) return toast('로컬 LLM이 작업할 폴더를 선택하세요.', 4000, 'danger');
+      launchParams(kind);
+      d.close();
+      return select({ kind: 'structured', agent: kind, cwd, group: groupId });
     }
     if ($('#nStructured', d)?.checked && agentKind(kind) && !remoteHostId()) {
       d.close();
@@ -1167,11 +1185,12 @@ function viewAppearance({ focusSection = '' } = {}) {
             ${[['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'Antigravity'], ['gflow', 'Google Flow']].map(([ag, lbl]) => `
             <div style="display:grid;grid-template-columns:88px repeat(3,minmax(0,1fr));gap:6px;align-items:center">
               <strong style="font-size:12px">${lbl}</strong>
-              <select data-del-acc="${ag}" aria-label="${lbl} 계정"><option value="">자동 / 기본</option></select>
-              <select data-del-model="${ag}" aria-label="${lbl} 모델"><option value="">자동 기본 모델</option></select>
-              <select data-del-effort="${ag}" aria-label="${lbl} 추론 성능"><option value="">기본</option></select>
+              <select data-del-acc="${ag}" aria-label="${esc(`${lbl} ${'계정'}`)}"><option value="">자동 / 기본</option></select>
+              <select data-del-model="${ag}" aria-label="${esc(`${lbl} ${'모델'}`)}"><option value="">자동 기본 모델</option></select>
+              <select data-del-effort="${ag}" aria-label="${esc(`${lbl} ${'추론 성능'}`)}"><option value="">기본</option></select>
             </div>`).join('')}
           </div>
+          <fieldset data-del-api hidden><legend>/after API 검토 모델</legend><p class="ums">선택한 모델은 작업 완료 후 병렬로 검토합니다. API만 실행하려면 <code>/after @api</code>를 사용하세요.</p><div data-del-api-targets></div></fieldset>
           <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
             <label class="row" style="gap:6px">세션당 상한 <input id="delMaxSess" type="number" min="1" max="20" value="3" style="width:64px"></label>
             <label class="row" style="gap:6px">일일 상한 <input id="delMaxDay" type="number" min="1" max="500" value="30" style="width:72px"></label>
@@ -1183,11 +1202,18 @@ function viewAppearance({ focusSection = '' } = {}) {
           </div>
         </form>
       </section>
+      <section class="settings-group" id="settingsLocalLlm" aria-labelledby="sgLocalLlm">
+        <div class="settings-group-hd"><h2 id="sgLocalLlm">로컬 LLM 서버</h2></div>
+        <div class="settings-group-body" data-local-server-settings></div>
+      </section>
       <section class="settings-group" id="settingsOperatorGroup" aria-labelledby="sgOperator">
         <div class="settings-group-hd"><h2 id="sgOperator">관제 세션</h2><span id="opStatusBadgeSlot"></span></div>
         <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
       </section>
     </section></div></div>`;
+  const localSlot = $('[data-local-server-settings]', view);
+  if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
+  if (focusSection === 'local-llm') $('#settingsLocalLlm', view)?.scrollIntoView({ block: 'start' });
   const opSlot = $('#operatorSettingsSlot', view);
   if (opSlot && typeof window.mountOperatorSettings === 'function') {
     window.mountOperatorSettings(opSlot).then(() => {
@@ -1217,11 +1243,26 @@ function viewAppearance({ focusSection = '' } = {}) {
     });
     Promise.all([
       api('/api/delegation/config').catch(() => null),
+      api('/api/local-llm/servers').catch(() => null),
       window.HUB_DIRECT_CLI?.getCandidates ? window.HUB_DIRECT_CLI.getCandidates().catch(() => []) : Promise.resolve([]),
       window.HUB_DIRECT_CLI?.getCliOptions ? window.HUB_DIRECT_CLI.getCliOptions().catch(() => ({})) : Promise.resolve({}),
-    ]).then(([r, cands, cliOpts]) => {
+    ]).then(([r, local, cands, cliOpts]) => {
       const c = r?.config;
       if (!c || !delForm.isConnected) return;
+      const apiTargets = $('[data-del-api-targets]', delForm);
+      apiTargets.dataset.loaded = local ? '1' : '';
+      const selected = new Set((c.afterApi || []).map(item => JSON.stringify([item.serverId, item.model])));
+      for (const server of local?.servers || []) for (const model of server.models || []) {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.name = 'delApiTarget';
+        checkbox.value = JSON.stringify([server.id, model]);
+        checkbox.checked = selected.has(checkbox.value);
+        label.append(checkbox, document.createTextNode(` ${server.label || server.id} · ${model}`));
+        apiTargets.append(label, document.createElement('br'));
+      }
+      $('[data-del-api]', delForm).hidden = !apiTargets.childElementCount;
       window.__hubDelegationConfig = c;
       paintDelMode(c.mode);
       const allowed = new Set(c.allowedAgents || []);
@@ -1257,6 +1298,11 @@ function viewAppearance({ focusSection = '' } = {}) {
       ev.preventDefault();
       const allowedAgents = [...delForm.querySelectorAll('input[name="delAgent"]:checked')].map((x) => x.value);
       const stEl = $('#delStatus', delForm);
+      const afterApi = [...delForm.querySelectorAll('input[name="delApiTarget"]:checked')].map(input => {
+        const [serverId, model] = JSON.parse(input.value);
+        return { serverId, model };
+      });
+      if (afterApi.length > 8) { stEl.textContent = 'API 검토 모델은 최대 8개까지 선택할 수 있습니다.'; return; }
       const accounts = {}, models = {}, efforts = {};
       for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
         const av = delForm.querySelector(`[data-del-acc="${ag}"]`)?.value || '';
@@ -1270,6 +1316,7 @@ function viewAppearance({ focusSection = '' } = {}) {
           body: {
             mode: curDelMode,
             allowedAgents,
+            ...($('[data-del-api-targets]', delForm).dataset.loaded ? { afterApi } : {}),
             maxCallsPerSession: Number($('#delMaxSess', delForm)?.value || 3),
             maxCallsPerDay: Number($('#delMaxDay', delForm)?.value || 30),
             redactSecrets: !!$('#delRedact', delForm)?.checked,
@@ -1561,7 +1608,10 @@ if (sideResize) {
 }
 $('#btnSideMore').onclick = (e) => {
   e.stopPropagation();
-  openMoreMenu(e.currentTarget, [
+  const opener = e.currentTarget;
+  openMoreMenu(opener, [
+    { label: 'Windows Sandbox', icon: ICO.monitor || ICO.terminal, onClick: () => openSandboxDialog(opener) },
+    { divider: true },
     {
       label: desktopInvoke
         ? (state.notifyEnabled ? '✓ 작업 완료·확인 필요 알림 켜짐' : '작업 완료·확인 필요 알림 켜기')
@@ -1691,6 +1741,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       window.HUB_UX?.syncGpuChip?.();
     },
     recent: () => { if (!document.hidden) return refreshRecent(); },
+    'project-reply': event => {
+      for (const host of document.querySelectorAll('[data-project-reply]')) host.onProjectReply?.(event);
+    },
     direct: (event) => {
       if (!document.hidden && ((event.sessionId && String(event.sessionId) === String(currentSessionId())) ||
           (state.sel.kind === 'term' && String(event.termId) === String(state.sel.id)))) $('.chat-scroll')?._triggerPoll?.();

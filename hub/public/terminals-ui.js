@@ -327,11 +327,22 @@ const PTY_KEYS = { enter: '\r', esc: '\x1b', tab: '\t', 'shift+tab': '\x1b[Z', u
 async function copyText(text) {
   if (!text) return toast('복사할 내용이 없습니다');
   try {
-    if (window.isSecureContext && navigator.clipboard) await navigator.clipboard.writeText(text);
-    else {
+    let copied = false;
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+    }
+    if (!copied) {
+      const focused = document.activeElement;
       const ta = document.createElement('textarea');
       ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      document.body.appendChild(ta);
+      try {
+        ta.select();
+        if (!document.execCommand('copy')) throw new Error('클립보드에 쓸 수 없습니다.');
+      } finally {
+        ta.remove();
+        focused?.focus({ preventScroll: true });
+      }
     }
     toast(`복사됨 (${text.length.toLocaleString()}자)`);
   } catch (e) { toast('복사 실패: ' + e.message); }
@@ -352,12 +363,14 @@ function getTuiKeysOpen() {
 function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = null, embedded = false }) {
   if (!hostEl) return;
   const termId = t?.id || state.sel.id;
+  const copyIdLabel = '터미널 ID 복사';
+  const copyIdTooltip = esc(`${copyIdLabel} (t:${termId})`);
   let dockCollapsed = chatHost ? true : termInputCollapsed;
   const keysOpen = getTuiKeysOpen();
   hostEl.innerHTML = `<div class="full"><div class="tool-stream-host" id="termToolStreamHost" hidden></div><div id="termwrap"><div class="termhint" id="termConnectionStatus" role="status" hidden></div><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnTermFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
     <div class="term-dock">
       <div class="tdock-bar">
-        <button type="button" class="ghost btn-sm" id="tTermIdBadge" title="클릭하여 터미널 ID (t:${esc(termId)}) 복사" aria-label="터미널 ID t:${esc(termId)} 복사"><code>t:${esc(termId)}</code></button>
+        <button type="button" class="ghost btn-sm" id="tTermIdBadge" title="${copyIdTooltip}" aria-label="${copyIdTooltip}"><code>t:${esc(termId)}</code></button>
         <button class="ghost btn-sm" id="tDockToggle" aria-expanded="${!dockCollapsed}" title="하단 프롬프트 작성창 접기/펼치기">${dockCollapsed ? `${ICO.chevUp} 터미널 입력` : `${ICO.chevDown} 터미널 입력`}</button>
         <div class="tdock-tools">
           <label class="filebtn" title="이 PC의 파일·스크린샷 첨부 → 경로 자동 입력 (드래그/Ctrl+V 가능)">${ICO.clip}<span>파일 첨부</span><input type="file" class="fpick" multiple hidden></label>
@@ -866,9 +879,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     const cursor = chatSendCursor(chatHost);
     try {
       const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
-      const r = await api('/api/term/send', { method: 'POST', body: { id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true, nativeSlash: Boolean(nativeCommand && !isPromptSlash) } });
+      const r = await api('/api/term/send', { method: 'POST', body: {
+        id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+        nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
+      } });
       if (!r.ok) throw new Error(r.error);
-      if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
+      if (r.queued) void refreshOverview();
+      else if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
       tin.value = [v, tin.value].filter(Boolean).join('\n');
@@ -994,7 +1011,7 @@ function viewTerm() {
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
     <div class="session-meta">${sessionOriginButton(t?.branch)}${branchTagHTML(t?.branch)}${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
-    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
   paintActiveTermStatus();
 
@@ -1005,6 +1022,17 @@ function viewTerm() {
   };
   $('#bar h2')?.addEventListener('dblclick', doRenameTerm);
   $('#bar').onclick = async (e) => {
+    const remote = e.target.closest('#btnRemoteReattach');
+    if (remote) {
+      remote.disabled = true;
+      try {
+        const result = await api('/api/term/remote-reattach', { method: 'POST', requireOk: true, body: { id } });
+        await refreshOverview();
+        if (gen === viewGen) select({ kind: 'term', id: String(result.id) }, 'term');
+      } catch (error) { toast(error.message, 5000, 'danger'); }
+      finally { remote.disabled = false; }
+      return;
+    }
     const wake = e.target.closest('#btnWakeTerm');
     if (wake) {
       wake.disabled = true;

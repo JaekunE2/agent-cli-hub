@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { canCloseDormantTerm, IDLE_MS } = require('./dormant-term-cleanup');
+const { canCloseDormantTerm, terminalActivityAt, IDLE_MS } = require('./dormant-term-cleanup');
 const { composerText, isPlaceholder } = require('./prompt-submission');
 const { hasAgyCliConversation } = require('./agy-session');
 
@@ -17,6 +17,23 @@ function hasNativeRecord(hub, agent, sessionId) {
   if (agent === 'agy') return hasAgyCliConversation(sessionId);
   const doc = hub.index.get(sessionId);
   return doc?.agent === agent && !doc.auto && fs.existsSync(doc.file || '');
+}
+
+function hasEmptyComposer(hub, term) {
+  const rows = Math.max(40, term.rows);
+  const draft = composerText(hub.stripAnsi(hub.readTermForInput(term, rows).join('\n')), hub.termCursorLine(term, rows));
+  return draft === '' || (draft !== null && isPlaceholder(draft));
+}
+
+function canDeferTerminalRecovery(hub, term, info, sessionId) {
+  const activity = terminalActivityAt(info);
+  if (!activity || Date.now() - activity < IDLE_MS || info.status !== 'idle' || info.exited !== null
+    || info.restoring || info.startupBlock || info.needsInput || info.queuedChatCount || info.directBusy
+    || term.meta.operator || term.meta.projectTask || term.meta.projectMerge || term.meta.remoteRun
+    || term.research || term.meta.research || term._promptSubmission || term._queuedChatSubmitting) return false;
+  if (!executables[info.agent] || !hasNativeRecord(hub, info.agent, sessionId)
+    || hub.hasTerminalSchedule?.(term, sessionId)) return false;
+  return hub.inputReady(term) && hasEmptyComposer(hub, term);
 }
 
 async function hibernateTerm(hub, term, startedAt) {
@@ -42,9 +59,7 @@ async function hibernateTerm(hub, term, startedAt) {
       || [...term.clients].some(ws => !ws.readOnlyTermViewer && !ws.hiddenTermViewer)
       || !snapshot.buf.endsWith(term.buf.slice(-4096)) || !term.buf
       || !hub.inputReady(term) || (agent === 'codex' && hub.codexTurnActive(term) !== false)) return false;
-    const rows = Math.max(40, term.rows);
-    const draft = composerText(hub.stripAnsi(hub.readTermForInput(term, rows).join('\n')), hub.termCursorLine(term, rows));
-    if (draft !== '' && (draft === null || !isPlaceholder(draft))) return false;
+    if (!hasEmptyComposer(hub, term)) return false;
     await hub.workspaceExecution?.guardTerm(term);
     if (term._interactiveInputSeq !== sameInput || term._promptSubmission || term._queuedChatSubmitting
       || term.exited !== null || hub.terms.get(term.id) !== term || hub.hasTerminalSchedule?.(term, sessionId)) return false;
@@ -57,4 +72,4 @@ async function hibernateTerm(hub, term, startedAt) {
   }
 }
 
-module.exports = { hibernateTerm, hasNativeRecord };
+module.exports = { hibernateTerm, hasNativeRecord, canDeferTerminalRecovery };

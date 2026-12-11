@@ -30,6 +30,7 @@ function readSession(file, pid) {
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 const AGY_BUSY_RE = /esc to (?:cancel|interrupt)|ctrl\+c to (?:cancel|interrupt|stop)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|(?:thinking|working|running|generating)(?:\.\.\.|…)/i;
+const AGY_COMMAND_PROGRESS_RE = /^[ \t]*[\u2801-\u28ff][ \t]+Running command(?:\.\.\.|…)(?:[ \t]+\d+\S*)?[ \t]*$/im;
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 function stripAnsi(s) {
@@ -38,11 +39,11 @@ function stripAnsi(s) {
 
 function agyStatusFromScreen(screen, { exited = null, background = false, lastOutputAt = 0, lastResizeAt = 0, spawnedAt = 0, now = Date.now() } = {}) {
   if (exited !== null) return 'exited';
-  const raw = String(screen || '');
+  const raw = stripAnsi(screen);
   const tail = raw.split(/\r?\n/).slice(-8).join('\n');
   const hasCancel = /esc to (?:cancel|interrupt)|ctrl\+c to (?:cancel|interrupt|stop)/i.test(tail);
   const hasPrompt = /^\s*>\s*$/m.test(tail);
-  if (background) return 'busy';
+  if (background || AGY_COMMAND_PROGRESS_RE.test(tail)) return 'busy';
   if (hasPrompt && !hasCancel) return 'idle';
   if (AGY_BUSY_RE.test(raw)) return 'busy';
   const resizeQuiet = lastResizeAt && now - lastResizeAt < 2500;

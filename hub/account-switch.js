@@ -11,7 +11,7 @@ const { spawn, execFile } = require('child_process');
 const { randomUUID } = require('node:crypto');
 const { handoffChanges } = require('./handoff-changes');
 const { dispatchTerminalPrompt, waitForTerminalInput } = require('./term-manager');
-const { createAgyQuotaService } = require('./agy-quota');
+const { createAgyQuotaService, agyGroupHeadroom, agyQuotaGroupForModel, bestAgyQuotaGroup } = require('./agy-quota');
 const { findAgySwapExe, createAgySwapService } = require('./agy-swap');
 const { writeNativeClaudeSession, writeNativeCodexSession, readAgyConversationTurns } = require('./conversation-branches');
 
@@ -109,6 +109,7 @@ function createAccountSwitchService(hub) {
           id: a.id, provider: a.provider, label: a.label, plan: a.plan, ok: a.ok, live: a.live,
           email: a.email, error: a.error, notes: a.notes || [], fetchedAt: a.fetchedAt,
           billing: a.billing ? { label: a.billing.label, at: a.billing.at } : null,
+          codexHasCredits: a.codexHasCredits,
           meters: (a.meters || []).map((m) => ({ name: m.name, usedPercent: m.usedPercent, resetsAt: m.resetsAt, detail: m.detail, headline: m.headline })),
         })),
       };
@@ -217,7 +218,9 @@ function createAccountSwitchService(hub) {
     const cur = currentId ? (ranked.find((a) => a.id === currentId) || (currentId === 'auto-codex' ? ranked.find((a) => a.main) : null)) : null;
     const out = ranked.map((a) => {
       const current = !!cur && (a.id === cur.id || (!!cur.email && a.email === cur.email));
-      return { id: a.id, agent: 'codex', provider: 'ChatGPT (Codex)', label: a.label || a.email, email: a.email, fiveH: a.fiveH, weekly: a.weekly, score: a.score, reset: a.reset, current, sameAccount: current && a.id !== cur.id, usable: a.usable };
+      const creditOnly = a.creditOnly && !u.stale;
+      const label = a.label || a.email;
+      return { id: a.id, agent: 'codex', provider: 'ChatGPT (Codex)', label: creditOnly ? `${label} (크레딧 사용)` : label, email: a.email, fiveH: a.fiveH, weekly: a.weekly, score: a.score, reset: a.reset, current, sameAccount: current && a.id !== cur.id, usable: a.usable || creditOnly, creditOnly };
     });
     const best = recommendedAccount(out, 'codex', { stale: !!u.stale });
     if (best) best.best = true;
@@ -251,38 +254,37 @@ function createAccountSwitchService(hub) {
       try { swapAccounts = (await agySwap.refresh({ force: false })).accounts || []; } catch {}
     }
     const agyQ = agyQuota.get();
-    const agyG0 = agyQ?.groups?.[0];
-    const agyFiveH = agyG0?.fiveH ?? null;
-    const agyWeekly = agyG0?.weekly ?? null;
     const agyStale = !agyQ?.fetchedAt || (Date.now() - Date.parse(agyQ.fetchedAt)) > 6 * 3600e3;
-    const agyScore = (!agyStale && (agyFiveH != null || agyWeekly != null)) ? Math.min(100 - (agyFiveH ?? 0), 100 - (agyWeekly ?? 0)) : 80;
+    const agyGroups = agyStale ? [] : agyQ.groups;
+    const agyGroup = bestAgyQuotaGroup(agyGroups);
+    const agyScore = agyGroup ? agyGroupHeadroom(agyGroup) : 80;
     const swapCands = swapAccounts.map((a) => {
-      const g0 = a.groups?.[0];
-      const fiveH = g0?.fiveH ?? null;
-      const weekly = g0?.weekly ?? null;
-      const known = fiveH != null || weekly != null;
-      const score = known ? Math.min(100 - (fiveH ?? 0), 100 - (weekly ?? 0)) : 80;
+      const quotaGroup = bestAgyQuotaGroup(a.groups);
+      const score = quotaGroup ? agyGroupHeadroom(quotaGroup) : 80;
       const current = isLive && sourceAgent === 'agy' && (curAgyEmail ? curAgyEmail.toLowerCase() === a.email.toLowerCase() : (curAgyId === a.id || (curAgyId === 'agy-cli' && a.active)));
       return {
         id: a.id, agent: 'agy', provider: 'Antigravity (agy-swap)',
         label: a.name ? `${a.name} (${a.email})` : a.email, email: a.email,
-        fiveH, weekly, score, reset: g0?.fiveHResetAt || null, active: !!a.active,
-        current, sameAccount: false, usable: !known || score > 0,
+        fiveH: quotaGroup?.fiveH ?? null, weekly: quotaGroup?.weekly ?? null,
+        score, reset: quotaGroup?.fiveHResetAt || null, active: !!a.active,
+        current, sameAccount: false, usable: score > 0, quotaGroups: a.groups,
       };
     });
     const agyCands = [
       ...(swapCands.length ? swapCands : [{
         id: 'agy-cli', agent: 'agy', provider: 'Antigravity (Gemini)',
         label: agyQ?.account ? `Antigravity (${agyQ.account})` : 'Antigravity IDE / CLI',
-        fiveH: agyFiveH, weekly: agyWeekly, score: agyScore,
-        current: curAgyId === 'agy-cli', sameAccount: false, usable: agyStale || agyScore > 0,
+        fiveH: agyGroup?.fiveH ?? null, weekly: agyGroup?.weekly ?? null, score: agyScore,
+        reset: agyGroup?.fiveHResetAt || null,
+        current: curAgyId === 'agy-cli', sameAccount: false, usable: agyScore > 0,
+        quotaGroups: agyGroups,
       }]),
       ...geminiAccounts().map((g) => {
         const gu = (u.accounts || []).find((a) => a.id === g.id);
         return {
           id: g.id, agent: 'agy', provider: 'Gemini (Antigravity)',
           label: `${g.label} (Gemini)`,
-          fiveH: agyFiveH, weekly: agyWeekly, score: agyScore,
+          fiveH: null, weekly: null, score: 80,
           current: curAgyId === g.id, sameAccount: false, usable: gu?.ok !== false,
         };
       }),
@@ -412,46 +414,63 @@ function createAccountSwitchService(hub) {
     try { fs.mkdirSync(path.join(baseDir, 'notify'), { recursive: true }); fs.writeFileSync(path.join(baseDir, 'notify', `switch-followup-${Date.now()}.json`), JSON.stringify({ html: msg })); } catch {}
   }
 
-  async function switchAccount({ sessionId, termId, account = 'auto', sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, geminiSource = null) {
+  async function switchAccount({ sessionId, termId, account = 'auto', requestedAgent, sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, apiSource = null) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
     if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
     if (termId && (!t0 || t0.exited !== null)) return { ok: false, error: '터미널이 이미 전환되었거나 종료되었습니다. 목록을 새로고침하세요.' };
-    let sid = geminiSource?.id || sessionId || (t0 && hub.termSessionId(t0)) || '';
-    if (!geminiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
-    const d = geminiSource || (sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null));
+    let sid = apiSource?.id || sessionId || (t0 && hub.termSessionId(t0)) || '';
+    if (!apiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
+    const d = apiSource || (sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null));
     if (workHandoff && !d && !t0) return { ok: false, error: '이어갈 원본 세션을 찾을 수 없습니다.' };
     if (d) { sid = sid || d.id; if (d.file) await index.updateFile(d.file); }
 
-    const cons = geminiSource ? [] : (await hub.helperCall({ op: 'list' })).consoles || [];
-    const loc = sid && !geminiSource ? locateSession(sid, cons) : { live: false };
-    const { candidates, sourceAgent: cliSourceAgent, stale } = await allSwitchCandidates({ sessionId: geminiSource ? '' : sid, termId: t0?.id });
-    const sourceAgent = geminiSource ? 'gemini' : cliSourceAgent;
+    const cons = apiSource ? [] : (await hub.helperCall({ op: 'list' })).consoles || [];
+    const loc = sid && !apiSource ? locateSession(sid, cons) : { live: false };
+    const { candidates, sourceAgent: cliSourceAgent, stale } = await allSwitchCandidates({ sessionId: apiSource ? '' : sid, termId: t0?.id });
+    const sourceAgent = apiSource ? apiSource.agent || 'gemini' : cliSourceAgent;
     const reqME = cleanModelEffort(model, effort);
     const cliDirect = /^__cli__:(claude|codex|agy)$/.exec(String(account || ''));
     const pick = account === 'auto'
       ? recommendedAccount(candidates, sourceAgent, { allowCrossAgent: !sameAgentOnly && config.switchCrossAgentAuto === true, stale })
       : cliDirect
         ? (candidates.find((c) => c.agent === cliDirect[1] && c.current) || candidates.find((c) => c.agent === cliDirect[1]) || { id: 'default', agent: cliDirect[1], label: `${cliDirect[1]} (기본)` })
-        : candidates.find((c) => c.id === account);
+        : candidates.find((c) => c.id === account && (!requestedAgent || c.agent === requestedAgent));
     if (!pick) return { ok: false, error: account === 'auto' ? '여유 있는 다른 계정이 없습니다 (AI 사용량 확인)' : '선택한 계정을 찾을 수 없습니다' };
     if (!cliDirect && !pick.usable) return { ok: false, error: '선택한 계정의 한도가 소진됐거나 사용량 조회에 실패했습니다. 다른 계정을 선택하세요.' };
 
     const targetAgent = pick.agent || 'claude';
-    if (geminiSource && targetAgent === 'agy' && hub.agyEnabled === false) return { ok: false, error: 'Antigravity CLI가 비활성화되어 있습니다.' };
+    if (requestedAgent && targetAgent !== requestedAgent) return { ok: false, error: '선택한 CLI에 해당하는 계정을 찾을 수 없습니다.' };
+    if (apiSource && targetAgent === 'agy' && hub.agyEnabled === false) return { ok: false, error: 'Antigravity CLI가 비활성화되어 있습니다.' };
     if (workHandoff && (targetAgent === sourceAgent || openMode !== 'dashboard')) {
       return { ok: false, error: '다른 CLI와 대시보드 터미널을 선택하세요.' };
+    }
+    const savedME = accountPrefs.getForAccount(pick.id, targetAgent);
+    const useME = cleanModelEffort(model === undefined ? savedME.model : reqME.model, effort === undefined ? savedME.effort : reqME.effort);
+    let launchModel = useME.model;
+    if (targetAgent === 'agy' && pick.quotaGroups?.length) {
+      const groups = pick.quotaGroups;
+      const defaultModel = launchModel || readAgyConfigDefaults().model || 'gemini';
+      const group = agyQuotaGroupForModel(groups, defaultModel);
+      if (group && agyGroupHeadroom(group) <= 0) {
+        if (launchModel) return { ok: false, error: '선택한 AGY 모델 그룹의 한도가 소진됐습니다. 여유가 있는 다른 모델을 선택하세요.' };
+        launchModel = agyCliModels().find(({ id }) => {
+          const alternative = agyQuotaGroupForModel(groups, id);
+          return alternative && agyGroupHeadroom(alternative) > 0;
+        })?.id;
+        if (!launchModel) return { ok: false, error: 'AGY 기본 모델의 한도가 소진됐습니다. 여유가 있는 모델을 직접 선택하세요.' };
+      }
     }
     if (workHandoff) { cont = true; skip = false; }
     const { hasAgyCliConversation } = require('./agy-session');
     const canNativeAgy = targetAgent !== 'agy' || (Boolean(sid) && hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
     const branches = hub.conversationBranches;
-    const customTitle = !geminiSource
+    const customTitle = !apiSource
       ? (sid && branches?.hasTitleSetting(sid) ? branches.getTitle(sid) : t0?.meta?.customTitle)
       : undefined;
     const originTitle = (customTitle || d?.title || d?.firstPrompt?.split('\n')[0] || '').trim();
     const execution = hub.workspaceExecution;
-    const workspaceSource = geminiSource ? undefined : t0 ? execution?.forTerm(t0) : execution?.native(nativeFolderKey(sourceAgent, sid));
+    const workspaceSource = apiSource ? undefined : t0 ? execution?.forTerm(t0) : execution?.native(nativeFolderKey(sourceAgent, sid));
     const workspacePlan = () => execution?.plan({ source: workspaceSource,
       resumeKey: samePlatform ? nativeFolderKey(targetAgent, sid) : '',
       external: openMode === 'external' || openMode === 'ide', skipPermissions: skip });
@@ -459,8 +478,6 @@ function createAccountSwitchService(hub) {
     const allowBypass = !workspaceLaunch && (skip === undefined || skip);
     if (workspaceLaunch && targetAgent === 'codex') resolveLaunchFolders({ cli: targetAgent, ...codexLaunch(), plan: workspaceLaunch });
     if (samePlatform && t0 && workspaceLaunch) await execution.guardTerm(t0);
-    const savedME = accountPrefs.getForAccount(pick.id, targetAgent);
-    const useME = cleanModelEffort(model === undefined ? savedME.model : reqME.model, effort === undefined ? savedME.effort : reqME.effort);
     if (model !== undefined || effort !== undefined) accountPrefs.save({ account: pick.id, agent: targetAgent, model: useME.model, effort: useME.effort });
     const cwd = workspaceLaunch?.row.primary.path || d?.cwd || t0?.cwd || loc.s?.cwd || os.homedir();
 
@@ -509,7 +526,7 @@ function createAccountSwitchService(hub) {
       }
     }
     const effectiveFollowUp = followUp && String(followUp).trim() ? String(followUp).trim() : (cont ? '계속 진행해' : '');
-    const nativeInitialPrompt = nativeConverted ? ((geminiSource || work) && handoffPrompt ? handoffPrompt : effectiveFollowUp) : '';
+    const nativeInitialPrompt = nativeConverted ? ((apiSource || work) && handoffPrompt ? handoffPrompt : effectiveFollowUp) : '';
 
     const verifySameClaude = sameAgentOnly && samePlatform && targetAgent === 'claude' && cont && !!sid && openMode === 'dashboard';
     const verifyHandoff = verifySameClaude || ((workHandoff || verifyFollowUp === true) && !!(nativeConverted ? nativeInitialPrompt : handoffPrompt) && openMode === 'dashboard');
@@ -583,7 +600,7 @@ function createAccountSwitchService(hub) {
       }
       if (samePlatform && sid) args.push('--conversation', sid);
       if (allowBypass) args.push('--dangerously-skip-permissions');
-      args.push(...cliModelEffortArgs('agy', useME.model, useME.effort));
+      args.push(...cliModelEffortArgs('agy', launchModel, useME.effort));
       // Never combine --conversation <sid> with --prompt-interactive: AGY CLI fires HandleUserInput before
       // the resumed conversation finishes activating, aborting the resume and creating a blank conversation.
       const agyPrompt = !samePlatform ? handoffPrompt : null;
@@ -622,16 +639,16 @@ function createAccountSwitchService(hub) {
     const t = hub.createTerm({
       cwd, cmd, args, env, title, customTitle,
       account: { id: pick.id, label: pick.label, kind: targetAgent, ...(pick.email ? { email: pick.email } : {}) },
-      model: useME.model, effort: useME.effort, research: project ? project.dir : null,
+      model: launchModel, effort: useME.effort, research: project ? project.dir : null,
       projectTask: inheritedProjectTask || undefined,
       projectPrompt: inheritedProjectTask ? (handoffPrompt ? fingerprint(handoffPrompt) : t0?.meta?.projectPrompt) : undefined,
       workspaceLaunch, workspaceCli: targetAgent,
     });
-    if (geminiSource) {
+    if (apiSource) {
       const spawned = await t.spawnResult;
       if (!spawned?.ok) return { ok: false, error: spawned?.error || 'CLI 터미널을 열 수 없습니다.' };
     }
-    if (!geminiSource) {
+    if (!apiSource) {
       const groups = hub.loadSessionGroups?.();
       const assignments = groups?.assignments;
       const sourceTerm = t0 || matchingTerms[0];
@@ -791,6 +808,42 @@ function createAccountSwitchService(hub) {
     } catch { return { model: '', effort: '' }; }
   }
 
+  function agyCliModels() {
+    const agyDefaultModels = [
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+      { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
+      { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+      { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+      { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+      { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+      { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+      { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+      { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+      { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
+      { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+      { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
+      { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+      { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+      { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+      { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
+    ];
+    return [
+      ...(agyModelsCache.models || []),
+      ...agyDefaultModels,
+    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
+  }
+
   function projectCliOptions() {
     const cx = readCodexConfigDefaults();
     const cxCache = readCodexModelsCache();
@@ -823,43 +876,11 @@ function createAccountSwitchService(hub) {
       ...claudeStatic,
       ...readClaudeRecentModels().map((id) => ({ id, label: id })),
     ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
-    const agyDefaultModels = [
-      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-      { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-      { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
-      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-      { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
-      { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
-      { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
-      { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
-      { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
-      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-      { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-      { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-      { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
-      { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
-      { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
-      { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-      { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
-      { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-      { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
-      { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
-      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
-      { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
-      { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
-      { id: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
-    ];
+    const agyCfg = readAgyConfigDefaults();
     if (hub.agyEnabled !== false && (!agyModelsCache.models || Date.now() - agyModelsCache.at > 15 * 60_000)) {
       refreshAgyModelsCache().catch(() => {});
     }
-    const agyCfg = readAgyConfigDefaults();
-    const agyModels = [
-      ...(agyModelsCache.models?.length ? agyModelsCache.models : agyDefaultModels),
-      ...agyDefaultModels,
-    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
+    const agyModels = agyCliModels();
     const mapEff = (ids) => [...new Set(ids)].map((id) => ({ id, label: EFFORT_LABELS[id] || id }));
     return {
       codex: { models: cxModels, efforts: mapEff(cxEffortIds), defaultModel: cx.model, defaultEffort: cx.effort },

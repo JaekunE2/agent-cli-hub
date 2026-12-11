@@ -32,7 +32,12 @@ test('four project launch paths apply and persist the same Vault resources', asy
       ? { tasks: [{ title: 'Demo', detail: 'Verify Vault', after: [] }, { title: 'Next', detail: 'Verify history', after: [1] }] }
       : { verdict: 'APPROVE', reason: 'fixture' };
     queueMicrotask(() => {
-      child.stdout.end(JSON.stringify({ structured_output, result: 'fixture' }));
+      if (args.includes('stream-json')) {
+        child.stdout.end([
+          { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'fixture' } } },
+          { type: 'result', result: 'fixture' },
+        ].map(event => JSON.stringify(event)).join('\n'));
+      } else child.stdout.end(JSON.stringify({ structured_output, result: 'fixture' }));
       child.emit('close', 0);
     });
     return child;

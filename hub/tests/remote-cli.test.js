@@ -11,6 +11,22 @@ function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hub-remote-cli-test-'));
 }
 
+test('remote recovery attaches only to the same recorded tmux session and never starts a replacement', async t => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mgr = createRemoteCliManager({ dir, config: { gpu: { servers: [{ id: 'host', ssh: 'fixture@localhost' }] } } });
+  const record = { hostId: 'host', cli: 'codex', tmuxSession: 'hub-codex-112233aabbcc' };
+  const ready = (server, command) => {
+    assert.equal(server.id, 'host');
+    assert.equal(command, "tmux has-session -t '=hub-codex-112233aabbcc'");
+    return { ok: true };
+  };
+  const result = await mgr.reattach(record, ready);
+  assert.equal(result.args.at(-1), "tmux attach-session -t '=hub-codex-112233aabbcc'");
+  await assert.rejects(mgr.reattach(record, () => ({ ok: false })), { status: 409 });
+  await assert.rejects(mgr.reattach({ ...record, tmuxSession: 'other-session' }, ready), { status: 404 });
+});
+
 test('SUPPORTED_REMOTE_CLIS allows only claude and codex', () => {
   assert.deepEqual([...SUPPORTED_REMOTE_CLIS].sort(), ['claude', 'codex']);
 });

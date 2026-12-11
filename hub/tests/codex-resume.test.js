@@ -163,6 +163,7 @@ test('missing Codex lineage hands available history and the exact follow-up to a
 });
 
 test('a session reference snapshots visible conversation text without launching a terminal', async t => {
+  const chatId = 'chat-10000000-0000-7000-8000-000000000001';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-session-ref-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sid = '10000000-0000-7000-8000-000000000001';
@@ -174,7 +175,9 @@ test('a session reference snapshots visible conversation text without launching 
   const { handleSessionRoutes } = createSessionRoutes({
     baseDir: dir,
     terms: new Map([[term.id, term]]), termSessionId: () => sid,
-    validSessionId: id => id === sid,
+    validSessionId: id => id === sid || id === chatId,
+    structuredChat: { load: id => id === chatId ? { agent: 'local', title: 'Local reference', cwd: dir,
+      messages: [{ role: 'user', text: 'Local question' }, { role: 'assistant', text: 'Local answer' }] } : null },
     projects: { hidden: () => hidden },
     index: { get: () => doc, updateFile: async () => {} },
     sessionDisplayTitle: () => doc.title,
@@ -197,4 +200,9 @@ test('a session reference snapshots visible conversation text without launching 
   assert.doesNotMatch(markdown, /Internal event|Original question/);
   hidden.add(sid);
   assert.equal((await reference({ sessionId: sid })).status, 404);
+  const local = await reference({ sessionId: chatId });
+  assert.equal(local.status, 200);
+  assert.match(fs.readFileSync(local.path, 'utf8'), /Local answer/);
+  hidden.add(chatId);
+  assert.equal((await reference({ sessionId: chatId })).status, 404);
 });

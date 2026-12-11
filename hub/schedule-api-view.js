@@ -17,11 +17,12 @@ function runView(run, local) {
       ...(sessionId ? { sessionId } : {}),
       ...(termId ? { termId } : {}),
       ...(sessionLabel ? { sessionLabel } : {}),
-      cli, accountId, ...(local && { primaryCwd, referenceDirs }),
+      cli, accountId, canVerify: Boolean(primaryCwd), ...(local && { primaryCwd, referenceDirs }),
     };
   }
   return { id, scheduleId, scheduleRevision, trigger, slotAt, createdAt, startedAt, finishedAt,
     durationMs, status, reason, exitCode, sessionId, missedFromAt, missedThroughAt, targetSnapshot: target,
+    ...(run.verificationStatus && { verificationStatus: run.verificationStatus }),
     ...(local && { outputSummary: run.outputSummary, errorSummary: run.errorSummary }) };
 }
 
@@ -38,7 +39,7 @@ function scheduleView(item, local) {
       ...(sessionLabel ? { sessionLabel } : {}),
       cli, accountId, model, effort, ...(local && { referenceDirs }),
     },
-    ...(local && { prompt }) };
+    ...(local && { prompt, ...(item.verification && { verification: item.verification }) }) };
 }
 
 const newestFirst = (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);

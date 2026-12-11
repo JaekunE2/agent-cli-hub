@@ -467,7 +467,9 @@ async function fetchCodex(acc) {
 
   const auth = claims?.['https://api.openai.com/auth'] || {};
   const plan = u.plan_type || auth.chatgpt_plan_type || '';
-  return { plan: plan ? plan[0].toUpperCase() + plan.slice(1) : '', email: claims?.email || u.email, meters, notes };
+  const codexHasCredits = u.credits?.unlimited === true ||
+    (u.credits?.has_credits === true && (u.credits.balance == null || Number(u.credits.balance) > 0));
+  return { plan: plan ? plan[0].toUpperCase() + plan.slice(1) : '', email: claims?.email || u.email, meters, notes, codexHasCredits };
 }
 
 // ---------- OpenAI API (organization costs) ----------

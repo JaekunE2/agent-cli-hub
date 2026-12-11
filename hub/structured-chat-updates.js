@@ -12,12 +12,15 @@ function updateSince(view, query) {
   const append = messages.slice(messagesFrom);
   let completedFrom;
   // The first committed reply may already be visible as streaming text.
-  if (messagesFrom === after && offset > 0 && append[0]?.role === 'assistant' && offset <= append[0].text.length) {
+  if (fields.agent !== 'local' && messagesFrom === after && offset > 0 && append[0]?.role === 'assistant' && offset <= append[0].text.length) {
     completedFrom = offset;
     append[0] = { ...append[0], text: append[0].text.slice(offset) };
   }
   return {
-    ...fields, changed: after !== messages.length || offset !== partial.length || query.get('status') !== fields.status || promptChanged,
+    ...fields, changed: after !== messages.length || offset !== partial.length || query.get('status') !== fields.status ||
+      (query.get('phase') || '') !== (fields.phase || '') || promptChanged ||
+      Number(query.get('toolSeq')) !== (fields.toolSeq || 0) ||
+      (query.get('queue') || '') !== (fields.queue || []).map(item => item.id).join(','),
     messagesFrom, messages: append, ...(completedFrom ? { completedFrom } : {}),
     partialFrom, partial: partial.slice(partialFrom),
     ...(promptChanged ? { prompt: prompt || null } : {}),

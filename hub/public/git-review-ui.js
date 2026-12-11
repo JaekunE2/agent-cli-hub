@@ -196,6 +196,7 @@
               <button type="button" role="tab" class="${activeTab === 'checkpoints' ? 'on' : ''}" data-gr-tab="checkpoints">체크포인트 <span class="seg-cnt">${checkpoints.length}</span></button>
               <button type="button" role="tab" class="${activeTab === 'worktrees' ? 'on' : ''}" data-gr-tab="worktrees">Worktree <span class="seg-cnt">${nonMainWts.length}</span></button>
             </div>
+            ${projectId ? '<button type="button" class="btn-sm" data-gr-ci>PR · CI 확인</button>' : ''}
             <button type="button" class="btn-sm" data-gr-refresh>새로고침</button>
           </div>
         </div>
@@ -247,6 +248,7 @@
       host.onclick = async (e) => {
         const tabBtn = e.target.closest('[data-gr-tab]');
         if (tabBtn) { activeTab = tabBtn.dataset.grTab; return render(); }
+        if (e.target.closest('[data-gr-ci]')) return openProjectCi(projectId);
         if (e.target.closest('[data-gr-refresh]')) return render();
         if (e.target.closest('[data-gr-diff-close]')) {
           selectedFile = null;

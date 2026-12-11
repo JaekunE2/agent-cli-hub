@@ -1,5 +1,6 @@
 const { createHash } = require('crypto');
 const path = require('path');
+const { unwrapChatPrompt } = require('./project-prompt');
 const fingerprint = text => createHash('sha256').update(text.replace(/\r\n/g, '\n').trim()).digest('hex');
 const sessionId = value => typeof value === 'string' && /^[\w-]{8,100}$/.test(value) ? value : null;
 
@@ -24,7 +25,7 @@ function projectSession(term, agent, docs, agySessionId) {
   });
   return matches.length === 1 ? sessionId(matches[0].id) : null;
 }
-function projectDeliveryResult(hub, term) {
+function projectDeliveryResult(hub, term, { includeReply = false } = {}) {
   const at = term.meta?.projectDelivery?.at || term.meta?.spawnedAt;
   const digest = term.meta?.projectDelivery?.digest || term.meta?.projectPrompt;
   const sid = hub.termSessionId?.(term);
@@ -32,12 +33,14 @@ function projectDeliveryResult(hub, term) {
   if (!at || !digest || !messages?.length) return null;
   const lastUser = messages.findLastIndex(m => m.role === 'user');
   const user = messages[lastUser];
-  if (!user?.text || !(Date.parse(user.ts) >= at) || fingerprint(user.text) !== digest) return null;
+  const time = value => typeof value === 'number' ? value : Date.parse(value);
+  if (!user?.text || !(time(user.ts) >= at) ||
+      (fingerprint(user.text) !== digest && fingerprint(unwrapChatPrompt(user.text)) !== digest)) return null;
   const reply = messages.slice(lastUser + 1).findLast(m => m.role === 'assistant'
-    && String(m.text || '').trim() && !/^[⚙❓]/u.test(m.text) && Date.parse(m.ts) >= Date.parse(user.ts));
-  return reply ? { at } : null;
+    && String(m.text || '').trim() && !/^[⚙❓]/u.test(m.text) && time(m.ts) >= time(user.ts));
+  return reply ? { at, ...(includeReply && { text: reply.text }) } : null;
 }
 
-const deliveryError = note => /^(?:전송 중 터미널 입력 상태가 바뀌었습니다\.|CLI 입력창을 확인하지 못했습니다\.|CLI 입력창에서 전송한 내용을 확인하지 못했습니다\.|작업 지시를 제출했지만 CLI가 실행을 시작했다는 신호가 없습니다\.)/.test(note || '');
+const deliveryError = note => /^(?:전송 중 터미널 입력 상태가 바뀌었습니다\.|CLI 입력창을 확인하지 못했습니다\.|CLI 입력창에서 전송한 내용을 확인하지 못했습니다\.|작업 지시를 제출했지만 CLI가 실행을 시작했다는 신호가 없습니다\.|CLI가 확인을 요청하고 있습니다\. 터미널에서 요청 내용을 확인하세요\.)/.test(note || '');
 
 module.exports = { fingerprint, projectSession, sessionId, projectDeliveryResult, deliveryError };

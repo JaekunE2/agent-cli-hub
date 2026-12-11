@@ -215,6 +215,28 @@ test('a hook settings menu is not treated as completed work after a busy indicat
   assert.match(project.tasks[0].reviewNote, /SessionStart.*Esc/);
 });
 
+test('resolved startup confirmation clears only the current working card error', async () => {
+  const note = 'CLI가 확인을 요청하고 있습니다. 터미널에서 요청 내용을 확인하세요.';
+  let project = { id: 'confirmation-recovery', autopilot: true, tasks: [
+    { id: 'task', stage: 'doing', reviewPaused: true, reviewStatus: 'error', reviewNote: note,
+      lastRun: { termId: 'new' } },
+  ] };
+  const term = id => ({ id, exited: null, meta: { projectTask: { projectId: project.id, taskId: 'task' } } });
+  const old = term('old'), current = term('new');
+  const hub = { terms: new Map([[old.id, old], [current.id, current]]), agentOf: () => 'codex',
+    codexStatus: () => 'busy', readTerm: () => ['Working (esc to interrupt)'],
+    projects: { list: () => [project], save: next => { project = next; } } };
+  await checkAutopilotCompletions({ ...hub, terms: new Map([[old.id, old]]) });
+  assert.equal(project.tasks[0].reviewPaused, true);
+  await checkAutopilotCompletions(hub);
+  assert.equal(project.tasks[0].reviewPaused, false);
+  assert.equal(project.tasks[0].reviewNote, '');
+  project.tasks[0] = { ...project.tasks[0], reviewPaused: true, reviewStatus: 'error', reviewNote: 'Tests failed' };
+  await checkAutopilotCompletions(hub);
+  assert.equal(project.tasks[0].reviewNote, 'Tests failed');
+  assert.equal(project.tasks[0].reviewPaused, true);
+});
+
 test('failed delivery of a correction returns the task to work and pauses review', async () => {
   let project = { id: 'retry-error', name: 'Retry', cwd: 'D:\\tmp', autopilot: true,
     tasks: [{ id: 'task', stage: 'doing', kind: 'dev', retryCount: 1 }] };
@@ -582,4 +604,20 @@ test('runPreReviewChecks executes npm.cmd test on Windows without spawn EINVAL',
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('reviewing a repository root runs the tests from its hub package', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-nested-test-gate-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'hub'));
+    fs.writeFileSync(path.join(tmp, 'hub', 'package.json'), JSON.stringify({
+      scripts: { test: 'node -e "console.log(456)"' },
+    }));
+    assert.deepEqual(detectTestCommand(tmp).args, ['--prefix', 'hub', 'test']);
+    const result = await runPreReviewChecks(tmp);
+    assert.equal(result.ran, true);
+    assert.equal(result.ok, true);
+    assert.equal(result.command, 'npm --prefix hub test');
+    assert.match(result.output, /456/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

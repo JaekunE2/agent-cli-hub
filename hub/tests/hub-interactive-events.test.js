@@ -45,7 +45,9 @@ test('session archive, shared snippets, and durable direct calls use server rout
 
   const callId = 'dc-test-1';
   const callPath = '/api/transcript/direct-calls?id=' + sid;
-  const pending = request('/api/transcript/sidechat', { sessionId: sid, callId, agent: 'codex', question: 'Test' });
+  const pending = request('/api/transcript/sidechat', {
+    sessionId: sid, callId, agent: 'codex', question: 'Test', referenceIndex: 1, selectedText: 'Answer',
+  });
   await new Promise(resolve => setImmediate(resolve));
   const live = await request(callPath);
   assert.equal(live.directCalls[0].status, 'running');
@@ -55,6 +57,8 @@ test('session archive, shared snippets, and durable direct calls use server rout
   hub._sidechatJobs.clear();
   const done = await request(callPath + '&directRev=' + live.directRev);
   assert.equal(done.directCalls[0].reply, 'test answer');
+  assert.equal(done.directCalls[0].referenceIndex, 1);
+  assert.equal(done.directCalls[0].referenceText, 'Answer');
   await request('/api/transcript/direct-calls', { sessionId: sid, callId });
   assert.deepEqual((await request(callPath)).directCalls, []);
   await request('/api/transcript/direct-calls', {

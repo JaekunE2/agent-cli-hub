@@ -387,19 +387,15 @@ function projectFlow(p) {
 
   const controls = `<div class="pj-flow-bar">
     <div class="row" style="gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn-sm" id="flowDirToggle" title="흐름 방향을 좌우(LR) 또는 상하(TB)로 전환합니다">${dir === 'tb' ? '흐름: 상하 ↕' : '흐름: 좌우 ↔'}</button>
-      <button type="button" class="btn-sm" id="flowAutoLayout" title="겹침 없이 계층·교차 최소화 기준으로 자동 재배치">${ico.refresh || ''} 자동 정렬${hasCustomPos ? ' (초기화)' : ''}</button>
-      <button type="button" class="btn-sm${simplify ? ' on' : ''}" id="flowToggleSimplify" title="중간 단계를 거쳐 이미 연결된 중복 화살표를 숨겨 그래프 겹침을 줄입니다">
-        간선 단순화 ${simplify ? `켜짐${hiddenCount ? ` (-${hiddenCount})` : ''}` : '꺼짐'}
-      </button>
+      <details class="pj-flow-options"><summary>보기 설정</summary><div class="row">
+        <button type="button" class="btn-sm" id="flowDirToggle" title="흐름 방향을 좌우(LR) 또는 상하(TB)로 전환합니다">${dir === 'tb' ? '흐름: 상하 ↕' : '흐름: 좌우 ↔'}</button>
+        <button type="button" class="btn-sm" id="flowAutoLayout" title="겹침 없이 계층·교차 최소화 기준으로 자동 재배치">${ico.refresh || ''} 자동 정렬${hasCustomPos ? ' (초기화)' : ''}</button>
+        <button type="button" class="btn-sm${simplify ? ' on' : ''}" id="flowToggleSimplify" title="중복 화살표를 숨겨 그래프 겹침을 줄입니다">간선 단순화 ${simplify ? `켜짐${hiddenCount ? ` (-${hiddenCount})` : ''}` : '꺼짐'}</button>
+        <div class="pj-flow-legend"><span><i></i>선행 의존</span><span><i class="focal"></i>활성·포커스</span><span><i class="sub"></i>하위 분기</span></div>
+      </div></details>
       <button type="button" class="btn-sm danger" id="flowDeleteSelected" hidden title="선택한 카드를 일괄 삭제합니다 (Delete 키)">선택 삭제</button>
     </div>
     <div class="row" style="gap:10px;flex-wrap:wrap">
-      <div class="pj-flow-legend" aria-hidden="true">
-        <span><i></i>선행 의존</span>
-        <span><i class="focal"></i>활성·포커스</span>
-        <span><i class="sub"></i>하위 분기</span>
-      </div>
       <div class="row" style="gap:4px">
         <button type="button" class="ghost btn-sm" id="flowZoomFit" title="전체 노드가 한눈에 보이도록 화면 맞춤">화면 맞춤</button>
         <button type="button" class="ghost btn-sm" id="flowZoomOut" title="축소">－</button>

@@ -16,7 +16,7 @@ const hub = {
   baseDir, projects, terms: new Map(), mergeRetryDelayMs: 0, cleanEnv: () => process.env,
   codexLaunch: () => ({ cmd: process.execPath, args: ['-e', `(${fakeCodex})()`, baseDir] }),
   validateIntegration: async (cwd) => {
-    if (fs.readFileSync(path.join(cwd, 'shared.txt'), 'utf8') !== 'both\n') throw new Error('Missing resolution');
+    if (fs.readFileSync(path.join(cwd, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n') !== 'both\n') throw new Error('Missing resolution');
   },
 };
 

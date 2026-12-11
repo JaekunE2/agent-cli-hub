@@ -10,7 +10,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], a
       ${scheduleTriggerFields()}
       <label>프롬프트 <textarea name="prompt" required maxlength="16000" rows="4" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
       <details class="sch-advanced">
-        <summary>고급 옵션 (참조 폴더 · 동시 실행 · 제한 시간)</summary>
+        <summary>고급 옵션</summary>
         <div class="sch-adv-body">
           <label>참조 폴더 (한 줄에 하나) <textarea name="referenceDirs" rows="2"></textarea></label>
           <div class="sch-grid-3">
@@ -23,6 +23,11 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], a
             <label>제한 시간 (초) <input name="timeoutSec" type="number" required min="30" max="3600" value="${item?.timeoutSec ?? 900}"></label>
           </div>
           <p class="sch-help">이전 작업이 끝나지 않았거나 PC 절전 등으로 예약 시각을 놓쳤을 때의 동작을 정합니다.</p>
+          <fieldset>
+            <legend>세션 실행 후 자동 검증</legend>
+            <label>테스트 파일 <input name="verifyPath" maxlength="260" placeholder="tests/save.test.js" value="${esc(item?.verification?.path || '')}"></label>
+            <label>기대 동작 <input name="verifyBehavior" maxlength="500" value="${esc(item?.verification?.behavior || '')}"></label>
+          </fieldset>
         </div>
       </details>
       ${!item && activateOnSave ? '<label class="schedule-activate"><input type="checkbox" name="activate"> 저장 후 다음 예약부터 실행</label>' : ''}
@@ -48,6 +53,11 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], a
       misfire: fields.misfire.value, timeoutSec: fields.timeoutSec.valueAsNumber,
     };
     if (body.target.appId) delete body.prompt;
+    const path = fields.verifyPath.value.trim(), behavior = fields.verifyBehavior.value.trim();
+    if (!body.target.appId && (path || behavior)) {
+      if (!path || !behavior) { error.textContent = '자동 검증에는 테스트 파일과 기대 동작을 모두 입력하세요.'; return; }
+      body.verification = { path, behavior };
+    } else if (item?.verification) body.verification = null;
     if (fields.activate?.checked) body.activate = true;
     if (!body.name || (!body.target.appId && !body.prompt.trim())) {
       error.textContent = '이름과 프롬프트를 입력하세요.';

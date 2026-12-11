@@ -95,6 +95,23 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     ];
   }
 
+  function interactiveSsh(server, command) {
+    const env = server.password ? { SSH_ASKPASS: buildAskpassScript(server.password), SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'hub:0' } : {};
+    return { cmd: 'ssh', args: [...sshBaseArgs(server, true), command], env };
+  }
+
+  async function reattach({ hostId, cli, tmuxSession }, probe = runSsh) {
+    const server = getServer(hostId);
+    if (!server || server.remoteCliEnabled === false || !SUPPORTED_REMOTE_CLIS.has(cli) ||
+        !new RegExp(`^hub-${cli}-[a-f0-9]{12}$`).test(tmuxSession)) {
+      throw Object.assign(new Error('다시 연결할 원격 세션을 찾을 수 없습니다.'), { status: 404 });
+    }
+    const target = shQuote('=' + tmuxSession);
+    const ready = await probe(server, `tmux has-session -t ${target}`);
+    if (!ready.ok) throw Object.assign(new Error('서버에 연결할 수 없거나 원격 세션이 이미 종료되었습니다.'), { status: 409 });
+    return interactiveSsh(server, `tmux attach-session -t ${target}`);
+  }
+
   function runSsh(s, command, { timeout = 15000, stdinText = '' } = {}) {
     if (!s?.password) {
       return new Promise((resolve) => {
@@ -322,22 +339,12 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
       ? `tmux new-session -A -s ${shQuote(tmuxSession)} ${shQuote(`bash -lc ${shQuote(innerRun)}`)}`
       : `bash -lc ${shQuote(innerRun)}`;
 
-    const env = {};
-    if (server.password) {
-      env.SSH_ASKPASS = buildAskpassScript(server.password);
-      env.SSH_ASKPASS_REQUIRE = 'force';
-      env.DISPLAY = 'hub:0';
-    }
-
     return {
-      cmd: 'ssh',
-      args: [...sshBaseArgs(server, true), remoteEntry],
-      env,
+      ...interactiveSsh(server, remoteEntry),
       title: `☁ ${server.name || server.id} · ${cli}${accountLabel ? ` (${accountLabel})` : ''}`,
       remoteMeta: {
         hostId: server.id,
         hostName: server.name || server.id,
-        ssh: server.ssh,
         cli,
         tmuxSession: probe.clis?.tmux ? tmuxSession : '',
         remoteCwd,
@@ -353,6 +360,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     probeHost,
     installCli,
     prepareIsolatedLaunch,
+    reattach,
   };
 }
 

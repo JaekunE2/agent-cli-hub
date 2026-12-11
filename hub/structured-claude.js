@@ -5,6 +5,9 @@ async function runClaude(env, chat, text, control, loadSdk = () => import('@anth
   const { query } = await loadSdk();
   const options = {
     cwd: chat.cwd, env, settingSources: ['user', 'project', 'local'], includePartialMessages: true,
+    ...(chat.model ? { model: chat.model } : {}),
+    ...(chat.effort ? { effort: chat.effort } : {}),
+    ...(chat.planOnly ? { tools: [], settingSources: [], persistSession: false } : {}),
     ...(chat.nativeId ? { resume: chat.nativeId } : {}),
     async canUseTool(tool, input, { signal }) {
       if (tool === 'AskUserQuestion') {

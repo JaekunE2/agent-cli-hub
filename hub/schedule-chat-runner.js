@@ -6,6 +6,7 @@ async function runScheduledChat(hub, entry, prompt, deadline, pollMs) {
   const id = entry.sessionId;
   const chats = hub.structuredChat;
   const chat = chats.load(id);
+  const origin = entry.runId ? `schedule:${entry.runId}` : 'schedule';
   const fail = (message, code) => { throw Object.assign(new Error(message), { code }); };
   if (!chat) {
     const gemini = hub.geminiChat.load(id);
@@ -15,8 +16,10 @@ async function runScheduledChat(hub, entry, prompt, deadline, pollMs) {
     const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     try {
       const result = await hub.geminiChat.send(gemini, { text: prompt, revision: gemini.contents.length },
-        { signal: AbortSignal.any([cancel.signal, timeout]), origin: 'schedule' });
-      return result.messages.at(-1)?.text || '';
+        { signal: AbortSignal.any([cancel.signal, timeout]), origin });
+      const reply = result.messages.at(-1);
+      if (reply?.role !== 'assistant' || !reply.text?.trim()) fail('예약된 대화의 답변을 확인하지 못했습니다.');
+      return reply.text;
     } catch (error) {
       if (entry.cancelRequested) fail('스케줄 실행이 취소됐습니다.', 'REPLACED');
       if (timeout.aborted) fail('스케줄 실행 시간이 초과됐습니다.', 'TIMEOUT');
@@ -25,13 +28,15 @@ async function runScheduledChat(hub, entry, prompt, deadline, pollMs) {
   }
   const revision = chat.messages.length;
   if (Date.now() >= deadline) fail('스케줄 실행 시간이 초과됐습니다.', 'TIMEOUT');
-  chats.send(chat, { text: prompt, revision }, 'schedule');
+  chats.send(chat, { text: prompt, revision }, origin);
   const done = chats.wait(id);
   try {
     while (Date.now() < deadline && !entry.cancelRequested) {
       if (await Promise.race([done.then(() => true), delay(pollMs, false)])) {
         if (chat.status !== 'done') fail(chat.error || '예약된 채팅이 완료되지 않았습니다.');
-        return chat.messages[revision + 1]?.text || '';
+        const reply = chat.messages[revision + 1];
+        if (reply?.role !== 'assistant' || !reply.text?.trim()) fail('예약된 대화의 답변을 확인하지 못했습니다.');
+        return reply.text;
       }
     }
     if (chats.wait(id) === done) chats.stop(chat);

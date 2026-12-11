@@ -98,3 +98,20 @@ test('history is strictly isolated per session; drafts survive a remount and cle
   assert.equal(store.has('ccd.draft.sid-a'), false);
   assert.deepEqual(JSON.parse(store.get('ccd.inputHistory.sid-a')), ['for a', 'unsent']);
 });
+
+test('an accepted prompt clears its draft without erasing the next message', () => {
+  const { bind, store } = load();
+  const el = textarea();
+  const history = bind(el, 'local-chat');
+  el.type(' first ');
+  history.sent('first', { preserveNewerDraft: true });
+  assert.equal(store.has('ccd.draft.local-chat'), false);
+  el.type('second');
+  el.type('next');
+  history.sent('second', { preserveNewerDraft: true });
+  const remounted = textarea();
+  bind(remounted, 'local-chat');
+  assert.equal(remounted.value, 'next');
+  remounted.key('ArrowUp');
+  assert.equal(remounted.value, 'second');
+});

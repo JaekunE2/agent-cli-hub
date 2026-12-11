@@ -5,7 +5,9 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 function prepareProjectPrompt(baseDir, text, cmd, chat = false, force = false) {
-  if (!baseDir || process.platform !== 'win32' || (!force && Buffer.byteLength(text, 'utf8') <= 1000)) return text;
+  // Windows PTYs can omit Unicode punctuation even in short bracketed pastes.
+  const unicodePunctuation = /(?=[^\x00-\x7f])[\p{P}\p{S}\p{Cf}]/u.test(text);
+  if (!baseDir || process.platform !== 'win32' || (!force && Buffer.byteLength(text, 'utf8') <= 1000 && !unicodePunctuation)) return text;
   const file = path.join(baseDir, 'data', 'project-prompts', createHash('sha256').update(text).digest('hex') + '.md');
   const wsl = /^wsl(?:\.exe)?$/i.test(path.basename(cmd || ''));
   const cliPath = wsl ? file.replace(/^([A-Za-z]):[\\/]/, (_, drive) => `/mnt/${drive.toLowerCase()}/`).replace(/\\/g, '/') : file;

@@ -134,22 +134,21 @@ fn apply_tray_visuals(app: &AppHandle, status: &ServerStatus, attention: Option<
     }
 }
 
-pub fn set_status(app: &AppHandle, next: ServerStatus) {
+pub fn set_status(app: &AppHandle, next: ServerStatus) -> Option<ServerStatus> {
     let Some(state) = app.try_state::<TrayStatus>() else {
-        return;
+        return None;
     };
-    let (changed, attention, item) = {
+    let (prev, attention, item) = {
         let mut guard = state.0.lock().expect("tray status lock");
         if guard.status == next {
-            return;
+            return None;
         }
-        guard.status = next.clone();
-        (true, guard.attention.clone(), guard.status_item.clone())
+        let prev = std::mem::replace(&mut guard.status, next.clone());
+        (prev, guard.attention.clone(), guard.status_item.clone())
     };
-    if changed {
-        let _ = item.set_text(next.menu_label());
-        apply_tray_visuals(app, &next, attention.as_deref(), true);
-    }
+    let _ = item.set_text(next.menu_label());
+    apply_tray_visuals(app, &next, attention.as_deref(), true);
+    Some(prev)
 }
 
 pub fn set_attention(app: &AppHandle, summary: Option<String>) {
@@ -172,16 +171,20 @@ pub fn set_attention(app: &AppHandle, summary: Option<String>) {
 }
 
 pub async fn probe_server_status() -> ServerStatus {
+    probe_server_status_with_reason().await.0
+}
+
+async fn probe_server_status_with_reason() -> (ServerStatus, Option<String>) {
     let port = hub::port().unwrap_or(7777);
     let Ok(base) = hub::base_url() else {
-        return ServerStatus::Offline { port };
+        return (ServerStatus::Offline { port }, Some("invalid_base_url".into()));
     };
     let Ok(client) = hub::client() else {
-        return ServerStatus::Offline { port };
+        return (ServerStatus::Offline { port }, Some("http_client_init_failed".into()));
     };
     let endpoint = match base.join("api/overview") {
         Ok(u) => u,
-        Err(_) => return ServerStatus::Offline { port },
+        Err(_) => return (ServerStatus::Offline { port }, Some("invalid_overview_url".into())),
     };
     let mut req = client.get(endpoint);
     if let Ok(dir) = backend::directory() {
@@ -191,27 +194,74 @@ pub async fn probe_server_status() -> ServerStatus {
     }
     match req.send().await {
         Ok(resp) if resp.status() == StatusCode::OK => match resp.json::<Value>().await {
-            Ok(body) => parse_overview_status(&body, port),
-            Err(_) => ServerStatus::Starting { port },
+            Ok(body) => {
+                let st = parse_overview_status(&body, port);
+                let reason = matches!(st, ServerStatus::Offline { .. }).then(|| "overview_port_mismatch".to_owned());
+                (st, reason)
+            }
+            Err(err) => (ServerStatus::Starting { port }, Some(format!("overview_json_err: {err}"))),
         },
-        Ok(resp) if resp.status() == StatusCode::UNAUTHORIZED => ServerStatus::Starting { port },
-        Ok(_) => ServerStatus::Offline { port },
-        Err(_) => ServerStatus::Offline { port },
+        Ok(resp) if resp.status() == StatusCode::UNAUTHORIZED => (ServerStatus::Starting { port }, None),
+        Ok(resp) => (ServerStatus::Offline { port }, Some(format!("http_{}", resp.status().as_u16()))),
+        Err(err) => (ServerStatus::Offline { port }, Some(format!("request_err: {err}"))),
+    }
+}
+
+fn log_offline_transition(app: &AppHandle, prev: &ServerStatus, next: &ServerStatus, reason: Option<&str>) {
+    if !matches!(next, ServerStatus::Offline { .. }) || matches!(prev, ServerStatus::Offline { .. }) {
+        return;
+    }
+    let Ok(dir) = backend::directory() else {
+        return;
+    };
+    let ts_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let child_info = match app.try_state::<crate::Server>() {
+        Some(server_state) => match server_state.try_lock() {
+            Ok(mut guard) => match guard.as_mut() {
+                Some(child) => {
+                    let pid = child.id();
+                    match child.try_wait() {
+                        Ok(Some(status)) => format!("child_pid={pid} exited={status} code={:?}", status.code()),
+                        Ok(None) => format!("child_pid={pid} still_running"),
+                        Err(e) => format!("child_pid={pid} try_wait_err={e}"),
+                    }
+                }
+                None => "no_managed_child".into(),
+            },
+            Err(_) => "server_lock_busy".into(),
+        },
+        None => "no_server_state".into(),
+    };
+    let line = format!(
+        "[unix={ts_secs}] [offline-transition] prev={prev:?} reason={} {child_info}\n",
+        reason.unwrap_or("unknown")
+    );
+    let path = dir.join("desktop-monitor.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
 pub fn refresh_status_async(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let probed = probe_server_status().await;
-        set_status(&app, probed);
+        let (probed, reason) = probe_server_status_with_reason().await;
+        if let Some(prev) = set_status(&app, probed.clone()) {
+            log_offline_transition(&app, &prev, &probed, reason.as_deref());
+        }
     });
 }
 
 fn spawn_status_monitor(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
-            let probed = probe_server_status().await;
-            set_status(&app, probed);
+            let (probed, reason) = probe_server_status_with_reason().await;
+            if let Some(prev) = set_status(&app, probed.clone()) {
+                log_offline_transition(&app, &prev, &probed, reason.as_deref());
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });

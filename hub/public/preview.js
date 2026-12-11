@@ -368,7 +368,7 @@
    * Mount an auto-splitting Canvas preview pane directly inside a conversation `.chat-split` container.
    * Automatically shows side-by-side when previewable HTML/MD/SVG/Mermaid blocks or artifacts exist.
    */
-  function mountPreviewPane({ rootEl, splitEl = null, resizerEl = null, getSessionId, getContext }) {
+  function mountPreviewPane({ rootEl, splitEl = null, resizerEl = null, getSessionId, getContext, movable = false }) {
     if (!rootEl) return null;
     let chatItems = [];
     let artItems = [];
@@ -400,7 +400,8 @@
         const rect = splitEl.getBoundingClientRect();
         const move = (ev) => {
           if (rect.width <= 120) return;
-          const pct = Math.max(28, Math.min(68, ((rect.right - ev.clientX) / rect.width) * 100));
+          const width = splitEl.classList.contains('pv-on-left') ? ev.clientX - rect.left : rect.right - ev.clientX;
+          const pct = Math.max(28, Math.min(68, (width / rect.width) * 100));
           rootEl.style.flex = `0 0 ${pct.toFixed(1)}%`;
           try { localStorage.setItem(SPLIT_PCT_KEY, pct.toFixed(1)); } catch {}
         };
@@ -434,6 +435,7 @@
           <button type="button" class="ghost icon-btn btn-sm" data-pv-copy title="내용 복사" aria-label="복사">${UI_ICO.copy}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-ext title="새 탭에서 열기" aria-label="새 탭">${UI_ICO.external}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-refresh title="목록 새로고침" aria-label="새로고침">${UI_ICO.refresh}</button>
+          ${movable ? '<button type="button" class="ghost btn-sm" data-pv-position></button>' : ''}
           <button type="button" class="ghost icon-btn btn-sm" data-pv-close title="사이드 패널 닫기" aria-label="닫기">${UI_ICO.close}</button>
         </div>
       </div>
@@ -441,6 +443,20 @@
       <div class="pv-body" data-pv-body></div>
     </div>`;
 
+    const position = $('[data-pv-position]', rootEl);
+    if (position && splitEl) {
+      const key = 'hub-local-preview-side';
+      const place = left => {
+        splitEl.classList.toggle('pv-on-left', left);
+        position.textContent = left ? '오른쪽으로 이동' : '왼쪽으로 이동';
+      };
+      try { place(localStorage.getItem(key) === 'left'); } catch { place(false); }
+      position.onclick = () => {
+        const left = !splitEl.classList.contains('pv-on-left');
+        place(left);
+        try { localStorage.setItem(key, left ? 'left' : 'right'); } catch {}
+      };
+    }
     const panelsEl = $('[data-pv-panels]', rootEl);
     const pickEl = $('[data-pv-pick]', rootEl);
     const modesEl = $('[data-pv-modes]', rootEl);

@@ -11,6 +11,10 @@ async function checkHarness(page, fixture) {
   const drawer = page.getByRole('dialog', { name: 'Role · 에이전트 하네스 설정' });
   const roleTab = page.locator('[data-hr-tab=roles]');
   const adapterTab = page.locator('[data-hr-tab=adapters]');
+  const openHarness = async () => {
+    await page.getByRole('button', { name: 'Project 메뉴', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Role 하네스', exact: true }).click();
+  };
   const stored = () => JSON.parse(fs.readFileSync(harnessPath, 'utf8'));
   const submit = async (id, status) => {
     const response = page.waitForResponse(r => r.url().endsWith('/api/projects/harness') && r.request().method() === 'POST');
@@ -20,7 +24,7 @@ async function checkHarness(page, fixture) {
     return res.json();
   };
   await page.goto(url + '/#projects:' + project.id + ':board');
-  await page.locator('#projectHarness').click();
+  await openHarness();
   assert.equal(await model.inputValue(), 'legacy-model');
   await model.fill('edited-model');
   await adapterTab.click();
@@ -46,14 +50,14 @@ async function checkHarness(page, fixture) {
   assert.equal(stored().roles.plan.model, 'edited-model');
   assert.equal(stored().adapters.codex.rules, 'edited rules');
   await page.reload();
-  await page.locator('#projectHarness').click();
+  await openHarness();
   assert.equal(await model.inputValue(), 'edited-model');
   await adapterTab.click();
   assert.equal(await rules.inputValue(), 'edited rules');
   await submit('#hrResetBtn', 200);
   await drawer.waitFor({ state: 'detached' });
   await page.reload();
-  await page.locator('#projectHarness').click();
+  await openHarness();
   assert.equal(await model.inputValue(), defaults.roles.plan.model);
   await adapterTab.click();
   assert.equal(await rules.inputValue(), defaults.adapters.codex.rules);

@@ -7,9 +7,44 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const CRASH_LOG = path.join(__dirname, 'server.log');
+const HEALTH_LOG = path.join(__dirname, 'hub-health.log');
+const appendHealthLog = (line) => {
+  try {
+    if (fs.existsSync(HEALTH_LOG) && fs.statSync(HEALTH_LOG).size > 2 * 1024 * 1024) {
+      const tail = fs.readFileSync(HEALTH_LOG, 'utf8').slice(-512 * 1024);
+      fs.writeFileSync(HEALTH_LOG, tail, 'utf8');
+    }
+    fs.appendFileSync(HEALTH_LOG, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+  } catch {}
+};
+let lastTcpSnapshotAt = 0;
+const dumpTcpSnapshot = (reason) => {
+  if (process.platform !== 'win32') return;
+  const now = Date.now();
+  if (now - lastTcpSnapshotAt < 60_000) return;
+  lastTcpSnapshotAt = now;
+  require('child_process').execFile('netstat', ['-ano', '-p', 'tcp'], { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+    if (err || !stdout) { appendHealthLog(`[tcp-snapshot] reason=${reason} err=${err?.message || 'empty'}`); return; }
+    const states = Object.create(null);
+    const byPid = Object.create(null);
+    for (const line of stdout.split(/\r?\n/)) {
+      const p = line.trim().split(/\s+/);
+      if (p.length >= 5 && p[0] === 'TCP') {
+        states[p[3]] = (states[p[3]] || 0) + 1;
+        const k = `${p[4]}:${p[3]}`;
+        byPid[k] = (byPid[k] || 0) + 1;
+      }
+    }
+    const top = Object.entries(byPid).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k}=${v}`).join(' ');
+    appendHealthLog(`[tcp-snapshot] reason=${reason} states=${JSON.stringify(states)} top=${top}`);
+  });
+};
 const logServerError = (tag, err) => {
   const msg = `[${new Date().toISOString()}] [${tag}] ${err?.stack || err?.message || err}\n`;
   try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
+  if (err?.code === 'ENOBUFS' || err?.code === 'EADDRINUSE' || err?.code === 'EMFILE' || err?.code === 'ENFILE') {
+    dumpTcpSnapshot(`${tag}:${err.code}`);
+  }
   console.error(msg.trimEnd());
 };
 process.on('uncaughtException', (err) => logServerError('uncaughtException', err));
@@ -53,16 +88,17 @@ const { ownedRoots, verifiedRoot, probeRoot, stopTerminal } = require('./project
 const { pickDirectory } = require('./win-folder-picker');
 const { forkClaudeJsonlAt, forkCodexJsonlAt, inferCodexHomeFromFile, editClaudeJsonlAt, editCodexJsonlAt, writeBranchContextFile, createBranchStore } = require('./conversation-branches');
 const { createUnifiedVault } = require('./unified-vault');
-const { createTermManager } = require('./term-manager');
+const { createTermManager, waitForTerminalInput, dispatchTerminalPrompt } = require('./term-manager');
+const { prepareProjectPrompt } = require('./project-prompt');
 const { useTermScreen, trimIdleTermScreens } = require('./term-screen-cache');
 const { createTermEventStore } = require('./term-events');
 const { createAccountSwitchService } = require('./account-switch');
 const { createProjectRoutes } = require('./routes-projects');
-const { createSessionRoutes } = require('./routes-sessions');
+const { createSessionRoutes, autoConfirmBranchStartupPrompts } = require('./routes-sessions');
 const { createHookTransport } = require('./session-hook-transport');
 const { createSystemRoutes } = require('./routes-system');
 const { createWorkspaceContexts } = require('./workspace-contexts');
-const { createWorkspaceExecution } = require('./workspace-execution');
+const { createWorkspaceExecution, nativeFolderKey } = require('./workspace-execution');
 const { WorkspaceError } = require('./workspace-paths');
 const { createWorkspaceFolderRoutes, workspaceFailure } = require('./routes-workspace-folders');
 const { createScheduleEngine } = require('./schedules');
@@ -185,6 +221,7 @@ const dotsManager = createDotsManager({ dir: __dirname });
 const dotsBridge = createDotsBridge({ hubDir: __dirname, hubPort: PORT, getToken: () => TOKEN, port: CONFIG.dotsPort });
 let consoleTitleCache = new Map();
 const hub = {
+  logServerLifecycle,
   getVaultDir: () => unifiedVault.getVaultDir(),
   remoteCli: createRemoteCliManager({ dir: __dirname, config: CONFIG, getVaultDir: () => unifiedVault.getVaultDir() }),
   chbook: chbookManager,
@@ -222,6 +259,8 @@ hub.geminiChat = require('./gemini-chat').createGeminiChat(hub);
 const geminiChatRoutes = require('./gemini-chat-routes')(hub, hub.geminiChat);
 hub.structuredChat = require('./structured-chat').createStructuredChat(hub);
 const structuredChatRoutes = require('./structured-chat-routes')(hub.structuredChat, hub);
+const sandboxRoutes = require('./sandbox-routes')(hub);
+const androidTestRoutes = require('./android-test-routes')();
 
 function describePid(pid) {
   if (!pid) return {};
@@ -238,7 +277,7 @@ async function procTable() {
   return (r.ok && r.procs) ? new Map(r.procs.map(([pid, name, ppid]) => [pid, { name, ppid }])) : null;
 }
 
-const artifactsMod = require('./artifacts')({ dir: __dirname, index, terms: hub.terms, termSessionId: hub.termSessionId });
+const artifactsMod = require('./artifacts')({ dir: __dirname, index, terms: hub.terms, termSessionId: hub.termSessionId, loadStructuredChat: hub.structuredChat.load });
 const notifier = require('./notify')(CONFIG);
 const watchdogOn = INSTANCE.watchdog;
 
@@ -285,11 +324,35 @@ function makeApps() {
     updateChecks: Boolean(INSTANCE.main && watchdogOn),
     terms: hub.terms,
     createTerm: hub.createTerm,
+    codexLaunch: hub.codexLaunch,
+    agyExe: hub.agyExe,
+    termSessionId: hub.termSessionId,
+    sessionInfo: id => index.get(id),
+    planTerminalWorkspace(cli, cwd, resume) {
+      const key = nativeFolderKey(cli, resume);
+      const execution = hub.workspaceExecution;
+      return execution?.plan({ source: execution.native(key), cwd, resumeKey: key });
+    },
     liveSessions: () => hub.liveSessions(),
-    writeInteractiveTerm: (...args) => hub.writeInteractiveTerm(...args),
+    async sendTerminalPrompt(term, text) {
+      const cli = hub.agentOf(term);
+      if (!cli) throw new Error('연결된 터미널에 CLI 세션이 없습니다.');
+      const prompt = cli === 'codex' ? prepareProjectPrompt(__dirname, text, term.meta?.cmd, true) : text;
+      await waitForTerminalInput(hub, term);
+      if (term._queuedChatSubmitting || term._projectDispatchPending || term.meta?.queuedChat?.length) {
+        throw new Error('연결된 터미널에 먼저 처리할 입력이 있습니다.');
+      }
+      hub.touchUserInput(term);
+      await dispatchTerminalPrompt(hub, term, prompt, { cli, repeatSubmit: false });
+    },
     artifactsMod,
     termInfo: hub.termInfo,
     listCliAccounts: agent => hub.projectAccounts.list(agent),
+    async runLocalAction({ cwd, serverId, model, prompt, signal }) {
+      const { localDirectTarget, runLocalDirect } = require('./structured-local-direct');
+      const target = await localDirectTarget(hub, serverId, model, 'auto');
+      return runLocalDirect(hub, target, cwd, prompt, signal, () => {}, true);
+    },
     async resolveCliAccount(agent, id) {
       if (agent === 'agy' && id.startsWith('agyswap:')) await hub.agySwap.refresh({ force: false });
       const auth = hub.projectAccounts.resolve(agent, id);
@@ -316,12 +379,21 @@ hub.artifacts = artifactsMod;
 hub.verificationRuns = require('./verification-runs').createVerificationRuns(path.join(__dirname, 'data', 'verification-runs.json'));
 const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', 'workspace-contexts.json'));
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
+hub.confirmTerminalStartup = (term, options) => autoConfirmBranchStartupPrompts(hub, term, 18000, options);
+if (INSTANCE.autopilot) {
+  try { hub.projectCiWatch = require('./project-ci-watch').createCiWatch(hub, path.join(__dirname, 'data', 'project-ci-watch.json')); }
+  catch (error) { logServerError('project-ci-watch-load', error); }
+}
 setInterval(sessionRoutes.drainQueuedChat, 250).unref();
 hub.workspaceExecution = createWorkspaceExecution(workspaceContexts, sessionRoutes.folderSession);
 hub.verifyProjectBehavior = require('./project-verification').createProjectVerification(hub.verificationRuns,
   cwd => hub.workspaceExecution.plan({ folders: { primaryCwd: cwd, referenceDirs: [] }, cwd }));
+hub.projectCandidates = require('./project-candidates').createProjectCandidates(hub, createScheduleTermRunner({
+  getBaseUrl: () => `http://${HOST}:${PORT}`, getToken: () => TOKEN, hub,
+}));
 const workspaceFolderRoutes = createWorkspaceFolderRoutes(workspaceContexts, sessionRoutes.folderSession, logServerError);
 let scheduleEngine;
+hub.findScheduleRun = id => scheduleEngine?.snapshot().runs.find(run => run.id === id);
 hub.hasTerminalSchedule = (term, sid) => {
   const data = scheduleEngine?.snapshot();
   if (!data) return false;
@@ -370,7 +442,8 @@ function buildScheduleCapabilities() {
   ];
   return {
     activateOnSave: true,
-    cli: specs.map(s => {
+    get cli() {
+      const clis = specs.map(s => {
       const cmd = s.id === 'agy' && !AGY_ON ? null : detectScheduleCli(s.id);
       return {
         id: s.id, label: s.label, accountIds: ['default'], referenceMode: s.referenceMode,
@@ -379,8 +452,14 @@ function buildScheduleCapabilities() {
           return hub.projectAccounts.list(s.id).filter(a => !a.id.startsWith('agyswap:') || a.id === active);
         },
         available: Boolean(cmd), reason: cmd ? null : 'RUNNER_UNAVAILABLE',
-      };
-    }),
+        };
+      });
+      const servers = require('./local-llm-servers').localServers(hub).list().filter(server => server.models?.length);
+      if (servers.length) clis.push({ id: 'local', label: '로컬 LLM', available: true,
+        accountIds: servers.map(server => server.id),
+        accounts: servers.map(({ id, label, models }) => ({ id, label, models })) });
+      return clis;
+    },
   };
 }
 const scheduleCapabilities = buildScheduleCapabilities();
@@ -400,12 +479,22 @@ function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cw
     return { sessionId, cwd: chat.cwd, cli: structured?.agent || 'gemini', accountId: chat.account, structured: true,
       referenceDirs: referenceDirs.filter(dir => fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) };
   }
+  if (cli === 'local' && !sessionId && !termId) {
+    const selected = require('./local-llm-servers').localServers(hub).get(accountId);
+    const targetCwd = cwd || (projectId ? projects.list().find(project => project.id === projectId)?.cwd : '');
+    if (!selected?.models.includes(model)) throw scheduleError('ACCOUNT_UNAVAILABLE', '로컬 LLM 서버와 모델을 선택하세요.');
+    if (!targetCwd || !fs.statSync(targetCwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw scheduleError('TARGET_MISSING', '작업 폴더를 확인하세요.');
+    }
+    return { cwd: path.resolve(targetCwd), cli, accountId, model, effort: 'auto', structured: true, referenceDirs: [] };
+  }
   let workCwd = '';
   let taskText = '';
   const liveTerm = findScheduleTerm(hub, { termId, sessionId, termStartedAt });
   const effectiveSessionId = String(sessionId || (liveTerm ? hub.termSessionId?.(liveTerm) : '') || '').trim();
   const sessionDoc = effectiveSessionId ? index.get(effectiveSessionId) : null;
   if (liveTerm) {
+    if (liveTerm.meta?.remoteRun) throw scheduleError('CAPABILITY_UNSUPPORTED', '원격 CLI 스케줄은 원격 실행 결과 수집 설정이 필요합니다.');
     const info = hub.termInfo(liveTerm);
     cli = info.agent;
     accountId = info.account?.id || 'default';
@@ -591,16 +680,37 @@ async function postNotice({ text, to = 'all', boardOnly = false, fromPid = 0 }) 
 const OPERATOR_DIR = path.join(__dirname, '..', 'operator');
 const operatorTerm = () => [...hub.terms.values()].find((t) => t.meta?.operator && t.exited === null);
 let operatorStarting = null;
+let apiOperatorEnabled = false;
+const operatorApiChat = () => CONFIG.operator?.agent === 'local' && apiOperatorEnabled
+  ? hub.structuredChat.load(CONFIG.operator.apiChatId) : null;
+function stopApiOperator() {
+  const chat = operatorApiChat();
+  apiOperatorEnabled = false;
+  if (chat) hub.structuredChat.stop(chat);
+}
+function checkApiOperator(chat) {
+  if (!chat || hub.structuredChat.activeStates()[chat.id]) return;
+  const disk = fs.statfsSync(OPERATOR_DIR, { bigint: true });
+  const terminals = [...hub.terms.values()].filter(term => term.exited === null).length;
+  const free = Number(disk.bavail * disk.bsize / (1024n ** 3n));
+  const prompt = `[관제 점검] 다음 Hub 측정값을 검토해 조치가 필요한 항목을 간단히 알려주세요. 추가 확인이 필요한 항목은 추측하지 마세요.
+열린 터미널: ${terminals}개
+관제 폴더 디스크 여유: ${free} GiB`;
+  hub.structuredChat.send(chat, { text: prompt, revision: chat.messages.length, effort: 'auto' }, 'operator');
+}
 function saveOperatorConfig(patch = {}) {
   const prev = CONFIG.operator && typeof CONFIG.operator === 'object' ? CONFIG.operator : {};
   const next = { ...prev };
   if (patch.agent !== undefined) {
-    next.agent = ['claude', 'codex', 'agy'].includes(patch.agent) ? patch.agent : 'claude';
+    next.agent = ['claude', 'codex', 'agy', 'local'].includes(patch.agent) ? patch.agent : 'claude';
     delete next.command;
   }
+  if (typeof patch.serverId === 'string') next.serverId = patch.serverId.slice(0, 128);
+  if (typeof patch.apiChatId === 'string') next.apiChatId = patch.apiChatId;
   if (patch.model !== undefined || patch.effort !== undefined) {
     const me = cleanModelEffort(patch.model ?? next.model, patch.effort ?? next.effort);
-    if (me.model) next.model = me.model; else delete next.model;
+    if (next.agent === 'local' && typeof patch.model === 'string') next.model = patch.model.slice(0, 200);
+    else if (me.model) next.model = me.model; else delete next.model;
     if (me.effort) next.effort = me.effort; else delete next.effort;
   }
   if (patch.enabled !== undefined) next.enabled = !!patch.enabled;
@@ -621,6 +731,22 @@ function ensureOperator(force = false) {
   if (operatorTerm()) return Promise.resolve(operatorTerm());
   if ((oc.enabled === false && !force) || (!INSTANCE.operator && !force) || operatorStarting) return Promise.resolve(null);
   operatorStarting = (async () => {
+    if (oc.agent === 'local') {
+      const { localDirectTarget } = require('./structured-local-direct');
+      const target = await localDirectTarget(hub, oc.serverId, oc.model, 'auto');
+      let chat = hub.structuredChat.load(oc.apiChatId);
+      if (chat?.agent !== 'local' || chat.cwd !== fs.realpathSync(OPERATOR_DIR) ||
+          chat.serverId !== target.server.id || chat.account !== target.model) {
+        if (chat && hub.structuredChat.activeStates()[chat.id]) hub.structuredChat.stop(chat);
+        const created = hub.structuredChat.create({ agent: 'local', cwd: OPERATOR_DIR, serverId: target.server.id,
+          account: target.model }, { title: '관제 세션', messages: [] });
+        saveOperatorConfig({ apiChatId: created.id });
+        chat = hub.structuredChat.load(created.id);
+      }
+      apiOperatorEnabled = true;
+      if (force || !chat.messages.length) checkApiOperator(chat);
+      return { apiSessionId: chat.id };
+    }
     const agent = ['claude', 'codex', 'agy'].includes(oc.agent) ? oc.agent : 'claude';
     const me = cleanModelEffort(oc.model, oc.effort);
     const dirKey = path.resolve(OPERATOR_DIR).toLowerCase();
@@ -645,7 +771,7 @@ function ensureOperator(force = false) {
   })().catch((e) => { console.error('[operator]', e.message); return null; }).finally(() => { operatorStarting = null; });
   return operatorStarting;
 }
-Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, ensureOperator, saveOperatorConfig });
+Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, operatorApiChat, stopApiOperator, ensureOperator, saveOperatorConfig });
 
 // ---------- HTTP & WebSocket ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
@@ -663,6 +789,8 @@ const STATIC = {
   '/schedule-trigger.js': 'public/schedule-trigger.js', '/schedule-target.js': 'public/schedule-target.js',
   '/schedule-sync.js': 'public/schedule-sync.js',
   '/ui.js': 'public/ui.js', '/app-core.js': 'public/app-core.js', '/sidebar-ui.js': 'public/sidebar-ui.js',
+  '/project-run-visibility.js': 'public/project-run-visibility.js',
+  '/project-run-history-ui.js': 'public/project-run-history-ui.js',
   '/workspace-badges.js': 'public/workspace-badges.js', '/workspace-folder-edit.js': 'public/workspace-folder-edit.js',
   '/workspace-folder-detail.js': 'public/workspace-folder-detail.js', '/workspace-panel.js': 'public/workspace-panel.js',
   '/workspace-trust-ui.js': 'public/workspace-trust-ui.js',
@@ -672,18 +800,26 @@ const STATIC = {
   '/subagent-viewer.js': 'public/subagent-viewer.js',
   '/files-artifacts.js': 'public/files-artifacts.js', '/chat-composer.js': 'public/chat-composer.js',
   '/gemini-chat-ui.js': 'public/gemini-chat-ui.js', '/gemini-chat-settings.js': 'public/gemini-chat-settings.js',
+  '/structured-message-display.js': 'public/structured-message-display.js',
   '/structured-chat-ui.js': 'public/structured-chat-ui.js',
+  '/structured-sandbox-ui.js': 'public/structured-sandbox-ui.js',
   '/chat-queue-ui.js': 'public/chat-queue-ui.js',
+  '/terminal-chat-controls.js': 'public/terminal-chat-controls.js',
+  '/android-test-ui.js': 'public/android-test-ui.js',
   '/artifact-review-history.js': 'public/artifact-review-history.js',
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
   '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
   '/project-verification-ui.js': 'public/project-verification-ui.js',
+  '/project-candidates-ui.js': 'public/project-candidates-ui.js',
   '/chat-work-html.js': 'public/chat-work-html.js',
   '/chat-work-data.js': 'public/chat-work-data.js', '/usage-ui.js': 'public/usage-ui.js',
   '/switch-gpu-ui.js': 'public/switch-gpu-ui.js', '/research-ui.js': 'public/research-ui.js',
   '/dock.js': 'public/dock.js', '/preview.js': 'public/preview.js', '/vault.js': 'public/vault.js', '/apps-ui.js': 'public/apps-ui.js', '/app-store-ui.js': 'public/app-store-ui.js',
   '/projects.js': 'public/projects.js', '/project-forms.js': 'public/project-forms.js', '/project-plan-form.js': 'public/project-plan-form.js',
+  '/project-leader-ui.js': 'public/project-leader-ui.js',
+  '/project-review-settings-ui.js': 'public/project-review-settings-ui.js',
+  '/project-reply-ui.js': 'public/project-reply-ui.js',
   '/project-board.js': 'public/project-board.js', '/project-task-form.js': 'public/project-task-form.js', '/project-flow.js': 'public/project-flow.js',
   '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
@@ -774,6 +910,8 @@ const server = http.createServer(async (req, res) => {
   try {
     if (await hub.plugins.handleApi(p, url, req, res, body, send)) return;
     if (await geminiChatRoutes(p, url, req, res, body, send)) return;
+    if (await sandboxRoutes(p, url, req, res, body, send)) return;
+    if (await androidTestRoutes(p, url, req, res, send)) return;
     if (await structuredChatRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
@@ -848,6 +986,27 @@ server.on('upgrade', (req, sock, head) => {
 
 // ---------- remote access (Tailscale only) ----------
 const remote = new Map();
+const { createTailnetAccess } = require('./tailnet-access');
+const tailnet = createTailnetAccess({
+  hubPort: PORT, servePort: PORT === DEFAULT_PORT ? CONFIG.tailnetHubHttpsPort : undefined,
+});
+let tailnetGateway;
+async function refreshTailnetAccess() {
+  if (CONFIG.remote === 'off') return;
+  await tailnet.refresh();
+  if (PORT !== DEFAULT_PORT || tailnetGateway || !tailnet.get().gateway) return;
+  try {
+    const { createTailscaleGateway } = require('../apps/dots-relay/ts-gateway');
+    const proxy = createTailscaleGateway({ hubPort: PORT, log: message => console.error('[tailnet-gateway]', message) });
+    tailnetGateway = proxy;
+    proxy.once('error', error => {
+      tailnetGateway = undefined;
+      if (error.code !== 'EADDRINUSE') logServerError('tailnet-gateway', error);
+    });
+    proxy.listen(7795, '127.0.0.1', () => console.log('[tailnet-gateway] listening on 127.0.0.1:7795'));
+  } catch (error) { logServerError('tailnet-gateway', error); }
+}
+hub.refreshTailnetAccess = refreshTailnetAccess;
 function tailscaleIPs() {
   const out = [];
   for (const addrs of Object.values(os.networkInterfaces())) {
@@ -875,16 +1034,11 @@ function syncRemoteListeners() {
   }
 }
 function remoteInfo() {
-  let dns = null;
-  try {
-    const exe = ['C:\\Program Files\\Tailscale\\tailscale.exe', 'tailscale'].find((p) => p === 'tailscale' || fs.existsSync(p));
-    const st = JSON.parse(require('child_process').execFileSync(exe, ['status', '--json'], { timeout: 3000, windowsHide: true }).toString());
-    dns = st.Self?.DNSName?.replace(/\.$/, '') || null;
-  } catch {}
+  const { dns, urls: privateHttps } = tailnet.get();
   const ips = [...remote.keys()];
   const ipv4 = ips.filter((ip) => !ip.includes(':')).map(remoteUrl);
   const ipv6 = ips.filter((ip) => ip.includes(':')).map(remoteUrl);
-  const urls = [...hub.plugins.collect('remoteUrls').flat(), ...ipv4, ...(dns ? [remoteUrl(dns)] : []), ...ipv6];
+  const urls = [...new Set([...privateHttps, ...hub.plugins.collect('remoteUrls').flat(), ...ipv4, ...(dns ? [remoteUrl(dns)] : []), ...ipv6])];
   return { enabled: CONFIG.remote !== 'off', listening: ips, urls, tailscaleInstalled: fs.existsSync('C:\\Program Files\\Tailscale\\tailscale.exe') };
 }
 hub.remoteInfo = remoteInfo;
@@ -896,6 +1050,13 @@ setInterval(() => {
 }, 15000).unref?.();
 setInterval(() => {
   const every = INSTANCE.operator ? Number((CONFIG.operator || {}).checkEveryMin ?? 180) : 0;
+  const apiChat = operatorApiChat();
+  if (apiChat) {
+    if (every && Date.now() - apiChat.updatedAt >= every * 60e3) {
+      try { checkApiOperator(apiChat); } catch (error) { logServerError('operator-api', error); }
+    }
+    return;
+  }
   const t = operatorTerm();
   if (!every || !t || Date.now() - (t.lastCheckAt || t.meta?.spawnedAt || 0) < every * 60e3) return;
   let scr = ''; try { scr = hub.readTerm(t, 15).join('\n'); } catch { return; }
@@ -915,6 +1076,13 @@ server.on('clientError', (err, socket) => {
 });
 server.listen(PORT, HOST, () => {
   logServerLifecycle('startup', `port=${PORT} host=${HOST} build=${SERVER_BUILD_ID}`);
+  if (process.platform === 'win32' && PORT === DEFAULT_PORT) {
+    const powershell = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const observer = spawn(powershell, ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'watch-server-exit.ps1'),
+      '-ServerPid', String(process.pid), '-Port', String(PORT)], { detached: true, windowsHide: true, stdio: 'ignore' });
+    observer.on('error', error => logServerError('exit-observer', error));
+    observer.unref();
+  }
   if (PORT === DEFAULT_PORT) {
     try { dotsBridge.start(); } catch {}
     try {
@@ -957,7 +1125,19 @@ server.listen(PORT, HOST, () => {
   if (INSTANCE.autopilot) {
     watchAutopilot();
     setInterval(watchAutopilot, 3500).unref?.();
+    setInterval(() => hub.projectCiWatch?.tick().catch(error => logServerError('project-ci-watch', error)), 300_000).unref?.();
   } else console.log('[instance] side instance on port', PORT, '— watchdog/operator/autopilot/recovery/GPU grants off (see instance.js)');
+  if (watchdogOn) {
+    const logHealthHeartbeat = () => {
+      const mem = process.memoryUsage();
+      const rssMB = Math.round(mem.rss / 1048576);
+      const heapMB = Math.round(mem.heapUsed / 1048576);
+      appendHealthLog(`[heartbeat] pid=${process.pid} up=${Math.round(process.uptime())}s rss=${rssMB}MB heap=${heapMB}MB terms=${hub.terms.size} ws=${wss.clients.size}`);
+    };
+    logHealthHeartbeat();
+    setInterval(logHealthHeartbeat, 5 * 60_000).unref?.();
+  }
 });
 syncRemoteListeners();
-setInterval(syncRemoteListeners, 15000).unref?.();
+void refreshTailnetAccess();
+setInterval(() => { syncRemoteListeners(); void refreshTailnetAccess(); }, 15000).unref?.();

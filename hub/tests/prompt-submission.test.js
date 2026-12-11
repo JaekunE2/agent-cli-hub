@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createSessionRoutes } = require('../routes-sessions');
 const { dispatchTerminalPrompt } = require('../term-manager');
 const { PTY_KEYS } = require('../immediate-send');
-const { prepareAgyPrompt } = require('../project-prompt');
+const { prepareAgyPrompt, prepareProjectPrompt } = require('../project-prompt');
 const { codexGoalContext } = require('../codex-goal');
 const { writeInteractiveTerm } = require('../interactive-term-input');
 const fs = require('node:fs');
@@ -16,6 +16,37 @@ const draft = [`› ${message}`];
 const running = ['Esc to interrupt', ...ready];
 const hook = ['SessionStart hooks', 'space/enter toggle · esc back'];
 const unknown = ['Do you want to use this API key?', '  Yes', '❯ No (recommended)', 'Enter to confirm · Esc to cancel'];
+
+test('short Windows Codex correction instructions preserve dashes in a UTF-8 file and submit Enter', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-codex-correction-'));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  const text = '[자동 검토 반려 · 재시도 1/2]\nBlocker — 번역을 수정하세요.\nWarning — 재검증하세요.';
+  const prompt = prepareProjectPrompt(baseDir, text, 'codex.exe');
+  assert.notEqual(prompt, text);
+  const file = prompt.match(/"([^"]+)"/)[1];
+  assert.equal(fs.readFileSync(file, 'utf8'), text);
+  assert.equal(prepareProjectPrompt(baseDir, '일반 입력 test: OK', 'codex.exe'), '일반 입력 test: OK');
+  const frames = [ready, [`› ${prompt}`], running];
+  assert.deepEqual(await replay('automatic', frames, { cli: 'codex', text: prompt, baseDir }),
+    { ok: true, writes: [prompt, PTY_KEYS.enter] });
+});
+
+test('Codex confirms follow-ups queued after the next tool call during compaction', async () => {
+  for (const heading of ['Messages to be submitted after next tool call (press esc to interrupt and send immediately)',
+    'Messages to be submitted at end of turn', 'Queued follow-up inputs']) {
+    const queued = [running[0], 'Compacting context', '• ' + heading, '  ↳ Build and test', '    this change.', ...ready];
+    const frames = [running, [running[0], ...draft], queued];
+    for (const target of ['term', 'console']) {
+      assert.deepEqual(await replay(target, frames), { ok: true, writes: [message, PTY_KEYS.enter] }, target + heading);
+    }
+  }
+  const added = require('../codex-queued-prompt');
+  const queue = 'Messages to be submitted after next tool call\n ↳ ' + message + '\n' + ready[0];
+  assert.equal(added(queue, queue, message), false);
+  assert.equal(added(queue, '', 'unrelated message'), false);
+});
 
 async function replay(target, frames, { resend = false, cli = 'codex', text = message, immediate = false,
   resendFrames, beforeReady = [], baseDir, recordedOnEnter, clearDraft = false } = {}) {
@@ -74,8 +105,17 @@ test('Codex confirms a busy /goal from its recorded objective without sending a 
     { ok: true, writes: [text, PTY_KEYS.enter] });
 });
 
+test('Codex confirms a prompt with session reference paths recorded on separate lines', async () => {
+  const text = 'C:\\hub\\session-ref-a.md C:\\hub\\session-ref-b.md Review both.';
+  const recorded = text.replace(/\.md /g, '.md\n');
+  const frames = [ready, [`› ${text}`], [`› ${text}`]];
+  assert.deepEqual(await replay('term', frames, { text, recordedOnEnter: recorded }),
+    { ok: true, writes: [text, PTY_KEYS.enter] });
+});
+
 test('Codex completes chat submission after xterm replies and a late activity update, but stops for actual typing', async () => {
-  const reports = '\x1b]11;rgb:0000/0000/0000\x1b\\\x1bP1$r2 q\x1b\\\x1b[1;1R';
+  const reports = '\x1b]11;rgb:0000/0000/0000\x1b\\\x1bP1$r2 q\x1b\\\x1b[1;1R'
+    + '\x1b[<35;12;8M';
   for (const typeDuringSubmit of [false, true]) {
     const writes = [];
     const userInputs = [];
@@ -237,6 +277,20 @@ test('managed web chat never retries Enter on a stale frame and accepts a transc
   const frames = [ready, draft, draft, running];
   assert.deepEqual(await replay('term', frames), { ok: false, writes: [message, '\r'] });
   assert.deepEqual(await replay('term', frames, { recordedOnEnter: message }), { ok: true, writes: [message, '\r'] });
+});
+
+test('managed chat accepts a transcript that retains the UTF-8 prompt wrapper', async t => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-codex-wrapped-receipt-'));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  const directory = path.join(baseDir, 'data', 'project-prompts');
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, 'a'.repeat(64) + '.md');
+  fs.writeFileSync(file, '한글 대화가 정상적으로 전달됩니다.');
+  const text = `Read the entire UTF-8 file at "${file}". Its contents are my chat message. Respond to that message. Do not edit the file.`;
+  const pasted = [`› ${text}`];
+  assert.deepEqual(await replay('term', [ready, pasted, pasted, running], {
+    baseDir, text, recordedOnEnter: text,
+  }), { ok: true, writes: [text, PTY_KEYS.enter] });
 });
 
 test('managed web chat leaves unrelated terminal drafts intact', async () => {

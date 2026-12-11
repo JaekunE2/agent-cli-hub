@@ -13,6 +13,7 @@ const { integrateBatch } = require('./project-integration');
 const { runReview, hasReviewClaim } = require('./project-review-run');
 const { prepareProjectPrompt } = require('./project-prompt');
 const { projectDeliveryResult, deliveryError } = require('./project-history');
+const { reviewTarget, nextReviewTarget } = require('./project-review-target');
 const { requiredMcpMessage } = require('./vault-cli-ops');
 const { sessionStartupBlock, dismissProjectHookMenu, dispatchTerminalPrompt, terminalConfirmationMessage, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
 
@@ -45,6 +46,14 @@ function execGit(cwd, args, timeout = 8000) {
 /**
  * Return planned tasks whose prerequisites (`after`) are all `done`, not `autoExclude`, and have no live terminal running.
  */
+function automaticProjectTask(project, task) {
+  return project.autopilot || (task?.leaderTurnId && !task.autoExclude);
+}
+
+function managedTask(project, task) {
+  return task && !task.autoExclude && automaticProjectTask(project, task);
+}
+
 function findReadyTasks(project, activeTerms = []) {
   if (!project || !Array.isArray(project.tasks)) return [];
   const byId = new Map(project.tasks.map((t) => [t.id, t]));
@@ -351,6 +360,7 @@ async function runProjectIntegration(hub, project, retry, maxRetries) {
       const session = await hub.startProjectMergeSession(pFail, queue, {
         ...result,
         entries,
+        ref: run.target?.ref || (await execGit(cwd, ['symbolic-ref', 'HEAD'])).stdout.trim(),
         worktree: result.worktree || run.worktree || '',
       });
       if (!session?.error) {
@@ -363,7 +373,7 @@ async function runProjectIntegration(hub, project, retry, maxRetries) {
       }
     }
     const failures = run.failures + 1;
-    const pending = !!project.autopilot && failures <= run.maxRetries && result.code !== 'REVIEW_UNCERTAIN';
+    const pending = automaticProjectTask(project, leader) && failures <= run.maxRetries && result.code !== 'REVIEW_UNCERTAIN';
     const reason = [result.error || waitingMessage, result.worktree || run.worktree].filter(Boolean).join('\n');
     update(pending ? 'merge-pending' : 'merge-blocked', `통합 실패 및 재시도 한도 (${failures}/${run.maxRetries + 1})\n${reason}`, {
       ...run, failures, attempt: run.attempt + 1, retryAt: pending ? Date.now() + (hub.mergeRetryDelayMs ?? 1000) : 0,
@@ -417,7 +427,7 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
   const started = [];
   try {
     const cur = hub.projects.list().find((x) => x.id === projectId);
-    if (!cur || !cur.autopilot) return { started };
+    if (!cur || (!cur.autopilot && !cur.tasks.some(task => task.leaderTurnId && !task.autoExclude && task.stage !== 'done'))) return { started };
     const activeDoing = cur.tasks.filter((t) => t.stage === 'doing' && !t.autoExclude && !t.reviewPaused).length;
     const cap = Math.max(1, Number(cur.maxConcurrent || maxConcurrent) || DEFAULT_MAX_CONCURRENT);
     const slots = Math.max(0, cap - activeDoing);
@@ -425,7 +435,7 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
 
     const activeRuns = new Set(cur.tasks.map((task) => task.lastRun?.fileRunId));
     const completing = new Set((cur.fileRuns || []).filter((run) => activeRuns.has(run.id) && run.completingAt && !run.finishedAt).map((run) => run.cwd));
-    const ready = findReadyTasks(cur, [...hub.terms.values()]).filter((task) => !completing.has(versionWorkspace(cur, task.version)));
+    const ready = findReadyTasks(cur, [...hub.terms.values()]).filter(task => managedTask(cur, task) && !completing.has(versionWorkspace(cur, task.version)));
     if (!ready.length) return { started };
 
     const occupied = new Set(cur.tasks.filter((t) => t.stage === 'doing' || t.stage === 'review').map((t) => versionWorkspace(cur, t.version)));
@@ -457,8 +467,8 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
 
     const readyIds = new Set(launchable.map((t) => t.id));
     const latest = hub.projects.list().find((item) => item.id === projectId);
-    if (!latest?.autopilot || latest.cwd !== cur.cwd) return { started };
-    const stillReady = new Set(findReadyTasks(latest, [...hub.terms.values()]).map((t) => t.id));
+    if (!latest || latest.cwd !== cur.cwd) return { started };
+    const stillReady = new Set(findReadyTasks(latest, [...hub.terms.values()]).filter(task => managedTask(latest, task)).map(t => t.id));
     if (launchable.some((t) => !stillReady.has(t.id) || latest.tasks.find((item) => item.id === t.id)?.version !== t.version)) return { started };
     const nextTasks = latest.tasks.map((t) => (readyIds.has(t.id)
       ? { ...t, stage: 'doing', ...(worktreeByTask.has(t.id) ? { worktreePath: worktreeByTask.get(t.id) } : {}) }
@@ -467,6 +477,7 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
 
     for (const task of launchable) {
       let ok = false;
+      let failure;
       try {
         const res = await hub.startProjectTaskById(cur.id, task.id, {
           autoDispatch, trackHandoff: autoDispatch && !!task.after?.length,
@@ -474,15 +485,19 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
         if (res && !res.error) {
           started.push({ taskId: task.id, title: task.title, termId: res.id });
           ok = true;
-        }
+        } else failure = res?.error;
       } catch (e) {
+        failure = e?.message;
         console.error('[autopilot]', cur.id, task.id, e?.message || e);
       }
       if (!ok) {
         const latest = hub.projects.list().find((x) => x.id === projectId);
         if (latest) {
           const rolledBack = latest.tasks.map((t) => (t.id === task.id && t.stage === 'doing' ? { ...t, stage: 'planned' } : t));
-          hub.projects.save({ ...latest, tasks: rolledBack });
+          const blocked = task.leaderTurnId && !latest.tasks.find(item => item.id === task.id)?.launchBlock;
+          hub.projects.save({ ...latest, tasks: rolledBack }, blocked ? { taskLaunchBlock: { taskId: task.id,
+            block: { agent: task.agent || latest.agent, source: 'project', message: String(failure || '작업 터미널의 실행 결과를 확인할 수 없습니다.').slice(0, 2000) },
+          } } : undefined);
         }
       }
     }
@@ -556,6 +571,12 @@ function detectTestCommand(cwd) {
   if (fs.existsSync(path.join(cwd, 'pytest.ini')) || fs.existsSync(path.join(cwd, 'pyproject.toml')) || fs.existsSync(path.join(cwd, 'setup.cfg'))) {
     return { cmd: 'pytest', args: ['-q'], label: 'pytest -q' };
   }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(cwd, 'hub', 'package.json'), 'utf8'));
+    if (pkg.scripts?.test && !/no test specified|--watch/i.test(pkg.scripts.test)) {
+      return { cmd: process.platform === 'win32' ? 'npm.cmd' : 'npm', args: ['--prefix', 'hub', 'test'], label: 'npm --prefix hub test' };
+    }
+  } catch {}
   return null;
 }
 
@@ -663,7 +684,7 @@ function parseReviewVerdict(raw) {
           const denied = Array.isArray(parsed.denied_actions) && parsed.denied_actions.length
             ? ` (권한 거부: ${parsed.denied_actions.map((d) => d.display_name || d.action).join(', ')})`
             : '';
-          throw new Error(`검토 에이전트가 빈 응답을 반환했습니다${denied}.`);
+          throw Object.assign(new Error(`검토 에이전트가 빈 응답을 반환했습니다${denied}.`), { code: 'REVIEW_INVALID_RESULT' });
         }
         candidateText = typeof inner === 'string' ? inner.trim() : JSON.stringify(inner);
       }
@@ -673,14 +694,15 @@ function parseReviewVerdict(raw) {
         if (iS >= 0 && iE > iS) return JSON.parse(inner.slice(iS, iE + 1));
         return null;
       })() : (inner || parsed);
-      if (obj && (obj.verdict === 'APPROVE' || obj.verdict === 'REJECT')) {
+      if (obj && ['APPROVE', 'REJECT', 'UNVERIFIED'].includes(obj.verdict)) {
         return { verdict: obj.verdict, reason: String(obj.reason || obj.summary || '').trim().slice(0, 1500) };
       }
     } catch (err) {
       if (err && /검토 에이전트가 빈 응답/.test(err.message)) throw err;
     }
   }
-  const m = /\b(APPROVE|REJECT)\b/i.exec(candidateText);
+  const m = /^(APPROVE|REJECT|UNVERIFIED)\b/i.exec(candidateText);
+  if (!m) throw Object.assign(new Error('검토 응답에서 승인·반려 판정을 확인하지 못했습니다.'), { code: 'REVIEW_INVALID_RESULT' });
   return {
     verdict: m ? m[1].toUpperCase() : 'REJECT',
     reason: candidateText.slice(0, 1000) || '검토 결과를 파싱하지 못했습니다.',
@@ -692,15 +714,15 @@ const REVIEW_SCHEMA = JSON.stringify({
   required: ['verdict', 'reason'],
   additionalProperties: false,
   properties: {
-    verdict: { type: 'string', enum: ['APPROVE', 'REJECT'] },
+    verdict: { type: 'string', enum: ['APPROVE', 'REJECT', 'UNVERIFIED'] },
     reason: { type: 'string', maxLength: 1500 },
   },
 });
 
-async function prepareReview(hub, project, task, onPhase, taskOut, dir) {
+async function prepareReview(hub, project, task, onPhase, taskOut, dir, target) {
   const harnessState = hub.projectHarness?.get ? hub.projectHarness.get() : null;
-  const revCfg = resolveTaskConfig(project, { kind: 'review', role: 'review' }, harnessState, { preferProject: false });
-  const agent = ['claude', 'codex', 'agy'].includes(revCfg.agent) ? revCfg.agent : 'claude';
+  const revCfg = target || reviewTarget(hub, project, task);
+  const agent = ['claude', 'codex', 'agy', 'local', 'claude-api'].includes(revCfg.agent) ? revCfg.agent : 'claude';
   if (task.worktreePath && !fs.existsSync(task.worktreePath)) throw new Error('격리 작업 폴더를 찾을 수 없습니다.');
   const workspace = versionWorkspace(project, task.version);
   if (task.version && (!workspace || (workspace !== project.cwd && !fs.existsSync(workspace)))) throw new Error('버전 작업 폴더를 열어주세요.');
@@ -710,7 +732,7 @@ async function prepareReview(hub, project, task, onPhase, taskOut, dir) {
     readGitSummary(workCwd),
     runPreReviewChecks(workCwd),
   ]);
-  onPhase(`${agent} 교차 검토 중 (최대 ${REVIEW_TIMEOUT_MS / 1000}초)`);
+  onPhase(`${agent}${revCfg.model ? ` · ${revCfg.model}` : ''} 교차 검토 중 (최대 ${REVIEW_TIMEOUT_MS / 1000}초)`);
   const harnessBlock = buildTaskHarnessPrompt(project, { ...task, kind: 'review', role: 'review' }, agent, harnessState);
   const refsBlock = hub.projectRefs?.promptBlock ? hub.projectRefs.promptBlock(project.id, task.version) : '';
   const testBlock = testCheck.ran
@@ -720,9 +742,13 @@ async function prepareReview(hub, project, task, onPhase, taskOut, dir) {
     : '';
   const prompt = [
     'You are an independent automated reviewer for a multi-file software project.',
-    'Inspect modified files directly in the workspace if the diff excerpt is incomplete, verify against the task completion criteria and test gate below, and return ONLY JSON matching the schema: {"verdict":"APPROVE"|"REJECT","reason":"concise explanation in Korean"}.',
+    'Inspect modified files directly in the workspace if the diff excerpt is incomplete, verify against the task completion criteria and test gate below, and return ONLY JSON matching the schema: {"verdict":"APPROVE"|"REJECT"|"UNVERIFIED","reason":"concise explanation in Korean"}.',
     'Approve only if there are no blockers, test failures, or missing requirements. If rejected, state concrete fixes needed.',
+    'REJECT requires a verified defect or an unmet explicit task requirement. Do not add new completion requirements.',
+    'A missing login, exhausted quota, or unavailable token for a non-selected CLI is an environment limitation. Unless the task explicitly requires authenticated live tests for that provider, record its untested coverage as a warning and evaluate available implementation, regression, and mock test evidence. Do not require the author or user to log in, obtain tokens, change accounts, or run every provider.',
+    'If your own tools or shell fail and the supplied evidence is insufficient, return UNVERIFIED with the inspection failure and missing evidence. Do not turn your inspection failure into a code rejection or a development correction.',
     'Use the supplied automated test output before considering more commands. Do not repeat an already completed test suite. Limit inspection to evidence relevant to this task.',
+    'The Pre-Review Automated Test Gate is from this review attempt and takes precedence over historical test failures in the author report or earlier review notes. Do not reject an already fixed failure when this current gate passes.',
     `[Project: ${project.name}]`,
     `[Task: ${task.title}]\n${task.detail || ''}`,
     harnessBlock,
@@ -734,9 +760,27 @@ async function prepareReview(hub, project, task, onPhase, taskOut, dir) {
     taskOut ? `[에이전트 최종 출력/보고]\n${taskOut}` : '',
   ].filter(Boolean).join('\n\n');
 
+  if (agent === 'local' || agent === 'claude-api') {
+    try { await require('./project-providers').projectApiTarget(hub, revCfg); }
+    catch (error) {
+      const failure = require('./cli-failure').cliFailure(`error: ${error.message}`, '', 1);
+      if (failure.code === 'CLI_FAILED') failure.code = 'CLI_API_FAILED';
+      throw failure;
+    }
+    return { agent, account: revCfg.serverId || '', apiReview: { settings: revCfg, baseDir: hub.baseDir, config: { llm: hub.config?.llm } },
+      options: { cwd: workCwd, env: hub.cleanEnv?.() || process.env, timeoutMs: REVIEW_TIMEOUT_MS, stdinText: prompt } };
+  }
   const extraME = cliModelEffortArgs(agent, revCfg.model, revCfg.effort);
-  let authEnv = {};
-  try { authEnv = hub.projectAccounts?.resolve(agent, revCfg.account)?.env || {}; } catch {}
+  let auth;
+  try { auth = hub.projectAccounts?.resolve(agent, revCfg.account); }
+  catch (error) { throw Object.assign(error, { code: 'CLI_AUTH' }); }
+  if (auth?.switchAgySwap && auth.switchAgySwap !== hub.agyQuota?.get?.()?.account) {
+    if (!hub.ensureAgySwap) throw Object.assign(new Error('검토에 지정한 AGY 계정으로 전환할 수 없습니다.'), { code: 'CLI_ACCOUNT_MISMATCH' });
+    try { await hub.ensureAgySwap(auth); }
+    catch (error) { throw Object.assign(error, { code: 'CLI_ACCOUNT_MISMATCH' }); }
+  }
+  const authEnv = auth?.env || {};
+  onPhase(`${agent} · ${revCfg.model || '기본 모델'} · ${auth?.account?.label || 'CLI 로그인'} 교차 검토 중`);
   const env = { ...(hub.cleanEnv ? hub.cleanEnv() : process.env), ...authEnv };
   const prep = await hub.unifiedVault?.prepareLaunch(agent, { env, cwd: workCwd });
   Object.assign(env, prep?.env);
@@ -841,7 +885,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
   const priorSessionId = extractTaskSessionId(hub, initialProject, initialTask, terminal);
   const interrupted = initialTask.stage === 'review' && initialTask.reviewStatus === 'reviewing';
 
-  if (!interrupted && !approvedMerge(initialTask) && (!initialProject.autopilot || initialTask.kind === 'review') && !force && !initialTask.worktreePath) {
+  if (!interrupted && !approvedMerge(initialTask) && (!automaticProjectTask(initialProject, initialTask) || initialTask.kind === 'review') && !force && !initialTask.worktreePath) {
     if (initialTask.stage !== 'done') {
       const nextTasks = initialProject.tasks.map((t) => (t.id === initialTask.id
         ? { ...t, stage: 'done', reviewStatus: 'approved', ...(recoveredDelivery ? { reviewPaused: false, reviewNote: '' } : {}),
@@ -851,7 +895,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       await finishFileRun(hub, saved, taskId);
       hub.overviewStale?.();
     }
-    const autoRes = initialProject.autopilot ? await runProjectAutopilot(hub, projectId, { autoDispatch: true }) : { started: [] };
+    const autoRes = automaticProjectTask(initialProject, initialTask) ? await runProjectAutopilot(hub, projectId, { autoDispatch: true }) : { started: [] };
     return { approved: true, started: autoRes.started };
   }
 
@@ -875,7 +919,8 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       return { approved: false, error, started: [] };
     }
     const workspace = folderKey(reviewWorkspace(initialProject, initialTask));
-    const run = initialTask.reviewRun || { id: randomUUID(), workspace, queuedAt: Date.now(), errors: 0, retryAt: 0 };
+    const run = ((!force || interrupted) && initialTask.reviewRun) || { id: randomUUID(), workspace, queuedAt: Date.now(), errors: 0, retryAt: 0,
+      target: reviewTarget(hub, initialProject, initialTask) };
     if (!force && Date.now() < run.retryAt) return { skipped: true, started: [] };
     const dir = reviewDir(hub, run);
     const priorReview = !force && ['rejected', 'error'].includes(initialTask.reviewStatus) ? initialTask.reviewNote : '';
@@ -912,7 +957,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
 
       let verdict;
       try {
-        if (hub.reviewTask) verdict = await hub.reviewTask(project, task);
+        if (hub.reviewTask) verdict = await hub.reviewTask(project, task, run.target || reviewTarget(hub, project, task));
         else {
           const onPhase = (reviewNote, started = false) => {
             const latest = getProject();
@@ -924,7 +969,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
           const result = await runReview(dir, async () => {
             assertReviewWorkspace(project);
             onPhase('사전 테스트 및 변경 내역 확인 중…', true);
-            const spec = await prepareReview(hub, project, task, onPhase, taskOut, dir);
+            const spec = await prepareReview(hub, project, task, onPhase, taskOut, dir, run.target);
             const latest = getProject();
             if (!isReviewing(latest)) throw new Error('검토 요청이 취소됐습니다.');
             assertReviewWorkspace(latest);
@@ -939,24 +984,33 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
         const latest = getProject();
         if (!isReviewing(latest)) return { skipped: true, started: [] };
         assertReviewWorkspace(latest);
+        if (verdict?.verdict === 'UNVERIFIED') {
+          throw Object.assign(new Error(String(verdict.reason || '검토 환경에서 변경 사항을 확인하지 못했습니다.')), { code: 'REVIEW_UNVERIFIED', reviewCompleted: true });
+        }
       } catch (e) {
         const curP = hub.projects.list().find((x) => x.id === projectId);
         if (!isReviewing(curP)) return { skipped: true, started: [] };
         const errCount = (force ? 0 : run.errors) + 1;
         const errMsg = String(e?.message || e).slice(0, 400);
-        if (curP.autopilot && !['CLI_TIMEOUT', 'REVIEW_UNCERTAIN', 'REVIEW_WORKSPACE_CHANGED'].includes(e?.code) && errCount <= MAX_REVIEW_ERROR_RETRIES) {
+        const switchable = ['CLI_QUOTA_EXHAUSTED', 'CLI_RATE_LIMIT', 'CLI_AUTH', 'CLI_MODEL_UNAVAILABLE', 'CLI_ACCOUNT_MISMATCH', 'CLI_CONNECTION', 'CLI_API_FAILED', 'REVIEW_INVALID_RESULT', 'REVIEW_UNVERIFIED'].includes(e?.code);
+        const fallback = switchable && nextReviewTarget(hub, curP, task, run);
+        if (fallback || (automaticProjectTask(curP, initialTask) && !switchable &&
+            !['CLI_TIMEOUT', 'REVIEW_UNCERTAIN', 'REVIEW_WORKSPACE_CHANGED'].includes(e?.code) && errCount <= MAX_REVIEW_ERROR_RETRIES)) {
           const delayMs = hub.reviewRetryDelayMs ?? (DEFAULT_REVIEW_ERROR_BACKOFF_MS * errCount);
           const id = e.reviewCompleted || hub.reviewTask ? randomUUID() : run.id;
-          const nextRun = { id, workspace, queuedAt: Date.now(), errors: errCount, retryAt: Date.now() + delayMs };
+          const nextRun = { ...run, id, workspace, queuedAt: Date.now(), errors: errCount, retryAt: Date.now() + delayMs,
+            ...(fallback ? { target: fallback, failedTargets: [...(run.failedTargets || []), run.target || reviewTarget(hub, curP, task)] } : {}) };
           const waitTasks = curP.tasks.map((t) => (t.id === task.id
-            ? { ...t, reviewRun: nextRun, reviewNote: `검토 일시 오류 — 자동 재검토 대기 중 (${errCount}/${MAX_REVIEW_ERROR_RETRIES}): ${errMsg}` }
+            ? { ...t, reviewRun: nextRun, reviewNote: fallback
+              ? `검토 연결 변경 · ${fallback.agent} · ${fallback.model || '기본 모델'} · ${fallback.account || '현재 계정'}\n이전 시도: ${errMsg}`
+              : `검토 일시 오류 — 자동 재검토 대기 중 (${errCount}/${MAX_REVIEW_ERROR_RETRIES}): ${errMsg}` }
             : t));
           hub.projects.save({ ...curP, tasks: waitTasks }, { reviewRun: { taskId, run: nextRun } });
           hub.overviewStale?.();
           const timer = setTimeout(() => {
             pendingReReview.delete(key);
             const pending = hub.projects.list().find((x) => x.id === projectId);
-            if (!pending?.autopilot || !pending.tasks.some((x) => x.id === taskId && x.reviewRun?.id === nextRun.id && x.stage === 'review' && x.reviewStatus === 'reviewing')) return;
+            if (!pending?.tasks.some(x => x.id === taskId && x.reviewRun?.id === nextRun.id && x.stage === 'review' && x.reviewStatus === 'reviewing' && !x.reviewPaused)) return;
             completeAutopilotTask(hub, projectId, taskId, { maxRetries }).catch((err2) => console.error('[autopilot-rereview]', projectId, taskId, err2?.message || err2));
           }, delayMs);
           pendingReReview.set(key, timer);
@@ -964,7 +1018,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
           return { approved: false, reReviewScheduled: true, reviewErrorCount: errCount, error: e?.message || String(e), started: [] };
         }
         const errTasks = curP.tasks.map((t) => (t.id === task.id
-          ? { ...t, stage: 'doing', reviewPaused: true, reviewStatus: 'error', reviewNote: errMsg }
+          ? { ...t, stage: 'review', reviewPaused: true, reviewStatus: 'error', reviewNote: errMsg }
           : t));
         hub.projects.save({ ...curP, tasks: errTasks });
         hub.overviewStale?.();
@@ -994,7 +1048,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       }
 
       const retries = Number(curTask.retryCount || 0);
-      if (curP.autopilot && retries < maxRetries) {
+      if (automaticProjectTask(curP, initialTask) && retries < maxRetries) {
         const nextRetry = retries + 1;
         const retryTasks = curP.tasks.map((t) => (t.id === task.id
           ? { ...t, stage: 'doing', reviewStatus: 'rejected', reviewNote: reason, retryCount: nextRetry, ...(priorSessionId ? { lastSessionId: priorSessionId } : {}) }
@@ -1015,7 +1069,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       }
 
       const pausedTasks = curP.tasks.map((t) => (t.id === task.id
-          ? { ...t, stage: 'doing', reviewPaused: true, reviewStatus: 'rejected', reviewNote: curP.autopilot ? `[수정 재시도 ${maxRetries}회 사용]\n\n${reason}` : reason }
+          ? { ...t, stage: 'doing', reviewPaused: true, reviewStatus: 'rejected', reviewNote: automaticProjectTask(curP, t) ? `[수정 재시도 ${maxRetries}회 사용]\n\n${reason}` : reason }
         : t));
       hub.projects.save({ ...curP, tasks: pausedTasks });
       hub.overviewStale?.();
@@ -1023,6 +1077,59 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
     });
   } finally {
     reviewInFlight.delete(key);
+  }
+}
+
+async function verifyMergeSession(hub, project, tasks, merge) {
+  const { cleanWorkspaceCommit } = require('./project-verification');
+  const cwd = project.cwd;
+  const ref = (await execGit(cwd, ['symbolic-ref', 'HEAD'])).stdout.trim();
+  const head = await cleanWorkspaceCommit(cwd, { ignoreHubWorktrees: true });
+  const commits = [...new Set([merge.tip, ...tasks.map(task => task.mergeCommit)].filter(Boolean))];
+  if (!head || !ref || !commits.length || (merge.ref && ref !== merge.ref)) {
+    throw new Error('대상 브랜치와 작업 커밋이 포함된 상태의 깨끗한 작업 폴더를 확인할 수 없습니다.');
+  }
+  for (const commit of commits) {
+    if (!/^[a-f\d]{40,64}$/.test(commit) || !(await execGit(cwd, ['merge-base', '--is-ancestor', commit, head])).ok) {
+      throw new Error('대상 브랜치에서 작업 커밋의 반영을 확인할 수 없습니다.');
+    }
+  }
+  if (hub.validateIntegration) await hub.validateIntegration(cwd);
+  else {
+    const result = await runPreReviewChecks(cwd);
+    if (!result.ran) throw new Error('통합 테스트 명령을 찾을 수 없습니다.');
+    if (!result.ok) throw new Error([result.command, result.output].join('\n'));
+  }
+  if (await cleanWorkspaceCommit(cwd, { ignoreHubWorktrees: true }) !== head ||
+      (await execGit(cwd, ['symbolic-ref', 'HEAD'])).stdout.trim() !== ref) {
+    throw new Error('통합 테스트 중 대상 브랜치 또는 작업 폴더가 변경되었습니다.');
+  }
+  return head;
+}
+
+async function finishMergeSession(hub, project, targets, term) {
+  let sha, failure;
+  try { sha = await verifyMergeSession(hub, project, targets, term.meta.projectMerge); }
+  catch (error) { failure = String(error.message).slice(0, 1800); }
+  const latest = hub.projects.list().find(item => item.id === project.id);
+  const ids = new Set(targets.map(task => task.id));
+  const matches = task => ids.has(task.id) && task.stage === 'merge' && task.reviewStatus === 'merge-session' &&
+    String(task.mergeTermId) === String(term.id);
+  const confirmed = latest?.tasks.filter(matches) || [];
+  if (!confirmed.length) return;
+  const saved = hub.projects.save({ ...latest, tasks: latest.tasks.map(task => {
+    if (!matches(task)) return task;
+    if (failure) return { ...task, reviewStatus: 'merge-blocked', reviewPaused: true, reviewNote: failure };
+    return { ...task, stage: 'done', reviewStatus: 'approved', reviewPaused: false, retryCount: 0,
+      reviewNote: [task.mergeApprovalNote, `대상 브랜치 반영 · 통합 테스트 통과 (${sha.slice(0, 8)})`].filter(Boolean).join('\n'),
+      mergeApprovalNote: '', mergeCommit: '', mergeTip: '', mergeTermId: '', worktreePath: '' };
+  }) });
+  hub.overviewStale?.();
+  if (failure) return;
+  cleanupDoneTerminals(hub, saved, confirmed.map(task => task.id));
+  for (const task of confirmed) saveTaskHandoffRef(hub, saved, task, { reason: task.mergeApprovalNote, taskOut: task.lastOutput });
+  if (saved.autopilot || saved.tasks.some(task => task.leaderTurnId && !task.autoExclude && task.stage === 'planned')) {
+    await runProjectAutopilot(hub, saved.id, { autoDispatch: true });
   }
 }
 
@@ -1057,6 +1164,7 @@ async function checkAutopilotCompletions(hub) {
     for (const t of hub.terms.values()) {
       const ptm = t.meta?.projectMerge;
       if (ptm?.projectId && Array.isArray(ptm.taskIds) && !t._projectDispatchPending) {
+        if (t._mergeProofRunning) continue;
         const cli = hub.agentOf?.(t);
         const screen = t.exited === null ? hub.readTerm?.(t, 40).join('\n') || '' : '';
         const startup = sessionStartupBlock(hub.stripAnsi?.(screen) || screen);
@@ -1081,32 +1189,18 @@ async function checkAutopilotCompletions(hub) {
                 const project = hub.projects.list().find((x) => x.id === ptm.projectId);
                 const targets = project?.tasks?.filter((x) => ptm.taskIds.includes(x.id) && x.stage === 'merge' && x.reviewStatus === 'merge-session') || [];
                 if (targets.length) {
-                  const sid = dispatchedAt && (hub.termSessionId?.(t) || t.meta?.sessionId);
-                  const reply = sid && hub.index?.get?.(sid)?.msgs?.findLast((m) => isTaskReply(m, dispatchedAt));
-                  const terminalResult = t._projectBusySeen && (!sid && t.lastOutputAt >= dispatchedAt && (status === 'idle' || t.exited === 0));
-                  const doneNow = !startup && (reply || terminalResult || (t._projectBusySeen && status === 'exited' && t.exited === 0));
+                  const doneNow = !startup && projectDeliveryResult(hub, t);
                   if (doneNow || stalled) {
                     t._projectBusySeen = false;
                     t._idleStreak = 0;
                     t._projectDispatchedAt = 0;
                     const targetSet = new Set(targets.map((x) => x.id));
                     if (doneNow) {
-                      const tipShort = (ptm.tip || '').slice(0, 8);
-                      const saved = hub.projects.save({
-                        ...project,
-                        tasks: project.tasks.map((task) => targetSet.has(task.id) ? {
-                          ...task, stage: 'done', reviewStatus: 'approved', reviewPaused: false, retryCount: 0,
-                          reviewNote: [task.mergeApprovalNote, tipShort ? `대상 브랜치 반영 완료 (${tipShort}) · 병합 세션 검증 완료` : '병합 세션 검증 완료'].filter(Boolean).join('\n'),
-                          mergeApprovalNote: '', mergeCommit: '', mergeTip: '', mergeTermId: '', worktreePath: '',
-                        } : task),
-                      });
-                      cleanupDoneTerminals(hub, saved, [...targetSet]);
-                      hub.overviewStale?.();
-                      for (const task of targets) saveTaskHandoffRef(hub, saved, task, { reason: task.mergeApprovalNote, taskOut: task.lastOutput });
-                      if (saved.autopilot) {
-                        const pAuto = runProjectAutopilot(hub, saved.id, { autoDispatch: true }).catch((e) => console.error('[autopilot-merge-done]', saved.id, e?.message || e));
-                        scheduled.push({ projectId: saved.id, promise: pAuto });
-                      }
+                      t._mergeProofRunning = true;
+                      const promise = finishMergeSession(hub, project, targets, t)
+                        .catch(error => console.error('[autopilot-merge-verify]', project.id, error.message))
+                        .finally(() => { t._mergeProofRunning = false; });
+                      scheduled.push({ projectId: project.id, promise });
                     } else {
                       hub.projects.save({
                         ...project,
@@ -1130,6 +1224,10 @@ async function checkAutopilotCompletions(hub) {
       }
       const pt = t.meta?.projectTask;
       if (!pt?.projectId || !pt?.taskId || t._projectDispatchPending) continue;
+      if (t.exited === null && (t._queuedChatSubmitting || t.meta.queuedChat?.some(item => item.projectFollowup))) {
+        t._idleStreak = 0;
+        continue;
+      }
       if (t.exited === null && t.pid) hub.fileRuns?.recoverStart(t);
       const cli = hub.agentOf?.(t);
       const screen = t.exited === null ? hub.readTerm?.(t, 40).join('\n') || '' : '';
@@ -1137,8 +1235,8 @@ async function checkAutopilotCompletions(hub) {
       if (terminalConfirmationMessage(startup)) { t._idleStreak = 0; continue; }
       const dispatchedAt = t._projectDispatchedAt || (t._projectDispatchedAt = Number(t.meta?.projectDelivery?.at || t.meta?.spawnedAt) || 0);
       if (startup === 'hooks-menu' && cli === 'codex' && dispatchedAt && !t._projectHookEscapeSent) {
-        const project = hub.projects.list().find((p) => p.id === pt.projectId && p.autopilot);
-        if (project?.tasks.some((task) => task.id === pt.taskId && task.stage === 'doing' && !task.autoExclude && !task.reviewPaused)) {
+        const project = hub.projects.list().find(p => p.id === pt.projectId);
+        if (project?.tasks.some(task => task.id === pt.taskId && task.stage === 'doing' && managedTask(project, task) && !task.reviewPaused)) {
           if (await dismissProjectHookMenu(hub, t, screen).catch(() => false)) {
             t._idleStreak = 0;
             continue;
@@ -1153,6 +1251,18 @@ async function checkAutopilotCompletions(hub) {
           : cli === 'agy'
             ? hub.agyStatus?.(t)
             : hub.claudeStatus?.(t);
+      if (!startup && (status === 'busy' || projectDeliveryResult(hub, t))) {
+        const current = hub.projects.list().find(project => project.id === pt.projectId);
+        const task = current?.tasks.find(task => task.id === pt.taskId);
+        const startupError = [HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE,
+          terminalConfirmationMessage('folder-trust'), terminalConfirmationMessage('permission')].includes(task?.reviewNote);
+        if (task?.stage === 'doing' && task.reviewPaused && task.reviewStatus === 'error'
+            && task.lastRun?.termId === t.id && startupError) {
+          hub.projects.save({ ...current, tasks: current.tasks.map(item => item.id === task.id
+            ? { ...item, reviewPaused: false, reviewStatus: '', reviewNote: '' } : item) });
+          hub.overviewStale?.();
+        }
+      }
       if (status === 'busy' && !startup) {
         t._projectBusySeen = true;
         t._idleStreak = 0;
@@ -1181,7 +1291,7 @@ async function checkAutopilotCompletions(hub) {
       if (!settled || (!dispatchedAt && !t._projectBusySeen)) continue;
       const project = hub.projects.list().find((x) => x.id === pt.projectId);
       const task = project?.tasks?.find((x) => x.id === pt.taskId);
-      if (!project || !project.autopilot || !task || task.stage !== 'doing' || task.autoExclude || task.reviewPaused) continue;
+      if (!project || !managedTask(project, task) || task.stage !== 'doing' || task.reviewPaused) continue;
       if (reviewInFlight.has(`${pt.projectId}:${pt.taskId}`)) continue;
       if (task.lastRun && task.lastRun.termId !== t.id) continue;
       const handoff = task.handoff;
@@ -1230,7 +1340,7 @@ async function checkAutopilotCompletions(hub) {
         .filter((t) => t.meta?.projectMerge?.projectId)
         .map((t) => `${t.meta.projectMerge.projectId}:${t.id}`)
     );
-    for (const project of hub.projects.list()) {
+    for (let project of hub.projects.list()) {
       if (!Array.isArray(project.tasks)) continue;
       let recoveredMergeSession = false;
       const checkedMergeTasks = await Promise.all(project.tasks.map(async (tk) => {
@@ -1293,13 +1403,23 @@ async function checkAutopilotCompletions(hub) {
           .catch((e) => console.error('[autopilot-merge]', project.id, e?.message || e));
         scheduled.push({ projectId: project.id, completedTaskId: merge.id, promise });
       }
-      if (!project.autopilot) continue;
+      for (const apiTask of project.tasks.filter(task => task.stage === 'doing' && task.lastRun?.apiChatId && !task.reviewPaused)) {
+        if (reviewInFlight.has(`${project.id}:${apiTask.id}`)) continue;
+        const latest = hub.projects.list().find(item => item.id === project.id);
+        const task = latest?.tasks.find(item => item.id === apiTask.id);
+        if (task?.stage !== 'doing' || !task.lastRun?.apiChatId || task.reviewPaused) continue;
+        const promise = require('./project-api-task').settleProjectApiTask(hub, latest, task, completeAutopilotTask);
+        if (promise) scheduled.push({ projectId: project.id, completedTaskId: task.id,
+          promise: promise.catch(error => console.error('[project-api-task]', error.message)) });
+      }
+      if (project.tasks.some(task => task.lastRun?.apiChatId)) project = hub.projects.list().find(item => item.id === project.id) || project;
+      if (!project.autopilot && !project.tasks.some(task => task.leaderTurnId && task.stage !== 'done')) continue;
       const byParent = new Map();
       let recoveredDoing = false;
       const recoveredTasks = project.tasks.map((tk) => {
         if (tk.parentId) (byParent.get(tk.parentId) || byParent.set(tk.parentId, []).get(tk.parentId)).push(tk);
         const tkKey = `${project.id}:${tk.id}`;
-        if (tk.stage === 'doing' && !tk.autoExclude && !tk.reviewPaused && !inFlight.has(project.id) && !reviewInFlight.has(tkKey)) {
+        if (tk.stage === 'doing' && !tk.lastRun?.apiChatId && managedTask(project, tk) && !tk.reviewPaused && !inFlight.has(project.id) && !reviewInFlight.has(tkKey)) {
           if (activeTermTaskKeys.has(tkKey)) {
             orphanDoingTicks.delete(tkKey);
           } else {
@@ -1315,13 +1435,13 @@ async function checkAutopilotCompletions(hub) {
         return tk;
       });
       if (recoveredDoing) hub.projects.save({ ...project, tasks: recoveredTasks });
-      if (recoveredDoing || (!inFlight.has(project.id) && findReadyTasks(project, terms).some((task) => task.after?.length))) {
+      if (recoveredDoing || (!inFlight.has(project.id) && findReadyTasks(project, terms).some(task => managedTask(project, task) && (task.leaderTurnId || task.after?.length)))) {
         const pAuto = runProjectAutopilot(hub, project.id, { autoDispatch: true }).catch((e) => console.error('[autopilot-dispatch]', project.id, e?.message || e));
         scheduled.push({ projectId: project.id, recoveredDoing, promise: pAuto });
       }
       for (const [parentId, subs] of byParent) {
         const parent = project.tasks.find((x) => x.id === parentId);
-        if (!parent || parent.stage === 'done' || parent.stage === 'review' || parent.stage === 'merge' || parent.autoExclude || parent.reviewPaused) continue;
+        if (!managedTask(project, parent) || parent.stage === 'done' || parent.stage === 'review' || parent.stage === 'merge' || parent.reviewPaused) continue;
         const activeSubs = subs.filter((s) => !s.autoExclude);
         if (activeSubs.length && activeSubs.every((s) => s.stage === 'done')) {
           const pRun = completeAutopilotTask(hub, project.id, parent.id).catch((e) => console.error('[autopilot-rollup]', project.id, parent.id, e?.message || e));

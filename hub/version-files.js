@@ -2,6 +2,8 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
+const git = require('node:util').promisify(require('node:child_process').execFile);
 const { VERSION_RE } = require('./project-validation');
 
 const excluded = new Set(['.git', '.hub-worktrees', 'node_modules', '.venv', '__pycache__', '.cache', '.next']);
@@ -66,4 +68,23 @@ function versionWorkspace(project, number) {
   return version?.snapshotId ? version.workspace || '' : project.cwd;
 }
 
-module.exports = { versionFolder, copyVersion, versionWorkspace, scanVersion: scan };
+async function withGitVersionWorkspace(cwd, commit, action) {
+  if (!commit) return action(cwd);
+  const options = { cwd, timeout: 30000, windowsHide: true };
+  const root = (await git('git', ['rev-parse', '--show-toplevel'], options)).stdout.trim();
+  const relative = path.relative(await fs.realpath(root), await fs.realpath(cwd));
+  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw new Error('Git 작업 폴더의 경로를 확인하세요.');
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-version-commit-'));
+  const workspace = path.join(temp, 'files');
+  let created = false;
+  try {
+    await git('git', ['worktree', 'add', '--detach', workspace, commit], options);
+    created = true;
+    return await action(path.join(workspace, relative));
+  } finally {
+    if (created) await git('git', ['worktree', 'remove', workspace], options).catch(() => {});
+    await fs.rmdir(temp).catch(() => {});
+  }
+}
+
+module.exports = { versionFolder, copyVersion, versionWorkspace, withGitVersionWorkspace, scanVersion: scan };

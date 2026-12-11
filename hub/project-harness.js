@@ -78,7 +78,7 @@ const DEFAULT_ROLE_PRESETS = {
     label: '교차 리뷰 · 감사 (Cross-Reviewer / Auditor)',
     agent: 'agy',
     account: '',
-    model: 'gemini-4-argon-high',
+    model: 'gemini-4-neon-high',
     effort: 'high',
     readOnly: true,
     writableGlobs: '',
@@ -168,7 +168,10 @@ function normalizeRoleEntry(id, raw, fallback) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const base = fallback || DEFAULT_ROLE_PRESETS.dev;
   const ag = agents.includes(r.agent) ? r.agent : (r.agent === '' ? '' : base.agent);
-  const m = String(r.model ?? base.model ?? '').trim();
+  const storedModel = String(r.model ?? base.model ?? '').trim();
+  // The retired built-in review model is absent from current AGY installations.
+  const m = id === 'review' && ag === 'agy' && storedModel === 'gemini-4-argon-high'
+    ? 'gemini-4-neon-high' : storedModel;
   const ef = String(r.effort ?? base.effort ?? '').trim();
   return {
     id,

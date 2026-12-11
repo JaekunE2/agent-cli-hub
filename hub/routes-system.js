@@ -82,26 +82,33 @@ function createSystemRoutes(hub) {
       return true;
     }
     if (p === '/api/operator') {
-      const oc = config.operator || {};
-      const payload = (t) => ({
+      const payload = (t) => {
+        const oc = config.operator || {};
+        const chat = hub.operatorApiChat?.();
+        return ({
         enabled: oc.enabled !== false,
-        agent: ['claude', 'codex', 'agy'].includes(oc.agent) ? oc.agent : 'claude',
+        agent: ['claude', 'codex', 'agy', 'local'].includes(oc.agent) ? oc.agent : 'claude',
+        serverId: oc.serverId || '',
+        apiChat: chat ? { id: chat.id, status: chat.status } : null,
         model: oc.model || '',
         effort: oc.effort || '',
         checkEveryMin: Number(oc.checkEveryMin ?? 180),
         skipPermissions: oc.skipPermissions !== false,
         noticeDeliver: oc.noticeDeliver === true,
         hasCustomCommand: Array.isArray(oc.command) && oc.command.length > 0,
-        term: t ? hub.termInfo(t) : null,
+        term: t && !t.apiSessionId ? hub.termInfo(t) : null,
         dir: hub.OPERATOR_DIR,
-      });
+        });
+      };
       if (req.method === 'POST') {
         const b = await body(req);
-        if (b && ['agent', 'model', 'effort', 'enabled', 'checkEveryMin', 'skipPermissions', 'noticeDeliver'].some((k) => Object.hasOwn(b, k))) {
+        if (b && ['agent', 'serverId', 'model', 'effort', 'enabled', 'checkEveryMin', 'skipPermissions', 'noticeDeliver'].some((k) => Object.hasOwn(b, k))) {
+          if (b.agent && b.agent !== config.operator?.agent) hub.stopApiOperator?.();
           hub.saveOperatorConfig?.(b);
         }
         const cur = hub.operatorTerm();
         if (b?.action === 'stop') {
+          hub.stopApiOperator?.();
           if (cur) { hub.forgetTerm?.(cur); hub.overviewStale?.(); }
           send(res, 200, { ok: true, ...payload(hub.operatorTerm()) });
           return true;
@@ -171,6 +178,7 @@ function createSystemRoutes(hub) {
       return true;
     }
     if (p === '/api/remote') {
+      await hub.refreshTailnetAccess?.();
       const info = hub.remoteInfo();
       const target = info.urls[0] ? `${info.urls[0]}?t=${token}` : null;
       const qr = target ? await require('qrcode').toString(target, { type: 'svg', margin: 1, width: 240 }) : null;
@@ -248,6 +256,7 @@ function createSystemRoutes(hub) {
           return true;
         }
       }
+      hub.logServerLifecycle?.('shutdown-request', `route=${p}`);
       send(res, 200, { ok: true, terms: hub.terms.size });
       setTimeout(() => process.exit(0), 300);
       try { index.save(true); } catch (error) { console.error('[shutdown] search cache:', error.message); }

@@ -89,7 +89,7 @@
     </svg>`;
   }
 
-  const CLI_LABELS = { claude: 'Claude', codex: 'Codex', agy: 'AGY' };
+  const CLI_LABELS = { claude: 'Claude', codex: 'Codex', agy: 'AGY', local: '로컬 LLM' };
   const SOURCE_META = [
     { id: 'claude', label: 'Claude Code', icon: () => agentIcon('claude') },
     { id: 'codex', label: 'Codex CLI', icon: () => agentIcon('codex') },
@@ -120,8 +120,9 @@
   function targetPillsHTML(kind, id, selectedTargets, enabled) {
     const sel = new Set(selectedTargets || []);
     const disCls = enabled ? '' : ' dis';
-    const scopeTxt = sel.size === 3 ? '전체' : sel.size === 1 ? `${CLI_LABELS[[...sel][0]]} 전용` : sel.size === 0 ? '미적용' : `${sel.size}개 CLI`;
-    return `${['claude', 'codex', 'agy'].map((cli) => {
+    const clis = ['claude', 'codex', 'agy'];
+    const scopeTxt = clis.every(cli => sel.has(cli)) ? '전체 CLI' : sel.size === 1 ? `${CLI_LABELS[[...sel][0]]} 전용` : sel.size === 0 ? '미적용' : `${sel.size}개 대상`;
+    return `${(kind === 'rule' ? clis : [...clis, 'local']).map((cli) => {
       const active = sel.has(cli);
       return `<button type="button" class="v-cli-pill${active ? ' on' : ''}${disCls}" data-v-tgt="${esc(kind)}" data-v-id="${esc(id)}" data-cli="${cli}" aria-pressed="${active}" title="이 CLI 적용 켜기/끄기">${CLI_LABELS[cli]}</button>`;
     }).join('')}<button type="button" class="ghost btn-sm" data-v-tgt-cycle="${esc(kind)}" data-v-id="${esc(id)}" title="클릭하여 전체 CLI 적용 / 단독 전환" style="min-height:28px;height:28px;padding:0 8px;font-size:11.5px">${esc(scopeTxt)}</button>`;
@@ -647,7 +648,7 @@
           <div class="v-tgts">${targetPillsHTML('skill', sk.name, sk.targets, sk.enabled)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
-          <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(sk.name)} 삭제" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
       </details>`;
       };
@@ -912,7 +913,8 @@
         const all = ['claude', 'codex', 'agy'];
         const cur = item.targets || [];
         const srcCli = ['claude', 'codex', 'agy'].find((c) => (item.sources || [item.source]).includes(c)) || 'claude';
-        const next = cur.length < 3 ? all : [srcCli];
+        const cliTargets = all.every(cli => cur.includes(cli)) ? [srcCli] : all;
+        const next = cur.includes('local') ? [...cliTargets, 'local'] : cliTargets;
         await saveItemTargets(kind, id, true, next);
         return;
       }

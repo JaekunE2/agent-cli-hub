@@ -134,10 +134,12 @@
               <option value="command" ${firstAct.kind === 'command' ? 'selected' : ''}>command (코드)</option>
               <option value="agent" ${firstAct.kind === 'agent' ? 'selected' : ''}>agent (프롬프트)</option>
               <option value="pipeline" ${firstAct.kind === 'pipeline' ? 'selected' : ''}>pipeline (코드+LLM)</option>
+              <option value="local" ${firstAct.kind === 'local' ? 'selected' : ''}>로컬 LLM API</option>
             </select>
           </label>
           <label data-app-f="cmd">실행 명령어 (cmd) <input name="actionCmd" value="${esc(firstAct.cmd || '')}" placeholder=".venv\\Scripts\\python.exe run.py" class="btn-sm" style="width:100%;margin-top:4px;"></label>
         </div>
+        <div class="row" data-app-f="local" hidden><label>서버 <select name="actionServer"></select></label><label>모델 <select name="actionModel"></select></label></div>
         <label data-app-f="prompt">에이전트 프롬프트 <textarea name="actionPrompt" rows="2" class="btn-sm" style="width:100%;margin-top:4px;">${esc(firstAct.prompt || '')}</textarea></label>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button type="button" class="btn-sm" data-close>취소</button>
@@ -147,6 +149,22 @@
 
     openModal(isEdit ? `앱 설정: ${existing.name}` : importOnly ? '앱 가져오기' : '새 앱 추가', html, (wrap, close) => {
       const form = wrap.querySelector('#appForm');
+      const server = form.elements.actionServer, model = form.elements.actionModel;
+      const localFields = form.querySelector('[data-app-f="local"]');
+      let servers = [];
+      const models = selected => {
+        const values = servers.find(item => item.id === server.value)?.models || [];
+        model.replaceChildren(...values.map(id => new Option(id, id)));
+        if (values.includes(selected)) model.value = selected;
+      };
+      server.onchange = () => models();
+      void api('/api/local-llm/servers', { requireOk: true }).then(data => {
+        if (!form.isConnected) return;
+        servers = (data.servers || []).filter(item => item.models?.length);
+        server.replaceChildren(...servers.map(item => new Option(item.label || item.id, item.id)));
+        if (servers.some(item => item.id === firstAct.serverId)) server.value = firstAct.serverId;
+        models(firstAct.model);
+      }).catch(() => {});
       const syncAppFields = () => {
         const tp = form.querySelector('[name=type]').value;
         const ak = form.querySelector('[name=actionKind]').value;
@@ -156,6 +174,11 @@
         if (urlEl) urlEl.hidden = tp !== 'url';
         if (dirsEl) dirsEl.hidden = tp === 'url';
         if (promptEl) promptEl.hidden = ak === 'command';
+        const command = form.querySelector('[data-app-f="cmd"]');
+        command.hidden = ['agent', 'local'].includes(ak);
+        localFields.hidden = ak !== 'local';
+        server.disabled = model.disabled = ak !== 'local';
+        server.required = model.required = ak === 'local';
       };
       form.querySelector('[name=type]')?.addEventListener('change', syncAppFields);
       form.querySelector('[name=actionKind]')?.addEventListener('change', syncAppFields);
@@ -189,7 +212,7 @@
         const prompt = String(fd.get('actionPrompt') || '').trim();
         const kind = String(fd.get('actionKind') || 'command');
         const actions = (cmd || prompt)
-          ? [{ ...firstAct, kind, cmd, prompt }, ...(existing?.actions || []).slice(1)]
+          ? [{ ...firstAct, kind, cmd, prompt, ...(kind === 'local' && { serverId: server.value, model: model.value, accountSetting: undefined, useGpuQueue: false }) }, ...(existing?.actions || []).slice(1)]
           : (existing?.actions || []);
         const payload = {
           id: fd.get('id'),
@@ -500,6 +523,7 @@
     try {
       const r = await api(`/api/apps/${encodeURIComponent(app.id)}/send-to-chat`, {
         method: 'POST',
+        requireOk: true,
         body: { file: fileName || '', prompt: promptText || '' },
       });
       if (r.delivered) {
@@ -831,7 +855,7 @@
         <div class="app-tile-footer" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           ${statusBadge(app.status)}
           <div class="row" style="gap:2px">
-            <button type="button" class="ghost icon-btn btn-sm" data-app-icon-edit="${esc(pinKey)}" data-app-name="${esc(app.name)}" aria-label="${esc(displayName)} 명칭·아이콘 설정" title="명칭 · 아이콘 · 사진 변경" style="width:28px;height:28px;font-size:13px">🎨</button>
+            <button type="button" class="ghost icon-btn btn-sm" data-app-icon-edit="${esc(pinKey)}" data-app-name="${esc(app.name)}" aria-label="${esc(`${displayName} ${'명칭·아이콘 설정'}`)}" title="명칭 · 아이콘 · 사진 변경" style="width:28px;height:28px;font-size:13px">🎨</button>
             <button type="button" class="ghost icon-btn btn-sm" data-app-pin="${esc(pinKey)}" data-app-pin-def="${defPin ? '1' : '0'}" aria-pressed="${pinned}" aria-label="${pinned ? '좌측 Apps 목록에서 해제' : '좌측 Apps 목록에 고정'}" title="${pinned ? '좌측 Apps 목록에 표시 중 (클릭하여 해제)' : '좌측 Apps 목록에 추가'}" style="width:28px;height:28px;font-size:15px;${pinned ? 'color:var(--star, #f5b942)' : 'color:var(--muted)'}">${pinned ? '★' : '☆'}</button>
           </div>
         </div>
@@ -1108,6 +1132,8 @@
     selectedAppId = appId;
     setBar(`<h2 style="flex:none">${ICO.grid} Apps</h2>
       ${appId ? '<button type="button" class="btn-sm" id="btnAppList">앱 목록</button>' : ''}
+      ${!appId && typeof openAndroidTestDevice === 'function'
+        ? '<button type="button" class="btn-sm" id="btnAndroidTestDevice" aria-haspopup="dialog">Android 테스트 기기</button>' : ''}
       <button type="button" class="btn-sm" id="btnAppStore">앱 스토어</button>
       <button type="button" class="primary btn-sm" id="btnNewApp">${ICO.plus} 앱 추가</button>`);
     $('#view').innerHTML = '<div id="appsBody" style="padding:12px 16px 40px;">불러오는 중…</div>';
@@ -1115,6 +1141,7 @@
     $('#btnNewApp').onclick = () => showAppFormModal();
     $('#btnAppStore').onclick = () => (window.viewAppStore ? window.viewAppStore() : showAppStore());
     $('#btnAppList')?.addEventListener('click', () => viewApps());
+    $('#btnAndroidTestDevice')?.addEventListener('click', () => openAndroidTestDevice());
 
     try { await fetchApps(); }
     catch (error) {

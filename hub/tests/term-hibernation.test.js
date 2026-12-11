@@ -3,8 +3,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const os = require('node:os');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { createTermManager } = require('../term-manager');
-const { hibernateTerm } = require('../term-hibernation');
+const { hibernateTerm, canDeferTerminalRecovery } = require('../term-hibernation');
 const { createSessionRoutes } = require('../routes-sessions');
 
 test('spawn response sets the authoritative PID on the existing terminal', async t => {
@@ -66,6 +67,37 @@ test('hibernation requires a quiet, resumable agent with an empty composer and n
   assert.equal(await run(), false);
 });
 
+test('startup only defers inactive resumable conversations without work or an input draft', () => {
+  const sid = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
+  const term = { agent: 'codex', exited: null, status: 'idle', rows: 32, meta: {},
+    lastActivityAt: Date.now() - 7200000, lastOutputAt: Date.now() };
+  let draft = '› ';
+  const hub = {
+    inputReady: () => true, readTermForInput: () => [draft], stripAnsi: x => x,
+    termCursorLine: () => 0, index: { get: () => ({ agent: 'codex', file: __filename }) },
+  };
+  assert.equal(canDeferTerminalRecovery(hub, term, term, sid), true);
+  assert.equal(canDeferTerminalRecovery(hub, term, { ...term, status: 'busy' }, sid), false);
+  assert.equal(canDeferTerminalRecovery(hub, term, { ...term, startupBlock: 'folder-trust' }, sid), false);
+  assert.equal(canDeferTerminalRecovery(hub, term, { ...term, lastActivityAt: Date.now() }, sid), false);
+  assert.equal(canDeferTerminalRecovery(hub, term, term), false);
+  assert.equal(canDeferTerminalRecovery({ ...hub, hasTerminalSchedule: () => true }, term, term, sid), false);
+  draft = '› unsent';
+  assert.equal(canDeferTerminalRecovery(hub, term, term, sid), false);
+});
+
+test('an idle recovery keeps the prior activity time until new input', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: x => x });
+  const recoveredActivityAt = Date.now() - 7200000;
+  const term = hub.createTerm({ cmd: 'pwsh.exe', recoveredActivityAt, lastInputAt: recoveredActivityAt - 1000 });
+  await term.spawnResult;
+  term.lastOutputAt = Date.now();
+  assert.equal(hub.termInfo(term).lastActivityAt, recoveredActivityAt);
+  hub.touchUserInput(term);
+  assert.ok(hub.termInfo(term).lastActivityAt >= term.lastOutputAt);
+});
+
 test('wake resumes the same native conversation and pinned account before removing the sleeper', async () => {
   const sid = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
   const cwd = os.tmpdir();
@@ -86,7 +118,7 @@ test('wake resumes the same native conversation and pinned account before removi
       terms.set(resumed.id, resumed);
       return resumed;
     },
-    inputReady: () => true, readTerm: () => ['› '], waitFor: async check => check(),
+    inputReady: () => true, readTerm: () => ['› '], waitFor: async check => check(), sleep,
     forgetTerm: t => terms.delete(t.id), saveTermsState: async () => {},
   };
   const route = '/api/term/wake';

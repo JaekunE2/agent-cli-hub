@@ -485,9 +485,19 @@ function resolvedFavs() {
 
 function sideLiveStateTag(st, dormant = false) {
   if (st === 'busy') return '<span class="srow-tag srow-status busy">실행 중</span>';
+  if (st === 'approval') return '<span class="srow-tag srow-status waiting">입력 대기</span>';
   if (st === 'exited') return '<span class="srow-tag">종료됨</span>';
   if (dormant) return '<span class="srow-tag srow-status dormant" title="1시간 이상 입력·출력 활동 없음">유휴</span>';
   return '<span class="srow-tag srow-status waiting">대기</span>';
+}
+
+function structuredSideState(id) {
+  const status = state.structuredStates?.[id];
+  return status === 'waiting' ? 'approval' : status ? 'busy' : '';
+}
+
+function localModelLabel(entry) {
+  return entry?.agent === 'local' && entry.accountId ? `<span class="srow-model" title="${esc(entry.accountId)}">${esc(entry.accountId)}</span>` : '';
 }
 
 const ACK_ATTENTION_KEY = 'ach.ackAttention.v1';
@@ -534,6 +544,10 @@ function attentionItems() {
       reason: record.uncertain ? '전달 여부 확인 필요' : '전송 실패', tab: 'chat' });
   }
   for (const item of state.attention || []) {
+    if (item.kind === 'structured') {
+      replies.push({ ...item, key: `structured:${item.id}`, tab: 'chat' });
+      continue;
+    }
     if (window.isAttentionAcked(item)) continue;
     attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
       target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event }) });
@@ -552,6 +566,7 @@ function openAttentionItem({ key, tab, target }) {
 }
 
 function renderSide() {
+  const projectRuns = projectRunVisibility(state.projects, state.terms);
   const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
   if (isSideDragging) { pendingSideRender = true; return; }
   const side = $('#side');
@@ -616,6 +631,7 @@ function renderSide() {
         </div>`);
       } else if (entry.kind === 'term') {
         const t = entry.item;
+        if (projectRuns.previousTerms.has(String(t.id))) continue;
         if (!matchSide(termLabel(t), t.cwd || '')) continue;
         const meta = termStatusMeta(t);
         const isSel = curKind === 'term' && String(state.sel.id) === String(t.id);
@@ -630,16 +646,17 @@ function renderSide() {
       } else if (entry.kind === 'sid') {
         const sid = entry.sid;
         const r = entry.item;
+        if (!r?.branch?.parentSessionId && projectRuns.previousSessions.has(sid)) continue;
         const lbl = r ? sessionLabel(r) : sid.slice(0, 8);
         if (!matchSide(lbl, r?.cwd || '')) continue;
-        const isSel = curKind === 'recent' && state.sel.id === sid;
+        const isSel = (curKind === 'recent' || curKind === 'structured') && state.sel.id === sid;
         const isBr = !!r?.branch?.isBranch;
         const live = liveBySid.get(sid);
         const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(sid);
-        const dot = directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null);
+        const dot = structuredSideState(sid) || (directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null));
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
-          ${agentIcon(r?.agent || 'claude', dot)}
-          <div class="srow-main"><div class="srow-t">${esc(lbl)}</div><div class="srow-s">${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</div></div>
+          ${agentIcon(r?.agent || 'claude', dot === 'approval' ? 'idle' : dot)}
+          <div class="srow-main"><div class="srow-t">${esc(lbl)}</div><div class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</div></div>
           <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       }
@@ -714,6 +731,7 @@ function renderSide() {
   const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
   const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
   const allTerms = sortTermsForSide(state.terms || [])
+    .filter(t => !projectRuns.previousTerms.has(String(t.id)))
     .filter((t) => t.agent && (!isEphemeralTerm(t) || ((showBranchFolders || rf === 'live') && t.branch?.parentSessionId)))
     .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
       showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
@@ -768,15 +786,20 @@ function renderSide() {
   }
   const isBranchRelated = r => showBranchFolders && (r.branch?.parentSessionId || lineageIds.has(r.sessionId));
   const recSourceKey = (rf && rf !== 'live') ? rf : '';
-  const rawRecent = (state.recentByAgent?.[recSourceKey] || state.recent)
+  const recentEntries = state.recentByAgent?.[recSourceKey] || state.recent;
+  const activeApi = state.activeApiChats || [];
+  const activeApiById = new Map(activeApi.map(chat => [chat.sessionId, chat]));
+  const recentIds = new Set(recentEntries.map(r => r.sessionId));
+  const rawRecent = [...activeApi.filter(r => !recentIds.has(r.sessionId)), ...recentEntries]
     .filter((r) => {
+      if (!r.branch?.parentSessionId && projectRuns.previousSessions.has(r.sessionId)) return false;
       if (seenSids.has(r.sessionId)) return false;
       if (isEphemeralInternalText(r.firstPrompt || r.title)) return false;
       if ((!(showBranchFolders || rf === 'live') || !r.branch?.parentSessionId)
         && /[\\/]\.hub-worktrees[\\/]|[\\/]hub-project-plan-[\w-]+/i.test(r.cwd || '')) return false;
       if (!matchSide(sessionLabel(r), r.cwd || '', r.agent || '',
         showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : '')) return false;
-      if (rf === 'live') return liveBySid.has(r.sessionId);
+      if (rf === 'live') return liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId);
       if (rf && (r.agent || 'claude') !== rf) return false;
       return true;
     });
@@ -786,7 +809,7 @@ function renderSide() {
   let ungroupedRecentCount = 0;
   const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter(r => !isProjectSubRecent(r) || isBranchRelated(r)))
     .filter((r) => {
-      if (isBranchRelated(r)) return true;
+      if (isBranchRelated(r) || activeApiById.has(r.sessionId)) return true;
       if (sgData.assignments?.[`sid:${r.sessionId}`]) return true;
       if (ungroupedRecentCount >= 40) return false;
       ungroupedRecentCount++;
@@ -794,12 +817,13 @@ function renderSide() {
     })
     .map((r) => {
       const lp = liveBySid.get(r.sessionId);
-      const rank = lp ? 0 : 9;
+      const rank = lp || activeApiById.has(r.sessionId) ? 0 : 9;
       return { kind: 'recent', rank, item: r };
     });
 
   const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort((a, b) => compareSideEntries(a, b, recentMap));
-  const liveCount = activeTermCount + (state.recent || []).filter((r) => !seenSids.has(r.sessionId) && liveBySid.has(r.sessionId) && (showProjTerms || !isProjectSubRecent(r))).length;
+  const liveCount = activeTermCount + new Set([...(state.recent || []), ...activeApi].filter((r) => !seenSids.has(r.sessionId) &&
+    (liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId)) && (showProjTerms || !isProjectSubRecent(r))).map(r => r.sessionId)).size;
 
   const groupButton = `<button type="button" class="ghost icon-btn side-group-btn" data-side-group title="그룹 지정" aria-label="그룹 지정">${ICO.folder}</button>`;
   const renderUnifiedRow = (entry, bucketKey = '_ungrouped', leading = '') => {
@@ -816,12 +840,14 @@ function renderSide() {
       const isSel = curKind === 'term' && String(state.sel.id) === idStr;
       const unread = state.unreadTerms.has(idStr);
       const fk = favKeyOf(`term:${idStr}`);
-      const allFavKeys = [t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean);
+      const allFavKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean))];
       const isStar = allFavKeys.some((k) => favs.has(k));
       const subKindTag = t.operator
         ? '<span class="srow-tag">관제</span>'
         : (!t.agent ? '<span class="srow-tag">셸</span>' : '');
       const brTip = branchTooltip(t.branch);
+      const lastActivity = termActivityTs(t, recentMap);
+      const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
         t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag busy">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(st, meta.dormant),
@@ -833,7 +859,7 @@ function renderSide() {
       const closeTermBtn = t.operator
         ? ''
         : `<button type="button" class="side-close-term danger ghost icon-btn" data-close-term="${esc(t.id)}" title="${st === 'exited' ? '목록에서 제거' : '세션 종료'}" aria-label="${st === 'exited' ? '목록에서 제거' : '세션 종료'}">${ICO.trash}</button>`;
-      return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, brTip].filter(Boolean).join(' · '))}">
+      return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join(' · '))}">
         ${leading}${agentIcon(kind, dot)}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${tags}</span></button>
         <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
@@ -852,23 +878,29 @@ function renderSide() {
     const r = entry.item;
     const ag = r.agent || 'claude';
     const fk = `sid:${r.sessionId}`, on = favs.has(fk);
-    const isSel = curKind === 'recent' && state.sel.id === r.sessionId;
+    const isSel = (curKind === 'recent' || curKind === 'structured') && state.sel.id === r.sessionId;
     const brTip = branchTooltip(r.branch);
     const liveProc = liveBySid.get(r.sessionId);
     const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
-    const liveDot = directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null);
+    const liveDot = structuredSideState(r.sessionId) || (directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null));
     const delRecTitle = '기록 삭제';
     const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
     const hasDraft = !!window.HUB_UX?.drafts?.has?.(r.sessionId, '');
+    const apiChat = activeApiById.get(r.sessionId);
+    const completedStatus = apiChat?.status;
+    const completed = { done: '완료', failed: '실패', stopped: '중단' }[completedStatus];
+    const completedClass = completedStatus === 'done' ? ' done' : completedStatus === 'failed' ? ' failed' : '';
+    const age = apiChat ? (completed ? ago(apiChat.mtime) : '') : ago(r.mtime);
     const subHTML = [
-      liveDot ? sideLiveStateTag(liveDot) : '',
+      localModelLabel(r),
+      liveDot ? sideLiveStateTag(liveDot) : completed ? '<span class="srow-tag' + completedClass + '">' + completed + '</span>' : '',
       hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
       r.ideOnly ? '<span class="badge" title="Antigravity IDE 전용 세션 (입력 시 새 CLI 세션으로 자동 인계)">IDE</span>' : '',
       branchTagHTML(r.branch, true),
-      `<span>${esc(ago(r.mtime))}</span>`,
+      age ? `<span data-session-age>${esc(age)}</span>` : '',
     ].filter(Boolean).join('');
     return `<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join(' · '))}">
-      ${leading}${agentIcon(ag, liveDot)}
+      ${leading}${agentIcon(ag, liveDot === 'approval' ? 'idle' : liveDot)}
       <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s">${subHTML}</span></button>
       <span class="srow-end">
         ${groupButton}
@@ -918,7 +950,8 @@ function renderSide() {
   const entryBusy = (entry) => (
     entry.kind === 'term' ? termStateOf(entry.item) === 'busy'
       : entry.kind === 'console' ? consoleStateOf(entry.item) === 'busy'
-        : (liveBySid.get(entry.item?.sessionId)?.status === 'busy' || (typeof isDirectCallRunning === 'function' && isDirectCallRunning(entry.item?.sessionId)))
+        : (structuredSideState(entry.item?.sessionId) === 'busy' || liveBySid.get(entry.item?.sessionId)?.status === 'busy' ||
+          (typeof isDirectCallRunning === 'function' && isDirectCallRunning(entry.item?.sessionId)))
   );
   const renderCustomGroupBlock = (g, items) => {
     const orderedItems = sortEntriesForBucket(items, g.id, sgData, recentMap);
@@ -1111,13 +1144,14 @@ function renderSide() {
 
   const cleanExitedAria = '터미널 정리';
   const groupProjLbl = 'Project별 묶어보기';
+  const branchGroupLabel = '분기 묶음';
   const manageGroupsLbl = '일반 세션 그룹 관리';
   const sideOrderLbl = '최근 활동순으로 정렬';
   h += `<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('recent', recFolded, isEnUI() ? 'Sessions' : '목록')}
       <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}</span>
-      <span class="ssec-acts">${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}<button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button><button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button><button type="button" class="ghost icon-btn ssec-act${groupBranches ? ' on' : ''}" data-branch-group="1"${rf === 'live' ? ' disabled' : ''} title="분기 묶음" aria-label="분기 묶음" aria-pressed="${groupBranches}">${ICO.branch}</button><button class="ghost icon-btn ssec-act" type="button" data-side-order="1" title="${sideOrderLbl}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button><button class="ghost icon-btn ssec-act" data-rrefresh="1" title="세션 기록 새로고침" aria-label="세션 기록 새로고침">${ICO.refresh}</button><button class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button></span>
+      <span class="ssec-acts">${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}<button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button><button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button><button type="button" class="ghost icon-btn ssec-act${groupBranches ? ' on' : ''}" data-branch-group="1"${rf === 'live' ? ' disabled' : ''} title="${branchGroupLabel}" aria-label="${branchGroupLabel}" aria-pressed="${groupBranches}">${ICO.branch}</button><button class="ghost icon-btn ssec-act" type="button" data-side-order="1" title="${sideOrderLbl}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button><button class="ghost icon-btn ssec-act" data-rrefresh="1" title="세션 기록 새로고침" aria-label="세션 기록 새로고침">${ICO.refresh}</button><button class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button></span>
     </div>
     ${recFolded ? '' : `<div class="seg sm" role="tablist" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div><div class="side-history">${recentRows}</div>`}
   </div>`;
@@ -1646,25 +1680,33 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
   const t = (state.terms || []).find((x) => String(x.id) === tid);
   if (!t || t.operator) return;
   const lbl = termLabel(t);
+  const historyId = ['claude', 'codex', 'agy'].includes(t.agent) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(t.sessionId || '') ? t.sessionId : '';
+  const historyNote = '연결된 CLI 대화 기록도 삭제됩니다. 삭제한 기록은 복구할 수 없습니다.';
 
   const doClose = async ({ killChildren = true, killPids = null } = {}) => {
     if (triggerBtn) triggerBtn.disabled = true;
     try {
-      await api('/api/term/close', {
+      const result = await api('/api/term/close', {
         method: 'POST',
-        body: { id: t.id, killChildren, ...(Array.isArray(killPids) ? { killPids } : {}) },
+        requireOk: true,
+        body: { id: t.id, killChildren, ...(historyId ? { deleteSessionId: historyId } : {}), ...(Array.isArray(killPids) ? { killPids } : {}) },
       });
       if (state.sel.kind === 'term' && String(state.sel.id) === tid) select({ kind: 'home' });
       await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
       if (typeof onClosed === 'function') onClosed();
-      toast(t.exited === null ? `세션을 종료했습니다: ${lbl}` : `목록에서 제거했습니다: ${lbl}`);
+      if (result.historyError) toast(result.historyError, 5000, 'danger');
+      else if (result.deletedSessionId) toast('터미널과 연결된 대화 기록을 삭제했습니다.');
+      else toast(t.exited === null ? `세션을 종료했습니다: ${lbl}` : `목록에서 제거했습니다: ${lbl}`);
     } catch (er) {
       if (triggerBtn) triggerBtn.disabled = false;
       toast(er.message, 4000, 'danger');
     }
   };
 
-  if (t.exited !== null) return doClose({ killChildren: false });
+  if (t.exited !== null) {
+    if (historyId && !confirm(historyNote)) return;
+    return doClose({ killChildren: false });
+  }
 
   if (triggerBtn) triggerBtn.disabled = true;
   let info = { children: [], groups: [] };
@@ -1675,7 +1717,7 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
 
   const groups = Array.isArray(info.groups) ? info.groups : [];
   if (!groups.length) {
-    if (!confirm(`“${lbl}” 세션을 종료할까요?`)) return;
+    if (!confirm(`“${lbl}” 세션을 종료할까요?${historyId ? '\n' + historyNote : ''}`)) return;
     return doClose({ killChildren: true });
   }
 
@@ -1697,6 +1739,7 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
       <button type="button" class="ghost icon-btn btn-sm" data-tc-cancel aria-label="닫기">${ICO.close}</button>
     </div>
     <div class="ums" style="margin:0">이 세션에서 실행 중인 하위/백그라운드 프로세스 <b>${totalCount}개 (${fmtRam(totalBytes)})</b>가 감지되었습니다. 함께 종료할 항목을 선택하세요.</div>
+    ${historyId ? `<p class="ums">${historyNote}</p>` : ''}
     <div style="display:flex;flex-direction:column;gap:6px;max-height:42vh;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel2)">
       ${groups.map((g, idx) => `<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;padding:4px 2px">
         <input type="checkbox" name="grp" value="${idx}" checked style="margin-top:3px">
@@ -1712,7 +1755,7 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
     </div>
     <div class="dlg-foot">
       <button type="button" data-tc-cancel>취소</button>
-      <button type="button" data-tc-keep>백그라운드 유지 · 터미널만 닫기</button>
+      <button type="button" data-tc-keep>${historyId ? '백그라운드 유지 후 종료' : '백그라운드 유지 · 터미널만 닫기'}</button>
       <button type="submit" class="danger primary">선택 프로세스와 함께 종료</button>
     </div>
   </form>`;

@@ -278,6 +278,24 @@ function writeSessionReferenceFile(dir, id, transcript) {
   return file;
 }
 
+function readSessionReferenceFile(dir, name) {
+  const match = /^session-ref-([a-f0-9]{24})\.md$/i.exec(name || '');
+  if (!match) return null;
+  try {
+    const root = fs.realpathSync(dir);
+    const file = fs.realpathSync(path.join(root, name));
+    if (path.dirname(file) !== root) return null;
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 3_000_000) return null;
+    const content = fs.readFileSync(file, 'utf8');
+    if (crypto.createHash('sha256').update(content).digest('hex').slice(0, 24) !== match[1].toLowerCase()) return null;
+    const header = content.split(/\r?\n/, 3);
+    const sessionId = header[0] === '# 세션 참조' && /^- 원본 세션 ID: (\S+)$/.exec(header[1] || '')?.[1];
+    const title = /^- 원본 제목: (.+)$/.exec(header[2] || '')?.[1] || '';
+    return sessionId ? { sessionId, title, content } : null;
+  } catch { return null; }
+}
+
 /**
  * Write a structured Markdown branch-context file for Codex / AGY / cross-CLI branching.
  */
@@ -734,6 +752,7 @@ module.exports = {
   editCodexJsonlAt,
   writeBranchContextFile,
   writeSessionReferenceFile,
+  readSessionReferenceFile,
   createBranchStore,
   readAgyConversationTurns,
   writeNativeClaudeSession,
