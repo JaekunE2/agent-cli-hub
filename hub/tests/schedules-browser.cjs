@@ -73,7 +73,7 @@ async function check(page, app, lang, theme) {
   await dialog.getByText('Fixture summary').waitFor();
   await dialog.locator('[data-schedule-verify]').click();
   const verification = dialog.filter({ has: page.locator('[data-session-verification]') });
-  await verification.getByText('아직 동작 검증 이력이 없습니다.').waitFor();
+  await verification.getByText(label('아직 동작 검증 이력이 없습니다.', 'No behavior verification history yet.')).waitFor();
   await verification.locator('[data-drw-close]').first().click();
   const archivedConversation = dialog.locator('[data-schedule-session="archived-session"]');
   await archivedConversation.waitFor();
