@@ -902,7 +902,7 @@ function renderSide(refreshLists = true) {
       const closeTermBtn = t.operator
         ? ''
         : `<button type="button" class="side-close-term danger ghost icon-btn" data-close-term="${esc(t.id)}" title="${st === 'exited' ? '목록에서 제거' : '세션 종료'}" aria-label="${st === 'exited' ? '목록에서 제거' : '세션 종료'}">${ICO.trash}</button>`;
-      return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join(' · '))}">
+      return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join('\n'))}">
         ${leading}${agentIcon(kind, dot)}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${tags}</span></button>
         <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
@@ -942,7 +942,7 @@ function renderSide(refreshLists = true) {
       branchTagHTML(r.branch, true),
       age ? `<span data-session-age>${esc(age)}</span>` : '',
     ].filter(Boolean).join('');
-    return `<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join(' · '))}">
+    return `<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join('\n'))}">
       ${leading}${agentIcon(ag, liveDot === 'approval' ? 'idle' : liveDot)}
       <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s">${subHTML}</span></button>
       <span class="srow-end">
@@ -1249,13 +1249,11 @@ function renderSide(refreshLists = true) {
 }
 const renderTopNav = renderSide;
 
-document.addEventListener('contextmenu', (event) => {
-  const row = event.target.closest(
-    '#side .srow[data-key^="term:"], #side .srow[data-key^="recent:"], #side .srow[data-key^="console:"], '
-    + '#view .m-row[data-open-term], #view .m-row[data-key^="recent:"], #view .m-row[data-hrecent], '
-    + '#view .m-row[data-open-con], #view .card[data-term]',
-  );
-  if (!row) return;
+const sessionRowSelector = '#side .srow[data-key^="term:"], #side .srow[data-key^="recent:"], #side .srow[data-key^="console:"], '
+  + '#view .m-row[data-open-term], #view .m-row[data-key^="recent:"], #view .m-row[data-hrecent], '
+  + '#view .m-row[data-open-con], #view .card[data-term]';
+
+function sessionRowInfo(row) {
   const data = row.dataset;
   const key = data.key || (data.openCon ? `console:${data.openCon}` : data.hrecent ? `recent:${data.hrecent}` : `term:${data.openTerm || data.term}`);
   const [kind, keyId] = key.split(':');
@@ -1267,6 +1265,45 @@ document.addEventListener('contextmenu', (event) => {
   const cwd = term?.cwd || session?.cwd || con?.cwd;
   const name = term ? termLabel(term) : con ? consoleLabel(con) : session ? sessionLabel(session)
     : row.querySelector('.srow-t, .m-row-t')?.textContent?.trim();
+  return {key,kind,keyId,term,con,session,sid,id,cwd,name};
+}
+
+function sessionHintInfo(row) {
+  const {key,kind,term,con,session,sid,cwd,name}=sessionRowInfo(row);
+  const record=session || state.activeApiChats?.find(s=>s.sessionId===sid);
+  const agent=term?.agent || record?.agent;
+  const project=term ? projectOfTerm(term) : projectOfSession(sid);
+  const branch=term?.branch || record?.branch;
+  const item=term || con || record;
+  const at=item && entryActivityTs({kind,item});
+  const status=term ? sideAttentionReason(term) || termStatusLabel(term) :
+    con ? (consoleStateOf(con)==='busy'?'실행 중':'대기') :
+    row.querySelector('.srow-status,.srow-tag:is(.done,.failed,.stopped)')?.textContent;
+  const fields=[
+    ['에이전트',agent==='gemini'?'Gemini':providerName(agent)],
+    ['모델',agent==='local' && record?.accountId],
+    ['상태',status],
+    ['프로젝트',project?.name],
+    ['작업 폴더',cwd || record?.cwd],
+    ['마지막 활동',at ? new Date(at).toLocaleString(uiLocale()) : ''],
+  ];
+  if (branch?.isBranch) {
+    const parent=branch.parentTitle || branch.parentSessionId?.slice(0,8) || '대화';
+    fields.push(['분기 원본',parent+(branch.atIndex!=null?' (#'+(branch.atIndex+1)+')':'')]);
+  }
+  if (branch?.childCount>0) fields.push([isEnUI()?'Branches':'하위 분기',branch.childCount]);
+  let target;
+  if (term && !term.operator && !term.projectTask && !term.projectMerge && !term.research && !term.appSession &&
+      ['codex','claude','agy','cursor'].includes(agent)) {
+    target={termId:String(term.id),...(term.startedAt && {startedAt:term.startedAt}),...(sid && {sessionId:sid})};
+  } else if (!term && sid && !record?.auto && !record?.cli) target={sessionId:sid};
+  return {key,name,fields:fields.filter(([,value])=>value),target};
+}
+
+document.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest(sessionRowSelector);
+  if (!row) return;
+  const {kind,keyId,term,sid,id,cwd,name}=sessionRowInfo(row);
   const anchor = row.querySelector('.srow-open, button.m-row-t, button') || row;
   event.preventDefault();
   openMoreMenu(anchor, [

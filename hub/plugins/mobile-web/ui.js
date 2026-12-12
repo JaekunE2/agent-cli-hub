@@ -19,7 +19,7 @@
   if (typeof N !== 'function') return;
   function HubNotification(title, opts = {}) {
     try { return new N(title, opts); } catch {
-      navigator.serviceWorker.ready.then((r) => r.showNotification(title, { ...opts, data: { url: location.pathname + location.search + location.hash } })).catch(() => {});
+      navigator.serviceWorker.ready.then((r) => r.showNotification(title, { ...opts, data: opts.data || { url: location.pathname + location.search + location.hash } })).catch(() => {});
       return { close() {}, addEventListener() {}, set onclick(_) {} };
     }
   }

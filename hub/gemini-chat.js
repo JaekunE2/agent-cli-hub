@@ -106,11 +106,11 @@ function createGeminiChat(hub, generate = generateGemini) {
         Object.assign(chat, { contents, model, updatedAt: Date.now() });
         save(chat);
         job?.state?.('done',{final:true});
-        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,'done','gemini');
+        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,'done','gemini',{title:summary(chat).title});
         return view(chat);
       } catch (error) {
         job?.state?.(signal?.aborted ? 'stopped' : 'failed');
-        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,signal?.aborted ? 'stopped' : 'failed','gemini');
+        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,signal?.aborted ? 'stopped' : 'failed','gemini',{title:summary(chat).title});
         throw error;
       }
     });

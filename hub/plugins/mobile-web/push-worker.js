@@ -15,13 +15,16 @@ self.addEventListener('push', e => {
   const target=validTarget(data?.target) ? data.target : '';
   const bodies={
     test:'이 기기에서 세션 알림을 받을 수 있습니다.',
-    done:'답변이 도착했습니다.', waiting:'입력이나 승인이 필요합니다.',
+    done:'작업 완료', waiting:'입력이나 승인이 필요합니다.',
     failed:'작업이 실패했습니다.', stopped:'작업이 중단됐습니다.', exited:'터미널이 종료됐습니다.',
   };
   const agents={codex:'Codex',claude:'Claude',agy:'AGY',gemini:'Gemini',cursor:'Cursor',local:'Local LLM'};
-  const title=['Agent CLI Hub', Object.hasOwn(agents,data?.agent) && agents[data.agent],
-    target.startsWith('term:') && '#'+target.slice(5)].filter(Boolean).join(' · ');
-  const body=Object.hasOwn(bodies,data?.status) ? bodies[data.status] : '세션을 확인하세요.';
+  const agent=Object.hasOwn(agents,data?.agent) ? agents[data.agent] : '';
+  const name=target && typeof data.title==='string' && data.title.trim();
+  const ref=target && target.split(':')[1].replace(/^(?:chat|gemini)-/,'');
+  const title=name || [agent || 'Agent CLI Hub',ref && (target.startsWith('term:')?'#'+ref:ref.slice(0,8))].filter(Boolean).join(' · ');
+  const status=Object.hasOwn(bodies,data?.status) ? bodies[data.status] : '세션을 확인하세요.';
+  const body=name && agent ? agent+' · '+status : status;
   e.waitUntil(self.registration.showNotification(title,{
     body,icon:'/icon-192.png',tag:'hub-'+(target||'test'),renotify:true,data:{target},
   }));

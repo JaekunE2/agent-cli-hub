@@ -190,7 +190,9 @@ npm test
 
 Tap an alert to open its conversation. Regular CLI, API and local LLM chats can alert you about replies, requests for input, failures and interruptions. Keep the Hub PC and server running. Force-stopping the browser, blocking notifications or restricting background activity can prevent delivery.
 
-The Hub sends encrypted status and routing IDs through the browser's push service. Alerts omit conversation text, file paths and Hub tokens. Keep the generated signing key and subscriptions in `hub/data/plugins/mobile-web/push.json` private. Reconnect each device if you move servers or change the Hub address.
+Alerts show the session name as the title and the agent and status below it. If the name is unavailable, the title shows the agent and a session number or short ID. Automatic names may come from your first message and appear on your lock screen. Rename sensitive sessions before enabling alerts.
+
+The Hub encrypts display names, status information and routing IDs before sending them through the browser's push service. It does not attach message bodies or Hub authentication tokens. Keep the generated signing key and subscriptions in `hub/data/plugins/mobile-web/push.json` private. Reconnect each device if you move servers or change the Hub address.
 
 ## Configuration — `hub\config.json` (optional; see `hub\config.example.json`)
 | Key | Meaning |

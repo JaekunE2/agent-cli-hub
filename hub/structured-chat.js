@@ -220,7 +220,7 @@ function createStructuredChat(hub, service = providers(hub)) {
     Object.assign(chat, { status: 'working', error: '', updatedAt: Date.now() });
     const run = { chat, text: '', stopping: false };
     if (!origin || origin.startsWith('codex-question:')) {
-      run.notify = status => hub.sessionPush?.notify('structured:'+chat.id,status,chat.agent);
+      run.notify = status => hub.sessionPush?.notify('structured:'+chat.id,status,chat.agent,{title:chat.title});
     }
     delete chat.pendingProjectReply;
     save(chat);

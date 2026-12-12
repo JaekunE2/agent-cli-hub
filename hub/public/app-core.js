@@ -427,10 +427,11 @@ function fireTermDoneNotice(t, nextState) {
     state.unreadTerms.delete(id);
     termDoneMotion.delete('term:' + id);
     const active = state.sel.kind === 'term' && String(state.sel.id) === id;
-    const msg = (outcome === 'failed' ? '작업 실패' : '작업 중단') + ' · ' + label;
+    const status = outcome === 'failed' ? '작업 실패' : '작업 중단';
+    const msg = status + ' · ' + label;
     const open = () => select({kind:'term',id});
     toast(msg,4500,outcome === 'failed' ? 'danger' : 'default',active ? null : {label:'열기',onClick:open,onBodyClick:open});
-    notifyTerminal(id,msg,active);
+    notifyTerminal(id,msg,active,label,status);
     updateDocTitle();
     return;
   }
@@ -480,10 +481,10 @@ function fireTermDoneNotice(t, nextState) {
     : (!viewing ? { label: '열기', onClick: () => select({ kind: 'term', id }), onBodyClick: () => select({ kind: 'term', id }) } : null);
   toast(msg, 6500, 'default', action);
 
-  notifyTerminal(id, msg, viewing);
+  notifyTerminal(id, msg, viewing, label, nextState === 'exited' ? '터미널 종료됨' : '작업 완료');
 }
 
-async function notifyTerminal(id, msg, viewing) {
+async function notifyTerminal(id, msg, viewing, label, status) {
   if (!state.notifyEnabled) return;
   if (desktopInvoke) {
     try {
@@ -496,7 +497,12 @@ async function notifyTerminal(id, msg, viewing) {
   }
   if (!viewing && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
-      const n = new Notification('Agent CLI Hub', { body: msg, tag: `term-${id}` });
+      const name = String(label || '').split(/[\r\n]|\[Hub SMART\b/i,1)[0].trim();
+      const sensitive = /[a-z]:[\\/]|\\\\|(?:^|\s)(?:\.\.?|~)?[\\/]\S|https?:|HUB_PROGRESS|\b(?:token|api[_-]?key|password|secret)\s*[:=]|\b(?:sk-|gh[pousr]_|Bearer\s+)\S{16,}/i;
+      const title = name && !sensitive.test(name) ? name : 'Agent CLI Hub · #' + id;
+      const n = new Notification(title, {
+        body:status || msg, tag:`term-${id}`, data:{target:'term:'+id},
+      });
       n.onclick = () => { window.focus(); select({ kind: 'term', id }); n.close(); };
     } catch {}
   }
@@ -666,7 +672,8 @@ async function refreshOverview() {
       if (desktopInvoke && booted && !resyncQuiet && !t.startupHandling &&
           (previous?.startupBlock !== t.startupBlock || previous?.startupHandling) &&
           ['folder-trust', 'permission', 'confirmation', 'login', 'hooks-menu', 'conversation-lock'].includes(t.startupBlock)) {
-        notifyTerminal(id, `${startup}: ${termLabel(t)}`, state.sel.kind === 'term' && String(state.sel.id) === id);
+        const label=termLabel(t);
+        notifyTerminal(id, `${startup}: ${label}`, state.sel.kind === 'term' && String(state.sel.id) === id, label, startup);
       }
       if (cur === 'idle' && interruptedTerm(t)) {
         if (t.turnStoppedAt && t.turnStoppedAt !== previous?.turnStoppedAt &&
@@ -1271,7 +1278,7 @@ function branchTooltip(br) {
   const parts = [];
   if (br.isBranch) parts.push(`원본: ${br.parentTitle || br.parentSessionId?.slice(0, 8) || '대화'}${br.atIndex != null ? ` (#${br.atIndex + 1})` : ''}`);
   if (br.childCount > 0) parts.push(`이 대화에서 파생된 분기 ${br.childCount}개`);
-  return parts.join(' · ');
+  return parts.join('\n');
 }
 
 function branchTagHTML(br, compact = false) {
@@ -1280,8 +1287,7 @@ function branchTagHTML(br, compact = false) {
   const tip = branchTooltip(br);
   const out = [];
   if (compact && br.isBranch && br.childCount > 0) {
-    const combinedTip = [tip, `이 대화에서 파생된 분기 ${br.childCount}개`].filter(Boolean).join(' · ');
-    return `<span class="${cls} branch" title="${esc(combinedTip)}">${ICO.branch} 분기·${br.childCount}</span>`;
+    return `<span class="${cls} branch" title="${esc(tip)}">${ICO.branch} 분기·${br.childCount}</span>`;
   }
   if (br.isBranch) {
     out.push(`<span class="${cls} branch"${tip ? ` title="${esc(tip)}"` : ''}>${ICO.branch} 분기</span>`);

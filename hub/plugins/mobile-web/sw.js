@@ -1,7 +1,7 @@
 // Service worker of the hub page (registered by the mobile-web plugin; needs HTTPS, e.g. `tailscale serve`).
 // - Share target: files / text shared to the installed hub (Android "Share" menu) are kept in Cache Storage and the
 //   page opens at /?open=share, where the user picks what to do with them (upload to the hub, a session, call digest).
-// - Notification clicks focus the hub page.
+// - Session notifications show the encrypted display name and status. Clicks route by ID only.
 // Nothing else is cached: the hub is live data, so it always goes to the network.
 'use strict';
 self.addEventListener('install', () => self.skipWaiting());

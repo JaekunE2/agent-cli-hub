@@ -9,7 +9,7 @@ window.HubSessionPush.open = function openPush() {
       <div class="ops-row" role="status" aria-live="polite"></div>
       <button type="button" class="primary" data-push="toggle" hidden></button>
       <button type="button" data-push="test" hidden>테스트 알림 보내기</button>
-      <small class="ums">대화 내용과 파일 경로는 보내지 않습니다. Hub 서버가 켜져 있어야 합니다.</small>
+      <small class="ums">첫 요청에서 만든 세션명도 잠금 화면에 보일 수 있습니다. 알림을 받으려면 Hub 서버를 켜 두세요.</small>
     </section>`});
   const status=$('[role=status]',drawer), toggle=$('[data-push=toggle]',drawer), test=$('[data-push=test]',drawer);
   const hint=()=>!isSecureContext ? 'HTTPS 주소로 Hub에 접속하세요.'

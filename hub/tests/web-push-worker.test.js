@@ -4,6 +4,23 @@ const vm=require('node:vm');
 const test=require('node:test');
 const assert=require('node:assert/strict');
 
+test('session names head the notification and never enter the route or tag',async()=>{
+  const callbacks={};
+  let notice;
+  const self={addEventListener(type,fn){callbacks[type]=fn;},
+    registration:{showNotification(title,opts){notice={title,...opts};}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/mobile-web/push-worker'),'utf8'),{self,URL});
+  function show(payload){
+    callbacks.push({data:{json:()=>payload},waitUntil(){}});
+    return [notice.title,notice.body,notice.tag,notice.data.target];
+  }
+  const push={target:'term:7',agent:'codex',status:'done',text:'private'};
+  assert.deepEqual(show(push),['Codex · #7','작업 완료','hub-term:7','term:7']);
+  assert.deepEqual(show({...push,title:'주문 화면 개선'}),['주문 화면 개선','Codex · 작업 완료','hub-term:7','term:7']);
+  assert.equal(show({...push,title:'secret',target:'https://external.example'})[0],'Codex');
+  assert.equal(show({status:'test'})[0],'Agent CLI Hub');
+});
+
 test('push clicks only open Hub session routes, reuse main Hub windows without reloading drafts',async()=>{
   const callbacks={},calls=[];
   const origin='https://hub.example';

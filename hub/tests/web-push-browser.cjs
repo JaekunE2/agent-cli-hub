@@ -16,7 +16,7 @@ const site=require('./web-push-site');
       class Notify {
         static get permission(){return allowed;}
         static async requestPermission(){requests++;return window.allowed='granted';}
-        constructor(){window.duplicate=true;}
+        constructor(title,opts){window.notice=[title,opts.body,opts.data?.target];}
       }
       window.Notification=Notify;
       let current;
@@ -41,10 +41,18 @@ const site=require('./web-push-site');
     assert.equal(await page.evaluate(()=>requests),1);
     assert.ok(await page.evaluate(()=>document.querySelector('.push-device').scrollWidth<=innerWidth));
     await page.evaluate(async()=>{state.notifyEnabled=true;await notifyTerminal('7','private',false);});
-    assert.equal(await page.evaluate(()=>!!window.duplicate),false);
+    assert.equal(await page.evaluate(()=>!!window.notice),false);
     await toggle.click();
     await page.getByText('알림 켜기',{exact:true}).waitFor();
     assert.equal(app.push.enabled,false);
+    assert.deepEqual(await page.evaluate(async()=>{
+      await notifyTerminal('7','private',false,'앱 개발','작업 완료');
+      return window.notice;
+    }),['앱 개발','작업 완료','term:7']);
+    assert.equal(await page.evaluate(async()=>{
+      await notifyTerminal('7','private',false,'D:/private','작업 완료');
+      return window.notice[0];
+    }),'Agent CLI Hub · #7');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.push-device').count(),0);
     assert.deepEqual(errors,[]);

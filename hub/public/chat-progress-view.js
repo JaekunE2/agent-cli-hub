@@ -1,11 +1,18 @@
 'use strict';
 
-window.createProgressView = host => {
-  const labels = {
+const progressLabels = {
     sending:'요청 전송 중',running:'작업 진행률',approval:'사용자 승인 대기',waiting:'사용자 답변 대기',
     reconnecting:'연결 복구 중',failed:'작업 실패',stopped:'작업 중단',done:'작업 완료',
     unverified:'완료 확인 필요','no-report':'진행률 정보 없음',
-  };
+};
+function progressSummary(data,offline) {
+  const row=data.recent?.find(item=>item.requestId===data.currentId);
+  const status=offline && !row?.endedAt ? 'reconnecting' : row?.status;
+  const label=status==='running' && row.confirming ? '응답 대기 중' : progressLabels[status] || '다음 요청부터 적용';
+  return {row,status,label};
+}
+
+window.createProgressView = host => {
   host.innerHTML = `<button class="ghost" type="button" aria-expanded="false" title="진행 기록">
     <strong></strong><span class="smart-value"></span><time></time>${ICO.chevDown}</button>
     <div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률"><i></i></div>
@@ -32,7 +39,7 @@ window.createProgressView = host => {
     if (log.hidden) return;
     const recent=data.recent || [];
     const selected = recent.find(r=>r.requestId===select.value) || row || recent[0];
-    const options=recent.map(r=>[`${clock(r.startedAt)} · ${r.agent} · ${labels[r.status]}`,r.requestId]);
+    const options=recent.map(r=>[`${clock(r.startedAt)} · ${r.agent} · ${progressLabels[r.status]}`,r.requestId]);
     const signature=JSON.stringify(options);
     if (choices!==signature) {
       choices=signature;
@@ -69,12 +76,12 @@ window.createProgressView = host => {
   return { tick, paint(next,offline) {
     const last=row;
     data=next;
-    row=data.recent?.find(item=>item.requestId===data.currentId);
     host.hidden=!data.enabled;
     if (host.hidden) { row=null; return; }
-    const status = offline && !row?.endedAt ? 'reconnecting' : row?.status;
+    const summary=progressSummary(data,offline);
+    const {status,label}=summary;
+    row=summary.row;
     const number=row?.percent;
-    const label=status==='running' && row.confirming ? '응답 대기 중' : labels[status] || '다음 요청부터 적용';
     host.dataset.status=status || 'idle';
     get('strong').textContent=label;
     get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';

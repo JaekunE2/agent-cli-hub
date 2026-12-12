@@ -809,45 +809,136 @@ window.HUB_UX = (() => {
   }
 
   // Shared hint for dynamically rendered controls. Keep native titles on touch.
-  let hintTarget, hintText, hintTimer, hintNode;
+  let hintTarget, hintText, hintTimer, hintNode, hintAnchor, stopHint;
+  const mutedTitles=new Map();
+  function muteTitle(el) {
+    if (!el?.title) return;
+    mutedTitles.set(el,el.title);
+    el.title='';
+  }
+  function releaseHintAnchor() {
+    if (hintAnchor?.hasAttribute('aria-describedby') && hintNode) {
+      const ids=(hintAnchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(id=>id && id!==hintNode.id);
+      if (ids.length) hintAnchor.setAttribute('aria-describedby',ids.join(' '));
+      else hintAnchor.removeAttribute('aria-describedby');
+    }
+    for (const [node,text] of mutedTitles) if (node.getAttribute('title')==='') node.title=text;
+    mutedTitles.clear();
+    hintTarget = hintAnchor = null;
+  }
   function dismissHint() {
     clearTimeout(hintTimer);
-    if (hintTarget?.hasAttribute('aria-describedby') && hintNode) {
-      const ids=(hintTarget.getAttribute('aria-describedby') || '').split(/\s+/).filter(id=>id && id!==hintNode.id);
-      if (ids.length) hintTarget.setAttribute('aria-describedby',ids.join(' '));
-      else hintTarget.removeAttribute('aria-describedby');
-    }
+    stopHint?.();
+    stopHint=null;
+    releaseHintAnchor();
     hintNode?.remove();
-    if (hintTarget?.getAttribute('title') === '') hintTarget.title = hintText;
-    hintTarget = null;
+  }
+  function describeHint(el,tip,session) {
+    hintAnchor=session ? el.querySelector('.srow-open,.m-row-t,.hd .t') || el : el;
+    const ids=hintAnchor.getAttribute('aria-describedby') || '';
+    hintAnchor.setAttribute('aria-describedby',(ids+' '+tip.id).trim());
+  }
+  function hintSessionRow(node,titled) {
+    const row=typeof sessionRowSelector==='string' && node?.closest(sessionRowSelector);
+    if (!row || (titled && titled!==row && !titled.matches('.ag-ico,.srow-tag,.srow-model,.branch,.branch-src')) ||
+        node.closest('.srow-end,.m-row-end,button:not(.srow-open,.m-row-t,.t),[role=button]') ||
+        row.matches('.card') && !node.closest('.hd')) return null;
+    return row;
+  }
+  function placeHint(el,tip,session) {
+    const r=el.getBoundingClientRect(), w=tip.offsetWidth;
+    const right=session && r.right+w+16<=innerWidth;
+    const left=session && !right && r.left>=w+16;
+    const below=innerHeight-r.bottom;
+    if (session) {
+      tip.classList.remove('compact');
+      const room=right || left ? innerHeight : Math.max(r.top,below);
+      if (tip.scrollHeight+18>room) tip.classList.add('compact');
+    }
+    const h=tip.offsetHeight;
+    const x=right ? r.right+8 : left ? r.left-w-8 : r.left+(r.width-w)/2;
+    const y=right || left ? r.top+(r.height-h)/2 :
+      below>=h+16 || below>r.top ? r.bottom+8 : r.top-h-8;
+    tip.style.left=Math.max(8,Math.min(x,innerWidth-w-8))+'px';
+    tip.style.top=Math.max(8,Math.min(y,innerHeight-h-8))+'px';
+  }
+  function showSessionHint(el,tip,event) {
+    const info=sessionHintInfo(el);
+    const {target}=info;
+    tip.classList.add('session-hint');
+    tip.innerHTML='<strong></strong><div class="hint-progress" hidden></div><dl></dl>';
+    function populate({name,fields}) {
+      tip.firstChild.textContent=name || '';
+      tip.lastChild.innerHTML=fields.map(([label,value])=>
+        `<dt>${safeEsc(label)}</dt><dd>${safeEsc(value)}</dd>`).join('');
+    }
+    populate(info);
+    const details=tip.querySelector('.hint-progress');
+    // A sidebar redraw replaces rows even when the pointer hasn't moved.
+    const root=el.closest('#side,#view');
+    const keyboard=event.type==='focusin';
+    const move=e=>{event=e;};
+    if (!keyboard) root.addEventListener('pointermove',move);
+    const observer=new MutationObserver(()=>{
+      if (el.isConnected) return;
+      const node=keyboard ? document.activeElement : document.elementFromPoint(event.clientX,event.clientY);
+      const titled=node?.closest('[title]');
+      const next=hintSessionRow(node,titled);
+      const replacement=next && sessionHintInfo(next);
+      if (replacement?.key!==info.key || JSON.stringify(replacement.target)!==JSON.stringify(target)) return dismissHint();
+      releaseHintAnchor();
+      hintTarget=el=next;
+      if (!keyboard) {muteTitle(el);muteTitle(titled);}
+      describeHint(el,tip,true);
+      populate(replacement);
+      placeHint(el,tip,true);
+    });
+    observer.observe(root,{subtree:true,childList:true});
+    const stop=target && window.ChatProgress?.watch(target,(data,offline)=>{
+      if (!el.isConnected || hintTarget!==el) return;
+      details.hidden=!data.enabled;
+      if (data.enabled) {
+        const {row,status,label}=progressSummary(data,offline);
+        const number=row?.percent;
+        const known=Number.isInteger(number) && number>=0 && number<=100;
+        const text=status==='running' && !row.confirming && !known ? '진행률 보고 대기' : label;
+        details.dataset.status=status || 'idle';
+        details.innerHTML=`<div><b>SMART</b><span>${safeEsc(text)}</span>${known?`<strong>AI 추정 ${number}%</strong>`:''}</div>
+          ${known?`<div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률" aria-valuenow="${number}"><i style="width:${number}%"></i></div>`:''}
+          ${row?.message?`<p>${safeEsc(row.message)}</p>`:''}`;
+      } else details.replaceChildren();
+      placeHint(el,tip,true);
+    });
+    stopHint=()=>{observer.disconnect();root.removeEventListener('pointermove',move);stop?.();};
   }
   function bindHints() {
     function reveal(e) {
       if (e.pointerType === 'touch' || e.buttons || (e.type === 'pointerover' && !matchMedia('(any-hover: hover)').matches)) return;
       const keyboard = e.type === 'focusin';
       if (keyboard && !e.target.matches(':focus-visible')) return;
-      const el = e.target.closest('[title]');
-      if (el === hintTarget) return;
+      const titled=e.target.closest('[title]');
+      const session=hintSessionRow(e.target,titled);
+      const el=session || titled;
+      if (el === hintTarget) { if (session && !keyboard) muteTitle(titled); return; }
       dismissHint();
-      if (!el?.title?.trim?.() || el.matches('input,textarea,iframe,option') || el.closest('.xterm,[contenteditable=true]')) return;
+      if (!session && (!el?.title?.trim?.() || el.matches('input,textarea,iframe,option,.srow[data-key^="term:"],.srow[data-key^="recent:"]') || el.closest('.xterm,[contenteditable=true]'))) return;
       hintTarget = el;
       hintText = el.title;
-      if (!keyboard) el.title = '';
+      if (!keyboard) {
+        muteTitle(el);
+        if (session) muteTitle(titled);
+      }
       hintTimer = setTimeout(() => {
         if (!el.isConnected || el.title && el.title !== hintText || el.matches('[aria-expanded=true][aria-haspopup]')) return dismissHint();
         const tip = hintNode ||= document.createElement('div');
         tip.className = 'hub-hint';
         tip.setAttribute('role','tooltip');
-        tip.textContent = hintText;
-        const rect = el.getBoundingClientRect();
+        tip.textContent = session?'':hintText;
         tip.id='hubControlHint';
         (el.closest('dialog[open],[role="dialog"]') || document.querySelector('main') || document.body).append(tip);
-        const ids=el.getAttribute('aria-describedby') || '';
-        el.setAttribute('aria-describedby',(ids+' '+tip.id).trim());
-        const x = Math.min(rect.left + (rect.width-tip.offsetWidth)/2, innerWidth-tip.offsetWidth-8);
-        const y = rect.bottom + tip.offsetHeight + 16 <= innerHeight ? rect.bottom+8 : rect.top-tip.offsetHeight-8;
-        tip.style.left = Math.max(8,x)+'px';
-        tip.style.top = Math.max(8,y)+'px';
+        describeHint(el,tip,session);
+        if (session) showSessionHint(el,tip,e);
+        placeHint(el,tip,session);
       }, keyboard ? 240 : 420);
     }
     document.addEventListener('pointerover',reveal);

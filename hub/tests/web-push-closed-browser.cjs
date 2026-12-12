@@ -42,7 +42,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     assert.ok(!ctx.pages().some(p=>p.url().startsWith(site.url)));
     await controller.send('ServiceWorker.deliverPushMessage',{
       registrationId:id,origin:site.url,
-      data:JSON.stringify({agent:'codex',status:'stopped',target:'term:7',text:'private'}),
+      data:JSON.stringify({agent:'codex',title:'결제 검증',status:'stopped',target:'term:7',text:'private'}),
     });
     const shown=await worker.evaluate(()=>Promise.race([self.displayed,
       new Promise(resolve=>setTimeout(()=>resolve(false),8000))]));
@@ -52,13 +52,13 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       notice=await worker.evaluate(async()=>{
         const [item]=await self.registration.getNotifications();
         if(!item)return;
-        const fields={body:item.body,tag:item.tag,data:item.data};
+        const fields={title:item.title,body:item.body,tag:item.tag,data:item.data};
         item.close();
         return fields;
       });
       if(!notice)await new Promise(resolve=>setTimeout(resolve,100));
     }
-    assert.deepEqual(notice,{body:'작업이 중단됐습니다.',tag:'hub-term:7',data:{target:'term:7'}});
+    assert.deepEqual(notice,{title:'결제 검증',body:'Codex · 작업이 중단됐습니다.',tag:'hub-term:7',data:{target:'term:7'}});
     assert.deepEqual(errors,[]);
     console.log('PASS stop notification with all Hub tabs closed');
   }finally{await ctx.close();await site.close();}
