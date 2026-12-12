@@ -74,6 +74,14 @@ Available inside every **Project**, **Terminal**, **External Console**, and **Tr
 - **Persistent PTY Host:** Terminals run inside a separate `ptyhost.js` daemon, surviving hub server restarts.
 - **Session Deduplication:** Prevents duplicate active terminals when resuming, recovering, or switching accounts.
 
+### SMART progress
+
+Turn on **SMART** above a regular chat to request progress updates. Hover over its name in the session list to see progress and the current step.
+
+For CLI and API conversations that retain context, the first request includes reporting instructions. After the first confirmed report, follow-ups carry only a short request tag. The terminal may display that tag. If the Hub detects a context reset, model change or missing report, it includes the instructions with the next request. It never resends work to recover progress.
+
+Standalone calls and local LLM and Gemini requests receive the instructions each time. Turn off **SMART** to omit both instructions and tags from new requests.
+
 ### 🛰 Operator Session — an agent that looks after the hub
 When the hub starts, an optional **operator** session (Claude Code by default, or Codex) stays pinned at the top of the sidebar. Following `operator/CLAUDE.md` / `AGENTS.md`, it documents hardware/network state in **`operator/ENVIRONMENT.md`**, answers environment questions, and posts idle-time health **notices** (`ccd notices`) for disk space, long-running GPU jobs, or low quotas without ever killing user jobs or switching accounts automatically.
 

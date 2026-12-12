@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const {chromium}=require(process.env.HUB_PLAYWRIGHT || 'playwright');
 const fixture=require('./chat-progress-fixture.cjs');
+const {appendProgress}=require('../chat-progress-prompt');
 
 (async()=>{
   const browser=await chromium.launch({args:['--disable-gpu']});
@@ -18,6 +19,13 @@ const fixture=require('./chat-progress-fixture.cjs');
         await page.locator('.smart-switch:visible').waitFor();
       };
       await go();
+      const samples=['tag','setup','single'].map(mode=>appendProgress('› 요청','f'.repeat(24),mode));
+      for(const input of samples){
+        const view=await page.evaluate(line=>formatLiveTermPreview([
+          ...line.replace('ffffffff','ffff\n    ffff').split('\n'),'실제 답변',
+        ]),input);
+        assert.equal(view,'› 요청\n실제 답변');
+      }
       const toggle=page.locator('.smart-switch'), panel=page.locator('.chat-progress-host');
       const pct=n=>page.locator(`.smart-meter[aria-valuenow="${n}"]`).waitFor();
       assert.equal(await panel.isVisible(),false);

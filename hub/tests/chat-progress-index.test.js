@@ -38,4 +38,16 @@ for(const agent of ['claude','codex','agy']) test(`${agent} · 색인에 원문�
   assert.deepEqual(index.get(id).msgs.map(m=>m.text),['내용','결과']);
   assert.equal(index.get(id).firstPrompt,'내용');
   assert.deepEqual(p.view(key).recent[0].history.map(r=>r.percent),[35,100]);
+  const example='후속 예시 [Hub SMART '+req.id+']';
+  const next=p.prepare(term,example,agent);
+  assert.equal(next.text,example+' [Hub SMART '+next.id+']');
+  const reset={
+    claude:{type:'system',subtype:'compact_boundary'},
+    agy:{type:'USER_INPUT',content:'<USER_SETTINGS_CHANGE>model changed</USER_SETTINGS_CHANGE>'},
+    codex:{type:'event_msg',payload:{type:'context_compacted'}},
+  };
+  await write([row('user',next.text),row('assistant',s(75).replace(req.id,next.id)),reset[agent]]);
+  assert.equal(p.view(key).recent[0].percent,75);
+  assert.equal(index.get(id).msgs.filter(m=>m.role==='user').at(-1).text,example);
+  assert.match(p.prepare(term,'재개',agent).text,/For this and later requests/);
 });

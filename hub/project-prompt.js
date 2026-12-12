@@ -32,7 +32,11 @@ function prepareAgyPrompt(baseDir, text, cmd) {
 const CHAT_PROMPT_WRAPPER_RE = /^Read the entire UTF-8 file at "([^"]+)"\. Its contents are my chat message\. Respond to that message\. Do not edit the file\.$/;
 
 function unwrapChatPrompt(text) {
-  text = require('./chat-progress-prompt').extractProgress(text).text;
+  return expandChatPrompt(require('./chat-progress-prompt').extractProgress(text).text);
+}
+
+// The transcript parser has already consumed one wire suffix. A second one may be a user's example.
+function expandChatPrompt(text) {
   const s = String(text || '').trim();
   const m = CHAT_PROMPT_WRAPPER_RE.exec(s);
   if (!m) return text;
@@ -48,4 +52,4 @@ function unwrapChatPrompt(text) {
   }
 }
 
-module.exports = { prepareProjectPrompt, prepareAgyPrompt, unwrapChatPrompt };
+module.exports = { prepareProjectPrompt, prepareAgyPrompt, unwrapChatPrompt, expandChatPrompt };

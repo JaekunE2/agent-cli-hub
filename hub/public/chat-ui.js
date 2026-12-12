@@ -198,7 +198,7 @@ function formatLiveTermPreview(lines, maxLines = 14) {
     });
   while (cleaned.length && /^\s*[>›❯$#]\s*$/.test(cleaned[cleaned.length - 1])) cleaned.pop();
   return cleaned.join('\n')
-    .replace(/\[Hub SMART [0-9a-f]{24}\][\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|$)/g,'')
+    .replace(/ ?\[Hub\s+SMART\s+(?:[0-9a-f]\s*){24}\](?:\s+For\s+(?:THIS\s+request\s+only:|this\s+and\s+later\s+requests\s+ONLY)[\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|$))?/g,'')
     .replace(/\[\[HUB_PROGRESS\|[0-9a-f\s]{24,36}\|[^\]]{1,430}\]\]/g,'')
     .split('\n').slice(-maxLines).join('\n').trimEnd();
 }

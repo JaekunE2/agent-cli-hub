@@ -1,6 +1,7 @@
 'use strict';
 const { progressStore } = require('./chat-progress-store');
 const { progressRun } = require('./chat-progress-run');
+const { sessionRule } = require('./chat-progress-session');
 const { newRequest, settled, transition } = require('./chat-progress-state');
 const { eligible, context, resolve } = require('./chat-progress-context');
 
@@ -13,6 +14,7 @@ function createChatProgress(hub) {
     const book = store.get(key, enabled === true);
     if (book && enabled !== undefined && book.enabled !== enabled) {
       book.enabled = enabled;
+      delete book.rule;
       if (term) book.termId = String(term.id);
       try { store.save(book,true); }
       catch (error) { book.enabled = !enabled; throw error; }
@@ -21,7 +23,7 @@ function createChatProgress(hub) {
       candidate && !settled(item) ? {...item, confirming:true} : item) : [];
     return {available:true, key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
   }
-  function start({sessionId, term, agent, channel, source, continuation = false}) {
+  function start({sessionId, term, agent, channel, source, continuation = false, chat}) {
     const key = context(hub,store,term,sessionId);
     const book = store.get(key);
     if (!book || !eligible(hub,key,term)) return;
@@ -33,11 +35,12 @@ function createChatProgress(hub) {
     if (continuation) {
       const prev = book.recent.find(item => item.channel === channel && !settled(item));
       if (!prev) return;
-      const run = progressRun(book,prev,store.save);
+      const run = progressRun(book,prev,store.save,sessionRule(hub,book,prev,term,chat));
       run.state('running');
       return run;
     }
     const row = newRequest(agent, channel, source);
+    const rule = sessionRule(hub,book,row,term,chat);
     // A second Codex prompt can steer the same running turn. Only a confirmed
     // interruption is a stop. Bound unfinished records if the CLI has no transcript.
     if (channel === 'terminal') for (const [i,other] of book.recent.entries()) {
@@ -47,7 +50,7 @@ function createChatProgress(hub) {
     book.currentId = row.requestId;
     book.recent.unshift(row);
     store.save(book);
-    return progressRun(book,row,store.save);
+    return progressRun(book,row,store.save,rule);
   }
   const terminal = require('./chat-progress-terminal')(hub,store,start);
   return { view, start, ...terminal, drop:store.drop };

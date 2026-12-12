@@ -3,15 +3,16 @@ const { progressStream, splitReports } = require('./chat-progress-parser');
 const { appendProgress, progressInstruction } = require('./chat-progress-prompt');
 const { report, transition } = require('./chat-progress-state');
 
-function progressRun(book, row, save) {
+function progressRun(book, row, save, rule) {
   const id = row.requestId;
   const onReport = (percent, message) => {
     if (report(row,percent,message)) save(book);
   };
   const pipe = progressStream(id, onReport);
   return {
-    id, instruction:progressInstruction(id),
-    append: text => appendProgress(text,id),
+    id, instruction:progressInstruction(id,rule?.mode),
+    append: text => appendProgress(text,id,rule?.mode),
+    bindNative:rule?.bindNative,
     clean: text => splitReports(text,id,onReport),
     write: pipe.write, end: pipe.end, report:onReport,
     state(status, info) {

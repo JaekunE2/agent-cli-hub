@@ -11,11 +11,10 @@ const { counters: codexCounters } = require('./codex-token-events');
 const CACHE_VER = 11;
 const { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork } = require('./chat-work-result');
 const { progressTranscript } = require('./chat-progress-transcript');
-const { unwrapChatPrompt } = require('./project-prompt');
+const { unwrapChatPrompt, expandChatPrompt } = require('./project-prompt');
 const { fingerprint } = require('./project-history');
 
-function userRecord(raw) {
-  const text = unwrapChatPrompt(raw);
+function userRecord(text) {
   if (text.length < 24000) return { text };
   const marker = text.match(/\[스케줄 실행 ID: [\w-]+\]\s*$/)?.[0].trim();
   return { text: text.slice(0,24000), promptDigest: fingerprint(text), ...(marker && { scheduleMarker: marker }) };
@@ -475,7 +474,7 @@ class SearchIndex {
       const smart = progressTranscript(doc,this.onChatProgress);
       const pushMsg = (msg) => {
         if (msg.role === 'user') {
-          doc.msgs.push({ ...msg, ...userRecord(String(msg.text || '')) });
+          doc.msgs.push({ ...msg, ...userRecord(expandChatPrompt(String(msg.text || ''))) });
           return;
         }
         const text = String(msg.text || '').slice(0, 24000);
@@ -486,12 +485,14 @@ class SearchIndex {
       const handleCodex = (lineBuf) => {
         // big tool outputs / reasoning blobs are skipped before JSON.parse
         const head = lineBuf.subarray(0, 300).toString('utf8');
+        if (/"type":"compacted"/.test(head)) { doc._smartReset = consumed + 1; return; }
         if (!/"type":"(session_meta|turn_context|response_item|event_msg)"/.test(head)) return;
         const isAnswerOut = head.includes('"function_call_output"') && lineBuf.length < 32768 && lineBuf.includes('answers');
         const evidenceOutput = doc._work?.calls.length && lineBuf.length <= MAX_LINE && head.includes('"function_call_output"');
         if (!isAnswerOut && !evidenceOutput && head.includes('"type":"response_item"') && /"type":"(reasoning|function_call_output|custom_tool_call_output)"/.test(head)) return;
         let e; try { e = JSON.parse(lineBuf.toString('utf8')); } catch { return; }
         const p = e.payload || {};
+        if (e.type === 'event_msg' && p.type === 'context_compacted') doc._smartReset = consumed + 1;
         if ((e.type === 'turn_context' || p.type === 'task_started') && p.turn_id && p.turn_id !== doc._codexTurn) {
           if (doc._smart?.turn && !doc._smart.waiting) smart.finish('unverified');
           doc._codexTurn = p.turn_id;
@@ -521,7 +522,10 @@ class SearchIndex {
             doc._lastCtx = r.turnCtx;
           } else {
             const diff = [];
-            if (r.turnCtx.model && r.turnCtx.model !== doc._lastCtx.model) { diff.push(`모델: ${r.turnCtx.model}`); doc._lastCtx.model = r.turnCtx.model; }
+            if (r.turnCtx.model && r.turnCtx.model !== doc._lastCtx.model) {
+              if (doc._lastCtx.model) doc._smartReset = consumed + 1;
+              diff.push(`모델: ${r.turnCtx.model}`); doc._lastCtx.model = r.turnCtx.model;
+            }
             if (r.turnCtx.effort && r.turnCtx.effort !== doc._lastCtx.effort) { diff.push(`추론: ${r.turnCtx.effort}`); doc._lastCtx.effort = r.turnCtx.effort; }
             if (r.turnCtx.mode && r.turnCtx.mode !== doc._lastCtx.mode) { diff.push(`모드: ${r.turnCtx.mode}`); doc._lastCtx.mode = r.turnCtx.mode; }
             if (diff.length) doc.msgs.push({ role: 'assistant', text: `⚙ [설정 변경] ${diff.join(' · ')}`, ts: e.timestamp });
@@ -538,7 +542,7 @@ class SearchIndex {
         if (p.type === 'function_call' && p.name === 'request_user_input') smart.wait();
         if (r.msg.role === 'assistant' && !r.msg.text.startsWith('⚙')) doc.limit = null;
         if (r.msg.role === 'user' && !doc.firstPrompt) {
-          const clean = cleanPromptTitle(unwrapChatPrompt(r.msg.text));
+          const clean = cleanPromptTitle(expandChatPrompt(r.msg.text));
           if (clean && !codexNoise(clean)) doc.firstPrompt = clean;
         }
         const next = doc.msgs.length;
@@ -599,14 +603,17 @@ class SearchIndex {
           };
           doc.tokens = markReportedZero(recomputeTokensFromMap(doc._tokMap), e.message?.usage || e);
         }
-        if (r.settingsNote) doc.msgs.push({ role: 'assistant', text: r.settingsNote, ts: e.created_at });
+        if (r.settingsNote) {
+          doc._smartReset = consumed + 1;
+          doc.msgs.push({ role: 'assistant', text: r.settingsNote, ts: e.created_at });
+        }
         if (!r.msg) return;
         if (r.msg.role === 'user') {
           doc._work = workState();
           doc._agyWorkAnswer = null;
           doc._agyWorkReason = '';
         }
-        if (r.msg.role === 'user' && !doc.firstPrompt) doc.firstPrompt = cleanPromptTitle(unwrapChatPrompt(r.msg.text));
+        if (r.msg.role === 'user' && !doc.firstPrompt) doc.firstPrompt = cleanPromptTitle(expandChatPrompt(r.msg.text));
         pushMsg(r.msg);
         if (doc._work && r.msg.role === 'assistant' && doc.msgs.at(-1)?.role === 'assistant') {
           const result = finishWork(doc._work, consumed);
@@ -620,6 +627,7 @@ class SearchIndex {
         // "type" sits near the start of user lines but near the end of assistant lines.
         const head = lineBuf.subarray(0, 400).toString('utf8') + lineBuf.subarray(Math.max(0, lineBuf.length - 600)).toString('utf8');
         const isMsg = head.includes('"type":"user"') || head.includes('"type":"assistant"');
+        if (head.includes('"subtype":"compact_boundary"') || head.includes('"isCompactSummary":true')) doc._smartReset = consumed + 1;
         const isTitle = head.includes('"custom-title"') || head.includes('"type":"summary"') || head.includes('"type":"ai-title"');
         if (doc.auto === null) { const m = head.match(/"entrypoint":"([^"]*)"/); if (m) doc.auto = m[1].startsWith('sdk'); }
         if (!isMsg && !isTitle && doc.cwd) return;
@@ -677,7 +685,7 @@ class SearchIndex {
           if (cmdNote) doc.msgs.push({ role: 'assistant', text: cmdNote, ts: e.timestamp });
           return;
         }
-        if (e.type === 'user' && !doc.firstPrompt && !e.isCompactSummary && !text.startsWith('This session is being continued') && !text.startsWith('⚙')) { const c = cleanPromptTitle(unwrapChatPrompt(text)); if (c && !isNoise(c)) doc.firstPrompt = c; }
+        if (e.type === 'user' && !doc.firstPrompt && !e.isCompactSummary && !text.startsWith('This session is being continued') && !text.startsWith('⚙')) { const c = cleanPromptTitle(expandChatPrompt(text)); if (c && !isNoise(c)) doc.firstPrompt = c; }
         if (e.type === 'user' && !e.isCompactSummary) doc._work = workState();
         pushMsg({ role: e.type, text, ts: e.timestamp });
         if (e.type === 'assistant' && e.message?.stop_reason === 'end_turn' && !e.isApiErrorMessage) {

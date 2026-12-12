@@ -6,7 +6,7 @@ async function runWithProgress(hub, service, run, prompt, control) {
   const { id, origin } = chat.messages.at(-1);
   const continuation = origin?.startsWith('codex-question:');
   if (origin && !continuation) return service.run(chat,prompt,control);
-  const job = hub.chatProgress?.start({sessionId:chat.id,agent:chat.agent,channel:'structured',source:id,continuation});
+  const job = hub.chatProgress?.start({sessionId:chat.id,agent:chat.agent,channel:'structured',source:id,continuation,chat});
   if (!job) return service.run(chat,prompt,control);
   run.progress = job;
   const checks = [];
@@ -30,6 +30,7 @@ async function runWithProgress(hub, service, run, prompt, control) {
       },
     });
   } finally {
+    job.bindNative?.();
     boundary();
     run.checksFailed = unresolved(checks);
   }
