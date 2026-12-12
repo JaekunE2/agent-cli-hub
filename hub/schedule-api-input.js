@@ -35,6 +35,7 @@ async function scheduleInput(req, operation) {
   catch { throw error('INVALID_JSON', 'Invalid JSON body'); }
   const allowed = {
     create: ['activate', ...editable], preview: ['trigger'], update: ['revision', ...editable],
+    confirmEnded:['revision','runId'],
     archive: ['revision'], pause: ['revision'], resume: ['revision'], runNow: ['revision', 'requestId'],
   }[operation];
   checkFields(input, allowed);
@@ -44,14 +45,15 @@ async function scheduleInput(req, operation) {
   if (allowed.includes('revision') && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
     throw error('INVALID_REVISION', 'A positive revision is required');
   }
+  if(operation==='confirmEnded' && (typeof input.runId!=='string'||!UUID.test(input.runId))) throw error('INVALID_INPUT','Invalid run ID');
   if (operation === 'runNow' && (typeof input.requestId !== 'string' || !UUID.test(input.requestId))) {
     throw error('INVALID_REQUEST_ID', 'A UUID request ID is required');
   }
   if (Object.hasOwn(input, 'trigger')) {
-    checkFields(input.trigger, input.trigger?.kind === 'interval' ? ['kind', 'everyMinutes'] : ['kind', 'expression', 'timeZone']);
+    checkFields(input.trigger, input.trigger?.kind === 'interval' ? ['kind', 'everyMinutes'] : input.trigger?.kind === 'event' ? ['kind','event','target'] : ['kind', 'expression', 'timeZone']);
   }
   if (Object.hasOwn(input, 'target')) {
-    checkFields(input.target, ['projectId', 'version', 'taskId', 'cwd', 'sessionId', 'termId', 'sessionLabel', 'cli', 'accountId', 'referenceDirs', 'model', 'effort', 'appId', 'actionId']);
+    checkFields(input.target, ['projectId', 'version', 'taskId', 'cwd', 'sessionId', 'termId', 'sessionLabel', 'cli', 'accountId', 'fallbackAccountId', 'referenceDirs', 'model', 'effort', 'appId', 'actionId']);
   }
   if (input.verification != null) checkFields(input.verification, ['path', 'behavior']);
   return input;

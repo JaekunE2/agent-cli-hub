@@ -64,6 +64,30 @@ test('createCheckpoint snapshots without touching index/stash and restoreCheckpo
   }
 });
 
+test('range staging, unstaging and checkpointed revert preserve adjacent lines', async t => {
+  const { dir, repo, dataDir } = makeTempRepo();
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const { applyRange } = require('../git-range');
+  const { inspectGit } = require('../git-inspector');
+  const store = createGitCheckpoints({ dataDir });
+  const file = 'a.txt', full = path.join(repo,file);
+  fs.writeFileSync(full, 'hello v1\nfirst\nsecond\n');
+  const select = async (action, line) => {
+    const { version, diff } = await inspectGit(repo, { file, staged:action === 'unstage' });
+    const start = diff.split('\n').indexOf('+' + line);
+    return { file, version, action, start, end:start };
+  };
+  const first = await select('stage','first');
+  await applyRange(repo, first, store);
+  assert.equal(git(repo, ['show', ':a.txt']), 'hello v1\nfirst');
+  await assert.rejects(applyRange(repo, first, store), /달라졌/);
+  await applyRange(repo, await select('unstage','first'), store);
+  assert.equal(git(repo, ['show', ':a.txt']), 'hello v1');
+  await applyRange(repo, await select('revert','second'), store);
+  assert.equal(fs.readFileSync(full,'utf8'), 'hello v1\nfirst\n');
+  assert.ok((await store.listCheckpoints(repo)).checkpoints.length);
+});
+
 test('stageFile, unstageFile, and revertFile enforce safe paths and create backup before revert', async () => {
   const { dir, repo, dataDir } = makeTempRepo();
   try {

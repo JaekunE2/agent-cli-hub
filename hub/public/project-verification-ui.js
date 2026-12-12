@@ -13,12 +13,17 @@ function mountBehaviorVerification(host, endpoint, scope) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   host.innerHTML = `<div class="drw-lbl">사용자 동작 검증</div>
     <div data-behavior-runs></div><p role="status" class="ums" data-behavior-status></p>
-    ${local ? `<details><summary>새 동작 검증</summary>
+    ${local ? `<button type="button" class="btn-sm" data-preview-lab>화면 실행 및 검증</button><details><summary>새 동작 검증</summary>
       <form class="review-controls">
         <label>기대 동작<input name="behavior" required maxlength="500" placeholder="저장 후 새로고침해도 값이 유지됨"></label>
         <label>작업 폴더의 테스트 파일<input name="path" required maxlength="260" placeholder="tests/save.test.js"></label>
         <button class="btn-sm" type="submit">검증 실행</button>
       </form></details>` : ''}`;
+  if (local) {
+    const button = $('[data-preview-lab]', host);
+    if (typeof openPreviewLab === 'function') button.onclick = () => openPreviewLab(scope);
+    else button.remove();
+  }
   const items = $('[data-behavior-runs]', host), status = $('[data-behavior-status]', host);
   const form = $('form', host);
   let running = false;

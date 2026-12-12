@@ -22,10 +22,10 @@ async function hubCall(apiPath, { method = 'GET', body } = {}) {
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(20_000),
+    redirect:'error', signal: AbortSignal.timeout(40_000),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
 }
 
@@ -44,9 +44,7 @@ const runTick = async () => {
   ticking = true;
   try { await engine.tick(); } catch (e) { console.error('[dots-relay]', e.message); } finally { ticking = false; }
 };
-const timer = setInterval(runTick, pollIntervalMs);
-timer.unref?.();
-void runTick();
+let timer;
 
 function sendJson(res, code, data) {
   res.writeHead(code, {
@@ -126,19 +124,24 @@ const api = (p, b) => fetch(p, b ? { method:'POST', headers:{'Content-Type':'app
 async function refresh() {
   const s = await api('/api/status');
   const badge = document.getElementById('stateBadge');
-  badge.textContent = s.paused ? '일시정지됨' : '실행 중';
-  badge.className = 'badge ' + (s.paused ? 'warn' : 'ok');
+  const problem = s.connection?.error || (s.connection?.at && Date.now()-s.connection.at>90000 ? '동기화 지연' : '');
+  badge.textContent = s.paused ? '일시정지됨' : problem || (s.connection?.at ? '동기화 중' : '연결 확인 중');
+  badge.className = 'badge ' + (s.paused || problem ? 'warn' : 'ok');
   document.getElementById('btnPauseAll').textContent = s.paused ? '전체 재개' : '전체 일시정지';
   document.getElementById('btnPauseAll').dataset.paused = s.paused ? '1' : '0';
   if (document.activeElement?.id !== 'maxTurns') document.getElementById('maxTurns').value = s.maxTurns;
   const thHost = document.getElementById('threads');
   thHost.innerHTML = (s.threads && s.threads.length)
-    ? s.threads.map(t => \`<div class="item"><div><b>\${t.taskId}</b> <span class="muted">왕복 \${t.turn} / \${s.maxTurns} · \${t.paused ? '일시정지' : '활성'}</span></div><div class="row"><button onclick="toggleTh('\${t.taskId}')">\${t.paused ? '재개' : '일시정지'}</button><button onclick="resetTh('\${t.taskId}')">카운트 초기화</button></div></div>\`).join('')
+    ? s.threads.filter(t=>/^P[0-9]+$/.test(t.taskId)).map(t => \`<div class="item"><div><b>\${t.taskId}</b> <span class="muted">왕복 \${t.turn} / \${s.maxTurns} · \${t.paused ? '일시정지' : '활성'}</span></div><div class="row"><button onclick="toggleTh('\${t.taskId}')">\${t.paused ? '재개' : '일시정지'}</button><button onclick="resetTh('\${t.taskId}')">카운트 초기화</button></div></div>\`).join('')
     : '<div class="muted">연동된 작업이 아직 없습니다.</div>';
   const evHost = document.getElementById('events');
-  evHost.innerHTML = (s.events && s.events.length)
-    ? s.events.map(e => \`<div class="item"><span><b>[\${e.type}]</b> \${e.detail}</span><span class="muted">\${e.at.slice(11,19)}</span></div>\`).join('')
-    : '<div class="muted">기록 없음</div>';
+  evHost.replaceChildren(...s.events.map(e=>{
+    const line=document.createElement('div');
+    line.className='item';
+    line.textContent='['+e.type+'] '+e.detail+' · '+new Date(e.at).toLocaleTimeString();
+    return line;
+  }));
+  if(!s.events.length) evHost.textContent='기록 없음';
 }
 async function toggleTh(id) { await api('/api/thread/' + encodeURIComponent(id) + '/toggle', {}); refresh(); }
 async function resetTh(id) { await api('/api/thread/' + encodeURIComponent(id) + '/reset', {}); refresh(); }
@@ -157,6 +160,9 @@ setInterval(refresh, 3000);
 </html>`;
 
 const server = http.createServer(async (req, res) => {
+  if (req.headers.origin && !['http://127.0.0.1:'+port,'http://localhost:'+port].includes(req.headers.origin)) {
+    return sendJson(res,403,{ok:false,error:'Hub에서 릴레이를 제어하세요.'});
+  }
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
@@ -218,12 +224,12 @@ const server = http.createServer(async (req, res) => {
     const b = await readJsonBody(req);
     return sendJson(res, 200, engine.setConfig(b));
   }
-  const mToggle = /^\/api\/thread\/([^/]+)\/toggle$/i.exec(p);
+  const mToggle = /^\/api\/thread\/(P\d{1,12})\/toggle$/i.exec(p);
   if (mToggle && req.method === 'POST') {
     const b = await readJsonBody(req);
     return sendJson(res, 200, engine.toggleThread(decodeURIComponent(mToggle[1]), b.paused));
   }
-  const mReset = /^\/api\/thread\/([^/]+)\/reset$/i.exec(p);
+  const mReset = /^\/api\/thread\/(P\d{1,12})\/reset$/i.exec(p);
   if (mReset && req.method === 'POST') {
     return sendJson(res, 200, engine.resetThread(decodeURIComponent(mReset[1])));
   }
@@ -246,12 +252,22 @@ const gatewayServer = createTailscaleGateway({
   picklePrefix: '/pickle',
   log: (msg) => console.log(`[ts-gateway] ${msg}`),
 });
-gatewayServer.on('error', (err) => console.error(`[ts-gateway] listen error: ${err.message}`));
-gatewayServer.listen(gatewayPort, '127.0.0.1', () => {
-  console.log(`[ts-gateway] listening on http://127.0.0.1:${gatewayPort}`);
-});
-
-server.listen(port, '127.0.0.1', () => {
-  fs.writeFileSync(controlFile, controlToken, { mode: 0o600 });
-  console.log(`[dots-relay] listening on http://127.0.0.1:${port}`);
-});
+gatewayServer.on('error', (err) => console.error(err.code === 'EADDRINUSE'
+  ? '[ts-gateway] 기존 게이트웨이 포트 사용 중 · 릴레이는 별도 실행합니다.'
+  : `[ts-gateway] listen error: ${err.message}`));
+function listen(relayPort=port,proxyPort=gatewayPort) {
+  server.listen(relayPort, '127.0.0.1', () => {
+    fs.writeFileSync(controlFile, controlToken, { mode: 0o600 });
+    timer = setInterval(runTick, pollIntervalMs);
+    timer.unref?.();
+    server.once('close',()=>clearInterval(timer));
+    gatewayServer.listen(proxyPort,'127.0.0.1',()=>{
+      console.log(`[ts-gateway] listening on http://127.0.0.1:${proxyPort}`);
+    });
+    void runTick();
+    console.log(`[dots-relay] listening on http://127.0.0.1:${server.address().port}`);
+  });
+  return server;
+}
+if(require.main===module) listen();
+module.exports={listen};

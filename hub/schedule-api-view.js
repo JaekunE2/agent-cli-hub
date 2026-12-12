@@ -17,7 +17,7 @@ function runView(run, local) {
       ...(sessionId ? { sessionId } : {}),
       ...(termId ? { termId } : {}),
       ...(sessionLabel ? { sessionLabel } : {}),
-      cli, accountId, canVerify: Boolean(primaryCwd), ...(local && { primaryCwd, referenceDirs }),
+      cli, accountId, ...(targetSnapshot.usedFallback && {usedFallback:true}), canVerify: Boolean(primaryCwd), ...(local && { primaryCwd, referenceDirs }),
     };
   }
   return { id, scheduleId, scheduleRevision, trigger, slotAt, createdAt, startedAt, finishedAt,
@@ -30,14 +30,15 @@ function scheduleView(item, local) {
   const { id, name, revision, state, trigger, target, prompt, overlap, misfire, timeoutSec,
     nextRunAt, createdAt, updatedAt } = item;
   const { projectId, version, taskId, cwd, sessionId, termId, sessionLabel, cli, accountId, model, effort, referenceDirs } = target;
-  return { id, name, revision, state, trigger, overlap, misfire, timeoutSec, nextRunAt, createdAt, updatedAt,
+  return { id, name, revision, state, trigger: !local && trigger.kind === 'event' ? { ...trigger, target:'' } : trigger,
+    ...(item.eventError && { eventError:item.eventError }), overlap, misfire, timeoutSec, nextRunAt, createdAt, updatedAt,
     target: target.appId ? { appId: target.appId, actionId: target.actionId } : {
       projectId, version, taskId,
       ...(cwd ? { cwd } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(termId ? { termId } : {}),
       ...(sessionLabel ? { sessionLabel } : {}),
-      cli, accountId, model, effort, ...(local && { referenceDirs }),
+      cli, accountId, model, effort, ...(local && { referenceDirs, ...(target.fallbackAccountId && {fallbackAccountId:target.fallbackAccountId}) }),
     },
     ...(local && { prompt, ...(item.verification && { verification: item.verification }) }) };
 }

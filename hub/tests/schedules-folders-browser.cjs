@@ -63,6 +63,7 @@ async function schedule(page, app, label, note) {
   await create.click();
   const field = name => dialog.locator(`[name="${name}"]`);
   await field('name').fill('Matrix schedule');
+  await dialog.locator('[data-sch-mode="project"]').click();
   await field('projectId').selectOption('demo');
   await field('version').selectOption('1.5.0');
   await field('cli').selectOption('codex');
@@ -75,7 +76,7 @@ async function schedule(page, app, label, note) {
   await page.keyboard.press('Enter');
   await dialog.getByText(label('시작 중', 'Starting'), { exact: true }).waitFor();
   await app.finish();
-  const result = dialog.getByText(label('성공', 'Succeeded'), { exact: true });
+  const result = dialog.getByText(label('실행 완료', 'Run completed'), { exact: true });
   await result.waitFor();
   note('updated result is in a live region', await result.evaluate(el =>
     Boolean(el.closest('[role="status"], [aria-live="polite"], [aria-live="assertive"]'))));

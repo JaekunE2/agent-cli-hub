@@ -10,6 +10,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { randomUUID } = require('node:crypto');
 const { handoffChanges } = require('./handoff-changes');
+const { codexStandaloneArgs } = require('./codex-accounts');
 const { dispatchTerminalPrompt, waitForTerminalInput } = require('./term-manager');
 const { createAgyQuotaService, agyGroupHeadroom, agyQuotaGroupForModel, bestAgyQuotaGroup } = require('./agy-quota');
 const { findAgySwapExe, createAgySwapService } = require('./agy-swap');
@@ -46,44 +47,49 @@ function createAccountSwitchService(hub) {
   const codexExe = () => CA.codexExe(config.codex);
 
   let usageCache = { at: 0, data: null };
-  let usageServerUp = false, usageCheckAt = 0;
-
-  async function checkUsageServer(force = false) {
-    if (!force && Date.now() - usageCheckAt < 5000) return usageServerUp;
-    usageCheckAt = Date.now();
-    try {
-      const u = new URL(USAGE_URL);
-      usageServerUp = await new Promise((resolve) => {
-        const sock = require('net').createConnection({ host: u.hostname || '127.0.0.1', port: Number(u.port) || 4777 });
-        const done = (ok) => { try { sock.destroy(); } catch {} resolve(ok); };
-        sock.setTimeout(350, () => done(false));
-        sock.once('connect', () => done(true));
-        sock.once('error', () => done(false));
-      });
-    } catch { usageServerUp = false; }
-    return usageServerUp;
+  const health = require('./usage-health')(USAGE_URL);
+  async function checkUsageServer(force=false) {
+    const ok=await health.check(force);
+    if(!ok && hub.instance?.usageRestart && health.current().state==='offline')restartUsageServer();
+    return ok;
+  }
+  const localUsage = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/?$/i.test(USAGE_URL);
+  let usageLaunch;
+  function startUsageServer(automatic=false) {
+    if(!usageLaunch)usageLaunch=launchUsage(automatic).finally(()=>{usageLaunch=null;});
+    return usageLaunch;
   }
 
-  async function startUsageServer() {
-    if (await checkUsageServer(true)) return { ok: true, alreadyRunning: true, url: USAGE_URL };
+  async function launchUsage(automatic) {
+    if (await health.check(true)) return { ok: true, alreadyRunning: true, url: USAGE_URL };
+    if (!localUsage || health.current().state!=='offline')
+      return {ok:false,error:'사용량 서버의 종료를 확인할 수 없어 새로 실행하지 않았습니다.'};
     const entry = path.join(USAGE_DIR, 'server.js');
-    if (!fs.existsSync(entry)) return { ok: false, error: `AI 사용량 서버 파일(${entry})을 찾을 수 없습니다.` };
+    const vbs = path.join(USAGE_DIR, 'autostart', 'run-dashboard.vbs');
+    const script = automatic && fs.existsSync(vbs);
+    if (!script && !fs.existsSync(entry)) return { ok: false, error: `AI 사용량 서버 파일(${entry})을 찾을 수 없습니다.` };
+    let failed=false;
     try {
-      spawn(process.execPath, ['--no-warnings', '--use-system-ca', entry], {
+      const child=spawn(script?'wscript.exe':process.execPath,script?[vbs]:['--no-warnings', '--use-system-ca', entry], {
         cwd: USAGE_DIR, detached: true, windowsHide: true, stdio: 'ignore',
-      }).unref();
+        env:{...process.env,HOST:'127.0.0.1',PORT:new URL(USAGE_URL).port || '80'},
+      });
+      child.once('error',error=>{failed=true;console.error('[usage] spawn failed',error.code);});
+      child.once('exit',(code,signal)=>console.log('[usage] '+(script?'launcher':'server')+' exit',child.pid,code,signal));
+      child.unref();
     } catch (e) {
       return { ok: false, error: `AI 사용량 서버 시작 실패: ${e.message}` };
     }
-    for (let i = 0; i < 16; i++) {
+    const deadline=Date.now()+6000;
+    while(!failed && Date.now()<deadline){
       await hub.sleep(250);
-      if (await checkUsageServer(true)) {
+      if (await health.check(true)) {
         usageCache = { at: 0, data: null };
         hub.overviewStale();
         return { ok: true, started: true, url: USAGE_URL };
       }
     }
-    return { ok: false, error: `AI 사용량 서버(${USAGE_URL})가 시작되었으나 응답하지 않습니다.` };
+    return { ok: false, error: '사용량 서버의 시작 응답을 확인하지 못했습니다.' };
   }
 
   function ensureTrayMonitor() {
@@ -103,6 +109,7 @@ function createAccountSwitchService(hub) {
     try {
       const r = await fetch(`${USAGE_URL}/api/usage${force ? '?force=1' : ''}`, { signal: AbortSignal.timeout(45_000) });
       const j = await r.json();
+      if(!r.ok || !Array.isArray(j?.accounts)) throw Error('사용량 응답을 확인할 수 없습니다.');
       const data = {
         available: true, generatedAt: j.generatedAt,
         accounts: (j.accounts || []).map((a) => ({
@@ -116,7 +123,7 @@ function createAccountSwitchService(hub) {
       usageCache = { at: Date.now(), data };
       return data;
     } catch (e) {
-      restartUsageServer(e);
+      if ((e?.cause?.code || e?.code)==='ECONNREFUSED') restartUsageServer();
       return usageCache.data ? { ...usageCache.data, stale: true } : { available: false, error: `AI 사용량 대시보드(${USAGE_URL})에 연결할 수 없음: ${e.message}` };
     }
   }
@@ -124,16 +131,13 @@ function createAccountSwitchService(hub) {
   // logon), relaunch it with its own autostart script (else startUsageServer), at most every 2 minutes.
   // Only for a local URL and only on "connection refused", so a slow-but-alive server is left alone.
   let usageRestartAt = 0;
-  function restartUsageServer(err) {
-    const code = err?.cause?.code || err?.code;
-    if (hub.instance && !hub.instance.usageRestart) return;
-    if (code !== 'ECONNREFUSED' || !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(USAGE_URL)) return;
+  function restartUsageServer() {
+    if (!localUsage || !hub.instance?.usageRestart || usageLaunch) return;
     if (Date.now() - usageRestartAt < 120_000) return;
     usageRestartAt = Date.now();
-    const vbs = path.join(USAGE_DIR, 'autostart', 'run-dashboard.vbs');
-    console.log(`[usage] ${USAGE_URL} not listening; relaunching ${fs.existsSync(vbs) ? vbs : 'server.js'}`);
-    if (fs.existsSync(vbs)) { try { spawn('wscript.exe', [vbs], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {} }
-    else startUsageServer().catch(() => {});
+    startUsageServer(true).then(r=>{
+      if(!r.ok) console.warn('[usage] automatic start skipped or failed',health.current().state);
+    }).catch(e=>console.error('[usage] automatic start failed',e.code || e.name));
   }
 
   function readUsageAccounts() {
@@ -174,7 +178,7 @@ function createAccountSwitchService(hub) {
 
   function codexLaunch(extra = []) {
     const exe = codexExe();
-    const pre = /plugin-appserver/i.test(exe) ? ['--no-daemon'] : [];
+    const pre = codexStandaloneArgs(exe);
     return /\.cmd$/i.test(exe) ? { cmd: 'cmd.exe', args: ['/c', exe, ...pre, ...extra] } : { cmd: exe, args: [...pre, ...extra] };
   }
 
@@ -859,6 +863,8 @@ function createAccountSwitchService(hub) {
     ];
     const cxModels = [
       ...(cx.model ? [{ id: cx.model, label: `${cx.model} (현재 기본)` }] : []),
+      // The local Codex catalog can lag a model release.
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra (gpt-6.3-astra)' },
       ...(cxCache.models.length ? cxCache.models : cxFallback),
     ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
     const cxEffortIds = ['', ...(cx.enabled?.length ? cx.enabled : (cxCache.efforts.length ? cxCache.efforts : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']))];
@@ -990,7 +996,7 @@ function createAccountSwitchService(hub) {
 
   return {
     USAGE_URL, USAGE_DIR, agyExe, agyQuota, agySwapExe, agySwap, codexExe, codexLaunch,
-    checkUsageServer, startUsageServer, ensureTrayMonitor, aiUsage,
+    checkUsageServer, usageHealth:health.current, localUsage, startUsageServer, ensureTrayMonitor, aiUsage,
     clearUsageCache: () => { usageCache = { at: 0, data: null }; },
     tokenAccounts, geminiAccounts, ensureAgySwap, projectAccounts,
     switchCandidates, codexCandidates, locateSession, allSwitchCandidates, onOldLogin,

@@ -518,6 +518,7 @@ class SearchIndex {
           if (typeof reason === 'string') doc._agyWorkReason = reason.slice(0, 4000);
         }
         if (completed) {
+          doc.completedReply=String(consumed);
           const result = finishWork(doc._work, consumed);
           if (result) {
             if (doc._agyWorkAnswer == null) {
@@ -610,6 +611,7 @@ class SearchIndex {
         if (e.type === 'user' && !e.isCompactSummary) doc._work = workState();
         pushMsg({ role: e.type, text, ts: e.timestamp });
         if (e.type === 'assistant' && e.message?.stop_reason === 'end_turn' && !e.isApiErrorMessage) {
+          if(!e.error && !e.apiErrorStatus && text.trim())doc.completedReply=String(consumed);
           const result = finishWork(doc._work, consumed);
           if (result) doc.msgs.at(-1).workResult = result;
           doc._work = null;

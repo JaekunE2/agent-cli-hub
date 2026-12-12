@@ -50,6 +50,11 @@ function fields(input, previous, now) {
   }
   const cli = target.cli ?? 'codex';
   const accountId = target.accountId ?? 'default';
+  const fallbackAccountId = target.fallbackAccountId;
+  if (fallbackAccountId !== undefined && (hasSession || !['codex','claude'].includes(cli)
+      || !isText(fallbackAccountId,128) || ['default',accountId].includes(fallbackAccountId))) {
+    throw error('INVALID_TARGET','대체 계정은 Codex·Claude 새 세션에서 다른 등록 계정을 지정하세요.');
+  }
   const apiChat = hasSession && ['cursor', 'gemini'].includes(cli);
   if ((!SUPPORTED_CLIS.includes(cli) && !apiChat) || !isText(accountId, 128)) {
     throw error('CAPABILITY_UNSUPPORTED', `Unsupported schedule CLI or account: ${cli}`);
@@ -63,7 +68,7 @@ function fields(input, previous, now) {
       ...(target.sessionId ? { sessionId: target.sessionId.trim() } : {}),
       ...(target.termId ? { termId: target.termId.trim() } : {}),
       ...(target.sessionLabel ? { sessionLabel: target.sessionLabel.trim() } : {}),
-      cli, accountId, referenceDirs: [...(target.referenceDirs ?? [])],
+      cli, accountId, ...(fallbackAccountId && { fallbackAccountId }), referenceDirs: [...(target.referenceDirs ?? [])],
       ...(target.model === undefined ? {} : { model: target.model }),
       ...(target.effort === undefined ? {} : { effort: target.effort }),
     },
@@ -71,6 +76,14 @@ function fields(input, previous, now) {
 }
 
 function normalizeTrigger(trigger, now) {
+  if (trigger?.kind === 'event') {
+    const { event } = trigger;
+    const target = typeof trigger.target === 'string' ? trigger.target.trim() : '';
+    if (!['file','succeeded','failed','agent','gpu','error','issues','mrs','chbook'].includes(event) || target.length > 512 ||
+        (event === 'file' && (!require('node:path').isAbsolute(target) || /^[\\/]{2}/.test(target))) ||
+        (['succeeded','failed','agent','issues','mrs'].includes(event) && !target)) throw error('INVALID_TRIGGER', '이벤트 대상을 확인하세요.');
+    return { kind:'event', event, target };
+  }
   const normalized = trigger?.kind === 'interval'
     ? { kind: 'interval', everyMinutes: trigger.everyMinutes, anchorAt: iso(now) }
     : { kind: trigger?.kind, expression: trigger?.expression, timeZone: trigger?.timeZone };

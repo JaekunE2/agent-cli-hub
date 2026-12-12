@@ -16,7 +16,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     if (await toggle.getAttribute('aria-pressed') === 'false') await toggle.click();
     await page.getByText('History displayed', { exact: true }).waitFor();
   };
-  const save = async () => { await click('저장'); await page.locator('dialog').waitFor({ state: 'detached' }); };
+  const save = async () => { await click('저장'); await page.locator('dialog.pj-dialog').waitFor({ state: 'detached' }); };
   const renderedEdge = () => page.locator('.pj-edges > path[d^="M"]').first().waitFor({ state: 'attached' });
   try {
     await page.goto(fixture.url + '/#projects');
@@ -39,7 +39,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.getByLabel('목표·완료 기준').fill('Design, implement and verify');
     await click('작업 초안 만들기');
     await click('Project 생성');
-    await page.locator('dialog').waitFor({ state: 'detached' });
+    await page.locator('dialog.pj-dialog').waitFor({ state: 'detached' });
     await renderedEdge();
     assert.equal(await page.locator('.pj-task').count(), 3);
     assert.equal(store.list()[0].account, 'agy-a');

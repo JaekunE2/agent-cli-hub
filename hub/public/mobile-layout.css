@@ -11,15 +11,12 @@
   .session-actions { flex: 0 0 auto; width: auto; max-width: 100%; min-width: 0; margin: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px; }
   .session-actions:has([data-account-recommend]) { flex: 1 0 100%; width: 100%; }
   .session-actions::-webkit-scrollbar { display: none; }
-  .session-actions > button { min-height: 36px; flex-shrink: 0; }
-  .session-actions:has([data-account-recommend]) > button { min-height: 44px; }
+  .session-actions > button.btn-sm, .session-actions > button { min-height: 44px; min-width: 44px; flex-shrink: 0; }
   .session-actions [data-account-recommend] { flex: 1; min-width: 0; padding-inline: 5px; font-size: 12px; }
   .session-actions [data-account-choose] { padding-inline: 6px; font-size: 12px; }
-  .session-actions .folder-badge { width: 36px; min-width: 36px; max-width: 36px; height: 36px; justify-content: center; padding: 0; }
-  .session-actions:has([data-account-recommend]) .folder-badge { width: 44px; min-width: 44px; max-width: 44px; height: 44px; }
+  .session-actions .folder-badge { width: 44px; min-width: 44px; max-width: 44px; height: 44px; justify-content: center; padding: 0; }
   .session-actions .folder-badge .folder-short { display: none; }
-  .session-actions .icon-btn.btn-sm { width: 36px; height: 36px; min-height: 36px; }
-  .session-actions:has([data-account-recommend]) .icon-btn.btn-sm { width: 44px; height: 44px; min-height: 44px; }
+  .session-actions .icon-btn.btn-sm { width: 44px; height: 44px; min-height: 44px; }
   .session-views { overscroll-behavior-x: contain; padding: 2px; }
   .session-views .seg button, .session-views .bar-face-btn, .session-views [data-ts-subagents], .session-views .session-mobile-views { min-height: 34px; height: 34px; min-width: 34px; }
   .chat-reply-bar { padding: 4px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }

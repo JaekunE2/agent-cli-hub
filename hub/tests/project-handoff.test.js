@@ -25,7 +25,8 @@ test('both prerequisites trigger one confirmed handoff and only its result advan
   const writes = [];
   const messages = [];
   let spawns = 0;
-  let screen = ['› Ask Codex to do anything'];
+  let screen = ['Trust this folder?', '› Trust and continue', 'Open restricted'];
+  let confirmations = 0;
   const hub = {
     projects, terms: new Map(), deletingProjects: new Set(), stripAnsi: (s) => s,
     projectAgents: ['codex'], projectAccounts: { resolve: () => ({}) },
@@ -33,10 +34,16 @@ test('both prerequisites trigger one confirmed handoff and only its result advan
     codexLaunch: () => ({ cmd: 'codex.exe', args: [] }),
     agentOf: () => 'codex', termInfo: ({ id }) => ({ id }), index: { get: () => ({ msgs: messages }) },
     readTerm: () => screen, inputReady: () => true, codexStatus: () => screen[0] === 'Running' ? 'busy' : 'idle',
-    sleep: async () => {}, waitFor: async (fn) => fn(),
+    sleep: async () => {}, waitFor: async (fn) => await fn() || await fn(),
+    confirmTerminalStartup: async (term, opts) => {
+      assert.equal(opts.trustHooks, true);
+      assert.equal(writes.length, 0);
+      confirmations++;
+      screen = ['› Ask Codex to do anything'];
+    },
     createTerm(meta) {
       const term = { id: String(++spawns), meta: { ...meta, sessionId: 'session' }, exited: null,
-        spawnResult: Promise.resolve({ ok: true }) };
+        startupResult: Promise.resolve(), spawnResult: Promise.resolve({ ok: true }) };
       this.terms.set(term.id, term);
       return term;
     },
@@ -61,6 +68,7 @@ test('both prerequisites trigger one confirmed handoff and only its result advan
   assert.deepEqual((await completeAutopilotTask(hub, projectId, 'two')).started.map((x) => x.taskId), ['next']);
   const term = hub.terms.get('1');
   assert.equal(await term._projectDispatchResult, undefined);
+  assert.equal(confirmations, 1);
   assert.match(writes[0], /Output of one[\s\S]*Output of two/);
   assert.deepEqual(writes.slice(1), ['\r']);
   assert.deepEqual(phases(), ['waiting', 'delivered', 'confirmed']);

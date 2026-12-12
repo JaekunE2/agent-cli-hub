@@ -7,11 +7,12 @@ const fixture = require('./browser-fixture');
 const sid = 'fixture-session-123';
 
 async function setup() {
+  const branch = {isBranch:true,childCount:4,parentSessionId:'source'};
   const terms = [
-    { id: '1', title: 'Project default', agent: 'claude', sessionId: sid, exited: null, status: 'busy', projectTask: { taskId: 'task' } },
+    { id: '1', title: 'Project default', branch, agent: 'claude', sessionId: sid, exited: null, status: 'busy', projectTask: { taskId: 'task' } },
     { id: '2', title: 'Plain terminal', agent: 'cursor', exited: null },
   ];
-  const session = { sessionId: sid, title: 'Native default', firstPrompt: 'Initial prompt', agent: 'claude', mtime: Date.now() };
+  const session = { sessionId: sid, title: 'Native default', branch, firstPrompt: 'Initial prompt', agent: 'claude', mtime: Date.now() };
   const worker = { id: 'worker', name: 'Reviewer', agent: 'claude', status: 'done', startedAt: Date.now() };
   const state = { requests: [], worker, fail: false, output: 'Working', result: '', rejectHooks: false };
   const holds = new Map();
@@ -39,9 +40,9 @@ async function setup() {
       signals.emit(url.pathname + ':released');
       return true;
     }
-    const agy = { id: 'agy-worker', name: 'AGY worker', agent: 'agy', status: 'stopped', targetSessionId: sid, startedAt: Date.now() };
+    const agy = { id: 'agy-worker', name: 'AGY worker', agent: 'agy', status: state.navigate ? 'running' : 'stopped', daemon: true, targetSessionId: sid, startedAt: Date.now() };
     if (url.pathname === listPath) return reply(url.searchParams.get('termId') === '2' ? [agy] : [
-      worker, { id: 'term:2', name: 'Cursor worker', agent: 'cursor', status: 'done', targetTermId: '2', startedAt: Date.now() }, agy,
+      worker, { id: 'term:2', name: 'Cursor worker', agent: 'cursor', status: state.navigate ? 'running' : 'done', daemon: true, targetTermId: '2', startedAt: Date.now() }, agy,
     ]);
     if (url.pathname === detailPath) return reply({
       ok: true, prompt: 'Inspect the fixture',
@@ -109,7 +110,7 @@ async function verify(page, state, { native = false } = {}) {
     window.prompt = () => { throw new Error('Unexpected prompt()'); };
     const interval = window.setInterval.bind(window);
     window.setInterval = (fn, delay, ...args) => interval(
-      fn?.name === 'refresh' && delay === 1000 ? () => { if (!window.pauseSubagentPolling) fn(); } : fn,
+      delay === 1500 ? () => { if (!window.pauseSubagentPolling) fn(); } : fn,
       delay, ...args,
     );
     window.WebSocket = class extends WebSocket {
@@ -133,10 +134,19 @@ async function verify(page, state, { native = false } = {}) {
   assert.equal(await input.inputValue(), 'Project default');
   await input.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  await page.locator('#btnRenameTerm').click();
-  await dialog.getByText('취소', { exact: true }).click();
+  await page.locator('#btnTermMore').click();
+  async function checkHeader() {
+    assert.equal(await page.locator('#bar .branch, #bar .branch-src, #bar [data-session-accounts]').count(), 0);
+    assert.equal(await page.locator('#bar [data-session-origin]').count(), 0);
+    await page.getByRole('menuitem', {name:'계정 · CLI'}).waitFor();
+    assert.equal(await page.getByRole('menuitem', { name: '세션 이름 변경' }).count(), 0);
+    await page.keyboard.press('Escape');
+  }
+  await checkHeader();
   assert.deepEqual(state.requests, []);
-  await page.locator('[data-key="term:1"] [data-side-rename]').click();
+  await page.locator('[data-toggle-proj-terms]').click();
+  await page.locator('#side [data-key="term:1"] .srow-open').first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '세션 이름 변경' }).click();
   await input.fill('Shared title');
   await input.press('Enter');
   await title('Shared title');
@@ -149,7 +159,9 @@ async function verify(page, state, { native = false } = {}) {
   await title('Shared title');
   await page.evaluate(id => select({ kind: 'recent', id }, 'chat'), sid);
   await title('Shared title');
-  await page.locator('#btnRenameSess').click();
+  await page.locator('#btnRecMore').click();
+  await checkHeader();
+  await heading.dblclick();
   state.fail = true;
   await input.fill('Rejected');
   await input.press('Enter');
@@ -161,8 +173,8 @@ async function verify(page, state, { native = false } = {}) {
   await title('Native default');
   await page.evaluate(() => select({ kind: 'term', id: '1' }, 'chat'));
   await title('Project default');
-  const toolbox = page.locator('.tool-stream-bar .ts-right [data-ts-subagents]:visible');
-  const badge = count => toolbox.getByText(`서브에이전트 ${count}`, { exact: true }).waitFor();
+  const toolbox = page.locator('[data-ts-subagents]:visible');
+  const badge = count => toolbox.getByText(count ? `서브에이전트 실행 ${count}` : '서브에이전트', { exact: true }).waitFor();
   const setPolling = paused => page.evaluate(value => { window.pauseSubagentPolling = value; }, paused);
   const receiveHook = () => page.waitForFunction(sequence => window.lastFixtureHook === sequence, state.hook());
   const aborted = pathname => page.waitForEvent('requestfailed', request => {
@@ -174,10 +186,11 @@ async function verify(page, state, { native = false } = {}) {
     await page.getByRole('button', { name: /Reviewer/ }).click();
     await dialog.getByText('Inspect the fixture').waitFor();
   };
-  await badge(3);
+  await badge(0);
   await toolbox.locator('.dot.busy').waitFor({ state: 'hidden' });
   const started = Date.now();
   Object.assign(state.worker, { status: 'running', startedAt: started });
+  await receiveHook();
   await toolbox.locator('.dot.busy').waitFor({ timeout: 2000 });
   await badge(1);
   const elapsed = Date.now() - started;
@@ -200,7 +213,7 @@ async function verify(page, state, { native = false } = {}) {
   await dialog.getByText('Complete', { exact: true }).waitFor({ timeout: 2000 });
   await toolbox.locator('.dot.busy').waitFor({ state: 'hidden' });
   assert.equal(await toolbox.evaluate(button => button.classList.contains('busy')), false);
-  await badge(3);
+  await badge(0);
   const closedDialog = await dialog.elementHandle();
   const lateDetail = state.holdDetail({ ok: true, status: 'running', events: [], lastMessage: 'Late closed output' });
   await receiveHook();
@@ -228,7 +241,7 @@ async function verify(page, state, { native = false } = {}) {
   state.rejectHooks = false;
   const [replacement] = await reconnected;
   assert.notEqual(replacement, socket);
-  await badge(3);
+  await badge(0);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   replacement.send('malformed JSON');
@@ -237,13 +250,14 @@ async function verify(page, state, { native = false } = {}) {
   await badge(1);
   state.worker.status = 'done';
   await receiveHook();
-  await badge(3);
+  await badge(0);
   assert.deepEqual(errors, []);
   console.log('PASS: polling during disconnection, socket reconnection, and malformed frame handling');
 
+  state.navigate = true;
   await toolbox.click();
-  await page.getByRole('heading', { name: '최근 완료/중단' }).waitFor();
-  await page.getByRole('button', { name: /Reviewer/ }).waitFor();
+  await page.getByRole('heading', { name: '백그라운드 서비스' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Reviewer/ }).count(), 0);
   await page.getByRole('button', { name: /AGY worker/ }).waitFor();
   const oldToolbox = await toolbox.elementHandle();
   const lateList = state.holdList([{ ...state.worker, name: 'Late prior worker', status: 'running' }]);
@@ -252,12 +266,12 @@ async function verify(page, state, { native = false } = {}) {
   const listAborted = aborted('/api/session/subagents');
   await page.getByRole('button', { name: /Cursor worker/ }).click();
   await title('Plain terminal');
-  await badge(1);
+  await badge(0);
   await listAborted;
   await lateList.release();
   assert.doesNotMatch(await oldToolbox.evaluate(node => node.textContent), /Late prior worker/);
   assert.equal(await toolbox.evaluate(button => button.classList.contains('busy')), false);
-  await page.locator('#btnRenameTerm').click();
+  await heading.dblclick();
   await input.fill('Synthetic title');
   await input.press('Enter');
   await title('Synthetic title');

@@ -52,9 +52,10 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false } 
         return { ok: false, error: e.message };
       }
     }
-    const args = ['diff', ...(staged ? ['--cached'] : []), '--', cleanRel];
+    const args = ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--default-prefix', '--unified=3', ...(staged ? ['--cached'] : []), '--', cleanRel];
     const diff = await runGit(topLevel, args).catch((e) => `Diff error: ${e.message}`);
-    return { ok: true, file: cleanRel, staged: Boolean(staged), diff: diff || '(변경 내용 없음)' };
+    const version = require('node:crypto').createHash('sha256').update(diff).digest('hex');
+    return { ok: true, file: cleanRel, staged: Boolean(staged), version, diff: diff || '(변경 내용 없음)' };
   }
 
   const [statusRaw, worktreeRaw, logRaw] = await Promise.all([

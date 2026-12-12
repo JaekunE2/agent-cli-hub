@@ -1,0 +1,63 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {wait}=require('./side-hub-fixture.cjs');
+
+(async()=>{
+  const f=await require('./side-hub-process.cjs')();
+  const {api,host,home}=f;
+  try{
+    const first=await f.boot();
+    assert.deepEqual(first.terms,[]);
+    console.log('side instance connected',f.url);
+    const page=await (await fetch(f.url)).text();
+    const urls=[...page.matchAll(/(?:src|href)="(\/[^"]+\.(?:css|js)(?:\?[^"]*)?)"/g)].map(m=>m[1]);
+    assert.ok(urls.length>90);
+    for(const u of urls){
+      const r=await fetch(f.url+u);
+      await r.body.cancel();
+      assert.equal(r.status,200,u);
+    }
+    console.log('served assets',urls.length);
+    const {t,req}=await require('./side-hub-client.cjs')(f);
+    const native=(await host()).terms[0];
+    assert.ok(t.id && t.pid && native,t.error);
+    assert.equal(native.pid,t.pid);
+    const send={id:t.id,expectedStartedAt:t.startedAt,submit:true,text:'echo accepted>>events.txt',
+      deliveryId:require('node:crypto').randomUUID()};
+    const log=path.join(home,'events.txt');
+    const result=await api('term/send',send);
+    assert.ok(result.ok,result.error);
+    await wait(()=>fs.existsSync(log));
+    const live=(await host()).terms[0];
+    assert.ok(live.pid>0);
+    await f.stop();
+    fs.appendFileSync(path.join(f.cwd,'public','styles.css'),'/* new version */');
+    const o=await f.boot();
+    assert.notEqual(o.uiRevision,first.uiRevision);
+    assert.equal(o.terms.length,1);
+    const restored=o.terms[0];
+    assert.equal(restored.pid,live.pid);
+    console.log('reattached, timestamp drift (ms)',restored.startedAt-t.startedAt);
+    assert.equal(restored.startedAt,t.startedAt);
+    assert.ok((await api('preview',{op:'history',term:t.id,startedAt:t.startedAt})).reports[0].video);
+    const replay=await api('term/launch',req);
+    assert.equal(replay.pid,t.pid);
+    assert.equal((await api('term/new',req)).id,t.id);
+    assert.equal((await host()).terms.length,1);
+    assert.equal((await api('term/send',send)).replayed,true);
+    assert.equal((await api('term/send',{...send,deliveryId:require('node:crypto').randomUUID()})).ok,true);
+    await wait(()=>fs.readFileSync(log,'utf8').trim().split(/\r?\n/).length>=2);
+    assert.deepEqual(fs.readFileSync(log,'utf8').trim().split(/\r?\n/),['accepted','accepted']);
+    console.log('PASS reconnect and delivery receipt');
+  }finally{
+    for(const t of (await host()).terms){
+      assert.equal(t.meta.cwd,home);
+      assert.equal(t.meta.cmd,'cmd.exe');
+      if(t.exited===null)await host('/write',{id:t.id,data:'exit\r'});
+    }
+    await wait(async()=> (await host()).terms.every(t=>t.exited!==null));
+    await f.close();
+    assert.equal(path.dirname(home),require('node:os').tmpdir());
+    fs.rmSync(home,{recursive:true,force:true,maxRetries:6});
+  }
+})().catch(e=>{console.error(e.message,e.stack.split('\n').find(s=>s.includes('side-hub-')));process.exitCode=1;});

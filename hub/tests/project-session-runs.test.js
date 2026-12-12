@@ -27,6 +27,26 @@ test('API conversion and closed terminals retain one representative conversation
   assert.deepEqual([...projectRunVisibility([done], []).previousSessions], ['old']);
 });
 
+test('project attempts keep failed launches and separate resumes after restart', t => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'project-attempts-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const file = path.join(root, 'projects.json');
+  fs.writeFileSync(file, JSON.stringify([project]));
+  const open = () => require('../projects')(file);
+  const record = (startedAt, extra, sessionId) => open().remember([{ projectId: 'p', taskId: 'card', agent: 'codex',
+    attempt: { startedAt, termId: '2', ...extra }, sessionId }]);
+  record(1, { failedLaunch: true });
+  record(2, { exitCode: null }, 'sid');
+  record(2, { exitCode: 1 }, 'sid');
+  record(3, { exitCode: null }, 'sid');
+  assert.deepEqual(open().attempts('p').map(a => a.exitCode), [undefined, 1, null]);
+  assert.equal(open().sessionRuns('p').length, 1);
+  open().hide('sid');
+  assert.equal(open().attempts('p').length, 1);
+});
+
 test('history lists persisted runs and deduplicates resumed conversations using the newest terminal', () => {
   const terms = [term('1', 'old'), term('2', 'new'), term('3', 'new')];
   const runs = projectSessionRuns({

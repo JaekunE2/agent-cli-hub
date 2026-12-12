@@ -897,9 +897,9 @@ function paintTermsBody() {
     const previousFilter = $('#recFilter', host);
     if (previousFilter?.dataset.composing) return;
     const restoreFocus = previousFilter && document.activeElement === previousFilter;
-    const rf = state.recentFilter || '';
+    const rf = state.recentAgent || '';
     const qTerms = termsOf(state.recentQuery);
-    const fbtn = (val, label) => `<button data-rfilt="${val}" aria-pressed="${rf === val}" class="${rf === val ? 'on' : ''}">${label}</button>`;
+    const pickerFocused = document.activeElement === $('[data-session-agent]', host);
     const list = (state.recentByAgent?.[rf] || state.recent)
       .filter((r) => (!rf || (r.agent || 'claude') === rf))
       .filter((r) => !qTerms.length || qTerms.every((q) => `${sessionLabel(r)} ${r.cwd || ''}`.toLowerCase().includes(q)))
@@ -922,7 +922,7 @@ function paintTermsBody() {
     const groupsHTML = grouped.map(([b, xs]) => `<div><div class="dayhdr">${b}</div><div class="sheet">${xs.map(recentRowHTML).join('')}</div></div>`).join('')
       || '<div class="h-empty-card"><b>일치하는 최근 대화 기록이 없습니다</b></div>';
     host.innerHTML = `<div class="row" style="justify-content:space-between;gap:10px">
-        <div class="seg" role="group" aria-label="에이전트 필터">${fbtn('', '전체')}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div>
+        ${sessionAgentPicker()}
         <div class="row" style="gap:6px">
           <input id="recFilter" class="btn-sm" type="search" value="${esc(state.recentQuery || '')}" placeholder="목록 필터…" style="width:190px">
           <button class="ghost icon-btn btn-sm" data-rrefresh="1" aria-label="새로고침" title="세션 기록 새로고침">${ICO.refresh}</button>
@@ -930,6 +930,9 @@ function paintTermsBody() {
       </div>
       ${groupsHTML}
       ${list.length > recentVisibleCount ? '<button type="button" class="btn-sm recent-more" data-recent-more>이전 대화 더 보기</button>' : ''}`;
+    const picker = $('[data-session-agent]', host);
+    picker.onchange = () => chooseSessionAgent(picker.value);
+    if (pickerFocused) picker.focus({preventScroll:true});
     const inp = $('#recFilter', host);
     if (inp) {
       if (restoreFocus) {
@@ -1055,15 +1058,6 @@ function viewTerms() {
     }
     const rrBtn = e.target.closest('[data-rrefresh]');
     if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; paintTermsBody(); }); return; }
-    const rfBtn = e.target.closest('[data-rfilt]');
-    if (rfBtn) {
-      state.recentFilter = rfBtn.dataset.rfilt;
-      recentVisibleCount = recentPageSize;
-      paintTermsBody();
-      $(`[data-rfilt="${state.recentFilter}"]`)?.focus({ preventScroll: true });
-      refreshRecent();
-      return;
-    }
     if (e.target.closest('[data-recent-more]')) {
       const firstNew = recentVisibleCount;
       recentVisibleCount += recentPageSize;

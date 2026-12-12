@@ -20,7 +20,7 @@
   }
 
   async function fetchApps() {
-    const r = await api('/api/apps');
+    const r = await api('/api/apps', { requireOk: true });
     appsCache = r.apps || [];
     return appsCache;
   }
@@ -233,7 +233,7 @@
         };
         try {
           const url = isEdit ? `/api/apps/${encodeURIComponent(existing.id)}` : '/api/apps';
-          const r = await api(url, { method: isEdit ? 'PUT' : 'POST', body: payload });
+          const r = await api(url, { method: isEdit ? 'PUT' : 'POST', body: payload, requireOk: true });
           close();
           toast(isEdit ? '앱 설정을 저장했습니다' : '새 앱을 등록했습니다');
           if (!fromSlash || state.sel.kind === 'apps') viewApps(r.app.id);
@@ -510,7 +510,7 @@
       wrap.querySelector('#btnConfirmDel').addEventListener('click', async () => {
         const purge = wrap.querySelector('#chkPurgeOutputs').checked;
         try {
-          await api(`/api/apps/${encodeURIComponent(app.id)}?purgeOutputs=${purge ? 'true' : 'false'}`, { method: 'DELETE' });
+          await api(`/api/apps/${encodeURIComponent(app.id)}?purgeOutputs=${purge ? 'true' : 'false'}`, { method: 'DELETE', requireOk: true });
           close();
           toast('앱을 제거했습니다');
           viewApps();
@@ -529,8 +529,8 @@
       if (r.delivered) {
         toast(`연결된 세션(t:${r.termId})으로 결과물을 전달했습니다`);
       } else {
-        await navigator.clipboard?.writeText(r.message || '').catch(() => {});
-        toast('실행 중인 연결 세션이 없어 프롬프트를 클립보드에 복사했습니다');
+        toast('연결된 세션이 없습니다. 프롬프트 복사를 시도합니다.');
+        await copyText(r.message);
       }
     } catch (e) { toast(e.message, 5000, 'danger'); }
   }
@@ -573,9 +573,9 @@
               ? '<button type="button" class="btn-sm" id="btnScheduleApp">실행 예약</button>' : ''}
             ${app.status === 'running' ? `<button type="button" class="btn-sm danger" id="btnCancelRun">중단</button>` : ''}
             <button type="button" class="btn-sm" id="btnExportApp" title="다른 사람에게 전달할 수 있는 ZIP 패키지로 내보내기">${ICO.upload} 전달용 내보내기</button>
-            <button type="button" class="btn-sm" id="btnEditApp" title="앱 설정">${ICO.edit}</button>
+            <button type="button" class="btn-sm" id="btnEditApp" aria-label="앱 설정" title="앱 설정">${ICO.edit}</button>
             ${!app.storeSource && app.settings?.some(s => s.type === 'cli-account') ? '<button type="button" class="btn-sm" id="btnAppCliSettings">CLI 계정 설정</button>' : ''}
-            <button type="button" class="btn-sm danger" id="btnDelApp" title="앱 제거">${ICO.trash}</button>
+            <button type="button" class="btn-sm danger" id="btnDelApp" aria-label="앱 제거" title="앱 제거">${ICO.trash}</button>
           </div>
         </div>
         ${needsAgent ? `<p id="appAgentHelp" style="margin:10px 0 0;color:var(--muted);">
@@ -619,11 +619,14 @@
       ? showAppSettings(app, () => viewApps(app.id)) : showAppFormModal(app));
     body.querySelector('#btnAppCliSettings')?.addEventListener('click', () => showAppSettings(app, () => viewApps(app.id)));
     body.querySelector('#btnDelApp').onclick = () => showDeleteModal(app);
-    body.querySelector('#btnCancelRun')?.addEventListener('click', async () => {
-      await api(`/api/apps/${encodeURIComponent(app.id)}/cancel`, { method: 'POST' });
-      toast('실행 중단을 요청했습니다');
-      await fetchApps();
-      renderAppBody(currentApp());
+    body.querySelector('#btnCancelRun')?.addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/apps/${encodeURIComponent(app.id)}/cancel`, { method: 'POST', requireOk: true });
+        toast(result.wasRunning ? '실행 중단을 요청했습니다' : '이미 실행이 끝났습니다.');
+        if (button.isConnected) viewApps(app.id);
+      } catch (error) { toast(error.message, 5000, 'danger'); button.disabled = false; }
     });
     body.querySelectorAll('.app-run-btn').forEach((btn) => {
       btn.onclick = async () => {
@@ -676,6 +679,17 @@
     return '';
   }
 
+  async function loadAppTab(app, box, path) {
+    try {
+      return await api(`/api/apps/${encodeURIComponent(app.id)}/${path}`, { requireOk: true, signal: AbortSignal.timeout(10000) });
+    } catch (error) {
+      box.innerHTML = `<div class="empty" role="alert">불러오지 못했습니다. ${esc(error.message)}
+        <button type="button" class="btn-sm">다시 시도</button></div>`;
+      box.querySelector('button').onclick = () => renderAppBody(app);
+      return null;
+    }
+  }
+
   async function renderViewTab(app, box) {
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       // store web apps go through the hub (/app-<id>/<token>/, web-apps plugin): same URL and token as the hub, phone included
@@ -684,10 +698,12 @@
       const src = isHubBuiltin
         ? `/api/dots/app?t=${encodeURIComponent(TOKEN)}`
         : proxiedAppUrl(app) || rawUrl;
-      box.innerHTML = `<iframe src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      box.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }
-    const { views = [] } = await api(`/api/apps/${encodeURIComponent(app.id)}/files`).catch(() => ({ views: [] }));
+    const files = await loadAppTab(app, box, 'files');
+    if (!files || !box.isConnected) return;
+    const views = files.views || [];
     if (!views.length) {
       box.innerHTML = '<div class="empty" style="padding:24px;">생성된 화면(HTML) 파일이 없습니다. 상단 실행 버튼으로 앱을 실행해 보세요.</div>';
       return;
@@ -720,7 +736,9 @@
       box.innerHTML = `<iframe title="${esc(app.name)} 데이터" src="${esc(liveUrl)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }
-    const { data = [] } = await api(`/api/apps/${encodeURIComponent(app.id)}/files`).catch(() => ({ data: [] }));
+    const files = await loadAppTab(app, box, 'files');
+    if (!files || !box.isConnected) return;
+    const data = files.data || [];
     if (!data.length) {
       box.innerHTML = '<div class="empty" style="padding:24px;">저장된 데이터(JSON) 파일이 없습니다.</div>';
       return;
@@ -728,6 +746,7 @@
     const curFile = data.some((d) => d.name === selectedDataFile) ? selectedDataFile : data[0].name;
     selectedDataFile = curFile;
     const detail = await api(`/api/apps/${encodeURIComponent(app.id)}/data?file=${encodeURIComponent(curFile)}`).catch((e) => ({ error: e.message }));
+    if (!box.isConnected || selectedDataFile !== curFile) return;
     const rows = data.map((d) => `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line-strong);">
         <button type="button" class="ghost btn-sm data-pick" data-file="${esc(d.name)}" style="font-weight:${d.name === curFile ? '700' : '400'};">${esc(d.name)} <span style="color:var(--muted);">(${(d.size / 1024).toFixed(1)} KB)</span></button>
@@ -740,7 +759,7 @@
       <div class="card" style="padding:12px 14px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
           <strong>데이터 파일 목록</strong>
-          <button type="button" class="btn-sm" id="btnPurge30">30일 이전 정리</button>
+          <button type="button" class="btn-sm" id="btnPurge30">30일 지난 데이터·화면 정리</button>
         </div>
         ${rows}
       </div>
@@ -750,26 +769,24 @@
       </div>`;
     box.querySelectorAll('.data-pick').forEach((b) => { b.onclick = () => { selectedDataFile = b.dataset.file; renderDataTab(app, box); }; });
     box.querySelectorAll('.data-chat').forEach((b) => { b.onclick = () => sendToChat(app, b.dataset.file, `${b.dataset.file} 데이터를 분석해 주세요.`); });
-    box.querySelectorAll('.data-del').forEach((b) => {
-      b.onclick = async () => {
-        if (!confirm(`${b.dataset.file} 파일을 삭제할까요?`)) return;
-        await api(`/api/apps/${encodeURIComponent(app.id)}/data?file=${encodeURIComponent(b.dataset.file)}`, { method: 'DELETE' });
-        toast('파일을 삭제했습니다');
-        await fetchApps();
-        renderAppBody(currentApp());
+    box.querySelectorAll('.data-del, #btnPurge30').forEach(button => {
+      button.onclick = async () => {
+        const file = button.dataset.file;
+        if (!confirm(file ? `${file} 파일을 삭제할까요?` : '30일이 지난 데이터(JSON)와 화면(HTML) 파일을 모두 삭제할까요?')) return;
+        button.disabled = true;
+        try {
+          const query = file ? 'file=' + encodeURIComponent(file) : 'olderThanDays=30';
+          const result = await api(`/api/apps/${encodeURIComponent(app.id)}/data?${query}`, { method: 'DELETE', requireOk: true });
+          toast(`파일 ${result.deleted.length}개를 삭제했습니다.`);
+          if (box.isConnected) viewApps(app.id);
+        } catch (error) { toast(error.message, 5000, 'danger'); button.disabled = false; }
       };
     });
-    box.querySelector('#btnPurge30').onclick = async () => {
-      if (!confirm('30일 이전의 데이터 파일을 모두 삭제할까요?')) return;
-      const r = await api(`/api/apps/${encodeURIComponent(app.id)}/data?olderThanDays=30`, { method: 'DELETE' });
-      toast(`30일 이전 파일 ${r.deleted?.length || 0}건을 정리했습니다`);
-      await fetchApps();
-      renderAppBody(currentApp());
-    };
   }
 
   async function renderRunsTab(app, box) {
-    const r = await api(`/api/apps/${encodeURIComponent(app.id)}/runs`).catch(() => ({ runs: [], running: false }));
+    const r = await loadAppTab(app, box, 'runs');
+    if (!r || !box.isConnected) return;
     const runs = r.runs || [];
     if (!runs.length) {
       box.innerHTML = '<div class="empty" style="padding:24px;">아직 실행 이력이 없습니다.</div>';
@@ -1168,7 +1185,7 @@
         if (!stillRunning) stopPoll();
         showCompletedReport(cur);
         if (stillRunning && activeTab === 'runs') {
-          const tabBox = $('#appTabBox');
+          const tabBox = $('#appTabContent');
           if (tabBox) { await renderRunsTab(cur, tabBox); return; }
         }
         if (!stillRunning) renderAppBody(cur);

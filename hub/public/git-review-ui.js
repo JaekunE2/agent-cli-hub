@@ -117,7 +117,7 @@
         </div>
         <div class="pg-diff-box" data-gr-diff-box hidden>
           <div class="pg-diff-hd"><code data-gr-diff-file></code><button type="button" class="ghost btn-sm" data-gr-diff-close aria-label="닫기">${ICO.close}</button></div>
-          <pre class="pg-diff-pre" data-gr-diff-pre></pre>
+          <pre class="pg-diff-pre" data-gr-diff-pre></pre><div data-gr-comment hidden></div>
         </div>
       </div>`;
 
@@ -226,6 +226,9 @@
         if (!diffBox || !diffFile || !diffPre) return;
         diffBox.hidden = false;
         diffFile.textContent = `${file}${stagedFlag ? ' (staged)' : untrackedFlag ? ' (untracked)' : ''}`;
+        const request = Symbol();
+        diffPre._loading = request;
+        diffPre.nextElementSibling.hidden = true;
         diffPre.textContent = 'Diff 불러오는 중…';
         try {
           const qs = new URLSearchParams(bodyBase());
@@ -233,11 +236,12 @@
           if (stagedFlag) qs.set('staged', '1');
           if (untrackedFlag) qs.set('untracked', '1');
           const dr = await api(`/api/git/diff?${qs}`);
-          if (!diffPre.isConnected) return;
+          if (!diffPre.isConnected || diffPre._loading !== request) return;
           const lines = String(dr.diff || '(변경 내용 없음)').split('\n');
           diffPre.innerHTML = lines.map((line) => `<div class="${diffLineClass(line)}">${esc(line)}</div>`).join('');
+          if (typeof mountDiffComments === 'function') mountDiffComments(diffPre, { lines, file, staged:stagedFlag, version:dr.version, untracked:untrackedFlag, scope:bodyBase(), render });
         } catch (err) {
-          diffPre.textContent = err.message;
+          if (diffPre._loading === request) diffPre.textContent = err.message;
         }
       };
 

@@ -45,24 +45,83 @@ function hl(text, terms) {
 }
 const base = (p) => (p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
 
+// Keep diagnostics local and short. No console text, URLs, prompts or tokens.
+const clientIncidents = [];
+function clientIncident(kind, id, detail) {
+  clientIncidents.unshift({ at: Date.now(), id: String(id || ''), kind, detail });
+  clientIncidents.length = Math.min(clientIncidents.length, 60);
+}
+window.addEventListener('error', e => {
+  const file = (e.filename || '').split('?')[0].split('/').pop();
+  clientIncident('화면 오류', null, /^[\w.-]+\.js$/i.test(file) ? file + ':' + e.lineno : '스크립트');
+});
+window.addEventListener('unhandledrejection', () => clientIncident('비동기 처리 오류', null, '처리되지 않은 오류'));
+window.addEventListener('offline', () => clientIncident('네트워크', null, '연결 끊김'));
+window.addEventListener('online', () => clientIncident('네트워크', null, '연결 복원'));
+
 async function api(path, { requireOk = false, responseAsBlob = false, ...opts } = {}) {
-  const r = await fetch(path, {
+  const message = path === '/api/term/send' && opts.body?.submit && opts.body.text && !opts.body.keys?.length;
+  const launch = path === '/api/term/new' && state.features?.launchReceipts && opts.body
+    && !opts.body.admin;
+  const recover = launch || (message && state.features?.deliveryReceipts && opts.body.expectedStartedAt);
+  const receipt = launch ? 'launchId' : 'deliveryId';
+  if (recover && !opts.body[receipt]) {
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+    opts.body = { ...opts.body, [receipt]: id };
+  }
+  const init = {
     ...opts,
     headers: { 'x-token': TOKEN, 'content-type': 'application/json', ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  };
+  const lookup=async error=>{
+    if(!recover || !state.features.deliveryLookup || opts.signal?.reason?.name==='AbortError')throw error;
+    const signal=AbortSignal.timeout(launch?16000:6500);
+    for(const ms of [0,350,700,1400,2500]) {
+      if(ms)await new Promise(resolve=>setTimeout(resolve,ms));
+      if(signal.aborted || opts.signal?.reason?.name==='AbortError')break;
+      try {
+        const response=await fetch(launch?'/api/term/launch':'/api/term/delivery',{...init,signal});
+        if([502,503,504].includes(response.status))continue;
+        const result=await response.json();
+        if(response.ok && result.ok) {
+          clientIncident('접수 기록 확인',launch?result.id:opts.body.id,'HTTP '+response.status);
+          return result;
+        }
+        if(!['DELIVERY_UNKNOWN','DELIVERY_MISSING'].includes(result.code))break;
+      } catch {}
+    }
+    throw error;
+  };
+  let r;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(path, init);
+      if (message || (!r.ok && path.startsWith('/api/term/'))) {
+        clientIncident(message ? '메시지 전송' : '터미널 요청', opts.body?.id, (attempt ? '재확인 · ' : '') + 'HTTP ' + r.status);
+      }
+      if (!recover || launch || attempt || ![502, 503, 504].includes(r.status)) break;
+    } catch (error) {
+      if (message) clientIncident('전송 응답 없음', opts.body?.id, opts.signal?.aborted ? '시간 초과' : '연결 실패');
+      if (!recover || launch || attempt || opts.signal?.aborted || error.name !== 'TypeError') return lookup(error);
+    }
+    await new Promise(resolve => setTimeout(resolve, 650));
+  }
+  if(recover && state.features.deliveryLookup && r.status>=500)return lookup(new Error('HTTP '+r.status));
   if (r.status === 401) throw Object.assign(new Error('토큰이 없거나 틀립니다. 서버 콘솔/url.txt의 주소로 여세요.'), { status: 401 });
   if (requireOk && !r.ok) {
     const result = await r.json().catch(() => null);
     throw Object.assign(new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim()), { status: r.status });
   }
+  if(recover && !responseAsBlob && r.ok)return r.json().catch(lookup);
   return responseAsBlob ? (r.status === 204 ? null : r.blob()) : r.json();
 }
 
 let booted = false;
 let bootedAt = 0;
 let activeBuildId = null;
-let updateNoticeShown = false;
+let loadedUiRevision = '';
+let uiUpdateAvailable = false;
 const initialBusyTerms = new Set();
 const termBusySince = new Map();
 const termPendingDone = new Map();
@@ -110,13 +169,20 @@ function computeHubHealth() {
   const hubOk = !state.hubDown;
   const srv = state.services || {};
   const usageOk = hubOk && (srv.usage ? !!srv.usage.ok : (state.usage ? !!state.usage.available : true));
+  const usageOffline = hubOk && !usageOk && srv.usage?.state==='offline';
+  const usageLabel = usageOk ? 'ON' : usageOffline ? 'OFF' :
+    srv.usage?.state==='delayed' ? '응답 지연' : '확인 중';
+  const usageNote = !hubOk ? '허브 연결을 확인하세요.' : usageOk ? '사용량 서버 정상 응답' :
+    usageOffline ? '두 번 연속 연결이 거부됐습니다.' :
+    srv.usage?.state==='unexpected' ? '사용량 서버의 응답 형식을 확인하세요.' :
+    '연결 상태를 다시 확인하고 있습니다.';
   const ptyOk = hubOk && (srv.ptyHost ? !!srv.ptyHost.ok : true);
   const agyOk = hubOk && !!(state.agyQuota?.groups?.length || srv.agyQuota?.ok);
   const tone = !hubOk ? 'down' : (!usageOk || !ptyOk) ? 'warn' : 'ok';
-  return { hubOk, usageOk, ptyOk, agyOk, tone };
+  return { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk, agyOk, tone };
 }
 function paintBrandStatus() {
-  const { hubOk, usageOk, ptyOk, tone } = computeHubHealth();
+  const { hubOk, usageOk, usageLabel, usageNote, ptyOk, tone } = computeHubHealth();
   updateDynamicFavicon(tone);
   for (const [markId, ledId, subId] of [['brandMark', 'brandLed', 'brandSub'], ['mBrandMark', 'mBrandLed', 'mBrandSub']]) {
     const mark = document.getElementById(markId);
@@ -127,14 +193,14 @@ function paintBrandStatus() {
     if (sub) {
       sub.innerHTML = !hubOk
         ? `<span class="srv-pip down"><i></i>${state.hubAuthRequired ? '접속 인증 필요' : '허브 연결 끊김'}</span>`
-        : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>허브 ON</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageOk ? 'ON' : 'OFF'}</span>`;
+        : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>허브 ON</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageLabel}</span>`;
     }
   }
   const btn = document.getElementById('brandHome');
   if (btn) {
     btn.title = !hubOk
       ? '허브 서버(7777)와 연결이 끊어졌습니다 (클릭해 상태 확인)'
-      : `허브 서버(7777): 실행 중 · AI 사용량 서버(4777): ${usageOk ? '실행 중' : '꺼짐 — 클릭하여 켜기'}`;
+      : `허브 서버(7777): 실행 중 · AI 사용량 서버(4777): ${usageNote}`;
   }
   const pop = document.getElementById('srvStatusPop');
   if (pop) paintServerStatusPopover(pop);
@@ -193,7 +259,7 @@ function openHubConnect() {
   };
 }
 function paintServerStatusPopover(pop) {
-  const { hubOk, usageOk, ptyOk, agyOk } = computeHubHealth();
+  const { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk, agyOk } = computeHubHealth();
   const srv = state.services || {};
   const activeTerms = (state.terms || []).filter((t) => t.exited === null).length;
   const busyTerms = (state.terms || []).filter((t) => termStateOf(t) === 'busy').length;
@@ -205,7 +271,7 @@ function paintServerStatusPopover(pop) {
   pop.innerHTML = `
     <div class="srv-pop-hd">
       <span>서버 및 연동 상태</span>
-      <span class="badge ${hubOk && usageOk ? 'ok' : !hubOk ? 'lim' : 'warn'}">${!hubOk ? '연결 끊김' : usageOk ? '정상 가동' : '일부 꺼짐'}</span>
+      <span class="badge ${hubOk && usageOk ? 'ok' : !hubOk ? 'lim' : 'warn'}">${!hubOk ? '연결 끊김' : usageOk ? '정상 가동' : usageOffline ? '일부 꺼짐' : '연결 확인'}</span>
     </div>
     <div class="srv-row">
       <div class="srv-row-l"><span class="dot ${hubOk ? 'idle' : 'dead'}" style="${hubOk ? '' : 'border-color:var(--danger);background:var(--danger)'}"></span><div><b>허브 서버 (:7777)</b><div class="srv-row-sub">${hubOk ? `실행 중 · 터미널 ${activeTerms}개 (작업 중 ${busyTerms})` : '오프라인 — start.bat 또는 ccd up 실행'}</div></div></div>
@@ -216,15 +282,17 @@ function paintServerStatusPopover(pop) {
       <span class="badge ${ptyOk ? 'ok' : 'warn'}">${ptyOk ? 'ON' : 'WAIT'}</span>
     </div>
     <div class="srv-row">
-      <div class="srv-row-l"><span class="dot ${usageOk ? 'idle' : 'busy'}"></span><div><b>AI 사용량 서버 (:4777)</b><div class="srv-row-sub">${usageOk ? 'Claude · Codex 한도 실시간 연동 중' : '꺼져 있음 — 아래 버튼으로 즉시 시작'}</div></div></div>
+      <div class="srv-row-l"><span class="dot ${usageOk ? 'idle' : 'busy'}"></span><div><b>AI 사용량 서버 (:4777)</b><div class="srv-row-sub">${usageNote}</div></div></div>
       ${usageOk
         ? '<span class="badge ok">ON</span>'
-        : '<button type="button" class="primary btn-sm" id="btnStartUsageSrv">지금 켜기</button>'}
+        : usageOffline && srv.usage?.hasLocalServer ? '<button type="button" class="primary btn-sm" id="btnStartUsageSrv">지금 켜기</button>'
+        : `<span class="badge warn">${usageLabel}</span>`}
     </div>
     <div class="srv-row">
       <div class="srv-row-l"><span class="dot ${agyOk ? 'idle' : 'dead'}"></span><div><b>Antigravity 쿼터</b><div class="srv-row-sub">${esc(activeSwap?.email || state.agyQuota?.account || srv.agyQuota?.account || (state.agyRefreshing ? '조회 중…' : '대기 중'))}</div></div></div>
       ${agySelectHTML}
     </div>
+    ${uiUpdateAvailable ? '<div class="srv-row"><span>새 화면을 적용할 수 있습니다.</span><button type="button" class="btn-sm" data-refresh-ui>지금 새로고침</button></div>' : ''}
     <div class="srv-pop-foot">
       <button type="button" class="btn-sm" id="btnPopHome">${ICO.home} 홈으로</button>
       <div class="row">
@@ -232,6 +300,7 @@ function paintServerStatusPopover(pop) {
         <button type="button" class="btn-sm" id="btnPopUsage">${ICO.chart} 사용량 보기</button>
       </div>
     </div>`;
+  pop.querySelector('[data-refresh-ui]')?.addEventListener('click', () => location.reload());
   const startBtn = pop.querySelector('#btnStartUsageSrv');
   if (startBtn) {
     startBtn.onclick = async (e) => {
@@ -241,7 +310,7 @@ function paintServerStatusPopover(pop) {
       try {
         const r = await api('/api/services/usage/start', { method: 'POST', body: {} });
         if (!r.ok) throw new Error(r.error || '시작 실패');
-        toast('AI 사용량 서버(:4777)를 시작했습니다');
+        toast(r.alreadyRunning ? '사용량 서버가 이미 실행 중입니다.' : 'AI 사용량 서버(:4777)를 시작했습니다');
         await Promise.all([refreshOverview(), refreshUsage(true)]);
       } catch (er) {
         toast(er.message, 5000, 'danger');
@@ -411,6 +480,10 @@ async function notifyAttention(body) {
 window.notifyAttention = notifyAttention;
 
 function terminalStartupLabel(t) {
+  if (t?.startupHandling) return 'CLI 초기 설정 처리 중';
+  if (t?.startupBlock === 'hooks-menu') return '훅 설정 확인 필요';
+  if (t?.startupBlock === 'hooks-running') return '시작 훅 실행 중';
+  if (t?.startupBlock === 'conversation-lock') return '다른 앱에서 대화 사용 중';
   if (t?.startupBlock === 'folder-trust') return '폴더 신뢰 확인 필요';
   if (t?.startupBlock === 'term-dumb') return '터미널 환경 확인 필요';
   if (t?.startupBlock === 'copy-mode') return '터미널 복사 모드';
@@ -435,6 +508,12 @@ function paintActiveTermStatus() {
   }
   const st = meta.state;
   const startup = terminalStartupLabel(t);
+  if (meta.needsInput) {
+    pill.className = 'term-live-pill approval';
+    pill.title = meta.title;
+    pill.textContent = startup || meta.label;
+    return;
+  }
   const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
   pill.className = `term-live-pill ${startup || st === 'busy' ? 'busy' : justDone ? 'done' : st === 'exited' ? 'exited' : meta.dormant ? 'dormant' : 'idle'}`;
   pill.title = meta.dormant ? '1시간 이상 입력·출력 활동 없음' : '';
@@ -486,25 +565,14 @@ async function refreshOverview() {
     state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     if (o.buildId) {
-      if (activeBuildId && o.buildId !== activeBuildId) {
-        buildChanged = true;
-        const ae = document.activeElement;
-        const isTyping = !!(ae && (ae.matches('input, textarea') && ae.value) || ae?.classList?.contains('xterm-helper-textarea'));
-        const isLiveTerm = (state.sel.kind === 'term' && ['screen', 'split', 'dock'].includes(state.tab)) || state.sel.kind === 'console';
-        if (!isLiveTerm && !isTyping) {
-          toast('허브가 업데이트되어 새 화면을 불러옵니다…', 1500);
-          setTimeout(() => location.reload(), 350);
-          return;
-        }
-        if (!updateNoticeShown) {
-          updateNoticeShown = true;
-          toast('허브 서버가 업데이트되었습니다. 새 UI를 적용하려면 새로고침하세요.', 60000, 'default', {
-            label: '지금 새로고침',
-            onClick: () => location.reload(),
-          });
-        }
-      }
+      buildChanged = !!activeBuildId && o.buildId !== activeBuildId;
       activeBuildId = o.buildId;
+    }
+    if (o.uiRevision) {
+      loadedUiRevision ||= o.uiRevision;
+      const changed = loadedUiRevision !== o.uiRevision;
+      if (changed && !uiUpdateAvailable) toast('새 화면이 준비됐습니다. 서버 상태에서 새로고침할 수 있습니다.', 3500);
+      uiUpdateAvailable = changed;
     }
     previousTerms = state.terms;
     state.attention = o.attention || [];
@@ -552,8 +620,9 @@ async function refreshOverview() {
       const previous = previousById.get(id);
       const startup = terminalStartupLabel(t);
       if (t.projectTask && (prev !== cur || terminalStartupLabel(previous) !== startup)) projTermChanged = true;
-      if (desktopInvoke && booted && !resyncQuiet && previous?.startupBlock !== t.startupBlock &&
-          ['folder-trust', 'permission', 'confirmation'].includes(t.startupBlock)) {
+      if (desktopInvoke && booted && !resyncQuiet && !t.startupHandling &&
+          (previous?.startupBlock !== t.startupBlock || previous?.startupHandling) &&
+          ['folder-trust', 'permission', 'confirmation', 'login', 'hooks-menu', 'conversation-lock'].includes(t.startupBlock)) {
         notifyTerminal(id, `${startup}: ${termLabel(t)}`, state.sel.kind === 'term' && String(state.sel.id) === id);
       }
       if (!booted && cur === 'busy') initialBusyTerms.add(id);
@@ -652,11 +721,34 @@ async function refreshOverview() {
     paintTermsBody();
   } else refreshHomeWidgets();
 }
+const sessionAgents = ['claude','codex','agy','cursor','local','gemini','gflow'];
+try {
+  const saved = localStorage.getItem('ach-session-agent');
+  if (sessionAgents.includes(saved)) state.recentAgent = saved;
+} catch {}
+function sessionAgentPicker() {
+  const current = state.recentAgent || '';
+  const choices = sessionAgents.filter(id => !['gemini','gflow'].includes(id) || current === id ||
+    [state.terms,state.recent,state.activeApiChats].some(rows => rows?.some(row => row.agent === id)));
+  const label = id => id === 'agy' ? 'AGY' : id === 'claude' ? 'Claude' : id === 'gemini' ? 'Gemini' : providerName(id);
+  return `<select class="btn-sm" data-session-agent aria-label="에이전트 필터" title="에이전트 필터">
+    <option value="">${current ? '필터 해제' : '모든 AI'}</option>
+    ${choices.map(id => `<option value="${id}"${id === current ? ' selected' : ''}>${esc(label(id))}</option>`).join('')}
+  </select>`;
+}
+function chooseSessionAgent(id) {
+  state.recentAgent = sessionAgents.includes(id) ? id : '';
+  try { localStorage.setItem('ach-session-agent', state.recentAgent); } catch {}
+  recentVisibleCount = recentPageSize;
+  renderSide();
+  void refreshRecent();
+}
+
 async function refreshRecent(fresh = false) {
   const branches = typeof groupBranches !== 'undefined' && groupBranches ? '&branches=1' : '';
   try { state.recent = (await api(`/api/recent?n=100${branches}${fresh ? '&fresh=1' : ''}`)).sessions || []; } catch {}
-  const agent = state.recentFilter;
-  if (agent && agent !== 'live') {
+  const agent = state.recentAgent;
+  if (agent) {
     try {
       state.recentByAgent ||= {};
       state.recentByAgent[agent] = (await api(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`)).sessions || [];
@@ -796,8 +888,9 @@ function termStatusMeta(t, now = Date.now()) {
   const st = termStateOf(t);
   if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
-  if (st === 'busy') return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
-  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode'].includes(t.startupBlock) || !!t.needsInput;
+  if (t.startupHandling || t.startupBlock === 'hooks-running') return { state: 'busy', dormant: false, label: terminalStartupLabel(t), shortLabel: '준비 중', badgeClass: 'warn', dot: 'busy', title: terminalStartupLabel(t) };
+  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput;
+  if (st === 'busy' && !needsWait) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 입력·출력 활동 없음' };

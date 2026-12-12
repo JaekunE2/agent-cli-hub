@@ -47,6 +47,14 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
   ask <claude|codex|agy|gflow> "prompt" [--cwd DIR] [--model M] [--effort E] [--account A] [--session ID|t:N] [--json]
                                    delegate a read-only question/task to another AI through Hub policy & approval gate
   notice "text" [--to all|t:1,t:2] [--board-only]   post a hub notice: saved on the board and typed into running Claude/Codex hub terminals
+  preview --session t:ID --file scenario.json [--record] [--pause] [--node-app]
+  preview history --session t:ID
+  preview replay <report-id> --session t:ID [--node-app] [--record] [--pause]
+                                   verify an HTML page on desktop and mobile in the terminal workspace
+  chbook [inbox|sync]              CHBook activity, errors, replies and requests
+  chbook note|issue "title" "text" --role codex|claude|agy
+  chbook request <hubId> "title" "text" --role codex|claude|agy
+  chbook reply <postId> "text" --role codex|claude|agy
   notices [-n 20]                  the notice board (newest last)
   operator [status|start]          the operator session that looks after this hub (GPU, network, disks, accounts, notices)
   research ls | new <name> --direction "..." [--venue V] | show <slug> | msg <slug> <text> | pause <slug> | resume <slug>
@@ -122,7 +130,7 @@ async function api(p, body, method) {
       break;
     } catch (e) {
       const why = `${e.message} ${e.cause?.code || ''} ${e.cause?.message || ''}`;
-      if ((body && !NOT_SENT.test(why)) || Date.now() > until) throw e;
+      if ((body && (p === '/api/chbook/activity' || p === '/api/preview' || !NOT_SENT.test(why))) || Date.now() > until) throw e;
       await new Promise((res) => setTimeout(res, delay));
       delay = Math.min(delay * 2, 5000);
     }
@@ -627,6 +635,18 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     const r = await api('/api/notice', { text, to: flags.to || 'all', boardOnly: !!flags['board-only'], fromPid: SELF_PID || process.ppid });
     if (r.error) die(r.error);
     console.log(`notice saved${r.sent.length ? ` and sent to ${r.sent.join(', ')}` : ' (board only)'}`);
+  },
+  async preview() { return require('./ccd-preview')(api,pos,flags,SELF_TERM_ID); },
+  async chbook() {
+    const [, action = 'inbox', a, b, c] = pos;
+    const args = { request:{target:a,title:b,text:c}, note:{title:a,text:b}, issue:{title:a,text:b}, reply:{postId:a,text:b}, sync:{} };
+    if (action !== 'inbox' && !Object.hasOwn(args, action)) die('chbook inbox|sync|note|issue|reply|request');
+    const result = await api('/api/chbook/activity', action === 'inbox' ? undefined : { action, agent:flags.role, ...args[action] });
+    if (result.error) die(result.error);
+    if (action === 'inbox' || action === 'sync') console.log(JSON.stringify({
+      issues:result.issues.filter(row => row.unread || !row.recoveredAt), inbox:result.inbox.filter(row => row.unread),
+    },null,2));
+    else console.log('CHBook: OK');
   },
   async notices() {
     const r = await api(`/api/notices?n=${flags.n || 20}`);

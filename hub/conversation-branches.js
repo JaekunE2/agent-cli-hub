@@ -355,10 +355,13 @@ function writeBranchContextFile({
   }
 
   fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
-  const instruction = (editedText || followUp)
+  return { file, instruction: branchInstruction(file, editedText || followUp) };
+}
+
+function branchInstruction(file, hasRequest) {
+  return hasRequest
     ? `"${file}" 파일을 먼저 읽고 그 안의 분기 맥락과 마지막 요청을 바로 실행해 주세요.`
     : `"${file}" 파일을 먼저 읽고 이 분기점까지의 맥락을 파악해 둔 뒤, 준비 완료를 짧게 알리고 다음 지시를 기다려 주세요.`;
-  return { file, instruction };
 }
 
 function createBranchStore(filePath) {
@@ -751,6 +754,7 @@ module.exports = {
   editClaudeJsonlAt,
   editCodexJsonlAt,
   writeBranchContextFile,
+  branchInstruction,
   writeSessionReferenceFile,
   readSessionReferenceFile,
   createBranchStore,

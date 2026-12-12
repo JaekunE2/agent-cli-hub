@@ -11,6 +11,9 @@ function runExec(cmd, args, { env = process.env, timeout = 15000, stdinText = nu
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { env, timeout, windowsHide: true, stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdin?.on('error', () => {});
     child.stdout?.on('data', (d) => { out += String(d); });
     child.stderr?.on('data', (d) => { err += String(d); });
     child.on('error', (e) => resolve({ ok: false, code: -1, out, err: e.message }));
@@ -445,11 +448,25 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     });
   }
 
+  function deliveryTarget(home,id) {
+    const accounts=discoverCodexHomes();
+    const selected=home?'':readProfiles().defaultProfileId;
+    const account=home ? accounts.find(a=>a.codexHome===home) :
+      accounts.find(a=>selected ? a.id===selected : a.isDefault);
+    const resolvedHome=home || account?.codexHome || '';
+    const dot=id || account?.defaultDotId || '';
+    const identity=account?.hasAuth ? require('./codex-accounts').emailOf(path.join(account.codexHome,'auth.json')) : null;
+    const key=require('node:crypto').createHash('sha256').update(JSON.stringify([resolvedHome,dot,identity])).digest('hex').slice(0,24);
+    return {resolvedHome,dot,key,unavailable:!account?.hasAuth};
+  }
+
   async function getMessages({ codexHome = '', dotId = '', limit = 20, fresh = false } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.', messages: [] };
-    const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
+    const {resolvedHome,dot,key,unavailable}=deliveryTarget(codexHome,dotId);
+    if(unavailable)return {ok:false,error:'선택한 Dots 계정의 로그인을 확인하세요.',messages:[]};
+    dotId=dot;
     const lim = Math.min(32, Math.max(1, Number(limit) || 20));
-    const ck = `${resolvedHome}:${dotId || 'primary'}:${lim}`;
+    const ck = `${resolvedHome}:${key}:${lim}`;
     const cached = _messagesCache.get(ck);
     if (!fresh && cached && (Date.now() - cached.at < 8_000)) return cached.data;
     return dedup(`msg:${ck}`, async () => {
@@ -459,7 +476,8 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
       if (!res.ok) return { ok: false, error: res.err || res.out || '메시지 조회 실패', messages: [] };
       try {
         const raw = JSON.parse(res.out || '{}');
-        const list = Array.isArray(raw.messages) ? raw.messages : [];
+        if (!Array.isArray(raw.messages)) throw Error('messages 형식을 확인하세요.');
+        const list = raw.messages;
         const messages = list
           .filter((m) => !m.deleted_at)
           .map((m) => ({
@@ -469,7 +487,7 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
             createdAt: m.created_at || '',
           }))
           .filter((m) => m.text);
-        const out = { ok: true, name: raw.name || '', messages };
+        const out = { ok: true, dotId: String(dotId || ''), relayKey:key, name: raw.name || '', messages };
         _messagesCache.set(ck, { at: Date.now(), data: out });
         return out;
       } catch (e) {
@@ -478,11 +496,14 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     });
   }
 
-  async function sendMessage({ codexHome = '', dotId = '', message = '' } = {}) {
+  async function sendMessage({ codexHome = '', dotId = '', message = '', relayKey } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
     const msg = String(message || '').trim();
     if (!msg) return { ok: false, error: '전송할 메시지를 입력하세요.' };
-    const resolvedHome = codexHome || (discoverCodexHomes().find((a) => a.isDefault && a.hasAuth) || discoverCodexHomes().find((a) => a.hasAuth))?.codexHome || '';
+    const {resolvedHome,dot,key,unavailable}=deliveryTarget(codexHome,dotId);
+    if(unavailable)return {ok:false,error:'선택한 Dots 계정의 로그인을 확인하세요.'};
+    if (relayKey && (relayKey!==key || relayKey!==deliveryTarget('','').key)) return {ok:false,error:'Dots 계정이 변경되어 자동 전송을 보류합니다.'};
+    dotId=dot;
     const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const args = ['send', ...(dotId ? ['--dot-id', String(dotId)] : []), '--stdin'];
     const res = await runExec(cliBin, args, { env, timeout: 30_000, stdinText: msg });
@@ -521,7 +542,7 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     });
   }
 
-  return { getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage, getInsights };
+  return { relayTargetKey:()=>deliveryTarget('','').key, getStatus, installCli, registerMcp, runDotCommand, saveProfileAction, queryAllAccounts, listDots, getMessages, sendMessage, getInsights };
 }
 
 module.exports = { createDotsManager };

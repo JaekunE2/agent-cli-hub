@@ -1,8 +1,23 @@
+const scheduleEvents = { file:'폴더에 파일 추가', succeeded:'스케줄 성공', failed:'스케줄·앱 실패', agent:'에이전트 응답 완료', gpu:'GPU 작업 성공', error:'Hub 서버 오류', issues:'저장소 새 이슈', mrs:'GitLab 새 MR', chbook:'CHBook 후속 요청 수신' };
+
+function scheduleAgentSources() {
+  const sessions=new Map();
+  for(const t of state.terms||[]){
+    if(!t.sessionId || t.exited!==null || !['claude','agy','codex'].includes(t.agent))continue;
+    sessions.set(t.sessionId,providerName(t.agent)+' · '+(t.title||t.sessionId));
+  }
+  for(const r of state.recent||[]){
+    if(!r.structured || !r.sessionId?.startsWith('chat-') || sessions.has(r.sessionId))continue;
+    sessions.set(r.sessionId,'API · '+providerName(r.agent)+' · '+(r.title || r.sessionId));
+  }
+  return [...sessions];
+}
+
 function scheduleTriggerFields() {
   const days = [['1', '월'], ['2', '화'], ['3', '수'], ['4', '목'], ['5', '금'], ['6', '토'], ['0', '일']];
   return `<fieldset><legend>실행 주기</legend>
     <div class="sch-grid-2">
-      <label>주기 유형 <select name="kind"><option value="interval">간격 반복</option><option value="cron">특정 요일 · 시각 (Cron)</option></select></label>
+      <label>주기 유형 <select name="kind"><option value="interval">간격 반복</option><option value="cron">특정 요일 · 시각 (Cron)</option><option value="event">이벤트 발생</option></select></label>
       <label>빠른 프리셋 <select name="preset">
         <option value="">직접 입력</option>
         <option data-kind="interval" value="5">5분마다</option>
@@ -19,6 +34,12 @@ function scheduleTriggerFields() {
         <option data-kind="cron" value="0 9 * * 1">매주 월요일 09:00</option>
         <option data-kind="cron" value="0 9 1 * *">매월 1일 09:00</option>
       </select></label>
+    </div>
+    <div data-event-fields hidden>
+      <label>발생 조건<select name="eventType">${Object.entries(scheduleEvents).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      <label>감시 폴더<input name="eventFolder" required maxlength="512" placeholder="로컬 절대 경로"></label>
+      <label>선행 작업 또는 프로젝트<select name="eventSource" required></select></label>
+      <p class="sch-help">활성화 이후 발생한 이벤트만 실행합니다. 한 번에 감지한 항목은 묶어서 전달합니다.</p>
     </div>
     <div class="sch-visual-builder" data-sch-cron-builder hidden>
       <div class="sch-visual-row">
@@ -51,7 +72,28 @@ function scheduleTriggerFields() {
   </fieldset>`;
 }
 
-function bindScheduleTrigger(form, existing) {
+function bindScheduleTrigger(form, existing, schedules = []) {
+  const { eventType, eventFolder, eventSource } = form.elements;
+  eventType.value = existing?.event || 'file';
+  eventFolder.value = existing?.event === 'file' ? existing.target : '';
+  function eventFields(enabled) {
+    const type = eventType.value;
+    $('[data-event-fields]',form).hidden = !enabled;
+    eventFolder.closest('label').hidden = eventFolder.disabled = !enabled || type !== 'file';
+    eventSource.closest('label').hidden = eventSource.disabled = !enabled || !['succeeded','failed','agent','issues','mrs'].includes(type);
+    if (eventSource.disabled) return;
+    const choices = ['issues','mrs'].includes(type) ? (state.projects || []).map(p=>[p.id,p.name || p.title || p.id])
+      : type === 'agent' ? scheduleAgentSources()
+      : schedules.filter(s => s.trigger.kind !== 'event').map(s => [s.id, s.name]);
+    eventSource.replaceChildren(new Option('선택하세요', ''));
+    for (const [id,label] of choices) eventSource.add(new Option(label, id));
+    if(existing?.event===type){
+      if(type==='agent' && !choices.some(([id])=>id===existing.target))
+        eventSource.add(new Option(existing.target,existing.target));
+      eventSource.value=existing.target;
+    }
+  }
+  eventType.onchange = () => eventFields(true);
   const { kind, everyMinutes, intervalHours, intervalMinutes, clockHour, clockMinute, expression, timeZone, preset, preview } = form.elements;
   const output = $('[data-schedule-preview]', form);
   const builder = $('[data-sch-cron-builder]', form);
@@ -69,7 +111,7 @@ function bindScheduleTrigger(form, existing) {
   timeZone.value = existing?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
   let generation = 0;
 
-  const read = () => kind.value === 'interval'
+  const read = () => kind.value === 'event' ? { kind:'event', event:eventType.value, target:eventType.value === 'file' ? eventFolder.value.trim() : eventSource.disabled ? '' : eventSource.value } : kind.value === 'interval'
     ? { kind: 'interval', everyMinutes: Number(everyMinutes.value) }
     : { kind: 'cron', expression: expression.value.trim(), timeZone: timeZone.value.trim() };
 
@@ -116,9 +158,12 @@ function bindScheduleTrigger(form, existing) {
     const interval = kind.value === 'interval';
     intervalInputs.hidden = !interval;
     intervalHours.disabled = intervalMinutes.disabled = !interval;
-    if (interval && builder) builder.hidden = clockHour.disabled = clockMinute.disabled = true;
+    const event = kind.value === 'event';
+    eventFields(event);
+    preset.closest('label').hidden = preview.disabled = preview.hidden = event;
+    if ((interval || event) && builder) builder.hidden = clockHour.disabled = clockMinute.disabled = true;
     for (const input of [expression, timeZone]) {
-      input.disabled = interval;
+      input.disabled = interval || event;
       input.closest('label').hidden = input.disabled;
     }
     const value = kind.value === 'interval' ? everyMinutes.value : expression.value;

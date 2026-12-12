@@ -365,6 +365,10 @@ test('Codex turn events outlast a redraw and settle a stale running screen', asy
   await new Promise(resolve => term.vt.write('\r\nWorking (esc to interrupt)', resolve));
   fs.appendFileSync(file, event('task_complete'));
   assert.equal(hub.termInfo(term).status, 'idle');
+  const source=require('../schedule-sources')({...hub,index:docs,termSessionId:()=>id});
+  assert.equal((await source('agent',id)).length,1);
+  fs.appendFileSync(file,event('turn_aborted'));
+  assert.deepEqual(await source('agent',id),[]);
 });
 
 test('Codex project dispatch retries Enter without repasting and preserves an existing draft', async () => {

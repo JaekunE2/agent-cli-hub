@@ -13,12 +13,13 @@ const pull = { url: 'https://github.com/fixture/project/pull/1', commit, state: 
 
 test('PR check result is bound to the checked-out SHA and retains each check status', async () => {
   let local = commit;
-  const run = async cmd => ({ stdout: cmd === 'git' ? local : JSON.stringify({
-    url: pull.url, number: 1, state: 'OPEN', headRefOid: commit,
+  const run = async (cmd,args) => ({ stdout: cmd === 'git' ? args[0]==='config'?'https://github.com/fixture/project':args[0]==='branch'?'work':local : JSON.stringify({
+    url: pull.url, number: 1, state: 'OPEN', headRefName:'work', headRefOid: commit, reviewDecision:'CHANGES_REQUESTED',
     statusCheckRollup: [{ name: 'build', conclusion: 'FAILURE' }, { context: 'test', state: 'PENDING' }],
   }) });
   const result = await inspectProjectCi('fixture', run);
   assert.equal(result.state, 'failed');
+  assert.equal(result.pull.review,'changes');
   assert.deepEqual(result.checks, [{ name: 'build', status: 'failed' }, { name: 'test', status: 'pending' }]);
   local = '2'.repeat(40);
   assert.equal((await inspectProjectCi('fixture', run)).state, 'different-commit');

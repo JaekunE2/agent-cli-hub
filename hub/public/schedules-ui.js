@@ -110,7 +110,7 @@ function viewSchedules() {
       if (stopped) return;
       editor?.close();
       history?.close();
-      editor = openScheduleForm({ item, projects, capabilities, apps, activateOnSave, onSaved: refresh, onClose: () => { editor = null; } });
+      editor = openScheduleForm({ item, projects, capabilities, apps, schedules:items.filter(row => row.id !== item?.id), activateOnSave, onSaved: refresh, onClose: () => { editor = null; } });
     } catch (cause) { if (!stopped) error.textContent = cause.message; }
   };
 
@@ -192,6 +192,7 @@ function viewSchedules() {
 }
 
 function formatScheduleCadence(trigger) {
+  if (trigger.kind === 'event') return scheduleEvents[trigger.event] || '이벤트 발생';
   if (trigger.kind === 'interval') {
     const m = Number(trigger.everyMinutes || 0);
     if (m === 1440) return '매일 (24시간마다)';
@@ -243,8 +244,9 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
         <span class="schedule-badge ${active ? 'ok' : 'warn'}">${active ? '활성' : '일시정지됨'}</span></div>
       <p class="schedule-target" title="${esc(item.target.cwd || target)}">${esc(summary)}</p>
+      ${item.eventError ? `<p role="alert">${esc(item.eventError)}</p>` : ''}
       <dl><div><dt>다음 실행</dt><dd>${item.nextRunAt
-        ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt))}</time> <span class="schedule-countdown"></span>` : '—'}</dd></div>
+        ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt))}</time> <span class="schedule-countdown"></span>` : active && item.trigger.kind === 'event' ? '이벤트 대기' : '—'}</dd></div>
         <div><dt>최근 실행 결과</dt><dd>${scheduleRunBadge(item.lastRun)}</dd></div></dl>
       ${local && !runner ? `<p class="schedule-action-note">${esc(noRunnerTip)}</p>` : ''}
       <div class="schedule-row schedule-actions">

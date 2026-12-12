@@ -8,7 +8,7 @@ const operations = {
   list: { GET: 'list', POST: 'create' },
   item: { GET: 'get', PATCH: 'update', DELETE: 'archive' },
   preview: { POST: 'preview' }, pause: { POST: 'pause' }, resume: { POST: 'resume' },
-  run: { POST: 'runNow' }, runs: { GET: 'history' },
+  run: { POST: 'runNow' }, 'confirm-ended': {POST:'confirmEnded'}, runs: { GET: 'history' },
 };
 const statusFor = new Map([
   ...['INVALID_JSON', 'INVALID_INPUT', 'INVALID_REVISION', 'INVALID_SCHEDULE', 'INVALID_TARGET',
@@ -37,7 +37,7 @@ function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs
         await require('./artifacts').serve(req, res, file);
         return true;
       }
-      const match = /^\/api\/schedules(?:\/([^/]+)(?:\/(pause|resume|run|runs))?)?$/.exec(p);
+      const match = /^\/api\/schedules(?:\/([^/]+)(?:\/(pause|resume|run|runs|confirm-ended))?)?$/.exec(p);
       if (!match) throw error('SCHEDULE_MISSING', 'Schedule route not found');
       const [, id, action] = match;
       const methods = operations[action || (id === 'preview' ? 'preview' : id ? 'item' : 'list')];
@@ -54,7 +54,8 @@ function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs
       }
 
       const { revision, ...input } = await scheduleInput(req, operation);
-      if (operation === 'preview') send(res, 200, engine.preview(input.trigger));
+      if (operation==='confirmEnded') send(res,200,await engine.confirmEnded(id,revision,input.runId));
+      else if (operation === 'preview') send(res, 200, engine.preview(input.trigger));
       else if (operation === 'runNow' || operation === 'resume') {
         const item = itemFor(engine.snapshot(), id);
         if (!item.target.appId && !capabilities.cli.some(cli => cli.available)) {

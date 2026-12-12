@@ -85,6 +85,39 @@ function pkAttach(ta, btn) {
   ta.addEventListener('drop', (e) => { const fs_ = [...(e.dataTransfer?.files || [])]; if (fs_.length) { e.preventDefault(); add(fs_); } });
 }
 
+// Both composers must check the relay before saving a request that won't be replayed.
+async function pkSubmit(ta,button,cur,post,title='') {
+  const draft=ta.value, text=draft.trim();
+  if (!text || button.disabled) return;
+  button.disabled=true;
+  const dots=/@dots\b/i.test(text);
+  try {
+    if(dots) {
+      const s=await api('/api/dots/relay/status',{requireOk:true}).catch(()=>null);
+      const state=s?.threads?.find(t=>t.taskId===cur?.id)?.state;
+      const why=!s || s.error ? '릴레이 상태 확인 실패' : s.offline ? '릴레이 꺼짐'
+        : s.paused ? '전체 일시정지' : s.connection?.error || (!s.connection?.at ? '동기화 대기 중'
+        : Date.now()-s.connection.at>90000 ? '동기화 지연'
+        : ['paused_limit','paused_delivery','paused_manual','paused_target'].includes(state) ? '작업 중지됨' : '');
+      if(why) {
+        toast(why+' · 전송하지 않았습니다. Dots → Dot 정보에서 연결을 점검하세요.',6000);
+        return;
+      }
+    }
+    if(!ta.isConnected || ta.value!==draft) return;
+    const result=cur ? await post('/api/plugins/pickle/say',{id:cur.id,text,by:'web'})
+      : await post('/api/plugins/pickle/add',{text,title,by:'web'});
+    if (!result?.item?.id || result.error) {
+      toast(result?.error || '등록 확인 실패 · 피클 대화를 확인하세요.',4000);
+      return;
+    }
+    if(ta.value===draft) ta.value='';
+    if(dots) toast(result.item.id+' 피클 등록 완료 · Dots 전달 대기',4000);
+    else if(!cur) toast(result.item.id+' 맡겼습니다. 피클이 다음에 확인할 때 가져갑니다',4000);
+    return result.item;
+  } finally { button.disabled=false; }
+}
+
 async function viewPickle(keepScroll = false) {
   const gen = viewGen;
   clearTimeout(pkTimer);
@@ -151,6 +184,7 @@ async function viewPickle(keepScroll = false) {
   const prevScroll = $('#pickleChat .chat-scroll');
   const atBottom = !prevScroll || prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 40;
   const draft = $('#pkText')?.value || '';
+  const draftTitle = $('#pkTitle')?.value || '';
   const connOpen = $('#pkConn') && $('#pkConn').style.display !== 'none';
   v.innerHTML = `<div id="pkConn" style="display:none"></div><div id="pickleChat">
     <div class="pk-list"><button class="btn-sm primary" id="pkNew" style="width:100%;margin-bottom:6px">＋ 새 대화</button>${list || '<div class="empty" style="padding:10px">대화가 없습니다</div>'}${sessBlock}</div>
@@ -166,6 +200,7 @@ async function viewPickle(keepScroll = false) {
   if (connOpen) pkConnection(r);
   const ta = $('#pkText');
   ta.value = draft;
+  if ($('#pkTitle')) $('#pkTitle').value=draftTitle;
   const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(220, ta.scrollHeight)}px`; };
   ta.oninput = grow; grow();
   pkAttach(ta, $('#pkAttach'));
@@ -217,15 +252,9 @@ async function viewPickle(keepScroll = false) {
     viewPickle(true);
   };
   const sendNow = async () => {
-    const text = ta.value.trim();
-    if (!text) return;
-    $('#pkSend').disabled = true;
-    const x = cur ? await post('/api/plugins/pickle/say', { id: cur.id, text, by: 'web' })
-      : await post('/api/plugins/pickle/add', { text, title: $('#pkTitle').value, by: 'web' });
-    $('#pkSend').disabled = false;
-    if (x.error) return toast(x.error, 4000);
-    ta.value = '';
-    if (!cur) { pkSel = x.item.id; toast(`${x.item.id} 맡겼습니다. 피클이 다음에 확인할 때 가져갑니다`, 4000); }
+    const item=await pkSubmit(ta,$('#pkSend'),cur,post,$('#pkTitle')?.value);
+    if(!item || !ta.isConnected || gen!==viewGen) return;
+    if(!cur) pkSel=item.id;
     viewPickle();
   };
   $('#pkSend').onclick = sendNow;
@@ -254,7 +283,7 @@ async function viewPickle(keepScroll = false) {
       const ae = document.activeElement;
       const typing = !!(ae && $('#pickleChat')?.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName));
       const connVisible = $('#pkConn')?.style.display !== 'none';
-      if (typing || connVisible) return schedulePoll(3000);
+      if (typing || connVisible || $('#pkSend')?.disabled) return schedulePoll(3000);
       viewPickle(true);
     }, delay);
   };
@@ -501,7 +530,7 @@ HubPlugins.register({
     box.style.display = state.sel?.kind === 'pickle' || localStorage.getItem('pickle.float') === 'off' ? 'none' : '';
     if (!open) return;
     const activeInPanel = document.activeElement && panel.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/i.test(document.activeElement.tagName);
-    if (!scroll && activeInPanel) return;
+    if (!scroll && (activeInPanel || panel.querySelector('[data-send]')?.disabled)) return;
     const items = data.items.filter((x) => !['done', 'dropped'].includes(x.status) || x.id === sel || unreadOf(x)).slice(0, 30);
     if (sel && !data.items.some((x) => x.id === sel)) sel = '';
     const cur = sel ? data.items.find((x) => x.id === sel) : null;
@@ -527,10 +556,9 @@ HubPlugins.register({
     pkAttach(ta, panel.querySelector('[data-attach]'));
     const post = (p, body) => api(p, { method: 'POST', body }).catch((e) => ({ error: e.message }));
     const send = async () => {
-      const text = ta.value.trim(); if (!text) return;
-      const x = cur ? await post('/api/plugins/pickle/say', { id: cur.id, text, by: 'web' }) : await post('/api/plugins/pickle/add', { text, by: 'web' });
-      if (x.error) return toast(x.error, 4000);
-      ta.value = ''; if (!cur) { sel = x.item.id; localStorage.setItem('pickle.float.sel', sel); }
+      const item=await pkSubmit(ta,panel.querySelector('[data-send]'),cur,post);
+      if(!item || !ta.isConnected) return;
+      if(!cur) { sel=item.id; localStorage.setItem('pickle.float.sel',sel); }
       await refresh(true);
     };
     ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };

@@ -68,6 +68,30 @@ function fixture() {
   };
 }
 
+test('a project follow-up can clear a trusted late folder prompt while waiting', async () => {
+  const f = fixture();
+  const t = f.term;
+  t.meta.trustStartupHooks = true;
+  t.meta.queuedChat = [{ id: 'project-msg', text: 'Resume', projectFollowup: { agent: 'codex' } }];
+  t.screen = 'Trust this folder?\n› Trust and continue\nOpen restricted';
+  f.hub.termInfo = () => ({ startupBlock: t.screen.includes('Trust') ? 'folder-trust' : '' });
+  f.hub.waitFor = async fn => await fn() || await fn();
+  let runs = 0;
+  f.hub.confirmTerminalStartup = async (target, opts) => {
+    assert.equal(opts.trustHooks, true);
+    runs++;
+    f.clear(target);
+  };
+  const queue = require('../queued-chat').createQueuedChat(f.hub, () => {}, () => {
+    assert.equal(runs, 1);
+    assert.equal(f.hub.termInfo().startupBlock, '');
+  });
+  f.ready();
+  await queue.tick();
+  assert.equal(runs, 1);
+  assert.deepEqual(t.writes, ['\x1b[200~Resume\x1b[201~', PTY_KEYS.enter]);
+});
+
 test('a late Codex hook confirmation holds the chat until choice keys clear it without a terminal viewer', async () => {
   const f = fixture();
   const menu = '3 hooks are new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n'

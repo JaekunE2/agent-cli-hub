@@ -1100,35 +1100,137 @@ async function openPhoneDrawer() {
     };
   });
 }
+function bindPreferenceGroups(view, focus) {
+  const input = $('.settings-find input', view);
+  const basics = $('.settings-basics', view);
+  const info = {
+    sgTheme: [null, '화면 밝기 theme light dark'],
+    sgAppearance: [null, '화면 폰트 font'],
+    sgTerminal: [null, '기본 셸 shell terminal cmd'],
+    sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
+    sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
+    sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
+    sgEverything: [ICO.search, '파일 검색 도구 연결', '파일 이름 경로'],
+    sgCHBook: [ICO.chat, '접속 이름과 연결 상태', 'chbook 동기화'],
+  };
+  const groups = [...view.querySelectorAll('.settings-group')];
+  const sections = $('.settings-groups', view);
+  for (const key of Object.keys(info)) {
+    const group = $('#'+key, sections)?.closest('.settings-group');
+    if (group && group.parentElement === sections) sections.append(group);
+  }
+  const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator'}[focus];
+  const expanded = new Set([initial]);
+  const items = groups.map(group => {
+    const id = group.getAttribute('aria-labelledby');
+    const [icon, help, extra] = info[id] || [];
+    const body = $('.settings-group-body', group);
+    const heading = $('h2',group);
+    let button;
+    if (body) {
+      body.id ||= id + 'Body';
+      heading.innerHTML = `<button type="button" class="ghost settings-disclosure" aria-controls="${body.id}">
+        ${icon || ICO.settings}<span class="settings-label">${esc(heading.textContent)}<small>${esc(help || '')}</small></span>${ICO.chevDown}</button>`;
+      button = $('button',heading);
+      const badge = heading.nextElementSibling;
+      if (badge) button.lastElementChild.before(badge);
+      const toggle = open => {
+        body.hidden = !open;
+        button.setAttribute('aria-expanded',String(open));
+      };
+      button.onclick = () => {
+        if (body.hidden) expanded.add(id); else expanded.delete(id);
+        toggle(body.hidden);
+      };
+      toggle(id === initial);
+    }
+    return {group,body,button,id,extra,help};
+  });
+  const links = [
+    ['AI 사용량', '계정 한도 quota usage', ICO.chart, () => select({kind:'usage'})],
+    ['GPU 대기열', '그래픽 메모리 gpu queue', ICO.gpu, () => select({kind:'gpu'})],
+    ['공통 자원', '스킬 도구 skill mcp vault', ICO.layers, () => select({kind:'vault'})],
+    ['외부 알림 (Webhook) 설정', '알림 웹훅 slack discord telegram', ICO.send, window.HUB_OPS?.openWebhookSettings],
+    ['단축키', '키보드 shortcut keyboard', ICO.terminal, window.HUB_OPS?.openShortcutsModal],
+  ].flatMap(([label,keywords,icon,open]) => {
+    if (!open) return [];
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'ghost settings-link';
+    link.innerHTML = icon + '<span class="settings-label">' + esc(label) + '</span>' + ICO.chevRight;
+    link.onclick = open;
+    link.hidden = true;
+    sections.append(link);
+    return [{link,keywords:(label+' '+keywords).toLowerCase()}];
+  });
+  const advanced = $('.settings-advanced',view);
+  let restoreDetails;
+  input.oninput = () => {
+    const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let count = 0;
+    for (const {group,body,button,id,extra,help} of items) {
+      const text = [group.textContent,extra,help].join(' ').toLowerCase();
+      group.hidden = !words.every(word => text.includes(word));
+      if (!group.hidden) count++;
+      if (body) {
+        body.hidden = !expanded.has(id) && !words.length;
+        button.setAttribute('aria-expanded',String(!body.hidden));
+      }
+    }
+    for (const {link,keywords} of links) {
+      link.hidden = !words.length || !words.every(word => keywords.includes(word));
+      if (!link.hidden) count++;
+    }
+    basics.hidden = !$('.settings-group:not([hidden])',basics);
+    if (words.length) {
+      restoreDetails ??= advanced.open;
+      advanced.open = true;
+    } else if (restoreDetails !== undefined) {
+      advanced.open = restoreDetails;
+      restoreDetails = undefined;
+    }
+    $('.settings-find [role=status]',view).textContent = !words.length ? '' : count ? `${count}개` : '결과 없음';
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Escape' && input.value) {
+      e.preventDefault(); e.stopPropagation(); input.value=''; input.oninput();
+    }
+  };
+}
+
 function viewAppearance({ focusSection = '' } = {}) {
   setBar('');
   const view = $('#view');
   view.innerHTML = `<div class="sys-shell">${systemTopHTML('appearance')}
     <div class="sys-body"><section class="page-wrap settings-groups">
+      <div class="settings-find">
+        ${ICO.search}
+        <input type="search" aria-label="기본 설정 검색" placeholder="설정 검색" autocomplete="off">
+        <span role="status"></span>
+      </div>
 
-      <section class="settings-group" aria-labelledby="sgAppearance">
-        <div class="settings-group-hd"><h2 id="sgAppearance">화면 · 글꼴</h2></div>
-        <div class="settings-group-body">
-          <label class="row" for="hubFont">전체 글꼴
-            <select id="hubFont">
-              <option value="jetbrains">JetBrains Mono</option>
-              <option value="system">시스템 기본</option>
-              <option value="mono">시스템 고정폭</option>
-            </select>
-          </label>
-        </div>
-      </section>
-      <section class="settings-group" aria-labelledby="sgTerminal">
-        <div class="settings-group-hd"><h2 id="sgTerminal">터미널 · 단축키</h2></div>
-        <div class="settings-group-body">
-          <label class="row" for="terminalShortcutShell">터미널 단축키 기본 셸
-            <select id="terminalShortcutShell">
-              ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
-            </select>
-          </label>
-          <p class="ums" style="margin:0"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>&#96;</kbd></p>
-        </div>
-      </section>
+      <div class="settings-basics">
+        <div class="settings-caption"><strong>자주 쓰는 설정</strong><span class="muted" role="status" data-quick-status>이 기기에 바로 저장</span></div>
+        <section class="settings-group" aria-labelledby="sgTheme">
+          <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 테마</label></h2>
+          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option></select>
+        </section>
+        <section class="settings-group" aria-labelledby="sgAppearance">
+          <h2 id="sgAppearance"><label for="hubFont">${ICO.font} 전체 글꼴</label></h2>
+          <select id="hubFont">
+            <option value="jetbrains">JetBrains Mono</option>
+            <option value="system">시스템 기본</option>
+            <option value="mono">시스템 고정폭</option>
+          </select>
+        </section>
+        <section class="settings-group" aria-labelledby="sgTerminal">
+          <div><h2 id="sgTerminal"><label for="terminalShortcutShell">${ICO.terminal}터미널 · 단축키</label></h2>
+            <small class="muted">Ctrl + Shift + <kbd>&#96;</kbd></small></div>
+          <select id="terminalShortcutShell" aria-label="터미널 단축키 기본 셸">
+            ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
+          </select>
+        </section>
+      </div>
       ${localFolderUI() ? `<section class="settings-group" aria-labelledby="sgEverything">
         <div class="settings-group-hd"><h2 id="sgEverything">파일 검색 (Everything)</h2></div>
         <form class="settings-group-body" id="everythingSettings">
@@ -1161,9 +1263,9 @@ function viewAppearance({ focusSection = '' } = {}) {
         </form>
       </section>
       <section class="settings-group" id="settingsDelegationGroup" aria-labelledby="sgDelegation">
-        <div class="settings-group-hd"><h2 id="sgDelegation">AI 간 호출 · 오케스트레이션</h2><span id="delModeBadge" class="badge">불러오는 중…</span></div>
+        <div class="settings-group-hd"><h2 id="sgDelegation">AI 간 호출</h2><span id="delModeBadge" class="badge">불러오는 중…</span></div>
         <form class="settings-group-body" id="delegationSettings">
-          <p class="ums" style="margin:0">AI 세션이 <code>ccd ask</code>로 다른 AI를 호출할 때의 권한·상한을 통제합니다. 재귀 깊이는 <b>1</b>로 고정되며 무한 호출이 차단됩니다.</p>
+          <p class="ums" style="margin:0">AI가 다른 AI에 일을 요청할 때의 권한입니다. 요청을 받은 AI는 다시 다른 AI를 호출할 수 없습니다.</p>
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
             <span class="ums" style="margin:0;min-width:68px">권한 모드</span>
             <div class="seg" role="radiogroup" aria-label="AI 간 호출 권한 모드" id="delModeSeg">
@@ -1180,14 +1282,15 @@ function viewAppearance({ focusSection = '' } = {}) {
             <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="gflow">Google Flow</label>
           </div>
           <p class="ums" style="margin:-4px 0 0">체크한 AI CLI들이 <code>/before</code> · <code>/after</code> · <code>/compare</code> 실행 시 모두 함께 동작합니다. (명령어에 <code>@codex</code>처럼 직접 지정하면 해당 AI만 실행)</p>
-          <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--panel2)">
-            <div class="ums" style="margin:0">CLI별 기본 계정 · 모델 · 추론 성능</div>
+          <details class="settings-advanced">
+            <summary>계정 · 모델 · 호출 한도</summary>
+            <div class="settings-ai-grid">
             ${[['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'Antigravity'], ['gflow', 'Google Flow']].map(([ag, lbl]) => `
-            <div style="display:grid;grid-template-columns:88px repeat(3,minmax(0,1fr));gap:6px;align-items:center">
+            <div class="settings-ai-row">
               <strong style="font-size:12px">${lbl}</strong>
-              <select data-del-acc="${ag}" aria-label="${esc(`${lbl} ${'계정'}`)}"><option value="">자동 / 기본</option></select>
-              <select data-del-model="${ag}" aria-label="${esc(`${lbl} ${'모델'}`)}"><option value="">자동 기본 모델</option></select>
-              <select data-del-effort="${ag}" aria-label="${esc(`${lbl} ${'추론 성능'}`)}"><option value="">기본</option></select>
+              <label>계정<select data-del-acc="${ag}" aria-label="${esc(`${lbl} ${'계정'}`)}"><option value="">자동 / 기본</option></select></label>
+              <label>모델<select data-del-model="${ag}" aria-label="${esc(`${lbl} ${'모델'}`)}"><option value="">자동 기본 모델</option></select></label>
+              <label>추론 성능<select data-del-effort="${ag}" aria-label="${esc(`${lbl} ${'추론 성능'}`)}"><option value="">기본</option></select></label>
             </div>`).join('')}
           </div>
           <fieldset data-del-api hidden><legend>/after API 검토 모델</legend><p class="ums">선택한 모델은 작업 완료 후 병렬로 검토합니다. API만 실행하려면 <code>/after @api</code>를 사용하세요.</p><div data-del-api-targets></div></fieldset>
@@ -1196,6 +1299,7 @@ function viewAppearance({ focusSection = '' } = {}) {
             <label class="row" style="gap:6px">일일 상한 <input id="delMaxDay" type="number" min="1" max="500" value="30" style="width:72px"></label>
             <label class="row" style="gap:5px"><input id="delRedact" type="checkbox" checked>시크릿·토큰 자동 마스킹</label>
           </div>
+          </details>
           <div class="row" style="gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
             <button type="submit" class="btn-sm primary" id="delSaveBtn">정책 저장</button>
             <span class="ums" id="delStatus" role="status" style="margin:0"></span>
@@ -1211,6 +1315,10 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
       </section>
     </section></div></div>`;
+  bindPreferenceGroups(view, focusSection);
+  const theme = $('#hubTheme', view);
+  theme.value = document.documentElement.dataset.theme || 'system';
+  theme.onchange = () => applyTheme(theme.value);
   const localSlot = $('[data-local-server-settings]', view);
   if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
   if (focusSection === 'local-llm') $('#settingsLocalLlm', view)?.scrollIntoView({ block: 'start' });
@@ -1231,6 +1339,10 @@ function viewAppearance({ focusSection = '' } = {}) {
       curDelMode = ['off', 'confirm', 'auto'].includes(m) ? m : 'confirm';
       for (const b of delForm.querySelectorAll('[data-del-mode]')) {
         b.classList.toggle('on', b.dataset.delMode === curDelMode);
+        b.setAttribute('role','radio');
+        const current = b.dataset.delMode === curDelMode;
+        b.setAttribute('aria-checked', String(current));
+        b.tabIndex = current ? 0 : -1;
       }
       const badge = $('#delModeBadge', view);
       if (badge) {
@@ -1240,62 +1352,97 @@ function viewAppearance({ focusSection = '' } = {}) {
     };
     delForm.querySelectorAll('[data-del-mode]').forEach((b) => {
       b.onclick = () => paintDelMode(b.dataset.delMode);
+      b.onkeydown = event => {
+        const step = {ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1}[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const modes = [...delForm.querySelectorAll('[data-del-mode]')];
+        const next = modes[(modes.indexOf(b) + step + modes.length) % modes.length];
+        next.click();
+        next.focus();
+      };
     });
-    Promise.all([
-      api('/api/delegation/config').catch(() => null),
-      api('/api/local-llm/servers').catch(() => null),
-      window.HUB_DIRECT_CLI?.getCandidates ? window.HUB_DIRECT_CLI.getCandidates().catch(() => []) : Promise.resolve([]),
-      window.HUB_DIRECT_CLI?.getCliOptions ? window.HUB_DIRECT_CLI.getCliOptions().catch(() => ({})) : Promise.resolve({}),
-    ]).then(([r, local, cands, cliOpts]) => {
-      const c = r?.config;
-      if (!c || !delForm.isConnected) return;
-      const apiTargets = $('[data-del-api-targets]', delForm);
-      apiTargets.dataset.loaded = local ? '1' : '';
-      const selected = new Set((c.afterApi || []).map(item => JSON.stringify([item.serverId, item.model])));
-      for (const server of local?.servers || []) for (const model of server.models || []) {
-        const label = document.createElement('label');
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.name = 'delApiTarget';
-        checkbox.value = JSON.stringify([server.id, model]);
-        checkbox.checked = selected.has(checkbox.value);
-        label.append(checkbox, document.createTextNode(` ${server.label || server.id} · ${model}`));
-        apiTargets.append(label, document.createElement('br'));
-      }
-      $('[data-del-api]', delForm).hidden = !apiTargets.childElementCount;
-      window.__hubDelegationConfig = c;
-      paintDelMode(c.mode);
-      const allowed = new Set(c.allowedAgents || []);
-      delForm.querySelectorAll('input[name="delAgent"]').forEach((chk) => { chk.checked = allowed.has(chk.value); });
-      const ms = $('#delMaxSess', delForm); if (ms) ms.value = String(c.maxCallsPerSession ?? 3);
-      const md = $('#delMaxDay', delForm); if (md) md.value = String(c.maxCallsPerDay ?? 30);
-      const rd = $('#delRedact', delForm); if (rd) rd.checked = c.redactSecrets !== false;
-      const accs = c.accounts || {};
-      const mods = c.models || {};
-      const effs = c.efforts || {};
-      for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
-        const aEl = delForm.querySelector(`[data-del-acc="${ag}"]`);
-        if (aEl && window.HUB_DIRECT_CLI?.buildAccountOptionsHTML) {
-          const curA = accs[ag] || 'auto';
-          aEl.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands || [], curA);
-          aEl.value = curA;
+    const save = $('#delSaveBtn',delForm);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn-sm';
+    retry.textContent = '다시 시도';
+    save.after(retry);
+    function loadPolicy() {
+      save.disabled = retry.hidden = true;
+      for (const control of delForm.querySelectorAll('select,input,[data-del-mode]')) control.disabled = true;
+      $('#delStatus',delForm).textContent = '';
+      $('#delModeBadge',view).textContent = '불러오는 중…';
+      return Promise.all([
+        api('/api/delegation/config',{requireOk:true}),
+        api('/api/local-llm/servers').catch(() => null),
+        window.HUB_DIRECT_CLI?.getCandidates ? window.HUB_DIRECT_CLI.getCandidates().catch(() => []) : Promise.resolve([]),
+        window.HUB_DIRECT_CLI?.getCliOptions ? window.HUB_DIRECT_CLI.getCliOptions().catch(() => ({})) : Promise.resolve({}),
+      ]).then(([r, local, cands, cliOpts]) => {
+        const c = r?.config;
+        if (!delForm.isConnected) return;
+        if (!c) throw Error('설정을 불러오지 못했습니다.');
+        const apiTargets = $('[data-del-api-targets]', delForm);
+        apiTargets.replaceChildren();
+        apiTargets.dataset.loaded = local ? '1' : '';
+        const selected = new Set((c.afterApi || []).map(item => JSON.stringify([item.serverId, item.model])));
+        for (const server of local?.servers || []) for (const model of server.models || []) {
+          const label = document.createElement('label');
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.name = 'delApiTarget';
+          checkbox.value = JSON.stringify([server.id, model]);
+          checkbox.checked = selected.has(checkbox.value);
+          label.append(checkbox, document.createTextNode(` ${server.label || server.id} · ${model}`));
+          apiTargets.append(label, document.createElement('br'));
         }
-        const mEl = delForm.querySelector(`[data-del-model="${ag}"]`);
-        if (mEl && window.HUB_DIRECT_CLI?.buildModelOptionsHTML) {
-          const curM = mods[ag] || '';
-          mEl.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts || {}, curM);
-          mEl.value = curM;
+        $('[data-del-api]', delForm).hidden = !apiTargets.childElementCount;
+        window.__hubDelegationConfig = c;
+        paintDelMode(c.mode);
+        const allowed = new Set(c.allowedAgents || []);
+        delForm.querySelectorAll('input[name="delAgent"]').forEach((chk) => { chk.checked = allowed.has(chk.value); });
+        const ms = $('#delMaxSess', delForm); if (ms) ms.value = String(c.maxCallsPerSession ?? 3);
+        const md = $('#delMaxDay', delForm); if (md) md.value = String(c.maxCallsPerDay ?? 30);
+        const rd = $('#delRedact', delForm); if (rd) rd.checked = c.redactSecrets !== false;
+        const accs = c.accounts || {};
+        const mods = c.models || {};
+        const effs = c.efforts || {};
+        for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
+          const aEl = delForm.querySelector(`[data-del-acc="${ag}"]`);
+          if (aEl && window.HUB_DIRECT_CLI?.buildAccountOptionsHTML) {
+            const curA = accs[ag] || 'auto';
+            aEl.innerHTML = window.HUB_DIRECT_CLI.buildAccountOptionsHTML(ag, cands || [], curA);
+            aEl.value = curA;
+            if (aEl.selectedIndex < 0) aEl.add(new Option('저장된 설정', curA, true, true));
+          }
+          const mEl = delForm.querySelector(`[data-del-model="${ag}"]`);
+          if (mEl && window.HUB_DIRECT_CLI?.buildModelOptionsHTML) {
+            const curM = mods[ag] || '';
+            mEl.innerHTML = window.HUB_DIRECT_CLI.buildModelOptionsHTML(ag, cliOpts || {}, curM);
+            mEl.value = curM;
+          }
+          const eEl = delForm.querySelector(`[data-del-effort="${ag}"]`);
+          if (eEl && window.HUB_DIRECT_CLI?.buildEffortOptionsHTML) {
+            const curE = effs[ag] || (ag === 'gflow' ? '16:9' : 'medium');
+            eEl.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(curE, ag, cliOpts || {});
+            eEl.value = curE;
+            if (eEl.selectedIndex < 0) eEl.add(new Option(curE, curE, true, true));
+          }
         }
-        const eEl = delForm.querySelector(`[data-del-effort="${ag}"]`);
-        if (eEl && window.HUB_DIRECT_CLI?.buildEffortOptionsHTML) {
-          const curE = effs[ag] || (ag === 'gflow' ? '16:9' : 'medium');
-          eEl.innerHTML = window.HUB_DIRECT_CLI.buildEffortOptionsHTML(curE, ag, cliOpts || {});
-          eEl.value = curE;
-        }
-      }
-    }).catch(() => {});
+        for (const control of delForm.querySelectorAll('select,input,[data-del-mode]')) control.disabled = false;
+        save.disabled = false;
+      }).catch(() => {
+        retry.hidden = false;
+        $('#delStatus',delForm).textContent = '설정을 불러오지 못했습니다.';
+        const badge = $('#delModeBadge',delForm.parentElement);
+        if (badge) badge.textContent = '연결 확인';
+      });
+    }
+    retry.onclick = loadPolicy;
+    void loadPolicy();
     delForm.onsubmit = async (ev) => {
       ev.preventDefault();
+      if (save.disabled) return;
       const allowedAgents = [...delForm.querySelectorAll('input[name="delAgent"]:checked')].map((x) => x.value);
       const stEl = $('#delStatus', delForm);
       const afterApi = [...delForm.querySelectorAll('input[name="delApiTarget"]:checked')].map(input => {
@@ -1310,9 +1457,10 @@ function viewAppearance({ focusSection = '' } = {}) {
         models[ag] = delForm.querySelector(`[data-del-model="${ag}"]`)?.value || '';
         efforts[ag] = delForm.querySelector(`[data-del-effort="${ag}"]`)?.value || '';
       }
+      save.disabled = true;
       try {
         const res = await api('/api/delegation/config', {
-          method: 'POST',
+          method: 'POST', requireOk:true,
           body: {
             mode: curDelMode,
             allowedAgents,
@@ -1325,7 +1473,8 @@ function viewAppearance({ focusSection = '' } = {}) {
             efforts,
           },
         });
-        if (res?.config) {
+        if (!res?.config) throw Error('설정을 저장하지 못했습니다.');
+        if (delForm.isConnected) {
           window.__hubDelegationConfig = res.config;
           if (window.HUB_DIRECT_CLI?.setPref) {
             for (const ag of ['claude', 'codex', 'agy', 'gflow']) {
@@ -1343,7 +1492,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       } catch (er) {
         if (stEl) stEl.textContent = er.message || '저장 실패';
         toast(er.message || '저장 실패', 4000, 'danger');
-      }
+      } finally { save.disabled = false; }
     };
   }
   const chbForm = $('#chbookSettings', view);
@@ -1360,7 +1509,10 @@ function viewAppearance({ focusSection = '' } = {}) {
     });
     const paintChb = (d) => {
       if (!d || !chbForm.isConnected) return;
-      if (badge) badge.textContent = d.hubId || '자동 발급';
+      if (badge) {
+        badge.textContent = d.synced ? '연결됨' : d.syncError ? '연결 확인' : d.displayName ? '등록됨' : '미설정';
+        badge.title = d.hubId || '';
+      }
       nameIn.value = d.displayName || '';
       if (d.launchUrl) { openLink.href = d.launchUrl; openLink.hidden = false; }
       else openLink.hidden = true;
@@ -1508,6 +1660,8 @@ function applyTheme(mode) {
   const m = mode === 'light' || mode === 'dark' ? mode : 'system';
   if (m === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = m;
+  const pref = $('#hubTheme');
+  if (pref) pref.value = m;
   const metaScheme = $('meta[name="color-scheme"]');
   if (metaScheme) metaScheme.content = m === 'system' ? 'light dark' : m;
   try { localStorage.setItem('ach-theme', m); } catch {}

@@ -36,7 +36,9 @@ test('a project API task keeps its conversation, pauses on failure and records i
     const latest = projects.list()[0];
     return startProjectApiTask(hub, latest, latest.tasks[0], {});
   };
-  const one = await start();
+  const first=start();
+  await assert.rejects(start(),/설정이 변경/);
+  const one=await first;
   await hub.structuredChat.wait(one.apiChatId);
   await checkAutopilotCompletions(hub);
   assert.equal(projects.list()[0].tasks[0].reviewPaused, true);
@@ -48,6 +50,13 @@ test('a project API task keeps its conversation, pauses on failure and records i
   assert.equal(projects.list()[0].tasks[0].stage, 'done');
   assert.equal(projects.list()[0].tasks[0].lastOutput, 'Verified the project.');
   assert.equal(projects.sessionOwners().get(one.apiChatId).projectId, p.id);
+  const history=require('../projects')(path.join(dir,'projects.json'));
+  const attempts=history.attempts(p.id);
+  assert.equal(calls,2);
+  assert.deepEqual(attempts.map(a=>a.apiState),['failed','done']);
+  assert.notEqual(attempts[0].apiAttemptId,attempts[1].apiAttemptId);
+  assert.ok(attempts.every(a=>a.sessionId===one.apiChatId && a.model==='fixture-model' && a.endedAt>=a.startedAt));
+  assert.equal(history.sessionRuns(p.id).length,1);
   const latest = projects.list()[0];
   const activity = projectLeaderActivity(hub, latest, latest.tasks[0]);
   assert.equal(activity.messages.at(-1).text, 'Verified the project.');

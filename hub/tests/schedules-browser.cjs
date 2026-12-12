@@ -23,6 +23,22 @@ async function check(page, app, lang, theme) {
   await field('version').selectOption('1.5.0');
   await field('cli').selectOption('codex');
   await field('accountId').selectOption('fixture-work');
+  assert.equal(await field('fallbackAccountId').inputValue(),'');
+  await field('fallbackAccountId').selectOption('second');
+  await field('kind').selectOption('event');
+  await page.evaluate(()=>{
+    for(const agent of ['claude','agy','codex'])state.terms.push({sessionId:'test-'+agent,agent,title:agent,exited:null});
+    state.recent.push({sessionId:'chat-fe8af928-d351-4444-8335-22d77f6b5128',structured:true,agent:'local',title:'local'});
+  });
+  await field('eventType').selectOption('agent');
+  for(const id of ['test-claude','test-agy','test-codex','chat-fe8af928-d351-4444-8335-22d77f6b5128']){
+    assert.equal(await field('eventSource').locator('option[value="'+id+'"]').count(),1);
+  }
+  await field('eventType').selectOption('file');
+  assert.ok(await field('eventFolder').isVisible());
+  await field('eventType').selectOption('gpu');
+  assert.ok(await field('eventFolder').isDisabled());
+  await field('kind').selectOption('interval');
   await field('intervalHours').fill('1');
   await field('intervalMinutes').fill('25');
   assert.equal(await field('everyMinutes').inputValue(), '85');
@@ -42,6 +58,7 @@ async function check(page, app, lang, theme) {
   await page.locator('[data-schedule-save]').click();
   await status(label('활성', 'Active')).waitFor();
   assert.equal(app.engine.snapshot().schedules[0].target.accountId, 'fixture-work');
+  assert.equal(app.engine.snapshot().schedules[0].target.fallbackAccountId,'second');
   assert.deepEqual(app.engine.snapshot().schedules[0].verification, { path: 'save.test.js', behavior: 'Value survives reload' });
   await action('pause').click();
   await status(label('일시정지됨', 'Paused')).waitFor();

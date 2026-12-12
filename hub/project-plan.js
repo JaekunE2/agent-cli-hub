@@ -8,6 +8,7 @@ const { readSession } = require('./agy-session');
 const { scanFloorplan } = require('./workspace-floorplan');
 const cliAdapters = require('./adapters');
 const { cliFailure } = require('./cli-failure');
+const { codexStandaloneArgs } = require('./codex-accounts');
 
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const stripAnsi = (s) => String(s || '').replace(ANSI_RE, '');
@@ -399,7 +400,7 @@ async function runStructuredPlan({ exe, agent, model, effort, prompt, planSchema
   const schemaFile = path.join(cwd, 'schema.json'), outputFile = path.join(cwd, 'output.json');
   try {
     fs.writeFileSync(schemaFile, planSchema);
-    const pre = /plugin-appserver/i.test(exe) ? ['--no-daemon'] : [];
+    const pre = codexStandaloneArgs(exe);
     const { stdout } = await run([...pre, 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', ...extraME, '--output-schema', schemaFile, '--output-last-message', outputFile, prompt]);
     onProgress?.({ stage: '생성된 작업 흐름 검증 중…', pct: 95 });
     return { raw: fs.existsSync(outputFile) ? fs.readFileSync(outputFile, 'utf8') : stdout };

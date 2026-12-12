@@ -21,6 +21,7 @@ const hubSlashCommands = [
   ['compare', '여러 AI에 동시 실행 후 결과 비교 (/compare @claude @codex 내용)', /compare|비교/],
   ['dot', 'ChatGPT Dot에 지시 전달 · 답장 자동 반환 (/dot 내용 또는 /dot --here 내용)', /닷|dots/],
   ['nb', 'Gemini Notebook 관리 (/nb create|add|gen|note|ask)', /노트북|notebook/],
+  ['android', 'Android 테스트 기기', /안드로이드/],
   ['snippet', '프롬프트 스니펫 관리', /스니펫|snippets/],
 ].map(([name, description, alternate]) => {
   // Aliases are input syntax and must survive UI translation.

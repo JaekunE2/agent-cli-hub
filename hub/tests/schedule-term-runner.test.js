@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { createScheduleTermRunner } = require('../schedule-term-runner');
 
-function startMockHub({ terms = [], live = [], onSend, onNew, afterOverview }) {
+function startMockHub({ terms = [], live = [], onSend, onNew, afterOverview, onReceipt, lostLaunch }) {
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -17,12 +17,18 @@ function startMockHub({ terms = [], live = [], onSend, onNew, afterOverview }) {
       return;
     }
     if (req.url === '/api/term/send' && req.method === 'POST') {
-      onSend?.(body);
+      if(onSend?.(body,res)===true)return;
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if(req.url==='/api/term/delivery' && onReceipt){onReceipt(body,res);return;}
+    if(req.url==='/api/term/launch' && lostLaunch) {
+      res.end(JSON.stringify(lostLaunch(body)));
       return;
     }
     if (req.url === '/api/term/new' && req.method === 'POST') {
       const created = onNew ? onNew(body) : { id: 99, sessionId: 'sid-new-99' };
+      if(lostLaunch){res.writeHead(502).end('{}');return;}
       res.end(JSON.stringify(created));
       return;
     }
@@ -34,6 +40,49 @@ function startMockHub({ terms = [], live = [], onSend, onNew, afterOverview }) {
       const { port } = server.address();
       resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
     });
+  });
+}
+
+for(const scenario of ['history','receipt','missing','uncertain']){
+  test('schedule reconciles a lost HTTP response using '+scenario,async t=>{
+    const term={id:1,agent:'codex',status:'idle',exited:null,sessionId:'fixture',startedAt:1};
+    const messages=[],requests=[];
+    let reads=0;
+    const accept=body=>messages.push({role:'user',text:body.text},{role:'assistant',text:'done'});
+    const {server,baseUrl}=await startMockHub({
+      terms:[term],
+      onSend(body,res){
+        requests.push(body);
+        if(requests.length===2){accept(body);return;}
+        if(scenario==='history')accept(body);
+        res.writeHead(502).end('{}');
+        return true;
+      },
+      onReceipt(body,res){
+        reads++;
+        assert.deepEqual(body,requests[0]);
+        if(scenario==='receipt'){
+          accept(body);
+          res.end('{"ok":true}');
+        }else{
+          res.writeHead(409).end(JSON.stringify({ok:false,code:scenario==='missing'?'DELIVERY_MISSING':'DELIVERY_UNKNOWN'}));
+        }
+      }
+    });
+    t.after(()=>server.close());
+    const hub={terms:new Map([['1',term]]),index:{get:()=>({msgs:messages})},termSessionId:()=>term.sessionId};
+    const runner=createScheduleTermRunner({hub,pollMs:10,getBaseUrl:()=>baseUrl,getToken:()=>'fixture'});
+    runner.start({runId:'delivery',sessionId:term.sessionId,termId:1,cli:'codex',stdinText:'test'});
+    let result;
+    for(let i=0;i<200&&!result;i++){
+      await new Promise(resolve=>setTimeout(resolve,20));
+      result=runner.recover('delivery').result;
+    }
+    assert.equal(result?.outcome,scenario==='uncertain'?'failed':'succeeded');
+    assert.equal(requests.length,scenario==='missing'?2:1);
+    assert.equal(reads,scenario==='history'?0:1);
+    assert.equal(messages.length,scenario==='uncertain'?0:2);
+    if(requests.length>1)assert.deepEqual(requests[0],requests[1]);
   });
 }
 
@@ -57,15 +106,16 @@ test('createScheduleTermRunner falls back when Hub API is unavailable', async ()
 test('createScheduleTermRunner dispatches to an open terminal and tracks termId/sessionId', async () => {
   const sent = [];
   const msgs = [{ role: 'assistant', text: 'Unrelated old response' }];
-  const termObj = { id: 12, exited: null, agent: 'codex', sessionId: 'sid-12' };
+  const termObj = { id: 12, startedAt: 12345, exited: null, agent: 'codex', sessionId: 'sid-12' };
   const termsMap = new Map([['12', termObj], ['10', { id: 10, exited: null, sessionId: 'unrelated' }]]);
   const hubState = {
-    terms: [{ id: 12, exited: null, agent: 'codex', codex: true, status: 'idle', sessionId: 'sid-12' }],
+    terms: [{ id: 12, exited: null, agent: 'codex', codex: true, status: 'waiting', startupBlock: 'folder-trust', sessionId: 'sid-12' }],
   };
   const { server, baseUrl } = await startMockHub({
     terms: hubState.terms,
     onSend: (b) => {
       sent.push(b);
+      delete hubState.terms[0].startupBlock;
       msgs.push({ role: 'user', text: b.text }, { role: 'assistant', text: 'Done!' });
       hubState.terms[0].status = 'busy';
     },
@@ -108,6 +158,9 @@ test('createScheduleTermRunner dispatches to an open terminal and tracks termId/
     assert.equal(rec.result.outputSummary, 'Done!');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].id, 12);
+    assert.equal(sent[0].expectedStartedAt, termObj.startedAt);
+    assert.equal(sent[0].trustStartupHooks, true);
+    assert.equal(sent[0].waitForReady, true);
     assert.match(sent[0].text, /check status/);
     assert.match(sent[0].text, /\[참고 폴더\]/);
     assert.match(sent[0].text, /\[스케줄 실행 ID: run-open-1\]/);
@@ -116,16 +169,17 @@ test('createScheduleTermRunner dispatches to an open terminal and tracks termId/
   }
 });
 
-test('createScheduleTermRunner opens a normal Hub session when no terminal is open', async () => {
-  const createdPayloads = [];
+for(const lost of [false,true])test('schedule opens one Hub session with '+(lost?'lost':'normal')+' launch response', async () => {
+  const createdPayloads = [],lookups=[];
   const sent = [];
   const msgs = [];
   const terms = [];
   const { server, baseUrl } = await startMockHub({
     terms,
+    lostLaunch:lost ? body=>{lookups.push(body);return {...terms[0],replayed:true};} : null,
     onNew: (b) => {
       createdPayloads.push(b);
-      const t = { id: 77, exited: null, agent: 'claude', status: 'idle', sessionId: 'sid-77' };
+      const t = { id: 77, exited: null, account:{id:b.account}, agent: 'claude', status: 'idle', sessionId: 'sid-77' };
       terms.push(t);
       return t;
     },
@@ -164,6 +218,10 @@ test('createScheduleTermRunner opens a normal Hub session when no terminal is op
     assert.equal(rec.result.termId, '77');
     assert.equal(rec.result.sessionId, 'sid-77');
     assert.equal(createdPayloads.length, 1);
+    assert.deepEqual(lookups,lost?createdPayloads:[]);
+    assert.equal(sent.length,1);
+    assert.match(createdPayloads[0].launchId,/^[a-f0-9]{64}$/);
+    assert.equal(createdPayloads[0].rememberPreferences,false);
     assert.equal(createdPayloads[0].kind, 'claude');
     assert.equal(createdPayloads[0].account, 'claude-work');
     assert.equal(createdPayloads[0].model, 'sonnet');

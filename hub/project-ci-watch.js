@@ -39,7 +39,7 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
     if (!result?.pull || result.pull.state !== 'OPEN' || result.pull.commit !== commit ||
         result.state === 'different-commit' || await cleanCommit(cwd) !== commit ||
         ['merge', 'review'].includes(task.stage)) {
-      throw Object.assign(new Error('카드의 작업 브랜치에서 열린 PR과 동일한 커밋을 확인하세요.'), { status: 409 });
+      throw Object.assign(new Error('카드의 작업 브랜치에서 열린 PR·MR과 동일한 커밋을 확인하세요.'), { status: 409 });
     }
     const current = get(project.id, task.id);
     if (dispatching.has(address(project.id, task.id))) {
@@ -48,9 +48,9 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
     if (current?.commit === commit && current.state !== 'cancelled') return view(project.id, task.id);
     const handled = current?.handled || [];
     if (handled.includes(eventKey(result.pull.url, commit))) {
-      throw Object.assign(new Error('이 PR 커밋에 대한 수정 요청을 이미 처리했습니다.'), { status: 409 });
+      throw Object.assign(new Error('이 요청의 커밋에 대한 수정 요청을 이미 처리했습니다.'), { status: 409 });
     }
-    save({ id: project.id, taskId: task.id, version: task.version || '', cwd, commit,
+    save({ id: project.id, taskId: task.id, version: task.version || '', projectVersion: project.currentVersion || '', cwd, commit,
       url: result.pull.url, requestId: randomBytes(16).toString('hex'), handled }, 'watching');
     return view(project.id, task.id);
   }
@@ -59,15 +59,19 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
     checking = true;
     try {
       for (const row of rows.filter(item => item.state === 'watching')) {
-        const currentTask = () => hub.projects.list().find(p => p.id === row.id)?.tasks.find(t => t.id === row.taskId);
+        if (get(row.id,row.taskId)!==row) continue;
+        const currentTask = () => hub.projects.list().find(p => p.id === row.id &&
+          (row.projectVersion===undefined || (p.currentVersion||'')===row.projectVersion))?.tasks.find(t => t.id === row.taskId);
         const matches = task => task?.worktreePath === row.cwd && (task.version || '') === row.version;
         if (!matches(currentTask())) { save(row, 'stale'); continue; }
-        const result = await inspect(row.cwd);
+        let result;
+        try { result = await inspect(row.cwd); } catch { continue; }
         if (get(row.id, row.taskId) !== row || !result.pull) continue;
         if (result.pull.url !== row.url || result.pull.state !== 'OPEN' || result.pull.commit !== row.commit ||
             result.state === 'different-commit') { save(row, 'stale'); continue; }
         if (result.state === 'passed') { save(row, 'passed'); continue; }
-        if (result.state !== 'failed' || await cleanCommit(row.cwd) !== row.commit) continue;
+        if (result.state !== 'failed') continue;
+        try { if (await cleanCommit(row.cwd) !== row.commit) continue; } catch { continue; }
         const task = currentTask();
         if (get(row.id, row.taskId) !== row || !matches(task) || ['review', 'merge'].includes(task.stage)) continue;
         const claim = { ...row, handled: [...new Set([...(row.handled || []), eventKey(row.url, row.commit)])].slice(-100) };
@@ -77,9 +81,11 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
         try {
           const { result: receipt } = await hub.submitProjectImprovement({
             projectId: row.id, taskId: row.taskId, version: row.version, requestId: row.requestId, action: 'run',
-            prompt: `GitHub CI가 이 카드의 커밋 ${row.commit}에서 실패했습니다. ${row.url}\n실패 원인을 확인하고 이 카드의 작업 폴더에서 수정한 뒤 해당 테스트를 실행해 주세요.`,
+            prompt: `${row.url.includes('/-/merge_requests/')?'GitLab':'GitHub'} CI가 이 카드의 커밋 ${row.commit}에서 실패했습니다. ${row.url}\n실패 원인을 확인하고 이 카드의 작업 폴더에서 수정한 뒤 해당 테스트를 실행해 주세요.`,
           });
           save(claim, ['sent', 'queued'].includes(receipt.state) ? receipt.state : 'needs-review');
+        } catch {
+          // Delivery may already have succeeded. Keep the durable claim and continue with other cards.
         } finally { dispatching.delete(key); }
       }
     } finally { checking = false; }

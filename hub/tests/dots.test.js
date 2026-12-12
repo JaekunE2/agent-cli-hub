@@ -234,6 +234,33 @@ test('registerMcp refuses to overwrite corrupted JSON config files', async () =>
   }
 });
 
+test('relay keeps the selected account, ignores refresh and detects login changes in the same home', t=>{
+  const sb=makeSandbox();
+  t.after(()=>fs.rmSync(sb.root,{recursive:true,force:true}));
+  const mgr=createDotsManager({dir:sb.hubDir,homeDir:sb.homeDir});
+  const set=(id,email,rev=1)=>{
+    const codexHome=path.join(sb.homeDir,id);
+    fs.mkdirSync(codexHome,{recursive:true});
+    const claims=Buffer.from(JSON.stringify({email,rev})).toString('base64url');
+    fs.writeFileSync(path.join(codexHome,'auth.json'),JSON.stringify({tokens:{id_token:'fixture.'+claims+'.fixture'}}));
+    mgr.saveProfileAction({action:'set-default',id,codexHome,defaultDotId:'a'});
+  };
+  set('one','first@example.invalid');
+  const first=mgr.relayTargetKey();
+  set('one','first@example.invalid',2);
+  assert.equal(mgr.relayTargetKey(),first);
+  set('one','second@example.invalid');
+  assert.notEqual(mgr.relayTargetKey(),first);
+  set('two','third@example.invalid');
+  const second=mgr.relayTargetKey();
+  mgr.saveProfileAction({action:'set-default',id:'missing',codexHome:path.join(sb.homeDir,'missing')});
+  assert.notEqual(mgr.relayTargetKey(),second);
+  const missing=mgr.relayTargetKey();
+  set('one','first@example.invalid');
+  mgr.saveProfileAction({action:'set-default',id:'missing'});
+  assert.equal(mgr.relayTargetKey(),missing);
+});
+
 test('saveProfileAction manages multiple accounts, default app Dot, and distinct MCP names', async () => {
   const sb = makeSandbox();
   try {

@@ -1,5 +1,5 @@
 'use strict';
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { unwrapChatPrompt } = require('./project-prompt');
 
 function findScheduleTerm(hub, { termId, sessionId, termStartedAt }) {
@@ -18,19 +18,30 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
   const loadedAt = Date.now();
   const termClaims = new Set();
 
-  async function hubApi(p, body) {
+  async function hubApi(p, body, timeout = 30000) {
     const base = getBaseUrl?.();
     const token = getToken?.();
     if (!base || !token) throw new Error('Hub local API unavailable');
-    const res = await fetch(`${base}${p}`, {
+    const init = {
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'x-token': token, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(30000),
-    });
-    const data = await res.json().catch(() => ({}));
+      signal: AbortSignal.timeout(timeout),
+    };
+    let res, data;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetch(`${base}${p}`, init);
+        data = await res.json();
+        if (![502, 503, 504].includes(res.status)) break;
+      } catch (err) {
+        if (attempt >= 2 || init.signal.aborted || body) throw err;
+      }
+      if (attempt >= 2 || body) break;
+      await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
+    }
     if (!res.ok || data?.ok === false) {
-      throw Object.assign(new Error(data?.error || `Hub API HTTP ${res.status}`), { code: data?.code });
+      throw Object.assign(new Error(data?.error || `Hub API HTTP ${res.status}`), { code: data?.code, status:res.status,delivery:data?.delivery });
     }
     return data;
   }
@@ -111,7 +122,7 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
           const ov = await hubApi('/api/overview');
           const st = getTermTurnStatus(ov, termId, spec.sessionId);
           if (!st.alive) { term = null; termId = ''; break; }
-          if (!spec.guarded && ['folder-trust', 'hooks-menu', 'confirmation'].includes(st.startupBlock)) break;
+          if (st.startupBlock && !['hooks-running', 'copy-mode'].includes(st.startupBlock)) break;
           if (!['busy', 'waiting', 'working'].includes(st.status)) break;
           await new Promise((r) => setTimeout(r, pollMs));
         }
@@ -128,15 +139,21 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
           throw Object.assign(new Error('선택한 터미널이 닫혔고 이어갈 대화 ID가 없습니다.'), { code: 'TARGET_MISSING' });
         }
         // Open a normal Hub working session (with resume if sessionId exists)
-        const created = await hubApi('/api/term/new', {
+        const launch = {
+          launchId: createHash('sha256').update('schedule-launch:' + spec.runId).digest('hex'),
           kind: spec.cli || 'codex',
           cwd: spec.cwd,
           ...(spec.sessionId ? { resume: spec.sessionId } : {}),
           account: String(spec.accountId || 'default').startsWith('agyswap:') ? 'default' : (spec.accountId || 'default'),
           ...(spec.model ? { model: spec.model } : {}),
           ...(spec.effort ? { effort: spec.effort } : {}),
+          rememberPreferences:false,
           skipPermissions: !spec.guarded,
           trustStartupHooks: !spec.guarded,
+        };
+        const created = await hubApi('/api/term/new', launch).catch(async error => {
+          if (error.status && error.status < 500) throw error;
+          return hubApi('/api/term/launch', launch, 16000).catch(() => { throw error; });
         });
         termId = String(created.id || '');
         if (!termId) throw new Error('Failed to open Hub session');
@@ -145,8 +162,8 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
         if (spec.sessionId && created.sessionId && spec.sessionId !== created.sessionId) {
           throw Object.assign(new Error('열린 대화가 스케줄의 대상 대화와 일치하지 않습니다.'), { code: 'TARGET_MISSING' });
         }
-        if (spec.accountId?.startsWith('agyswap:') && created.account?.id !== spec.accountId) {
-          throw Object.assign(new Error('Antigravity의 현재 로그인 계정이 스케줄 계정과 다릅니다.'), { code: 'ACCOUNT_UNAVAILABLE' });
+        if (spec.accountId && spec.accountId!=='default' && created.account?.id !== spec.accountId) {
+          throw Object.assign(new Error('생성된 세션의 계정이 스케줄에 지정된 계정과 다릅니다.'), { code: 'ACCOUNT_UNAVAILABLE' });
         }
       }
 
@@ -164,9 +181,11 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
         term.meta = { ...term.meta, scheduleRun: record };
       }
       const runPrompt = `${prompt}\n\n${runMarker(spec.runId)}`;
-      await hubApi('/api/term/send', {
-        id: Number(termId), text: runPrompt, submit: true, waitForReady: true, resendIfMissing: true, trustStartupHooks: !spec.guarded,
-      });
+      await require('./schedule-delivery')(hubApi,{
+        deliveryId: createHash('sha256').update('schedule:' + spec.runId).digest('hex'),
+        id: Number(termId), expectedStartedAt: term?.startedAt || term?.meta?.spawnedAt,
+        text: runPrompt, submit: true, waitForReady: true, resendIfMissing: true, trustStartupHooks: !spec.guarded,
+      },entry,deadline,()=>scheduledTurn(spec.runId,termId,entry.sessionId).current!==undefined);
       entry.state = 'running';
       let reply = '';
       while (Date.now() < deadline) {
@@ -266,14 +285,16 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
         const rec = term.meta.scheduleRun;
         const termId = String(term.id);
         const sessionId = hub.termSessionId?.(term) || targetSnapshot?.sessionId;
-        const { reply, pending, completed } = scheduledTurn(id, termId, sessionId);
+        const { reply, pending, completed, current } = scheduledTurn(id, termId, sessionId);
+        if (targetSnapshot?.candidate && current === false) return {state:'uncertain'};
         const info = hub.termInfo?.(term);
         const done = info && !pending && info.turnActive !== true && !info.needsInput && !info.startupBlock &&
           (info.status === 'idle' || completed);
-        if (reply && (term.exited === null ? done : term.exited === 0)) return { state: 'finished', result: {
+        if (reply && !pending && (term.exited === null ? done : term.exited === 0)) return { state: 'finished', result: {
           runId: id, startedAt: rec.startedAt, termId, sessionId, exitCode: 0,
           outcome: 'succeeded', outputSummary: reply.slice(-1500),
         } };
+        if (Number.isInteger(term.exited) && !pending) return {state:'closed'};
         if (term.exited === null && Date.now() < rec.deadline) return { state: 'running', termId, sessionId, startedAt: rec.startedAt };
         return { state: 'uncertain' };
       }
@@ -288,6 +309,8 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
           return { state: 'finished', result: { runId: id, sessionId, startedAt: targetSnapshot.startedAt,
             exitCode: 0, outcome: 'succeeded', outputSummary: reply.text.slice(-1500) } };
         }
+        if (index >= 0 && chat && hub.structuredChat.wait?.(sessionId)) return {state:'running',sessionId,startedAt:targetSnapshot.startedAt};
+        if(index>=0 && chat && ['failed','stopped'].includes(chat.status))return {state:'closed'};
         if (index >= 0) return { state: 'uncertain' };
       }
       if (hub.getPtyHostPid && !hub.getPtyHostPid() && Date.now() - loadedAt < 30000) return { state: 'starting' };

@@ -1,4 +1,4 @@
-function openScheduleForm({ item, projects, capabilities, defaults, apps = [], activateOnSave = false, onSaved = () => {}, onClose }) {
+function openScheduleForm({ item, projects, capabilities, defaults, apps = [], schedules = [], activateOnSave = false, onSaved = () => {}, onClose }) {
   const drawer = openDrawer({
     title: item ? '스케줄 편집' : '스케줄 만들기',
     width: 640,
@@ -39,7 +39,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], a
   const fields = form.elements;
   fields.overlap.value = item?.overlap || 'skip';
   fields.misfire.value = item?.misfire || 'skip';
-  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger);
+  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger, schedules);
   const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target, apps);
   const save = $('[data-schedule-save]', drawer);
   const error = $('[data-form-error]', drawer);

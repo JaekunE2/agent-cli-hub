@@ -79,6 +79,19 @@ const fixture = require('./browser-fixture');
         rev++;
         await poll();
         assert.equal(await page.locator('.chat-working-pill').count(), 0);
+        await page.locator('[data-chat-prompt]:visible').fill('rewritten by CLI');
+        await page.locator('.chat-send-btn:visible').tap();
+        await pending.waitFor();
+        await page.locator('.chat-send-btn:enabled').waitFor();
+        await confirm('rewritten via prompt file');
+        term.status = 'idle';
+        term.turnEndedAt = Date.now();
+        messages.push({ role: 'assistant', text: 'New answer', ts: new Date().toISOString(), codexTurnId: 'turn-next' });
+        rev++;
+        await poll();
+        assert.equal(await pending.count(), 0);
+        assert.equal(await page.locator('.chat-working-pill').count(), 0);
+        delete term.turnEndedAt;
         delete term.turnActive;
       }
       if (agent === 'agy') {

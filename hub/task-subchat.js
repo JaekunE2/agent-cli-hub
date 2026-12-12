@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { cliModelEffortArgs, resolveCliExecutable } = require('./project-plan');
+const { codexStandaloneArgs } = require('./codex-accounts');
 const { readSession } = require('./agy-session');
 const { buildTaskHarnessPrompt } = require('./project-harness');
 
@@ -165,7 +166,7 @@ async function runTaskSubChatTurn({
   let assignedSid = sessionId || '';
   let useStdin = false;
   if (agent === 'codex') {
-    const pre = /plugin-appserver/i.test(exe) ? ['--no-daemon'] : [];
+    const pre = codexStandaloneArgs(exe);
     useStdin = true;
     args = sessionId
       ? [...pre, 'exec', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '--json', ...meArgs, '-o', outFile, 'resume', sessionId, '-']

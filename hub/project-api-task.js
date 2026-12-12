@@ -7,6 +7,14 @@ const { projectApiTarget } = require('./project-providers');
 
 const working = new Set(['working', 'waiting', 'stopping']);
 
+function recordAttempt(projects,projectId,taskId,run,apiState) {
+  if(!run.apiAttemptId)return;
+  projects.remember([{projectId,taskId,agent:run.agent,sessionId:run.apiChatId,attempt:{
+    apiAttemptId:run.apiAttemptId,apiState,startedAt:run.startedAt,model:run.model,
+    ...(['done','failed','uncertain'].includes(apiState) && {endedAt:Date.now()})
+  }}]);
+}
+
 async function startProjectApiTask(hub, project, task, draft, improvement) {
   if (hub.deletingProjects?.has(project.id)) throw new Error('프로젝트 기록을 삭제 중입니다.');
   if (['review', 'merge'].includes(task.stage) || (task.stage === 'done' && !improvement)) throw new Error('현재 상태에서 작업을 시작할 수 없습니다.');
@@ -28,6 +36,8 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
   const latest = projects.list().find(item => item.id === project.id);
   const current = latest?.tasks.find(item => item.id === task.id);
   if (!current || current.stage !== task.stage || latest.cwd !== project.cwd || versionWorkspace(latest, current.version) !== workspace
+    || current.lastRun?.apiAttemptId!==task.lastRun?.apiAttemptId
+    || current.lastRun?.startedAt!==task.lastRun?.startedAt
     || current.version !== task.version || current.worktreePath !== task.worktreePath || JSON.stringify(current.apiExecution) !== JSON.stringify(task.apiExecution)) {
     throw new Error('작업 설정이 변경되었습니다. 다시 시작하세요.');
   }
@@ -37,7 +47,8 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
   const created = same ? previous : chats.create({ ...target, cwd }, { title: task.title, projectModel: target.model, projectEffort: target.effort });
   const chat = chats.load(created.id);
   const autoDispatch = draft._autoDispatch !== false && draft.autoDispatch !== false;
-  const run = { agent: task.apiExecution.agent, source: 'task', apiChatId: chat.id, apiRevision: chat.messages.length,
+  const run = { agent: task.apiExecution.agent, source: 'task',apiAttemptId:require('node:crypto').randomUUID(),
+    model:task.apiExecution.model, apiChatId: chat.id, apiRevision: chat.messages.length,
     ...(!autoDispatch ? { apiWaitingForPrompt: true } : {}),
     startedAt: Date.now(), ...(fileRun ? { fileRunId: fileRun.id } : {}) };
   const deps = current.after.map(id => latest.tasks.find(item => item.id === id))
@@ -48,17 +59,18 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
   projects.save({ ...latest, tasks: latest.tasks.map(item => item.id === task.id ? { ...item, stage: 'doing',
     reviewPaused: false, reviewStatus: '', reviewNote: '', ...(improvement?.newTask ? { autoExclude: false } : {}),
   } : item) }, { taskRun: { taskId: task.id, run }, ...(fileRun ? { fileRun: { ...fileRun, startedAt: run.startedAt } } : {}) });
-  projects.remember([{ projectId: project.id, taskId: task.id, sessionId: chat.id, agent: target.agent }]);
+  recordAttempt(projects,latest.id,task.id,run,autoDispatch?'started':'waiting');
   try { if (autoDispatch) chats.send(chat, { text: prompt, revision: run.apiRevision }, 'project'); }
   catch (error) { pauseApiTask(hub, latest.id, task.id, run, error.message); throw error; }
   hub.overviewStale?.();
   return { id: chat.id, apiChatId: chat.id };
 }
 
-function pauseApiTask(hub, projectId, taskId, run, error) {
+function pauseApiTask(hub, projectId, taskId, run, error, state='failed') {
   const latest = hub.projects.list().find(item => item.id === projectId);
   if (!latest?.tasks.some(task => task.id === taskId && task.stage === 'doing' && task.lastRun?.apiChatId === run.apiChatId
-    && task.lastRun.apiRevision === run.apiRevision)) return;
+    && task.lastRun.apiRevision === run.apiRevision && task.lastRun.apiAttemptId===run.apiAttemptId)) return;
+  recordAttempt(hub.projects,projectId,taskId,run,state);
   hub.projects.save({ ...latest, tasks: latest.tasks.map(task => task.id === taskId
     ? { ...task, reviewPaused: true, reviewStatus: 'error', reviewNote: error } : task) });
   hub.overviewStale?.();
@@ -73,9 +85,10 @@ function settleProjectApiTask(hub, project, task, complete) {
   if (run.apiWaitingForPrompt && view?.messages.length === run.apiRevision) return;
   const reply = view?.messages.slice(run.apiRevision + 1).findLast(message => message.role === 'assistant');
   if (view?.status !== 'done' || !reply?.text?.trim()) {
-    pauseApiTask(hub, project.id, task.id, run, view?.error || 'API 작업의 완료 응답을 확인할 수 없습니다. 작업 대화를 열어 확인하세요.');
+    pauseApiTask(hub, project.id, task.id, run, view?.error || 'API 작업의 완료 응답을 확인할 수 없습니다. 작업 대화를 열어 확인하세요.',view?.status==='failed'?'failed':'uncertain');
     return;
   }
+  recordAttempt(hub.projects,project.id,task.id,run,'done');
   hub.projects.save({ ...project, tasks: project.tasks.map(item => item.id === task.id ? { ...item, lastOutput: reply.text.slice(0, 2000) } : item) });
   return complete(hub, project.id, task.id);
 }

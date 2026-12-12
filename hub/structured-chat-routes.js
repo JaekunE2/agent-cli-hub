@@ -78,15 +78,17 @@ module.exports = function structuredChatRoutes(chats, hub) {
         }
         return reply(200, chats.configure(chat.id, input));
       }
-      if (['send', 'queue'].includes(input.action)) {
-        if (chat.agent === 'local' && input.effort && input.effort !== 'auto' &&
-          !(await servers.efforts(chat.serverId, chat.account)).includes(input.effort)) throw new Error('모델이 지원하는 추론 설정을 선택하세요.');
-        return viewReply(202, input.action === 'queue' ? chats.queue(chat.id, input) : chats.send(chat, input));
+      if (['send','queue','dot-send'].includes(input.action)) {
+        const view=await require('./structured-delivery').deliver(chats,servers,chat,input);
+        return input.action==='dot-send'?reply(202,view):viewReply(202,view);
+      }
+      if(input.action==='receipt') {
+        if(!chat.receipts?.some(r=>r.id===input.deliveryId))return reply(409,{error:'전송 기록을 확인할 수 없습니다.'});
+        return viewReply(200,chats.view(chat));
       }
       if (['queue-remove', 'queue-resume'].includes(input.action)) {
         return viewReply(200, chats.queue(chat.id, input));
       }
-      if (input.action === 'dot-send') return reply(202, chats.send(chat, input, 'dot'));
       if (input.action === 'answer') return viewReply(200, chats.answer(chat, input));
       if (input.action === 'stop') {
         if (input.revision !== chat.messages.length) return reply(409, { error: '대화가 갱신됐습니다. 현재 작업을 확인하세요.' });

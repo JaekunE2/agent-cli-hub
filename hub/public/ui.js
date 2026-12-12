@@ -47,6 +47,8 @@
     arrowUpRight: svg('<path d="M7 17 17 7"/><path d="M7 7h10v10"/>', 13, 2),
     sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 14),
     moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>', 14),
+    font: svg('<path d="M3 19 9 5l6 14M5 14h8M15 9h7m-3.5 0v10"/>',16),
+    server: svg('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h1m-1 9h1"/>',16),
     monitor: svg('<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>', 14),
     bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>', 14),
     layers: svg('<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>', 13),
@@ -74,7 +76,8 @@
 
   function showToast(msg, ms = 4000, tone = 'default', action = null) {
     const host = ensureToastHost();
-    while (host.children.length >= 4) host.firstElementChild.remove();
+    // Toast removal is animated. Evict synchronously so a burst cannot block the UI thread.
+    while (host.children.length >= 4) host.removeChild(host.firstElementChild);
     const n = document.createElement('div');
     n.className = `toast-item${tone === 'danger' ? ' danger' : ''}`;
     n.setAttribute('role', tone === 'danger' ? 'alert' : 'status');
@@ -86,8 +89,10 @@
     const arm = () => { if (ms > 0) timer = setTimeout(() => n.remove(), ms); };
     const disarm = () => { if (timer) { clearTimeout(timer); timer = null; } };
     arm();
-    n.addEventListener('mouseenter', disarm);
-    n.addEventListener('mouseleave', arm);
+    if (action) {
+      n.addEventListener('mouseenter', disarm);
+      n.addEventListener('mouseleave', arm);
+    }
     const origRemove = n.remove.bind(n);
     let removing = false;
     n.remove = () => {
@@ -166,10 +171,13 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `mm-item${it.tone === 'danger' ? ' danger' : ''}`;
-      btn.setAttribute('role', 'menuitem');
+      const toggle = typeof it.checked === 'boolean';
+      btn.setAttribute('role', toggle ? 'menuitemcheckbox' : 'menuitem');
+      if (toggle) btn.setAttribute('aria-checked', String(it.checked));
       btn.tabIndex = -1;
       if (it.disabled) btn.disabled = true;
       btn.innerHTML = `${it.icon || ''}<span>${String(it.label ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))}</span>`;
+      if (toggle) btn.insertAdjacentHTML('beforeend', '<span class="mm-check" aria-hidden="true">' + UI_ICO.check + '</span>');
       btn.onclick = (e) => {
         e.stopPropagation();
         closeMoreMenu();
@@ -377,24 +385,23 @@
     if (!el || typeof onSubmit !== 'function') return;
     let pendingEnter = false;
     let compTimer = null;
-    let lastFireAt = 0;
-    let lastCompEndAt = 0;
+    let composedEnterAt = 0;
     const fire = () => {
-      const now = Date.now();
-      if (now - lastFireAt < 350) return;
-      lastFireAt = now;
+      if (!el.isConnected || el.disabled || el.readOnly) return;
       onSubmit();
     };
     const flush = () => {
-      lastCompEndAt = Date.now();
       if (!pendingEnter) return;
+      composedEnterAt = Date.now();
       pendingEnter = false;
       clearTimeout(compTimer);
       compTimer = null;
       setTimeout(fire, 15);
     };
     el.addEventListener('compositionend', flush);
+    el.addEventListener('compositionstart', () => { composedEnterAt = 0; });
     el.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented) return;
       const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
       if (!isEnter || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) {
         if (e.key !== 'Process') {
@@ -404,15 +411,14 @@
         return;
       }
       e.preventDefault();
-      if (e.repeat) return;
+      // Some IMEs emit a second composing or plain Enter after compositionend.
+      if (e.repeat || Date.now() - composedEnterAt < 180) return;
       if (e.isComposing || e.keyCode === 229 || e.key === 'Process') {
         pendingEnter = true;
         clearTimeout(compTimer);
         compTimer = setTimeout(flush, 80);
         return;
       }
-      // Ignore trailing Enter emitted immediately after Korean IME compositionend
-      if (Date.now() - lastCompEndAt < 180 && Date.now() - lastFireAt < 450) return;
       pendingEnter = false;
       fire();
     });
@@ -539,12 +545,12 @@
     list.push(text);
     lsWrite(k, list.slice(-HISTORY_MAX));
   }
-  function bindPromptHistory(el, key, { onChange, getValue = () => el.value, getHistory = () => [] } = {}) {
+  function bindPromptHistory(el, key, { onChange, getValue = () => el.value, getHistory = () => [], draftScope = '', fallbackDraft } = {}) {
     if (!el || !key) return { sent() {} };
-    const draftKey = `ccd.draft.${key}`;
+    const draftKey = `ccd.draft.${draftScope}${key}`;
     const changed = () => { try { onChange?.(); } catch {} };
     if (!el.value) {
-      const d = lsRead(draftKey, '');
+      const d = lsRead(draftKey, fallbackDraft || '');
       if (typeof d === 'string' && d) { el.value = d; changed(); }
     }
     let pos = -1; // index into the history while browsing, -1 = editing the draft
@@ -583,6 +589,7 @@
       shown = pos === -1 ? '' : el.value;
     }, true);
     return {
+      clearDraft() { lsWrite(draftKey, null); },
       sent(text, { preserveNewerDraft = false } = {}) {
         pos = -1; stash = ''; shown = '';
         rememberPrompt(key, text);

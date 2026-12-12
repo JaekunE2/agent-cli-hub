@@ -70,6 +70,30 @@ test('local replies keep their model when a chat switches models and is reopened
   assert.deepEqual(models(branch.messages), ['model-a']);
 });
 
+test('schedule ticks read a saved reply once and follow changes and removal', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-reply-events-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const service = { accounts: () => [{ id: 'test' }], run(_, text, control) { control.finishText(text); } };
+  const hub = { baseDir: dir };
+  let chats = createStructuredChat(hub, service);
+  const { id } = chats.create({ cwd: dir, agent: 'local', account: 'test' });
+  chats.send(chats.load(id), { text: 'first', revision: 0 });
+  await chats.wait(id);
+  chats = createStructuredChat(hub, service);
+  const chat = chats.load(id);
+  const source = require('../schedule-sources')({ structuredChat: chats });
+  const reads = t.mock.method(fs, 'readFileSync');
+  for (let i=0; i<20; i++) assert.deepEqual(await source('agent', id), [chat.messages.at(-1).id]);
+  assert.equal(reads.mock.calls.filter(c => String(c.arguments[0]).endsWith(id + '.json')).length, 1);
+  reads.mock.restore();
+  chats.send(chat, { text: 'next', revision: 2 });
+  assert.deepEqual(await source('agent', id), []);
+  await chats.wait(id);
+  assert.deepEqual(await source('agent', id), [chat.messages.at(-1).id]);
+  assert.equal(chats.removeLocal(id), 'removed');
+  await assert.rejects(source('agent', id), /찾을 수 없습니다/);
+});
+
 test('structured references persist the selected excerpt and forward it with the question', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-reply-quote-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

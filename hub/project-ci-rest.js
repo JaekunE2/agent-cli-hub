@@ -33,7 +33,7 @@ async function readProjectCiRest(call, head, fetcher) {
     statusCheckRollup.unshift({ name: '추가 CI 검사', status: 'COMPLETED' });
   }
   return { number: pr.number, url: pr.html_url, state: pr.merged_at ? 'MERGED' : pr.state.toUpperCase(),
-    headRefOid: head, statusCheckRollup };
+    isDraft:pr.draft, headRefOid: head, headRefName: branch, statusCheckRollup };
 }
 
 module.exports = { readProjectCiRest };

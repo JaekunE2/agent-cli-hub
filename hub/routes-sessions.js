@@ -20,7 +20,7 @@ const { spawnCli } = require('./project-plan');
 const { listSubagents, readSubagentDetail } = require('./subagent-monitor');
 const { parentSession, transcriptFile } = require('./subagent-files');
 const { isGitWorkspace } = require('./non-git-turn-snapshot');
-const { sessionStartupBlock, codexHookStartupInput, waitForTerminalInput, repairRestoredTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE } = require('./term-manager');
+const { sessionStartupBlock, startupResponse, waitForTerminalInput, repairRestoredTerminalInput, dismissProjectHookMenu, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure } = require('./term-manager');
 const { hasAgyCliConversation } = require('./agy-session');
 const { collectSessionTraces } = require('./session-traces');
 const { readTurnTokens } = require('./codex-token-ledger');
@@ -63,50 +63,72 @@ async function confirmStartupPrompts(hub, term, maxMs, trustHooks) {
   }
   const startedAt = Date.now();
   const deadline = startedAt + maxMs;
-  let trustSent = 0;
-  const hookKeysSent = new Set();
-  let confirmSent = 0;
-  while (Date.now() < deadline && term.exited === null && hub.terms.get(term.id) === term
-    && term._interactiveInputSeq === initialInputSeq) {
+  const read = () => {
     const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
-    const scr = hub.stripAnsi?.(raw) || raw;
+    return hub.stripAnsi?.(raw) || raw;
+  };
+  const current = () => term.exited === null && hub.terms.get(term.id) === term && term._interactiveInputSeq === initialInputSeq;
+  let lastMenu = '', writes = 0;
+  while (Date.now() < deadline && current()) {
+    const scr = read();
     const block = sessionStartupBlock(scr);
-    const hookInput = ['hooks-menu', 'confirmation'].includes(block) && codexHookStartupInput(scr, { trust: trustHooks });
     if (!block) {
-      if (Date.now() - startedAt >= 1500 && hub.inputReady?.(term)) return;
-    } else if (block === 'folder-trust' && trustSent < 3) {
-      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?(?:No\b|Back to Agent Command Center\b)/im.test(scr);
-      if (noSelected) {
-        await term.proc.write('\x1b[A\r').catch(() => {});
-      } else {
-        await term.proc.write('\r').catch(() => {});
+      if (hub.inputReady?.(term) && (writes || Date.now() - startedAt >= 1500)) return;
+    } else if (block !== 'hooks-running') {
+      const data = startupResponse(scr, block, trustHooks);
+      if (!data || writes >= 8) return;
+      const menu = block + scr.trimEnd().split('\n').slice(-12).join('\n');
+      if (menu !== lastMenu) {
+        const result = await term.proc.write(data, () => current() && read() === scr);
+        if (result?.cancelled) continue;
+        if (!result?.ok) throw result?.guardError || new Error(result?.error || 'CLI 초기 설정 입력을 전달하지 못했습니다.');
+        lastMenu = menu;
+        writes++;
+        await hub.sleep(550);
+        continue;
       }
-      trustSent += 1;
-      await hub.sleep(650);
-      continue;
-    } else if (hookInput && !hookKeysSent.has(hookInput)) {
-      hookKeysSent.add(hookInput);
-      await term.proc.write(hookInput).catch(() => {});
-      await hub.sleep(500);
-      continue;
-    } else if (block === 'permission' && confirmSent < 2 &&
-        /(?:Allow Codex to work|Do you want to allow Codex to work) in this (?:folder|workspace)\?/i.test(scr.split('\n').slice(-14).join(' '))) {
-      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
-      await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
-      confirmSent += 1;
-      await hub.sleep(600);
-      continue;
-    } else if (block === 'confirmation' && confirmSent < 2 && (/Press Enter to continue/i.test(scr) || /\bKeep current model\b/i.test(scr) || /Update available/i.test(scr) || (/Bypass Permissions/i.test(scr) && /Yes,\s*I accept/i.test(scr)))) {
-      const noSelected = /^\s*[›❯>]\s*(?:\d+[.)]\s*)?No\b/im.test(scr);
-      await term.proc.write(noSelected ? '\x1b[B\r' : '\r').catch(() => {});
-      confirmSent += 1;
-      await hub.sleep(550);
-      continue;
-    } else if (block === 'login' || block === 'conversation-lock') {
-      return;
     }
     await hub.sleep(350);
   }
+}
+
+async function waitForProjectStartup(hub, t) {
+  const inputSeq = t._interactiveInputSeq;
+  await t._startupConfirmation;
+  const read = () => {
+    const raw = (hub.readTermForInput || hub.readTerm)(t, Math.max(40, t.rows || 0)).join('\n');
+    return hub.stripAnsi?.(raw) || raw;
+  };
+  let handled = false, manual = false;
+  const ready = async () => {
+    if (t.exited !== null || hub.terms.get(t.id) !== t) return true;
+    const screen = read();
+    const block = sessionStartupBlock(screen);
+    const trustHooks = t.meta?.trustStartupHooks === true;
+    if (block && !handled && inputSeq === t._interactiveInputSeq && hub.confirmTerminalStartup
+        && startupResponse(screen, block, trustHooks)) {
+      handled = true;
+      await hub.confirmTerminalStartup(t, { trustHooks });
+      return false;
+    }
+    if (block === 'hooks-menu') {
+      if (inputSeq !== t._interactiveInputSeq) return false;
+      await dismissProjectHookMenu(hub, t, screen);
+      return false;
+    }
+    if (terminalConfirmationMessage(block)) return !manual;
+    return block === 'term-dumb' || (!block && hub.inputReady(t));
+  };
+  let ok = await hub.waitFor(ready, 45000, 600);
+  if (t.exited === null && hub.terms.get(t.id) === t && terminalConfirmationMessage(sessionStartupBlock(read()))) {
+    manual = true;
+    ok = await hub.waitFor(ready, 300000, 600);
+  }
+  if (hub.terms.get(t.id) !== t) return false;
+  const message = submissionBlockMessage(read());
+  if (message) throw new Error(message);
+  if (!ok || t.exited !== null) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
+  return true;
 }
 
 const OV_TTL = 2500;
@@ -126,6 +148,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   const transcriptIndex = new Map();
   const startingTasks = new Set();
   const terminalTrace = require('./terminal-delivery-trace').createTerminalDeliveryTrace();
+  const receiveOnce = require('./terminal-receipts').terminalReceipts(baseDir);
+  const launchOnce = require('./terminal-launch')(hub);
   function discardUnusedProjectTerm(t) {
     if (!t?.meta?.projectAutoClose || t.exited !== null || t.clients?.size || Date.now() - (t.lastHttpViewerAt || 0) < 1500 || t.meta.projectSubmitted
       || t.lastInputAt !== t.meta.spawnedAt || t._interactiveInputSeq || t._promptSubmission || t._projectDispatchPending
@@ -455,7 +479,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   let probeInFlight = null;
   const refreshSystemProbes = () => {
     if (!probeInFlight) {
-      probeInFlight = Promise.all([hub.helperCall({ op: 'list' }), hub.checkUsageServer()])
+      const usage=hub.checkUsageServer();
+      // A slow dashboard must not hold the first session list open.
+      if(hub.usageHealth) void usage.catch(()=>{});
+      probeInFlight = Promise.all([hub.helperCall({ op: 'list' }), hub.usageHealth ? hub.usageHealth().ok : usage])
         .then((res) => { probeCache = res; probeAt = Date.now(); return res; })
         .finally(() => { probeInFlight = null; });
     }
@@ -551,7 +578,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const services = {
       hub: { ok: true, port, pid: process.pid },
       ptyHost: { ok: !!ptyHostPid && hub.pidAlive(ptyHostPid), pid: ptyHostPid || null },
-      usage: { ok: usageOk, url: hub.USAGE_URL, hasLocalServer: fs.existsSync(path.join(hub.USAGE_DIR, 'server.js')) },
+      usage: { ok: usageOk, ...hub.usageHealth?.(), url: hub.USAGE_URL, hasLocalServer: hub.localUsage && fs.existsSync(path.join(hub.USAGE_DIR, 'server.js')) },
       agyQuota: hub.agyEnabled === false ? { ok: false, disabled: true } : { ok: !!hub.agyQuota.get(), refreshing: hub.agyQuota.getFast().refreshing, account: hub.agyQuota.get()?.account || null },
       helper: { ok: !hub.getHelperMissing(), error: hub.getHelperMissing() || null },
     };
@@ -566,6 +593,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         .map(t => ({ kind: 'projects', id: p.id, task: t.id, version: t.version, title: t.title,
           reason: t.reviewStatus === 'merge-blocked' ? '병합 확인 필요' : '프로젝트 검토 대기' }))),
       ...(hub.scheduleAttention?.() || []),
+      ...(hub.chbookActivity?.attention() || []),
       ...(hub.verificationRuns?.attention() || []).flatMap(run => {
         if (run.kind === 'behavior') {
           const task = projectList.find(p => p.id === run.project)?.tasks.find(t => t.id === run.task);
@@ -591,7 +619,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         mtime: chat.updatedAt, status: chat.status }));
     const structuredStates = Object.fromEntries(runningApi.filter(chat => !hidden.has(chat.id))
       .map(chat => [chat.id, chat.status]));
-    return { pluginState, attention, activeApiChats, structuredStates, features: { agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, accountPrefs: accountPrefs.get(), projectRevisions };
+    return { pluginState, attention, activeApiChats, structuredStates, features: { deliveryReceipts: true, deliveryLookup: true, launchReceipts: true, agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, uiRevision:hub.uiRevision, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
   function overviewSnapshot() {
@@ -603,7 +631,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return ovBuilding;
   }
 
-  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false, improvement } = {}) {
+  async function handleStartOrNewTerm(p, req, res, body, send, { trackHandoff = false, continueFileRun = false, improvement, launchStamp } = {}) {
     let b = await body(req);
     const failed = p === '/api/term/new' && b.kind === 'codex' && b.failedTermId
       ? hub.terms.get(String(b.failedTermId)) : null;
@@ -726,7 +754,15 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (existing) {
         const result = await existing.spawnResult;
         if (result?.error) return send(res, 502, { error: 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.' });
-        const info = await existingInfo(existing);
+        let info = await existingInfo(existing);
+        if ((retry || improvement) && info.startupBlock && !existing._projectDispatchPending && hub.confirmTerminalStartup
+            && existing.meta?.trustStartupHooks === true && !existing.meta?.remoteRun) {
+          const screen = (hub.readTermForInput || hub.readTerm)(existing, Math.max(40, existing.rows || 0)).join('\n');
+          if (startupResponse(stripAnsi?.(screen) || screen, info.startupBlock, true)) {
+            await hub.confirmTerminalStartup(existing, { trustHooks: true });
+            info = await existingInfo(existing);
+          }
+        }
         if (result || existing.pid) hub.fileRuns?.recoverStart(existing);
         if (improvement && (info.status === 'busy' || info.needsInput || info.startupBlock || existing._projectDispatchPending
           || existing._promptSubmission || existing._queuedChatSubmitting || queuedChat.items(existing).length)) {
@@ -828,7 +864,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           return send(res, 409, { error: message });
         }
       }
-      b = { kind, cwd: worktree || workspace, title: parentTask ? `${parentTask.title} › ${task.title}` : task.title, skipPermissions: b.skipPermissions !== false, model, effort, resume: typeof b.resume === 'string' ? b.resume.trim() : '', _autoDispatch: b.autoDispatch !== false && b._autoDispatch !== false, _rawPrompt: b._rawPrompt || '' };
+      b = { kind, trustStartupHooks: b.trustStartupHooks, cwd: worktree || workspace, title: parentTask ? `${parentTask.title} › ${task.title}` : task.title, skipPermissions: b.skipPermissions !== false, model, effort, resume: typeof b.resume === 'string' ? b.resume.trim() : '', _autoDispatch: b.autoDispatch !== false && b._autoDispatch !== false, _rawPrompt: b._rawPrompt || '' };
       const parts = parentTask ? [`[상위 작업: ${parentTask.title}]`, parentTask.detail ? parentTask.detail.slice(0, 600) : '', `[서브 개발 작업: ${task.title}]`, task.detail] : [task.title, task.detail];
       const harnessBlock = buildTaskHarnessPrompt(project, task, kind, harnessState);
       if (harnessBlock) parts.push(harnessBlock);
@@ -988,7 +1024,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
     }
     const trustStartupHooks = b.trustStartupHooks === true || (b.trustStartupHooks !== false
-      && b.skipPermissions !== false && (b.fork || !workspaceLaunch));
+      && (b.skipPermissions !== false || !!improvement) && (b.fork || !workspaceLaunch));
     const t = reuseTerm || (remoteLaunch
       ? hub.createTerm({
         cwd: os.homedir(),
@@ -1002,9 +1038,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         parentTermId,
         windowParent,
         agent: b.kind,
-        remoteRun: remoteLaunch.remoteMeta,
+        remoteRun: remoteLaunch.remoteMeta, launchStamp,
       })
-      : hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind, trustStartupHooks }));
+      : hub.createTerm({ cwd, cmd, args, title: b.title || title, ...launchAccount, model: b.model || '', effort: b.effort || '', projectTask, projectPrompt, parentTermId, windowParent, agent: projectTask ? b.kind : undefined, preparedVault, workspaceLaunch, workspaceCli: b.kind, trustStartupHooks, rememberPreferences:b.rememberPreferences, launchStamp }));
     const result = await t.spawnResult;
     if (result?.error || (!result && !reuseTerm)) {
       if (!reuseTerm) hub.terms.delete(t.id);
@@ -1012,13 +1048,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ? 'CLI를 시작하지 못했습니다. 설치 경로를 확인하세요.'
         : '터미널 호스트의 응답이 없습니다. 상태를 확인하세요.', ...(recovery && { delivery: 'not-sent' }) });
     }
-    if (!reuseTerm && !t.startupResult && (b.fork || (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind))
-        || (projectTask && b._autoDispatch && b.skipPermissions !== false))) {
+    if (!remoteLaunch && !reuseTerm && !t.startupResult && (b.fork || (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind))
+        || (projectTask && b._autoDispatch && trustStartupHooks))) {
       autoConfirmBranchStartupPrompts(hub, t, 18000, {
         trustHooks: trustStartupHooks,
-      }).catch(() => {});
+      }).catch(error => console.error('[pty] startup confirmation:', error.message));
     }
-    if (!projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
+    if (b.rememberPreferences !== false && !projectTask && ['claude', 'codex', 'agy'].includes(b.kind) && (b.model !== undefined || b.effort !== undefined || launchAccount?.account?.id)) {
       accountPrefs.save({ account: launchAccount?.account?.id || b.account || '', agent: b.kind, model: b.model || '', effort: b.effort || '' });
     }
     if (recovery) {
@@ -1083,37 +1119,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const rawPrompt = b._rawPrompt;
         t._projectDispatchPending = true;
         t._projectDispatchResult = (async () => {
-          await t._startupConfirmation;
-          let confirmationSeen = false;
-          const readyOrBlocked = async () => {
-            if (t.exited !== null || !hub.terms.has(t.id)) return true;
-            const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-            const block = sessionStartupBlock(scr);
-            if (block === 'hooks-menu') {
-              await dismissProjectHookMenu(hub, t, scr);
-              return false;
-            }
-            if (terminalConfirmationMessage(block)) confirmationSeen = true;
-            if (block === 'term-dumb' || confirmationSeen) return true;
-            return hub.inputReady(t);
-          };
-          let ready = await hub.waitFor(readyOrBlocked, 45000, 600);
-          if (confirmationSeen) {
-            confirmationSeen = false;
-            ready = await hub.waitFor(async () => {
-              const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-              if (terminalConfirmationMessage(sessionStartupBlock(scr))) return t.exited !== null || !hub.terms.has(t.id);
-              return readyOrBlocked();
-            }, 300000, 600);
-          }
-          if (!hub.terms.has(t.id)) return;
-          const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-          const block = sessionStartupBlock(scr);
-          if (block === 'hooks-menu') throw new Error(HOOK_MENU_MESSAGE);
-          const confirmation = terminalConfirmationMessage(block);
-          if (confirmation) throw new Error(confirmation);
-          if (block === 'term-dumb') throw new Error(DUMB_TERMINAL_MESSAGE);
-          if (!ready || t.exited !== null || block) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
+          if (!await waitForProjectStartup(hub, t)) return;
           t._projectHookEscapeSent = false;
           const cli = hub.agentOf(t) || 'claude';
           const dispatchedAt = Date.now();
@@ -1296,33 +1302,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
     t._projectDispatchPending = true;
     (async () => {
-      let confirmationSeen = false;
-      const readyOrBlocked = async () => {
-        if (t.exited !== null || !hub.terms.has(t.id)) return true;
-        const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-        const block = sessionStartupBlock(scr);
-        if (block === 'hooks-menu') { await dismissProjectHookMenu(hub, t, scr); return false; }
-        if (terminalConfirmationMessage(block)) confirmationSeen = true;
-        if (block === 'term-dumb' || confirmationSeen) return true;
-        return hub.inputReady(t);
-      };
-      let ready = await hub.waitFor(readyOrBlocked, 45000, 600);
-      if (confirmationSeen) {
-        confirmationSeen = false;
-        ready = await hub.waitFor(async () => {
-          const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-          if (terminalConfirmationMessage(sessionStartupBlock(scr))) return t.exited !== null || !hub.terms.has(t.id);
-          return readyOrBlocked();
-        }, 300000, 600);
-      }
-      if (!hub.terms.has(t.id)) return;
-      const scr = stripAnsi(hub.readTerm(t, 40).join('\n'));
-      const block = sessionStartupBlock(scr);
-      if (block === 'hooks-menu') throw new Error(HOOK_MENU_MESSAGE);
-      const confirmation = terminalConfirmationMessage(block);
-      if (confirmation) throw new Error(confirmation);
-      if (block === 'term-dumb') throw new Error(DUMB_TERMINAL_MESSAGE);
-      if (!ready || t.exited !== null || block) throw new Error('병합 세션 CLI가 입력을 받을 준비가 되지 않았습니다.');
+      if (!await waitForProjectStartup(hub, t)) return;
       const cli = hub.agentOf(t) || agent;
       const dispatchedAt = Date.now();
       t.meta.projectDelivery = { at: dispatchedAt, digest: fingerprint(rawPrompt) };
@@ -3290,8 +3270,26 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, 200, { rows });
       return true;
     }
+    if (p === '/api/term/delivery' && req.method === 'POST') {
+      const [status,payload]=await receiveOnce(await body(req));
+      send(res,status,payload);
+      return true;
+    }
     if (p === '/api/term/send' && req.method === 'POST') {
-      const b = await body(req); const t = hub.terms.get(String(b.id));
+      const b = await body(req);
+      if (b.deliveryId !== undefined) {
+        const [status, payload] = await receiveOnce(b, async () => {
+          let result;
+          await deliverInput(b, (_res, code, data) => { result = [code, data]; });
+          return result;
+        });
+        send(res, status, payload);
+        return true;
+      }
+      return deliverInput(b, send);
+    }
+    async function deliverInput(b, send) {
+      const t = hub.terms.get(String(b.id));
       const mark = terminalTrace.begin(String(b.id), b.keys?.length ? 'keys' : 'message');
       mark('received');
       const respond = send;
@@ -3353,10 +3351,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
       if (b.waitForReady === true && b.submit && typeof b.text === 'string' && b.text.trim()) {
         try {
-          if (b.trustStartupHooks === true) {
-            await autoConfirmBranchStartupPrompts(hub, t, 18000, { trustHooks: true });
-          }
-          await waitForTerminalInput(hub, t, queueAllowed ? 5000 : undefined, { trustStartupHooks: b.trustStartupHooks === true });
+          const trustStartupHooks = !t.meta?.remoteRun && (b.trustStartupHooks ?? t.meta?.trustStartupHooks) === true;
+          await waitForTerminalInput(hub, t, queueAllowed ? 5000 : undefined, { trustStartupHooks });
         }
         catch (error) {
           if (error instanceof WorkspaceError) throw error;
@@ -3496,10 +3492,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       send(res, status, result);
       return true;
     }
-    if ((p === '/api/term/new' || p === '/api/projects/start') && req.method === 'POST') {
+    if (['/api/term/new', '/api/term/launch', '/api/projects/start'].includes(p) && req.method === 'POST') {
       const draft = await body(req);
       if (p === '/api/projects/start') await startProjectTask(req, res, draft, send);
-      else await handleStartOrNewTerm(p, req, res, async () => draft, send);
+      else if (p === '/api/term/launch' || draft.launchId !== undefined) {
+        const start = async launchStamp => {
+          let result;
+          await handleStartOrNewTerm(p, req, res, async () => draft,
+            (_, code, payload) => { result = [code, payload]; }, { launchStamp });
+          return result;
+        };
+        const [code, payload] = await launchOnce(draft, p === '/api/term/new' ? start : null, local(req));
+        send(res, code, payload);
+      } else await handleStartOrNewTerm(p, req, res, async () => draft, send);
       return true;
     }
     if (p === '/api/term/remote-reattach' && req.method === 'POST') {

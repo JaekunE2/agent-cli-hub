@@ -50,4 +50,8 @@ async function candidateDiff(root, base, commit) {
   return { diff: diff.slice(0, 32000), truncated: diff.length > 32000 };
 }
 
-module.exports = { candidateBaseline, candidateWorktree, commitCandidate, applyCandidate, candidateDiff };
+async function restoreFiles(tree,commit,files) {
+  await git(tree,'--literal-pathspecs','restore','--source='+commit,'--staged','--worktree','--',...files);
+}
+
+module.exports = { restoreFiles, candidateBaseline, candidateWorktree, commitCandidate, applyCandidate, candidateDiff };

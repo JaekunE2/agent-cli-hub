@@ -20,7 +20,7 @@ module.exports = async language => {
       recover: id => evidence.get(id),
     },
   });
-  const cli = { id: 'codex', accountIds: ['default'], accounts: [{ id: 'fixture-work', label: 'Fixture work account' }], available: true };
+  const cli = { id: 'codex', accountIds: ['default'], accounts: [{ id: 'fixture-work', label: 'Fixture work account' }, { id:'second', label:'Second fixture' }], available: true };
   const auth = (req, url) => req.headers['x-token'] === 'fixture' || url.searchParams.get('t') === 'fixture';
   const routes = createScheduleRoutes(() => engine, { cli: [cli], activateOnSave: true }, assert.fail);
   const send = (res, status, body) => {
@@ -53,7 +53,7 @@ module.exports = async language => {
     },
   });
   return {
-    url: app.url, cli, engine,
+    url: app.url, cli, engine, evidence,
     reconnected: () => once(upgrades, 'connected', { signal: AbortSignal.timeout(8000) }),
     disconnect() {
       return Promise.all([...sockets].map(socket => {

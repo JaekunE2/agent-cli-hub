@@ -963,8 +963,12 @@
         const it = issues[Number(fixBtn.dataset.fmFix)];
         if (!it) return;
         if (!p) {
-          if (termCtx?.onInsertPrompt) termCtx.onInsertPrompt(it.fixPrompt, true);
-          else await copyText(it.fixPrompt);
+          fixBtn.disabled = true;
+          try {
+            if (termCtx?.onInsertPrompt) await termCtx.onInsertPrompt(it.fixPrompt, true);
+            else await copyText(it.fixPrompt);
+          } catch (error) { toast(error.message, 5000, 'danger'); }
+          finally { fixBtn.disabled = false; }
           return;
         }
         fixBtn.disabled = true;

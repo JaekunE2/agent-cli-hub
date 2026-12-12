@@ -16,7 +16,21 @@ function mountProjectRunHistory(host, project, task) {
     : current ? run.termId === String(current.id) : run.sessionId === task.lastSessionId;
   const rows = [...runs.values()].sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a))
     || (b.startedAt || b.updatedAt || 0) - (a.startedAt || a.updatedAt || 0));
-  if (!rows.length) return;
+  const attempts = (project.attempts || []).filter(a => a.taskId === task.id).sort((a,b) => b.startedAt - a.startedAt);
+  if (!rows.length && !attempts.length) return;
+  const history = attempts.map(a => {
+    if(a.apiAttemptId){
+      const active=state.structuredStates?.[a.sessionId];
+      const result={started:'시작 요청',waiting:'입력 대기',done:'응답 완료',failed:'실패',uncertain:'완료 확인 필요'}[a.apiState];
+      const label=active && task.lastRun?.apiAttemptId===a.apiAttemptId && !a.endedAt
+        ? projectApiStatusLabel(active) : result;
+      return '<li>'+esc([new Date(a.startedAt).toLocaleString(),'API',providerName(a.agent),a.model,label].filter(Boolean).join(' · '))+'</li>';
+    }
+    const live = state.terms.find(t => String(t.id) === a.termId && t.startedAt === a.startedAt);
+    const result = a.failedLaunch ? '시작 실패' : a.exitCode != null ? '종료 코드 ' + a.exitCode
+      : live?.exited === null ? '연결됨' : '종료 상태 미확인';
+    return '<li>' + esc([new Date(a.startedAt).toLocaleString(), providerName(a.agent), a.model, 't:' + a.termId, result].filter(Boolean).join(' · ')) + '</li>';
+  }).join('');
   const status = { busy: '실행 중', idle: '대기', waiting: '입력 대기', exited: '종료됨', record: '대화 기록' };
   host.innerHTML = `<details class="drw-sec pj-run-history"><summary>실행 이력 · ${rows.length}개</summary><ul>${rows.map(run => {
     const when = run.startedAt || run.updatedAt;
@@ -24,7 +38,7 @@ function mountProjectRunHistory(host, project, task) {
     return `<li><div class="row"><span class="badge${isCurrent(run) ? ' ok' : ''}">${isCurrent(run) ? '현재 실행' : '이전 실행'}</span><span>${esc(status[run.status] || run.status || '대화 기록')}</span></div>
       <div class="ums">${esc(meta)}</div>${when ? `<time class="ums">${run.startedAt ? '시작' : '마지막 활동'} ${esc(new Date(when).toLocaleString())}</time>` : ''}
       <button type="button" class="btn-sm" data-run-term="${esc(run.termId || '')}" data-run-session="${esc(run.sessionId || '')}">대화 열기</button></li>`;
-  }).join('')}</ul></details>`;
+  }).join('')}</ul>${history ? `<details><summary>실행 시도 · ${attempts.length}회</summary><ol class="ums">${history}</ol></details>` : ''}</details>`;
   host.addEventListener('click', event => {
     const button = event.target.closest('[data-run-session]');
     if (!button) return;

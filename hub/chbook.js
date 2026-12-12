@@ -159,4 +159,4 @@ function createCHBookManager({ dir }) {
   return { ensureIssued, saveConfig, reissueId, buildLaunchUrl, ping };
 }
 
-module.exports = { createCHBookManager };
+module.exports = { createCHBookManager, DEFAULT_CHBOOK_URL };

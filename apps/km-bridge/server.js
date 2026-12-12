@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { deployRoot, exePath, exeDir, root, port, controlFile, runPs } = require('./runtime');
+const { kmBase, deployRoot, exePath, exeDir, root, port, controlFile, runPs } = require('./runtime');
 const { version } = require('./app.json');
 
 const files = {
@@ -58,6 +58,8 @@ function getSelfNetworkInfo() {
 
   for (const [name, list] of Object.entries(ifaces)) {
     if (!Array.isArray(list)) continue;
+    // Internal VM switches have private addresses but cannot route to the other PC.
+    if (/^vEthernet \((?:Default Switch|WSL\b|Windows Sandbox|Sandbox|DockerNAT)|^(?:VirtualBox Host-Only|VMware Network Adapter|Loopback)/i.test(name)) continue;
     for (const item of list) {
       if (item.family !== 'IPv4' || item.internal) continue;
       if (isTailscaleIp(item.address, name)) {
@@ -125,7 +127,9 @@ async function callEngine(controlPort, endpoint) {
     method: 'POST',
     signal: AbortSignal.timeout(1500),
   });
-  return res.json();
+  const result = await res.json();
+  if (!res.ok || !result.ok) throw new Error(result.error || 'KM Bridge 엔진이 설정을 적용하지 못했습니다.');
+  return result;
 }
 
 async function launchEngine() {
@@ -208,6 +212,7 @@ async function writeClientInstaller(dir, udpPort, tcpFilePort) {
 
   const ps1 = [
     '$ErrorActionPreference = "Stop"',
+    'if (Get-Process KmBridge -ErrorAction SilentlyContinue) { throw "기존 KM Bridge를 트레이에서 종료한 후 다시 설치하세요." }',
     '$dir = $PSScriptRoot',
     '$exe = Join-Path $dir "KmBridge.exe"',
     'if (-not (Test-Path $exe)) { Write-Host "KmBridge.exe 를 찾을 수 없습니다: $exe" -ForegroundColor Red; exit 1 }',
@@ -215,7 +220,6 @@ async function writeClientInstaller(dir, udpPort, tcpFilePort) {
     `if (-not (Get-NetFirewallRule -DisplayName 'KmBridge UDP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -DisplayName 'KmBridge UDP' -Direction Inbound -Protocol UDP -LocalPort ${udpPort} -Action Allow | Out-Null }`,
     `if (-not (Get-NetFirewallRule -DisplayName 'KmBridge File TCP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -DisplayName 'KmBridge File TCP' -Direction Inbound -Protocol TCP -LocalPort ${tcpFilePort} -Action Allow | Out-Null }`,
     'Write-Host "[2/3] 작업 스케줄러(KmBridge-Client) 등록..."',
-    'Stop-Process -Name KmBridge -Force -ErrorAction SilentlyContinue',
     'Start-Sleep -Milliseconds 400',
     'Register-ScheduledTask -TaskName "KmBridge-Client" `',
     '  -Action (New-ScheduledTaskAction -Execute $exe -WorkingDirectory $dir) `',
@@ -238,8 +242,8 @@ async function writeClientInstaller(dir, udpPort, tcpFilePort) {
 async function applyConfig(payload) {
   const portNum = Number(payload.port) || 49150;
   const controlPort = Number(payload.controlPort) || 49151;
-  if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
-    throw new Error('UDP 포트는 1024~65535 사이여야 합니다.');
+  if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65533) {
+    throw new Error('UDP 포트는 1024~65533 사이여야 합니다.');
   }
   const defaultBt = String(payload.btName || 'M1300Q').trim() || 'M1300Q';
   const rawTargets = Array.isArray(payload.targets) ? payload.targets : [];
@@ -263,6 +267,26 @@ async function applyConfig(payload) {
   }
 
   await fs.mkdir(exeDir, { recursive: true });
+  const release = path.join(kmBase, 'dist', 'KmBridge.exe');
+  const clientExe = !process.env.KM_BRIDGE_EXE && await fs.access(release).then(() => true, () => false)
+    ? release : exePath;
+  const self = getSelfNetworkInfo();
+  if (!self.recommendedIps.length) throw new Error('사용 가능한 LAN 또는 Tailscale 주소가 없습니다.');
+  const folders = new Set(['a-pc']);
+  const seen = new Set();
+  for (const target of targets) {
+    const folder = sanitizeFolderName(target.Name).toLowerCase();
+    if (folders.has(folder) || /[. ]$/.test(folder)) throw new Error('대상 PC 폴더 이름을 구분해 주세요.');
+    folders.add(folder);
+    for (const ip of target.Ips) {
+      if (seen.has(ip) || self.recommendedIps.includes(ip)) throw new Error('중복 또는 내 PC 주소를 대상에서 제외해 주세요.');
+      seen.add(ip);
+    }
+  }
+  const before = await readHostConfig();
+  if ((before.port !== portNum || before.controlPort !== controlPort) && (await getEngineStatus(before.controlPort)).online) {
+    throw new Error('포트를 변경하려면 트레이에서 엔진을 종료한 후 적용해 주세요.');
+  }
   const filePort = portNum + 2;
   const hostJson = {
     Role: 'host',
@@ -275,7 +299,6 @@ async function applyConfig(payload) {
   await fs.writeFile(hostConfigPath(), JSON.stringify(hostJson, null, 2) + '\n', 'utf8');
 
   // 각 Client PC용 배포 폴더(kmbridge.json + KmBridge.exe + install.bat)도 함께 생성/갱신
-  const self = getSelfNetworkInfo();
   const exeExists = await fs.access(exePath).then(() => true, () => false);
   for (const t of targets) {
     const cDir = path.join(deployRoot, sanitizeFolderName(t.Name));
@@ -292,7 +315,7 @@ async function applyConfig(payload) {
     if (exeExists) {
       const targetExe = path.join(cDir, 'KmBridge.exe');
       if (path.resolve(targetExe) !== path.resolve(exePath)) {
-        await fs.copyFile(exePath, targetExe).catch(() => {});
+        await fs.copyFile(clientExe, targetExe);
       }
     }
   }

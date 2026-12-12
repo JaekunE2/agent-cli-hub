@@ -147,6 +147,8 @@ test('Claude exposes failed test names without the raw test output', async t => 
   ));
   await index.updateFile(file);
   const doc = index.get('claude-work-fixture');
+  assert.deepEqual(require('../schedule-agent-event').completed({index,terms:new Map()},doc.id),[String(doc.completedReply)]);
+  assert.match(doc.completedReply,/^\d+$/);
   const record = doc.msgs.at(-1).workResult;
   assert.deepEqual(record.files.map(item => item.path), ['src/app.js']);
   assert.deepEqual(record.checks, [{ command: 'npm test', count: null, failed: true, failureNames: ['shows the results'],
@@ -172,6 +174,8 @@ test('Antigravity binds edit confirmations and background tests to the completed
   ));
   await index.updateFile(file);
   const doc = index.get('agy-work-fixture');
+  assert.deepEqual(require('../schedule-agent-event').completed({index,terms:new Map()},doc.id),[String(doc.completedReply)]);
+  assert.match(doc.completedReply,/^\d+$/);
   const record = doc.msgs.at(-1).workResult;
   assert.equal(doc.msgs.at(-1).text, 'Done.');
   assert.deepEqual(record.files.map(item => item.path), ['styles.css']);

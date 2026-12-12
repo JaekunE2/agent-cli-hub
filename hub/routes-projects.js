@@ -373,26 +373,7 @@ function createProjectRoutes(hub) {
   async function handleProjectRoutes(p, url, req, res, body, send, authed) {
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
     if (p === '/api/projects/candidates' && ['GET', 'POST'].includes(req.method)) {
-      const project = projects.list().find(item => item.id === url.searchParams.get('project'));
-      const task = project?.tasks.find(item => item.id === url.searchParams.get('task'));
-      if (!task || !hub.projectCandidates) { send(res, 404, { error: '비교할 작업 카드를 찾을 수 없습니다.' }); return true; }
-      try {
-        const candidate = url.searchParams.get('candidate');
-        if (req.method === 'GET' && candidate) {
-          send(res, 200, await hub.projectCandidates.diff(project, task, candidate)); return true;
-        }
-        if (req.method === 'POST') {
-          if (!require('./schedule-api-input').localAccess(req)) {
-            send(res, 403, { error: '후보 실행과 적용은 Hub가 설치된 PC에서 시작하세요.' }); return true;
-          }
-          const input = await require('./verification-runs').readVerificationBody(req, 4096);
-          if (input.action === 'start') await hub.projectCandidates.start(project, task, input);
-          else if (input.action === 'apply') await hub.projectCandidates.apply(project, task, input);
-          else { send(res, 400, { error: '후보 비교 요청을 확인하세요.' }); return true; }
-        }
-        send(res, 200, hub.projectCandidates.view(project, task));
-      } catch (error) { send(res, error.status || 409, { error: error.cmd ? '후보 비교에 사용할 Git 작업 폴더를 확인하세요.' : error.message }); }
-      return true;
+      return require('./candidate-routes')(hub,url,req,res,send);
     }
     if (p === '/api/projects/behavior-verification' && ['GET', 'POST'].includes(req.method)) {
       if (req.method === 'POST' && !require('./schedule-api-input').localAccess(req)) {
@@ -420,6 +401,41 @@ function createProjectRoutes(hub) {
         if (!error.status) throw error;
         send(res, error.status, { error: error.message });
       }
+      return true;
+    }
+    if (p === '/api/projects/review' && req.method === 'POST') {
+      if (!require('./schedule-api-input').localAccess(req)) {
+        send(res,403,{error:'Hub PC에서 리뷰를 관리하세요.'}); return true;
+      }
+      const project = projects.list().find(row => row.id === url.searchParams.get('id'));
+      const taskId = url.searchParams.get('task');
+      const task = project?.tasks.find(row => row.id === taskId);
+      const cwd = task ? task.worktreePath || versionWorkspace(project,task.version) : project?.cwd;
+      if (!cwd || taskId && !task) { send(res,404,{error:'작업 폴더를 확인하세요.'}); return true; }
+      try {
+        const input = await require('./verification-runs').readVerificationBody(req,12000);
+        const watch=hub.forgeWatch;
+        if(input.action==='unwatch' && watch) {
+          watch.configure(project,taskId,cwd,null,false);
+          send(res,200,{stopped:true});
+          return true;
+        }
+        const site = await require('./forge').repository(cwd);
+        const review=await require('./forge-action')(hub,project,cwd,input.action==='watch'?{action:'inspect'}:input,site);
+        if (input.action==='watch') {
+          if(review.reviewError)throw Error(review.reviewError);
+          if(!watch || !review.commit || review.ref?.commit!==review.commit || review.ref.number!==input.number
+            || input.commit!==review.commit || input.base!==review.base || input.branch!==review.branch) throw Error('현재 커밋의 리뷰를 확인하세요.');
+          watch.configure(project,taskId,cwd,review,true);
+        }
+        if(watch) {
+          const row=watch.get(project,taskId);
+          review.watching=!!row;
+          review.watchStale=!!row && (row.commit!==review.commit || row.base!==review.base ||
+            row.number!==review.ref?.number || row.branch!==review.branch || row.version!==project.currentVersion);
+        }
+        send(res,200,review);
+      } catch (err) { send(res,409,{error:err.message}); }
       return true;
     }
     if (p === '/api/projects/ci' && ['GET', 'POST'].includes(req.method)) {
@@ -1324,7 +1340,7 @@ function createProjectRoutes(hub) {
       if (req.method === 'GET') {
         for (const t of hub.terms.values()) if (t.meta?.projectTask) hub.rememberProjectTerm(t);
         const list = projects.list().map((pr) => ({
-          ...pr, sessionIds: projects.records(pr.id), sessionRuns: projectSessionRuns(hub, pr),
+          ...pr, sessionIds: projects.records(pr.id), sessionRuns: projectSessionRuns(hub, pr), attempts: projects.attempts?.(pr.id),
           tokens: projects.tokenSummary(pr.id, (sid) => index.get(sid)?.tokens), subChats: projects.allSubChats(pr.id), resources: projects.getResources(pr.id),
         }));
         send(res, 200, { projects: list, defaultCwd: PROJECTS_DIR, harness: hub.projectHarness.get() });
@@ -1500,6 +1516,10 @@ function createProjectRoutes(hub) {
         if (req.method === 'POST') {
           const b = await body(req);
           const cwd = resolveCwd(b.id, b.cwd);
+          if (p === '/api/git/range') {
+            if (!require('./schedule-api-input').localAccess(req)) { send(res, 403, { error: '로컬 PC에서 적용하세요.' }); return true; }
+            send(res, 200, await require('./git-range').applyRange(cwd, b, gitCheckpoints)); return true;
+          }
           if (p === '/api/git/stage') { send(res, 200, await gitCheckpoints.stageFile(cwd, b.file, { all: !!b.all })); return true; }
           if (p === '/api/git/unstage') { send(res, 200, await gitCheckpoints.unstageFile(cwd, b.file)); return true; }
           if (p === '/api/git/revert-file') { send(res, 200, await gitCheckpoints.revertFile(cwd, b.file, { untracked: !!b.untracked })); return true; }

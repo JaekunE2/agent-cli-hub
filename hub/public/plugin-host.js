@@ -576,8 +576,13 @@ HubPlugins.register({
         <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">📘 CHBook</h2>
         <span style="flex:1"></span>
         <span id="chbExtSlot"></span>
+        ${['127.0.0.1','localhost','[::1]'].includes(location.hostname) ? '<button id="chbActivity" class="btn-sm">에이전트 활동</button>' : ''}
       </div>`);
       const v = $('#view');
+      const activity = $('#chbActivity');
+      if (activity && typeof openCHBookActivity !== 'function') activity.hidden = true;
+      if (activity) activity.onclick = () => openCHBookActivity();
+      if (activity && !activity.hidden && state.sel.id === 'inbox') openCHBookActivity();
       if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
       try {
         const cfg = await api('/api/chbook/config');

@@ -152,24 +152,34 @@ function mountConsoleScreen(hostEl, { pid, gen, s, chatHost = null }) {
     viewTimer = setTimeout(tick, 1000);
   };
   const sendKey = async (k) => {
-    await api('/api/console/send', { method: 'POST', body: { pid, keys: [k] } });
-    setTimeout(tick, 150);
+    try {
+      await sendTerminalAction('/api/console/send', { pid, keys: [k] });
+      if (fullEl.isConnected) setTimeout(tick, 150);
+    } catch (error) { toast(error.message, 5000, 'danger'); }
   };
   const cAttCtl = createAttachmentStrip($('#cAttStrip', fullEl), s?.cwd);
   const sendText = async () => {
     if (cAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
-    const paths = cAttCtl.takePaths();
+    const button = $('#btnSend', fullEl);
+    if (button.disabled) return;
+    const files = cAttCtl.snapshot();
     const raw = inp.value;
-    const text = [...paths, raw].filter(Boolean).join(' ');
-    inp.value = ''; fitInp();
-    inpHist?.sent(raw);
-    const r = await api('/api/console/send', { method: 'POST', body: text ? { pid, text, submit: true } : { pid, keys: ['enter'] } });
-    if (!r.ok) alertBar(r.error);
-    setTimeout(tick, 150);
+    const text = [...files.map(file => quotePath(file.path)), raw].filter(Boolean).join(' ');
+    button.disabled = true;
+    button.textContent = '전송 중…';
+    try {
+      await sendTerminalAction('/api/console/send', text ? { pid, text, submit: true } : { pid, keys: ['enter'] });
+      cAttCtl.discard(files);
+      if (inp.value === raw) { inp.value = ''; fitInp(); }
+      inpHist?.sent(raw, { preserveNewerDraft: true });
+      if (fullEl.isConnected) setTimeout(tick, 150);
+    } catch (error) { toast(error.message, 5000, 'danger'); }
+    finally { button.disabled = false; button.textContent = '터미널 전송'; }
   };
   if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(inp, sendText);
-  const inpHist = window.bindPromptHistory?.(inp, s?.sessionId || `con:${pid}`, { onChange: fitInp });
+  const inpHist = window.bindPromptHistory?.(inp, s?.sessionId || `con:${pid}`, { onChange: fitInp, draftScope: 'console:' });
   inp.onkeydown = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) return;
     if (e.key === 'Escape') { e.preventDefault(); sendKey('esc'); return; }
     if (!inp.value && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Tab')) {
@@ -260,7 +270,7 @@ function viewConsole() {
       sessionId: sid || '',
       onInsertPrompt: async (txt, submit) => {
         if (submit) {
-          await api('/api/console/send', { method: 'POST', body: { pid, text: txt, submit: true } });
+          await sendTerminalAction('/api/console/send', { pid, text: txt, submit: true });
           toast('콘솔 창에 수정 지시를 전달했습니다');
         } else {
           await copyText(txt);
@@ -324,6 +334,12 @@ function viewConsole() {
 }
 
 const PTY_KEYS = { enter: '\r', esc: '\x1b', tab: '\t', 'shift+tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', 'ctrl+c': '\x03' };
+async function sendTerminalAction(endpoint, body) {
+  const result = await api(endpoint, { method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(45000) });
+  if (!result?.ok) throw new Error(result?.error || '입력 전달을 확인하지 못했습니다.');
+  return result;
+}
+
 async function copyText(text) {
   if (!text) return toast('복사할 내용이 없습니다');
   try {
@@ -570,7 +586,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     inputChain = inputChain.then(async () => {
       if (!current() || exited) return;
       if (!httpReady) throw new Error('터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
-      await api(streamPath, { method: 'POST', body: { id: termId, ...payload }, requireOk: true });
+      await api(streamPath, { method: 'POST', body: { id: termId, ...payload }, signal: AbortSignal.timeout(10000), requireOk: true });
       if (payload.data) {
         lastHttpInputAt = Date.now();
         refreshOutput();
@@ -592,8 +608,16 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const send = (data) => {
     if (!current() || !visible()) return false;
+    if (data.length > 400_000) {
+      toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
+      return false;
+    }
     if (!exited && httpReady) {
       if (pendingInput.length + data.length > 400_000) flushInput();
+      if (pendingInput.length + data.length > 400_000) {
+        toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
+        return false;
+      }
       pendingInput += data;
       if (/[\r\n\x03]/.test(data)) flushInput();
       else inputTimer ??= setTimeout(flushInput, 16);
@@ -664,6 +688,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
           resize();
         });
       } else if (reply.data) screen?.write(reply.data);
+      if (reply.data) chatHost?._notifyOutput?.();
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
     } catch (error) {
@@ -708,10 +733,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     socket.onopen = () => {
       clearTimeout(timeout);
       if (!current()) { try { socket.close(); } catch {} return; }
+      // Finish already accepted HTTP keystrokes before switching transports.
+      if (polling && (inputInFlight || pendingInput)) { socket.close(); return; }
       if (upgradeFromPoll && ws && ws !== socket) { try { ws.close(); } catch {} }
       ws = socket;
       if (!embedded) xws = socket;
       opened = true;
+      clientIncident('WebSocket', termId, '연결됨');
       polling = false;
       httpReady = false;
       awaitingSnapshot = true;
@@ -744,11 +772,12 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         chatHost?._notifyOutput?.();
       }
     };
-    socket.onclose = () => {
+    socket.onclose = event => {
       clearTimeout(timeout);
       if (!current() || exited) return;
+      clientIncident('WebSocket', termId, '연결 종료 · ' + event.code);
       if (upgradeFromPoll && socket !== ws) {
-        if (httpReady) retryWsTimer = setTimeout(() => connect(true), 10_000);
+        if (polling) retryWsTimer = setTimeout(() => connect(true), 10_000);
         return;
       }
       awaitingSnapshot = false;
@@ -845,13 +874,15 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   let lastTermSentAt = 0;
   const submit = async () => {
     const submitBtn = $('#tsend', fullEl);
-    if (termSubmitting || submitBtn.disabled) return;
+    if (termSubmitting || submitBtn.disabled) return toast('이전 입력을 전송 중입니다.');
+    if (exited) return toast('종료된 터미널입니다. 세션을 재개해 주세요.', 4000, 'danger');
     if (slash?.dispatch()) return;
     slash?.close();
     const typed = tin.value;
     const nativeCommand = slash?.native(typed.trim());
     if (!nativeCommand?.tui && !dockCollapsed && tAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
-    const attPaths = !nativeCommand?.tui && !dockCollapsed ? tAttCtl.takePaths() : [];
+    const files = !nativeCommand?.tui && !dockCollapsed ? tAttCtl.snapshot() : [];
+    const attPaths = files.map(file => quotePath(file.path));
     const v = [...attPaths, typed].filter(Boolean).join(' ');
     const sendText = nativeCommand
       ? (attPaths.length
@@ -865,36 +896,33 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       return;
     }
     if (v === lastTermSentText && now - lastTermSentAt < 1500) {
-      tin.value = '';
-      fitTin();
-      return;
+      return toast('방금 보낸 내용입니다. 다시 보내려면 잠시 후 Enter를 누르세요.');
     }
     termSubmitting = true;
     lastTermSentText = v;
     lastTermSentAt = now;
-    tin.value = '';
-    fitTin();
-    tinHist?.sent(typed);
     submitBtn.disabled = true;
+    submitBtn.textContent = '전송 중…';
     const cursor = chatSendCursor(chatHost);
     try {
       const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
-      const r = await api('/api/term/send', { method: 'POST', body: {
-        id: termId, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+      const r = await sendTerminalAction('/api/term/send', {
+        id: termId, expectedStartedAt: t?.startedAt, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
         nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
-      } });
-      if (!r.ok) throw new Error(r.error);
-      if (r.queued) void refreshOverview();
+      });
+      tAttCtl.discard(files);
+      if (tin.value === typed) { tin.value = ''; fitTin(); }
+      tinHist?.sent(typed, { preserveNewerDraft: true });
+      if (r.queued) { toast('전송 대기열에 추가했습니다.'); void refreshOverview(); }
       else if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
-      tin.value = [v, tin.value].filter(Boolean).join('\n');
-      fitTin();
       toast(err.message, 5000, 'danger');
       return;
     } finally {
       termSubmitting = false;
       submitBtn.disabled = false;
+      submitBtn.textContent = '터미널 전송';
     }
     if (nativeCommand?.tui && !IS_MOBILE) screen?.focus();
   };
@@ -912,11 +940,12 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     };
   }, submit) : null;
   // after the slash picker, so an open picker keeps ↑/↓ for its own list
-  const tinHist = window.bindPromptHistory?.(tin, resolveTermSessionId(t) || `term:${termId}`, { onChange: fitTin });
+  const tinHist = window.bindPromptHistory?.(tin, resolveTermSessionId(t) || `term:${termId}`, { onChange: fitTin, draftScope: 'terminal:' });
   $('#tsend', fullEl).onclick = submit;
   $('#tArt', fullEl).onclick = () => pickArtifact((abs) => insert(quotePath(abs)));
   if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(tin, submit);
   tin.onkeydown = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) return;
     if (e.key === 'Escape') { e.preventDefault(); send(PTY_KEYS.esc); if (!IS_MOBILE) screen?.focus(); return; }
     if (!tin.value) {
@@ -967,7 +996,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   setTimeout(() => {
     if (gen !== viewGen) return;
     resize();
-    if (IS_MOBILE || document.querySelector('.drw-backdrop, dialog[open]')) return;
+    if (!current() || !visible() || IS_MOBILE || document.querySelector('.drw-backdrop, dialog[open]') || document.activeElement?.matches('input, textarea, [contenteditable=true]')) return;
     if (chatHost) $('textarea', chatHost.parentElement)?.focus();
     else screen?.focus();
   }, 60);
@@ -1009,7 +1038,7 @@ function viewTerm() {
   const runtimeTitle = [t?.account?.label, modelInfo].filter(Boolean).join(' · ');
   setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
-    <div class="session-meta">${sessionOriginButton(t?.branch)}${branchTagHTML(t?.branch)}${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
+    <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
     `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="터미널 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
@@ -1049,8 +1078,6 @@ function viewTerm() {
       }
       return;
     }
-    if (openSessionOrigin(e.target)) return;
-    if (e.target.closest('#btnRenameTerm')) return doRenameTerm();
     const bp = e.target.closest('#btnBackProject');
     if (bp) {
       const project = state.sel.project || pj?.id || t?.projectTask?.projectId;
@@ -1090,6 +1117,7 @@ function viewTerm() {
     if (more) {
       e.stopPropagation();
       return openMoreMenu(more, [
+        sessionAccountItem(more, sid, String(id)),
         t?.cwd ? (!IS_REMOTE
           ? {
               label: `탐색기에서 폴더 열기 (${base(t.cwd) || t.cwd})`,
@@ -1128,7 +1156,7 @@ function viewTerm() {
       sessionId: artSid || sid || '',
       onInsertPrompt: async (txt, submit) => {
         if (submit) {
-          await api('/api/term/send', { method: 'POST', body: { id: t.id, text: txt, submit: true } });
+          await sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, text: txt, submit: true });
           toast('터미널에 수정 지시를 전달했습니다');
           select(state.sel, 'dock', true);
         } else {

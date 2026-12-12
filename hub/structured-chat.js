@@ -10,12 +10,19 @@ const { levels } = require('./local-llm-servers');
 const { normalizeLocalFolders } = require('./structured-local-folders');
 const { imageReferences } = require('./structured-local-images');
 const { formatMessageQuote } = require('./structured-message-quote');
+const { remember } = require('./structured-delivery');
 const { publishStructuredReply } = require('./project-structured-reply');
 const { beginReplyChanges, requestPattern } = require('./project-reply-changes');
 
 const validId = id => typeof id === 'string' && /^chat-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
 const busyStatuses = new Set(['working', 'waiting', 'stopping']);
 const visibleTools = tools => tools?.filter((tool, index) => tool.outcome === 'failed' || index >= tools.length - 10);
+
+function completedReply(chat) {
+  const reply = chat.messages.at(-1);
+  return chat.status === 'done' && !chat.pendingQuestions?.length && reply?.role === 'assistant' && !reply.error
+    ? reply.id || null : null;
+}
 
 function createStructuredChat(hub, service = providers(hub)) {
   const dir = path.join(hub.baseDir, 'data', 'structured-chat');
@@ -24,8 +31,19 @@ function createStructuredChat(hub, service = providers(hub)) {
   const listeners = new Map();
   let summaries;
   const nativeIds = new Map();
+  // Schedule ticks need only the reply ID. Keep watched chats current after durable saves.
+  const watchedReplies = new Map();
+  function completedReplyId(id) {
+    if (!watchedReplies.has(id)) {
+      const chat = load(id);
+      if (!chat || chat.id !== id) return undefined;
+      watchedReplies.set(id, completedReply(chat));
+    }
+    return watchedReplies.get(id);
+  }
   const save = chat => {
     writeJsonAtomic(file(chat.id), chat);
+    if (watchedReplies.has(chat.id)) watchedReplies.set(chat.id, completedReply(chat));
     summaries?.set(chat.id, summary(chat));
     if (chat.nativeId) nativeIds.set(chat.id, chat.nativeId);
   };
@@ -36,7 +54,7 @@ function createStructuredChat(hub, service = providers(hub)) {
     status: busyStatuses.has(status) && !active.has(id) ? 'uncertain' : status, ...(branch ? { branch } : {}),
   });
   const view = chat => ({
-    ...summary(chat), messages: chat.messages, revision: chat.messages.length, messageReferences: true,
+    ...summary(chat), messages: chat.messages, revision: chat.messages.length, messageReferences: true, deliveryReceipts:true,
     effort: chat.effort, workspaceDirs: chat.workspaceDirs || [], fullFolderAccess: chat.fullFolderAccess === true, phase: active.get(chat.id)?.phase || '',
     queue: chat.queue?.map(({ id, text }) => ({ id, text })),
     tools: visibleTools(active.get(chat.id)?.tools), toolCount: active.get(chat.id)?.tools?.length || 0,
@@ -161,7 +179,7 @@ function createStructuredChat(hub, service = providers(hub)) {
     }
     return { text: text.trim() ? text : '첨부한 이미지를 설명해 주세요.', effort, imagePaths: images, ...(reference ? { quote: reference } : {}) };
   }
-  function send(chat, input, origin) {
+  function send(chat, input, origin, receipt) {
     const { revision } = input;
     if (active.has(chat.id)) throw new Error('이미 작업 중입니다.');
     if (!fs.existsSync(file(chat.id))) throw new Error('구조화 채팅을 찾을 수 없습니다.');
@@ -173,6 +191,7 @@ function createStructuredChat(hub, service = providers(hub)) {
     chat.title ||= text.trim().split('\n')[0].slice(0, 100);
     const message = { id: randomUUID(), role: 'user', text, ...(quote ? { quote } : {}), ...(chat.agent === 'local' ? { ts: Date.now() } : {}),
       ...(images.length ? { imagePaths: images } : {}), ...(origin ? { origin } : {}) };
+    remember(chat,receipt);
     chat.messages.push(message);
     Object.assign(chat, { status: 'working', error: '', updatedAt: Date.now() });
     const run = { chat, text: '', stopping: false };
@@ -231,20 +250,24 @@ function createStructuredChat(hub, service = providers(hub)) {
     try { return send(chat, { ...next, revision: chat.messages.length }, next.origin); }
     catch (error) { chat.queue.unshift(next); throw error; }
   }
-  function queue(id, input, origin) {
+  function queue(id, input, origin, receipt) {
     const chat = load(id);
     if (chat?.agent !== 'local') throw new Error('로컬 LLM 대화를 찾을 수 없습니다.');
     chat.queue ||= [];
     if (input.action === 'queue-remove') {
       chat.queue = chat.queue.filter(item => item.id !== input.queueId);
+      save(chat);
     } else if (input.action === 'queue-resume') {
       return startQueued(chat);
     } else {
-      if (!active.has(id) && !chat.queue.length) return send(chat, { ...input, revision: chat.messages.length }, origin);
+      if (!active.has(id) && !chat.queue.length) return send(chat, { ...input, revision: chat.messages.length }, origin,receipt);
       if (chat.queue.length >= 10) throw new Error('대기 메시지는 최대 10개까지 추가할 수 있습니다.');
+      const previous=chat.receipts;
       chat.queue.push({ id: randomUUID(), ...prepare(chat, input), ...(origin && { origin }) });
+      remember(chat,receipt);
+      try { save(chat); }
+      catch(error) { chat.queue.pop();chat.receipts=previous;throw error; }
     }
-    save(chat);
     publish(chat);
     publishStructuredReply(hub, chat.id, origin, 'queued');
     return view(chat);
@@ -332,9 +355,10 @@ function createStructuredChat(hub, service = providers(hub)) {
     fs.unlinkSync(file(id));
     summaries?.delete(id);
     nativeIds.delete(id);
+    watchedReplies.delete(id);
     return 'removed';
   }
-  return { create, load, list, view, send, queue, fork, configure, answer, stop, subscribe, removeLocal, accounts: service.accounts, localAvailable: service.localAvailable,
+  return { create, load, list, completedReplyId, view, send, queue, fork, configure, answer, stop, subscribe, removeLocal, accounts: service.accounts, localAvailable: service.localAvailable,
     activeStates: () => Object.fromEntries([...active].map(([id, run]) => [id, run.chat.status])),
     completedChats: since => list().filter(chat => chat.updatedAt > since && ['done', 'failed', 'stopped'].includes(chat.status)),
     activeChats: () => [...active.values()].map(({ chat }) => ({ ...summary(chat), status: chat.status })),
@@ -342,4 +366,4 @@ function createStructuredChat(hub, service = providers(hub)) {
     nativeIds: () => { if (!summaries) list(); return new Set(nativeIds.values()); } };
 }
 
-module.exports = { createStructuredChat, validId };
+module.exports = { createStructuredChat, validId, completedReply };

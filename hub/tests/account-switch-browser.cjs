@@ -2,7 +2,13 @@
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch();
+  const app = await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},(url,req,res)=>{
+    if(url.pathname!=='/api/overview') return false;
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({terms:[{id:'1',claude:true,agent:'claude',title:'Test',sessionId:'fixture',exited:null}],consoles:[],live:[]}));
+    return true;
+  });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const calls = [];
@@ -17,21 +23,23 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.route('**/api/switch/candidates?*', route => route.fulfill({ json: {
       sourceAgent: 'claude', candidates: [{ id: 'gpt-test', agent: 'codex', label: 'GPT test', usable: true, current: false, best: false, weekly: 5 }],
     } }));
-    await page.goto(process.env.HUB_URL || 'http://127.0.0.1:7777/');
+    await page.goto(app.url);
     await page.waitForFunction(() => typeof switchRecommended === 'function' && booted && state.terms?.length);
     const id = await page.evaluate(() => {
       const term = state.terms.find(t => t.claude && t.exited === null && t.sessionId);
       select({ kind: 'term', id: term.id }); return term.id;
     });
-    const button = page.locator('[data-session-accounts]');
+    const button = page.locator('#btnTermMore');
+    assert.equal(await page.locator('[data-session-accounts]').count(), 0);
     const accountAction = async name => {
       await button.click();
+      await page.getByRole('menuitem', { name:'계정 · CLI', exact:true }).click();
       await page.getByRole('menuitem', { name, exact: true }).click();
     };
     const recommend = () => accountAction('추천 계정으로 계속');
     await button.waitFor();
     await recommend();
-    await page.waitForFunction(() => !document.querySelector('[data-session-accounts]').disabled);
+    await page.waitForFunction(() => !document.querySelector('#btnTermMore').disabled);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].termId, id);
     assert.equal(calls[0].sameAgentOnly, true);
@@ -40,11 +48,11 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     response = { ok: false, busy: true };
     page.once('dialog', d => d.dismiss());
     await recommend();
-    await page.waitForFunction(() => !document.querySelector('[data-session-accounts]').disabled);
+    await page.waitForFunction(() => !document.querySelector('#btnTermMore').disabled);
     assert.equal(calls.length, 2); // cancellation must not send interrupt=true
     response = { ok: false, error: 'test' };
     await page.evaluate(async () => {
-      const b = document.querySelector('[data-session-accounts]');
+      const b = document.querySelector('#btnTermMore');
       await Promise.all([switchRecommended('double-click-test', '', b), switchRecommended('double-click-test', '', b)]);
     });
     assert.equal(calls.length, 3);
@@ -61,8 +69,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(await page.locator('#swGo').isEnabled(), true);
     await page.locator('[data-drw-close]').first().click();
     await page.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await button.isVisible(), false);
-    await page.locator('[data-session-views]').click();
+    await button.click();
     await page.getByRole('menuitem', { name: '계정 · CLI', exact: true }).click();
     await page.getByRole('menuitem', { name: '추천 계정으로 계속', exact: true }).waitFor();
     await page.keyboard.press('Escape');
@@ -70,5 +77,5 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(overflow, false);
     if (process.env.HUB_SCREENSHOT) await page.screenshot({ path: process.env.HUB_SCREENSHOT });
     console.log('PASS visible buttons, same-agent continuation payload, busy cancel, duplicate click, success and delivery failure, manual selection, mobile layout');
-  } finally { await browser.close(); }
+  } finally { await browser.close(); await app.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

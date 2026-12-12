@@ -229,13 +229,13 @@ function loadPjCollapse() {
 function savePjCollapse(map) {
   try { localStorage.setItem(PJ_COLLAPSE_KEY, JSON.stringify(map)); } catch {}
 }
-function isTaskCollapsed(projectId, taskId) {
-  return !!loadPjCollapse()[`${projectId}:t:${taskId}`];
+function isTaskCollapsed(projectId, taskId, fallback = false) {
+  return !!(loadPjCollapse()[`${projectId}:t:${taskId}`] ?? fallback);
 }
-function toggleTaskCollapsed(projectId, taskId) {
+function toggleTaskCollapsed(projectId, taskId, collapsed = isTaskCollapsed(projectId, taskId)) {
   const map = loadPjCollapse();
   const k = `${projectId}:t:${taskId}`;
-  if (map[k]) delete map[k]; else map[k] = 1;
+  map[k] = collapsed ? 0 : 1;
   savePjCollapse(map);
   return !!map[k];
 }

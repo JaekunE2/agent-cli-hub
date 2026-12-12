@@ -140,9 +140,9 @@ function matchesChatRecord(entry, message, row, agy = false) {
   return !!actual && [entry.text, entry.submittedText].some(text => chatPromptKey(text, agy) === actual);
 }
 
-function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, cursor = chatSendCursor(container) }) {
+function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, sending = false, cursor = chatSendCursor(container) }) {
   if (!container) return null;
-  const entry = { ...cursor, termId, consolePid, text, submittedText: submittedText || text,
+  const entry = { ...cursor, termId, consolePid, text, sending, submittedText: submittedText || text,
     until: Date.now() + 30000 };
   (container._liveChatHints ||= []).push(entry);
   container._triggerPoll?.();
@@ -627,14 +627,26 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       confirmedPendingRows.add(row);
     });
     container._liveChatHints = pending;
-    const hint = pending[0];
-    const recent = pending.some(item => item.until > Date.now());
+
     const lastUser = nonTool.findLastIndex(m => m.role === 'user');
     const finalReply = nonTool.slice(lastUser + 1).findLast(m =>
       m.role === 'assistant' && (m.codexTurnId || (m.workResult && !m.workResult.pending)));
     const finalAt = Date.parse(finalReply?.ts);
-    const finishedTurn = !!finalReply && termRead?.turnActive !== true && !(termRead?.lastInputAt > finalAt)
-      && (!hint || finalAt >= hint.sentAt - 999);
+    // A completed turn may contain a rewritten prompt (e.g. a file reference).
+    // Only retire an accepted hint with a new user row and a subsequent final answer.
+    const userRow = messages?.findLastIndex(message => message.role === 'user') ?? -1;
+    const idleFinal = !!finalReply && termRead?.turnActive !== true && !(termRead?.lastInputAt > finalAt);
+    if (idleFinal && userRow >= 0 && !confirmedPendingRows.has(base + userRow)) {
+      const candidates = pending.filter(item => !item.sending && finalAt >= item.sentAt
+        && isNewChatRecord(item, messages[userRow], base + userRow));
+      if (candidates.length === 1 && termRead?.turnEndedAt >= candidates[0].sentAt) {
+        pending.splice(pending.indexOf(candidates[0]), 1);
+        confirmedPendingRows.add(base + userRow);
+      }
+    }
+    const hint = pending[0];
+    const recent = pending.some(item => item.until > Date.now());
+    const finishedTurn = idleFinal && (!hint || finalAt >= hint.sentAt);
     const working = rawBusy && !finishedTurn;
     if (working) {
       if (!wasWorking) {
@@ -671,7 +683,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
     }
 
-    const interactive = parseInteractivePrompt(termRead?.ok ? (termRead.inputLines || termRead.lines) : conLines);
+    const interactive = termRead?.startupHandling ? null : parseInteractivePrompt(termRead?.ok ? (termRead.inputLines || termRead.lines) : conLines);
     const awaitingReply = !hint && !working && !wasWorking && !finishedTurn && !interactive && !termRead?.startupBlock
       && !!(lt || conPid) && tail?.role === 'user' && tailTs > (termRead?.turnEndedAt || 0)
       && tailTs >= ((termRead?.startedAt || lt?.startedAt || 0) - 999) && Date.now() - tailTs < 120000;
@@ -695,14 +707,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     // Keep last preview steady throughout the active turn so live bubble height never collapses & jumps
     const preview = freshPreview || lastPreviewText;
 
-    const canImmediate = !!(hint && activeWorking && (lt || conPid));
+    const canImmediate = !!(hint && !hint.sending && activeWorking && (lt || conPid));
     const hasScreen = !!(showLiveScreen && preview);
     const hasToggle = !!preview;
     const liveAction = !awaitingReply && window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
     lastLiveAction = liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
     window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: activeWorking, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
-    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text]), activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
+    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text, item.sending]), activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
     const wasNearBottom = stickyBottom || (container.scrollHeight - container.scrollTop - container.clientHeight < 120);
 
     if (modeKey === lastLiveMode) {
@@ -731,7 +743,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       ? `<div class="msg user msg-pending"><div class="msg-bubble">${pending.map(item => {
         const reference = window.messageQuote.parse(item.text);
         return `<div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? item.text))}</div>`;
-      }).join('')}</div><div class="msg-meta"><span>${activeWorking ? '전송됨 · 응답 대기 중' : '대화 기록 반영 대기 중'}</span>${canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : ''}</div></div>`
+      }).join('')}</div><div class="msg-meta"><span>${hint.sending ? '전송 중…' : activeWorking ? '전송됨 · 응답 대기 중' : '대화 기록 반영 대기 중'}</span>${canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : ''}</div></div>`
       : '';
     const toggleBtn = hasToggle
       ? `<button type="button" class="ghost btn-sm" data-live-toggle style="min-height:22px;height:22px;font-size:11px;padding:0 7px">${showLiveScreen ? '터미널 출력 숨기기' : '터미널 출력 보기'}</button>`
@@ -782,7 +794,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         liveHost.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
         try {
           const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
-          const baseBody = target.lt ? { id: target.lt.id } : { pid: target.conPid };
+          const baseBody = target.lt ? { id: target.lt.id, expectedStartedAt: target.lt.startedAt } : { pid: target.conPid };
           const r = await api(endpoint, { method: 'POST', body: { ...baseBody, keys } });
           if (r && r.ok === false) throw new Error(r.error || '선택 전달에 실패했습니다.');
           if (writeText) {
@@ -845,7 +857,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         try {
           const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
           const baseBody = target.lt ? { id: target.lt.id } : { pid: target.conPid };
-          await api(endpoint, { method: 'POST', body: { ...baseBody, keys: ['esc'] } });
+          await sendTerminalAction(endpoint, { ...baseBody, expectedStartedAt: target.lt?.startedAt, keys: ['esc'] });
           toast('작업 중단(Esc)을 요청했습니다');
           container._triggerPoll?.();
         } catch (er) {
@@ -867,7 +879,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         immBtn.textContent = '전송 중…';
         try {
           const r = target.lt
-            ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, text: curHint.text, submit: true, immediate: true, resendIfMissing: true, clearDraft: true } })
+            ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, expectedStartedAt: target.lt.startedAt, text: curHint.text, submit: true, immediate: true, resendIfMissing: true, clearDraft: true } })
             : await api('/api/console/send', { method: 'POST', body: { pid: target.conPid, text: curHint.text, submit: true, immediate: true, resendIfMissing: true } });
           if (r?.error) throw new Error(r.error);
           curHint.until = Date.now() + 30000;
@@ -896,11 +908,19 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (!url) return m;
     return `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${trail}`;
   });
-  let inFlight;
+  let inFlight, queuedRefresh;
   let outputTimer;
+  const flushRefresh = () => {
+    queuedRefresh = null;
+    return tick(true);
+  };
   const tick = (force = false) => {
     if (gen !== viewGen || !container.isConnected) return Promise.resolve();
-    if (inFlight) return force ? inFlight.then(() => tick(true)) : inFlight;
+    if (inFlight) {
+      if (!force) return inFlight;
+      // Multiple events during a read need one fresh snapshot after it finishes.
+      return queuedRefresh ??= inFlight.then(flushRefresh, flushRefresh);
+    }
     clearTimeout(chatPollTimer);
     clearTimeout(outputTimer);
     outputTimer = null;

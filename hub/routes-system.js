@@ -305,6 +305,16 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
+    if (p === '/api/chbook/activity') {
+      if (!hub.chbookActivity) { send(res, 503, { error: '운영 Hub에서 지원합니다.' }); return true; }
+      if (!require('./schedule-api-input').localAccess(req)) { send(res, 403, { error: '로컬 Hub에서 확인하세요.' }); return true; }
+      try {
+        res.setHeader('Cache-Control','no-store');
+        const result = req.method === 'POST' ? await hub.chbookActivity.action(await body(req)) : hub.chbookActivity.view();
+        send(res, 200, result);
+      } catch (error) { send(res, 400, { error:error.message }); }
+      return true;
+    }
     if (p === '/api/chbook/config' && req.method === 'GET') {
       if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
       const data = await hub.chbook.ensureIssued({ syncRemote: false });
@@ -328,6 +338,27 @@ function createSystemRoutes(hub) {
       if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
       const data = await hub.chbook.ping();
       send(res, data.ok ? 200 : 502, data);
+      return true;
+    }
+    if (p === '/api/dots/relay/recovery' && ['GET','POST'].includes(req.method)) {
+      const local=require('./schedule-api-input').localAccess(req);
+      if (!local && req.method==='POST') {send(res,403,{error:'로컬 Hub에서 확인하세요.'});return true;}
+      try {
+        const state=req.method==='POST'?hub.dotsRecovery.configure((await body(req)).enabled):hub.dotsRecovery.status();
+        send(res,200,{...state,local});
+      } catch(e) {send(res,409,{error:e.message});}
+      return true;
+    }
+    if (p === '/api/dots/relay/diagnose' && req.method === 'POST') {
+      send(res,200,await require('./dots-diagnostics')(hub));
+      return true;
+    }
+    if (p.startsWith('/api/dots/relay/')) {
+      try {
+        const result = await require('./dots-relay-proxy')(hub,p.slice('/api/dots/relay'.length),
+          req.method,req.method === 'POST' ? await body(req) : {});
+        send(res,200,result);
+      } catch (err) { send(res,502,{error:err.message}); }
       return true;
     }
     if (p === '/api/dots/app' && req.method === 'GET') {
@@ -458,45 +489,7 @@ function createSystemRoutes(hub) {
       '고정 간격의 trigger는 {"kind":"interval","everyMinutes":60}입니다.',
     ].join('\n');
 
-    const startDotReplyRelay = async ({ replyTermId, codexHome = '', dotId = '' }) => {
-      const tid = String(replyTermId || '').replace(/^t:/i, '').trim();
-      if (!tid || !hub.dots) return false;
-      const before = await hub.dots.getMessages({ codexHome, dotId, limit: 8, fresh: true }).catch(() => null);
-      const prevIds = new Set((before?.messages || []).filter((m) => m.from === 'dot').map((m) => m.id));
-      const localBase = hub.localBaseUrl?.() || `http://127.0.0.1:${req.socket?.localPort || 7777}`;
-      const localToken = hub.localToken?.() || req.headers['x-token'] || '';
-      return () => {
-        let tries = 0;
-        const maxTries = 30; // ~90s
-        const timer = setInterval(async () => {
-          tries++;
-          try {
-            const targetTerm = hub.terms.get(tid) || [...hub.terms.values()].find((x) => String(x.id) === tid);
-            if (!targetTerm || targetTerm.exited !== null) { clearInterval(timer); return; }
-            const cur = await hub.dots.getMessages({ codexHome, dotId, limit: 8, fresh: true });
-            const newDotMsgs = (cur?.messages || []).filter((m) => m.from === 'dot' && !prevIds.has(m.id));
-            if (newDotMsgs.length) {
-              clearInterval(timer);
-              const latest = newDotMsgs[newDotMsgs.length - 1];
-              const relayText = `[ChatGPT Dot(${cur.name || 'Dot'}) 답장]\n${latest.text}`;
-              if (localToken) {
-                await fetch(`${localBase}/api/term/send`, {
-                  method: 'POST',
-                  headers: { 'x-token': localToken, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: Number(targetTerm.id), text: relayText, submit: true, resendIfMissing: true }),
-                  signal: AbortSignal.timeout(15000),
-                }).catch(() => {});
-              } else {
-                targetTerm.write?.(`${relayText}\r`);
-              }
-              return;
-            }
-          } catch {}
-          if (tries >= maxTries) clearInterval(timer);
-        }, 3000);
-        timer.unref?.();
-      };
-    };
+    const startDotReplyRelay = input => require('./dots-reply')(hub,input,dotsSessions);
 
     if (p === '/api/dots/send' && req.method === 'POST') {
       const b = await body(req);
@@ -549,7 +542,7 @@ function createSystemRoutes(hub) {
         try { dotsSessions.share(String(b.replyTermId), true, { by: 'user', title: tm?.title || '' }); } catch {}
       }
       if (data.ok && typeof armRelay === 'function') armRelay();
-      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, relayingTo: data.ok && b?.replyTermId ? String(b.replyTermId) : '' });
+      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, relayingTo: data.ok && armRelay && b?.replyTermId ? String(b.replyTermId) : '' });
       return true;
     }
     if (p === '/api/dots/guide' && req.method === 'GET') {
@@ -634,7 +627,7 @@ function createSystemRoutes(hub) {
         if (typeof armRelay === 'function') armRelay();
       }
       const contextMode = referenceOnly ? 'reference' : (isFirst ? 'initial' : 'followup');
-      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, contextMode, relayingTo: data.ok && shouldRelay ? String(t.id) : '' });
+      send(res, data.ok ? 200 : 400, { ...data, guideVersion: DOT_GUIDE_VERSION, contextMode, relayingTo: data.ok && armRelay && shouldRelay ? String(t.id) : '' });
       return true;
     }
     async function executeDotDispatch(b = {}, reqObj = req, bindJob) {

@@ -11,7 +11,7 @@ const { serve: serveFile, kindOf } = require('./artifacts');
 const { windowParentOf } = require('./window-parent');
 
 module.exports = function research(d) {
-  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl, dispatchPrompt } = d;
+  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl, dispatchPrompt } = d;
   const resumes = new Map(); // dir -> [timestamps]
   const lastNudge = new Map(); // dir -> ms
   const woke = new Map(); // dir -> ms of last wake-up
@@ -33,10 +33,13 @@ module.exports = function research(d) {
   }
   async function sendTo(loc, text) {
     if (loc.term) {
-      // A bare write + '\r' 350 ms later left long [AUTOPILOT] texts sitting unsubmitted in Claude's input box
-      // (12-01, t:54), which then blocked every later `ccd send`. Use the hub's checked submission first.
-      if (dispatchPrompt) { try { await dispatchPrompt(loc.term, text); return true; } catch {} }
-      loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true;
+      try {
+        await dispatchPrompt(loc.term, text);
+        return true;
+      } catch (error) {
+        log(loc.term.research, 'could not confirm terminal delivery: ' + error.message);
+        return false;
+      }
     }
     if (loc.console) {
       await helperCall({ op: 'send', pid: loc.console.id, text });
@@ -46,11 +49,6 @@ module.exports = function research(d) {
     }
     return false;
   }
-  const ready = (t) => {
-    const s = readTerm(t, 40).join('\n');
-    return !/trust this folder|Do you trust/i.test(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|^\s*[>❯]\s*$/m.test(s);
-  };
-
   function spawnDirector(dir, st, { resume, message, windowParent }) {
     const cap = String(hc().autopilot?.stop_hook_block_cap ?? 200);
     const args = [...(resume && st.director_session_id ? ['--resume', st.director_session_id] : []), '--dangerously-skip-permissions'];
@@ -62,31 +60,9 @@ module.exports = function research(d) {
     }
     const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir, windowParent });
     t.research = dir;
-    (async () => {
-      let trusted = false;
-      for (let i = 0; i < 90 && t.exited === null; i++) {
-        await sleep(700);
-        // The folder was scaffolded by the harness from its own template at the user's
-        // request (dashboard "new research"), so its workspace-trust prompt is answered
-        // here — only for harness projects (research/state.json exists), only once.
-        if (!trusted && /trust this folder/i.test(readTerm(t, 40).join('\n')) && fs.existsSync(path.join(dir, 'research', 'state.json'))) {
-          // The default is "No, exit". Only press Enter once the cursor is confirmed on
-          // "Yes, I trust" — an arrow key sent before the menu takes input can land as a bare Esc.
-          await sleep(1200);
-          for (let k = 0; k < 6 && t.exited === null; k++) {
-            const scr = readTerm(t, 40).join('\n');
-            if (!/trust this folder/i.test(scr)) break;
-            if (/❯\s*Yes, I trust/i.test(scr)) { t.proc.write('\r'); trusted = true; log(dir, 'accepted workspace trust for harness project folder'); break; }
-            t.proc.write('\x1b[B'); await sleep(800);
-          }
-          if (!trusted) log(dir, 'could not confirm the trust choice; left the prompt for the user');
-          trusted = true; // never retry blindly
-          continue;
-        }
-        if (ready(t)) { await sleep(800); t.proc.write(message); await sleep(SUBMIT_DELAY); t.proc.write('\r'); log(dir, `director ${resume ? 'resumed' : 'started'} in t:${t.id}`); return; }
-      }
-      log(dir, `director t:${t.id} never became ready`);
-    })();
+    sendTo({ term: t }, message).then(delivered => {
+      if (delivered) log(dir, `director ${resume ? 'resumed' : 'started'} in t:${t.id}`);
+    });
     return t;
   }
 

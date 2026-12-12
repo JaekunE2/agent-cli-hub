@@ -8,6 +8,7 @@ const projectModelEffortFields = `<div class="pj-me-grid">
 const FALLBACK_CLI_OPTIONS = {
   codex: {
     models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra (gpt-6.3-astra)' },
       { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol (gpt-6.2-sol)' },
       { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra (gpt-6.2-astra)' },
       { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (gpt-6.1-terra)' },

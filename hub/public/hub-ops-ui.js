@@ -222,7 +222,7 @@
         if (openBtn) {
           const ev = shown[Number(openBtn.dataset.ibOpen)];
           if (ev?.onOpen) {
-            if (typeof closeDrawer === 'function') closeDrawer();
+            drw.close();
             ev.onOpen();
             syncInboxBadge();
           }
@@ -235,12 +235,12 @@
   function openMultiMonitor() {
     const runningTerms = () => (state.terms || []).filter((t) => t.exited === null);
     let selectedIds = runningTerms().slice(0, 4).map((t) => String(t.id));
-    let tab = 'grid';
+    let tab = 'grid', draft = '', sending = false;
     let pollTimer = null;
 
     const drw = openDrawer({
       title: '멀티 세션 관제 & 병렬 비교',
-      width: 980,
+      width: 980, focus: true,
       bodyHTML: '<div id="hubMultiMonitorHost"></div>',
       onClose: () => { if (pollTimer) clearInterval(pollTimer); },
     });
@@ -253,12 +253,12 @@
       await Promise.all(cards.map(async (pre) => {
         const tid = pre.dataset.mmScreen;
         try {
-          const r = await api(`/api/term/read?id=${encodeURIComponent(tid)}&n=14`);
+          const r = await api(`/api/term/read?id=${encodeURIComponent(tid)}&lines=14`, { requireOk: true });
           if (!pre.isConnected) return;
           const lines = Array.isArray(r?.lines) ? r.lines.join('\n').trim() : '';
           pre.textContent = lines || '(출력 대기 중)';
           pre.scrollTop = pre.scrollHeight;
-        } catch {}
+        } catch (error) { pre.textContent = `화면을 읽을 수 없습니다. ${error.message}`; }
       }));
     };
 
@@ -266,7 +266,7 @@
       if (!host.isConnected) { if (pollTimer) clearInterval(pollTimer); return; }
       const terms = runningTerms();
       selectedIds = selectedIds.filter((id) => terms.some((t) => String(t.id) === id));
-      if (!selectedIds.length && terms.length) selectedIds = terms.slice(0, 4).map((t) => String(t.id));
+      draft = host.querySelector('#mmComparePrompt')?.value ?? draft;
 
       const pickerHtml = `<div class="ops-chips">
         ${terms.map((t) => {
@@ -302,11 +302,11 @@
 
       const compareHtml = `<div class="ops-stack">
         <div class="ums" style="margin:0">위에서 선택한 ${selectedTerms.length}개 세션(예: Claude · Codex · AGY)에 동일한 프롬프트를 병렬 전송해 결과를 비교합니다.</div>
-        <textarea id="mmComparePrompt" rows="4" placeholder="선택한 모든 세션에 동시에 보낼 프롬프트를 입력하세요…"></textarea>
+        <textarea id="mmComparePrompt" aria-label="병렬 비교 프롬프트" rows="4" placeholder="선택한 모든 세션에 동시에 보낼 프롬프트를 입력하세요…"></textarea>
         <div class="row" style="justify-content:flex-end;gap:8px">
           <button type="button" class="primary" data-mm-broadcast ${selectedTerms.length ? '' : 'disabled'}>선택 세션 ${selectedTerms.length}곳에 동시 전송</button>
         </div>
-        <div id="mmBroadcastStatus" class="ums"></div>
+        <div id="mmBroadcastStatus" class="ums" role="status"></div>
       </div>`;
 
       host.innerHTML = `<div class="ops-stack">
@@ -321,7 +321,10 @@
         ${tab === 'grid' ? gridHtml : compareHtml}
       </div>`;
 
+      const input = host.querySelector('#mmComparePrompt');
+      if (input) input.value = draft;
       host.onclick = async (e) => {
+        if (sending) return;
         const tabBtn = e.target.closest('[data-mm-tab]');
         if (tabBtn) { tab = tabBtn.dataset.mmTab; return render(); }
         if (e.target.closest('[data-mm-refresh]')) return refreshScreens();
@@ -335,26 +338,43 @@
         }
         const openBtn = e.target.closest('[data-mm-open]');
         if (openBtn) {
-          if (typeof closeDrawer === 'function') closeDrawer();
+          drw.close();
           return select({ kind: 'term', id: openBtn.dataset.mmOpen }, 'split');
         }
         const escBtn = e.target.closest('[data-mm-esc]');
         if (escBtn) {
-          await api('/api/term/send', { method: 'POST', body: { id: escBtn.dataset.mmEsc, keys: ['esc'] } }).catch(() => {});
-          toast(`t:${escBtn.dataset.mmEsc}에 Esc를 전송했습니다`);
+          const id = escBtn.dataset.mmEsc;
+          escBtn.disabled = true;
+          try {
+            await sendTerminalAction('/api/term/send', { id, keys: ['esc'], expectedStartedAt: terms.find(t => String(t.id) === id)?.startedAt });
+            toast(`t:${id}에 Esc를 전송했습니다`);
+          } catch (error) { toast(error.message, 5000, 'danger'); }
+          finally { escBtn.disabled = false; }
           return;
         }
         if (e.target.closest('[data-mm-broadcast]')) {
           const prompt = host.querySelector('#mmComparePrompt')?.value?.trim() || '';
           if (!prompt) return toast('전송할 프롬프트를 입력하세요.');
           const statusEl = host.querySelector('#mmBroadcastStatus');
-          if (statusEl) statusEl.textContent = `${selectedTerms.length}개 세션에 병렬 전송 중…`;
-          const results = await Promise.allSettled(selectedTerms.map((t) =>
-            api('/api/term/send', { method: 'POST', body: { id: t.id, text: prompt, submit: true, clearDraft: true } })
+          sending = true;
+          input.readOnly = true;
+          host.querySelector('[data-mm-broadcast]').disabled = true;
+          statusEl.textContent = `${selectedTerms.length}개 세션에 병렬 전송 중…`;
+          const results = await Promise.allSettled(selectedTerms.map(t =>
+            sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, text: prompt, submit: true, clearDraft: true })
           ));
-          const okCount = results.filter((r) => r.status === 'fulfilled' && r.value?.ok).length;
-          if (statusEl) statusEl.textContent = `전송 완료: 성공 ${okCount}/${selectedTerms.length}개 세션`;
-          toast(`병렬 전송 완료 (${okCount}/${selectedTerms.length} 성공)`);
+          sending = false;
+          const failed = selectedTerms.filter((_, i) => results[i].status === 'rejected');
+          if (failed.length) {
+            selectedIds = failed.map(t => String(t.id));
+            render();
+            const errors = results.flatMap((r, i) => r.status === 'rejected' ? [`t:${selectedTerms[i].id} · ${r.reason.message}`] : []);
+            const status = host.querySelector('#mmBroadcastStatus');
+            if (status) status.textContent = '접수를 확인하지 못한 세션만 선택했습니다. 재전송 전에 대화를 확인하세요. ' + errors.join(' / ');
+            return;
+          }
+          toast(`병렬 전송 완료 (${selectedTerms.length}개 세션)`);
+          input.value = '';
           tab = 'grid';
           render();
         }
@@ -408,7 +428,7 @@
     drw?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-ops-preset]');
       if (!btn) return;
-      if (typeof closeDrawer === 'function') closeDrawer();
+      drw.close();
       applyLayoutPreset(btn.dataset.opsPreset);
     });
   }

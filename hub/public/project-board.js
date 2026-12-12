@@ -49,13 +49,14 @@ function projectBoard(p) {
   const taskIds = new Set(p.tasks.map((t) => t.id));
   // Show ONLY top-level tasks on the Kanban board; subtasks are shown inside the parent task's Detail Drawer when clicked!
   const topTasks = p.tasks.filter((t) => !(t.parentId && taskIds.has(t.parentId)));
+  const compactDone = topTasks.filter(t => t.stage === 'done').length > 5;
   const card = (t) => {
     const subs = p.tasks.filter((x) => x.parentId === t.id);
     const subDone = subs.filter((x) => x.stage === 'done').length;
     const k = typeof taskKindOf === 'function' ? taskKindOf(t) : 'dev';
     const chatCnt = (p.subChats?.[t.id] || []).length;
     const menuAria = `${t.title} 메뉴`;
-    const collapsed = typeof isTaskCollapsed === 'function' && isTaskCollapsed(p.id, t.id);
+    const collapsed = typeof isTaskCollapsed === 'function' && isTaskCollapsed(p.id, t.id, compactDone && t.stage === 'done' && !marks?.has(t.id));
     const mark = marks?.get(t.id);
     return `<article class="pj-task${t.autoExclude ? ' is-auto-off' : ''}${collapsed ? ' is-collapsed' : ''}${mark ? ' is-plan-applied' : ''}" draggable="true" data-task="${esc(t.id)}" data-kind="${esc(k)}">
       <div class="row" style="justify-content:space-between;gap:6px">
@@ -129,7 +130,7 @@ function projectBoard(p) {
     if (colBtn) {
       e.stopPropagation();
       const tid = colBtn.dataset.toggleCollapse;
-      const next = toggleTaskCollapsed(p.id, tid);
+      const next = toggleTaskCollapsed(p.id, tid, colBtn.getAttribute('aria-expanded') === 'false');
       const cardEl = colBtn.closest('[data-task]');
       if (cardEl) cardEl.classList.toggle('is-collapsed', next);
       colBtn.textContent = next ? '▸' : '▾';

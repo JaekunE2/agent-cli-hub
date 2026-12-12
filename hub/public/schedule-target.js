@@ -36,6 +36,7 @@ function scheduleTargetFields() {
     <div class="sch-grid-2" data-sch-cli>
       <label>CLI <select name="cli" required></select></label>
       <label><span data-sch-account-label>계정</span> <select name="accountId" required></select></label>
+      <label hidden>한도 소진 시 대체 계정 <select name="fallbackAccountId"></select></label>
       <label data-sch-local-model hidden>모델 <select name="localModel"></select></label>
     </div>
   </fieldset>`;
@@ -62,7 +63,21 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     if (current !== undefined) select.value = current;
   };
   const selectedProject = () => projects.find(item => item.id === projectId.value);
+  const backup=form.elements.fallbackAccountId;
+  let restoreBackup=previous.fallbackAccountId;
+  function backupOptions() {
+    const primary=accountId.value;
+    const choices=capabilities.find(c=>c.id===cli.value)?.accounts?.filter(a=>a.id!=='default'
+      && a.id!==primary && !(primary==='default' && a.id==='auto-codex')) || [];
+    const off=mode==='app' || hasPickedSession || !['codex','claude'].includes(cli.value) || !choices.length;
+    backup.parentElement.hidden=backup.disabled=off;
+    const desired=restoreBackup || backup.value;
+    restoreBackup='';
+    fill(backup,[['','사용 안 함'],...choices.map(a=>[a.id,a.label])],
+      !off && choices.some(a=>a.id===desired)?desired:'');
+  }
   const models = (current = '', useExisting = false) => {
+    backupOptions();
     const local = cli.value === 'local' && mode !== 'app';
     $('[data-sch-account-label]', form).textContent = local ? '서버' : '계정';
     const server = capabilities.find(item => item.id === 'local')?.accounts?.find(item => item.id === accountId.value);
@@ -318,8 +333,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   referenceDirs.value = (previous.referenceDirs || []).join('\n');
   projectId.onchange = () => { versions(); populateProjectSessions(''); applyPickedSession(projectSessionPick, projSessionHint); };
   version.onchange = () => tasks();
-  cli.onchange = () => accounts();
-  accountId.onchange = () => models();
+  cli.onchange = () => { backup.value=''; accounts(); };
+  accountId.onchange = () => { backup.value=''; models(); };
   sessionPick.onchange = () => applyPickedSession(sessionPick, sessionHint);
   projectSessionPick.onchange = () => applyPickedSession(projectSessionPick, projSessionHint);
   syncMode();
@@ -340,6 +355,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
         : { cwd: cwd.value.trim() }),
       ...sessionFields,
       cli: activePick?.structured ? activePick.cli : cli.value,
+      ...(!activePick && !backup.disabled && backup.value ? {fallbackAccountId:backup.value} : {}),
       accountId: activePick?.structured || activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
       referenceDirs: referenceDirs.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean),
       model: !activePick && cli.value === 'local' ? localModel.value : previous.model, effort: previous.effort,

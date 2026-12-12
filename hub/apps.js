@@ -654,6 +654,7 @@ module.exports = function appsModule(deps = {}) {
     else list.unshift(runObj);
     runs[appId] = list.slice(0, 20);
     saveRuns(runs);
+    deps.onAppRun?.(runObj);
   }
 
   function normalizeApp(input, existing = null) {
@@ -1872,5 +1873,5 @@ module.exports = function appsModule(deps = {}) {
   }
 
   const scheduleOutputs = runs => require('./schedule-app-outputs').scheduleAppOutputs(runs, { loadStore, loadRuns, getAppFiles });
-  return { handle, stop, loadStore, enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs, checkUpdates, listUpdates };
+  return { handle, stop, loadStore, latestRun:id=>loadRuns()[id]?.[0], enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs, checkUpdates, listUpdates };
 };

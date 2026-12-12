@@ -71,10 +71,10 @@ function openStore(file) {
 function validRows({ schedules, runs, manualRequests }) {
   if (schedules.some(item => !item?.id || !Number.isSafeInteger(item.revision) || item.revision < 1 ||
       !['paused', 'active', 'archived'].includes(item.state) || !item.target ||
-      !item.trigger || (item.state === 'active' && !dated(item.nextRunAt)))) return false;
+      !item.trigger || (item.state === 'active' && (item.trigger.kind === 'event' ? item.nextRunAt !== null : !dated(item.nextRunAt))))) return false;
   const scheduleIds = schedules.map(item => item.id);
   const ids = new Set(scheduleIds);
-  if (runs.some(run => !run?.id || !ids.has(run.scheduleId) || !['manual', 'timer'].includes(run.trigger) || !dated(run.slotAt) ||
+  if (runs.some(run => !run?.id || !ids.has(run.scheduleId) || !['manual', 'timer', 'event'].includes(run.trigger) || !dated(run.slotAt) ||
       (!active(run) && (!['succeeded', 'failed', 'skipped', 'cancelled', 'interrupted'].includes(run.status) || !dated(run.finishedAt))))) {
     return false;
   }

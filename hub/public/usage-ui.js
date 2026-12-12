@@ -844,10 +844,10 @@ function paintUsage() {
   if (!u) return replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`);
   if (!u.available) {
     replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="h-empty-card" style="align-items:flex-start;text-align:left;gap:10px">
-      <div class="row" style="gap:8px"><span class="dot busy"></span><b style="font-size:15px">AI 사용량 서버(127.0.0.1:4777)가 현재 꺼져 있습니다</b></div>
+      <div class="row" style="gap:8px"><span class="dot busy"></span><b style="font-size:15px">사용량을 불러오지 못했습니다.</b></div>
       <div class="ums" style="margin:0">${esc(u.error || 'AI 사용량 대시보드에 연결할 수 없습니다.')}</div>
       <div class="row" style="gap:8px;margin-top:4px">
-        <button class="primary" id="btnUsageStartNow">${ICO.play} 사용량 서버 지금 켜기</button>
+        ${computeHubHealth().usageOffline && state.services?.usage?.hasLocalServer ? `<button class="primary" id="btnUsageStartNow">${ICO.play} 사용량 서버 지금 켜기</button>` : ''}
         <button id="btnUsageRetry">${ICO.refresh} 다시 확인</button>
       </div>
     </div></div></div></div>`);
@@ -858,7 +858,7 @@ function paintUsage() {
         try {
           const r = await api('/api/services/usage/start', { method: 'POST', body: {} });
           if (!r.ok) throw new Error(r.error || '시작 실패');
-          toast('AI 사용량 서버(:4777)를 시작했습니다');
+          toast(r.alreadyRunning ? '사용량 서버가 이미 실행 중입니다.' : 'AI 사용량 서버(:4777)를 시작했습니다');
           await Promise.all([refreshOverview(), refreshUsage(true)]);
         } catch (er) {
           toast(er.message, 5000, 'danger');
@@ -984,7 +984,7 @@ function paintUsage() {
   });
   const needsAttention = cards.filter((x) => x.attention).map((x) => x.html).join('');
   const others = cards.filter((x) => !x.attention).map((x) => x.html).join('');
-  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${controls}
+  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${u.stale ? '<p role="status" class="ums">최근 조회에 실패해 마지막으로 확인한 사용량을 표시합니다.</p>' : ''}${controls}
     ${needsAttention ? `<section class="list-sec usage-attention"><h2>확인이 필요한 계정</h2><div class="ugrid">${needsAttention}</div></section>` : ''}
     ${others ? `<div class="ugrid">${others}</div>` : ''}
     ${cards.length ? '' : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`);

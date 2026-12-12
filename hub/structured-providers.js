@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { resolveCliExecutable, enrichedCliEnv } = require('./project-plan');
 const { runCodex } = require('./structured-codex');
+const { codexStandaloneArgs } = require('./codex-accounts');
 const { runAcp } = require('./structured-acp');
 const { runClaude } = require('./structured-claude');
 const { runLocal } = require('./structured-local');
@@ -90,7 +91,7 @@ function providers(hub) {
       env.CODEX_HOME ||= path.join(os.homedir(), '.codex');
       delete env.OPENAI_API_KEY;
       const exe = hub.codexExe();
-      const args = /plugin-appserver/i.test(exe) ? ['--no-daemon', 'app-server'] : ['app-server'];
+      const args = [...codexStandaloneArgs(exe), 'app-server'];
       return runCodex(cliLaunch(exe, args, cwd, env), chat, text, control);
     }
     const exe = hub.agyExe();

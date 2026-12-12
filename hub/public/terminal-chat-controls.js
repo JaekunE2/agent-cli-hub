@@ -1,8 +1,7 @@
 'use strict';
 
-function openChatTerminalControls(term, id, addTrace) {
+function openChatTerminalControls(term, id, addTrace, diagnose = false) {
   if (!id) { toast('이 대화에 연결된 터미널이 없습니다.'); return; }
-  const diagnose = typeof addTrace === 'function';
   const controls = [['up', '↑'], ['down', '↓'], ['left', '←'], ['right', '→'],
     ['tab', 'Tab'], ['enter', 'Enter'], ['esc', 'Esc'], ['ctrl+c', 'Ctrl+C']];
   const drawer = openDrawer({ title: diagnose ? '전송 원인 추적' : '터미널 조작', focus: true,
@@ -11,7 +10,12 @@ function openChatTerminalControls(term, id, addTrace) {
         : `<div class="review-controls" data-key-controls>${controls.map(([key, label]) =>
           `<button type="button" class="btn-sm" data-terminal-key="${key}">${label}</button>`).join('')}</div>
           <pre class="mdpre" data-terminal-tail aria-label="최근 터미널 화면"></pre>`}
-      <button type="button" class="ghost btn-sm" data-terminal-control-refresh>새로고침</button>` });
+      <button type="button" class="ghost btn-sm" data-terminal-control-refresh>새로고침</button>
+      ${!diagnose && addTrace ? '<button type="button" class="ghost btn-sm" data-terminal-trace>전송 원인 추적</button>' : ''}` });
+  $('[data-terminal-trace]', drawer)?.addEventListener('click', () => {
+    drawer.close();
+    openChatTerminalControls(term, id, addTrace, true);
+  });
   const status = $('[data-terminal-control-status]', drawer);
   const query = new URLSearchParams({ id, lines: '15' });
   const label = { received: 'Hub 접수', 'terminal-found': '터미널 확인', 'workspace-ok': '작업 폴더 확인',
@@ -24,12 +28,15 @@ function openChatTerminalControls(term, id, addTrace) {
     if (diagnose) {
       const { rows } = await api('/api/term/send-trace?' + query, { requireOk: true });
       if (!drawer.isConnected) return;
+      const client = (typeof clientIncidents === 'undefined' ? [] : clientIncidents)
+        .filter(row => (!row.id || row.id === String(id)) && Date.now() - row.at < 900000).slice(0, 10)
+        .map(row => new Date(row.at).toLocaleTimeString(uiLocale()) + ' · ' + row.kind + ' · ' + row.detail);
       $('[data-delivery-steps]', drawer).innerHTML = rows.map(row =>
         `<li><time>${esc(new Date(row.at).toLocaleTimeString(uiLocale()))}</time>
-          ${esc(summary(row))}</li>`).join('');
-      traceText = rows.slice(0, 5).map(summary).join('\n');
+          ${esc(summary(row))}</li>`).join('') + client.map(line => '<li>' + esc(line) + '</li>').join('');
+      traceText = [...rows.slice(0, 5).map(summary), ...client].join('\n');
       $('[data-trace-quote]', drawer).disabled = !traceText;
-      status.textContent = rows.length ? '' : '기록된 요청이 없습니다.';
+      status.textContent = rows.length || client.length ? '' : '기록된 요청이 없습니다.';
       return;
     }
     const current = await api('/api/term/read?' + query, { requireOk: true });

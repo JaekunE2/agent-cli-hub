@@ -1,0 +1,88 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { openPreview } = require('../preview-browser');
+const { control } = require('../preview-control');
+
+test('preview multi-select and HTML save', { skip: !process.env.HUB_PLAYWRIGHT }, async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hub-multi-'));
+  const file = path.join(root, 'index.html');
+  t.after(() => fs.rmSync(root, { recursive:true, force:true }));
+  fs.writeFileSync(file, '<head></head><body style="display:flex"><button style="flex:1">A</button><button style="flex:1">B</button></body>');
+  const run = await openPreview(root, 'index.html');
+  t.after(() => run.close());
+  const ui = await run.page.context().newPage();
+  const errors = [];
+  ui.on('pageerror', e => errors.push(e.message));
+  ui.setDefaultTimeout(4000);
+  await ui.setViewportSize({ width:360, height:800 });
+  await ui.exposeFunction('api', (_, {body}) => control(run, body.op === 'open' ? {op:'frame'} : body));
+  await ui.addStyleTag({ path:require.resolve('../public/preview-lab.css') });
+  for (const name of ['actions','figure','lab'])
+    await ui.addScriptTag({ path:require.resolve('../public/preview-' + name) });
+  await ui.evaluate(() => {
+    window.$ = (s, host = document) => host.querySelector(s);
+    window.esc = String;
+    window.openDrawer = ({bodyHTML}) => {
+      document.body.innerHTML = bodyHTML;
+      return document.body;
+    };
+    openPreviewLab({});
+  });
+  const click = async (s, options) => {
+    await ui.click(s, options);
+    await ui.waitForSelector('[aria-busy=false]');
+  };
+  await click('[data-start] button');
+  await click('summary');
+  await click('[data-pick]');
+  const pick = x => click('img', {position:{x,y:50}});
+  await pick(60);
+  await pick(60);
+  assert.equal(run.selected.size, 0);
+  await pick(60);
+  await pick(240);
+  assert.equal(await ui.locator('[data-selection] code').count(), 2);
+  assert.equal(await ui.evaluate(() => document.documentElement.scrollWidth), 360);
+  await ui.fill('[type=color]', '#abcdef');
+  await click('[data-style] button');
+  assert.equal(run.rules.size, 2);
+  await ui.locator('[data-selection] button').first().press('Enter');
+  await ui.waitForSelector('[aria-busy=false]');
+  await ui.fill('[type=color]', '#123456');
+  await click('[data-style] button');
+  await click('[data-clear-selection]');
+  assert.equal(await ui.locator('[data-selection] code').count(), 0);
+  await assert.rejects(control(run, {op:'style',key:'padding',value:'2'}), /선택/);
+  ui.on('dialog', d => d.accept());
+  await click('[data-save]');
+  assert.equal(fs.readFileSync(file,'utf8').match(/!important/g)?.length, 2);
+  await click('[data-op=reset]');
+  const buttons = run.page.locator('button');
+  assert.deepEqual(await buttons.evaluateAll(ns => ns.map(n => getComputedStyle(n).color)),
+    ['rgb(171, 205, 239)', 'rgb(18, 52, 86)']);
+  await pick(240);
+  await click('[data-style] button');
+  await buttons.last().evaluate(n => n.remove());
+  await assert.rejects(control(run, {op:'style',key:'gap',value:'5'}), /화면이 바뀌/);
+  await assert.rejects(control(run, {op:'apply'}), /화면이 바뀌/);
+  assert.equal(run.rules.size, 1);
+  const css=path.join(root,'ui.css');
+  fs.writeFileSync(css,'main {margin:0}');
+  fs.writeFileSync(file,'<head><link rel="stylesheet" href="ui.css"></head><body><main id="wrap"><button style="width:100%;height:100%">A</button></main></body>');
+  await click('[data-op=reset]');
+  await pick(60);
+  await click('[data-selection] button[aria-label*="상위"]');
+  assert.match(await ui.locator('[data-selection] code').innerText(),/main#wrap/);
+  await ui.selectOption('[data-sheet]','ui.css');
+  await click('[data-style] button');
+  assert.equal(await ui.locator('[data-save]').textContent(),'CSS에 반영');
+  await click('[data-save]');
+  assert.match(fs.readFileSync(css,'utf8'),/main\[id="wrap"\].*#123456/);
+  await click('[data-op=reset]');
+  assert.equal(await run.page.locator('main').evaluate(n=>getComputedStyle(n).color),'rgb(18, 52, 86)');
+  assert.equal(await ui.evaluate(() => document.documentElement.scrollWidth),360);
+  assert.deepEqual(errors, []);
+});

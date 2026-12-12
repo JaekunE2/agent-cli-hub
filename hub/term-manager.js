@@ -11,6 +11,7 @@ const { createTermScreenMonitor } = require('./term-events');
 const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
 const { composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt } = require('./prompt-submission');
 const { prepareAgyPrompt, unwrapChatPrompt } = require('./project-prompt');
+const { startupChoice } = require('./startup-choice');
 const { withoutClaudeSuggestion } = require('./claude-composer');
 const { agyStatusFromScreen: explicitAgyStatus } = require('./agy-session');
 const { requiredMcpMessage } = require('./vault-cli-ops');
@@ -21,6 +22,7 @@ const cliAdapters = require('./adapters');
 const { MISSING_SOURCE, MISSING_SOURCE_MESSAGE, missingCodexSourceOnScreen } = require('./codex-resume');
 const { chatQueueState } = require('./chat-queue-state');
 const codexQueuedPromptAdded = require('./codex-queued-prompt');
+const codexStarted = require('./codex-started');
 const { isCodexGoalCommand, codexGoalContext } = require('./codex-goal');
 const { canDeferTerminalRecovery } = require('./term-hibernation');
 
@@ -51,24 +53,25 @@ function isFolderTrustPrompt(lines) {
   const header = /^(?:\?\s*)?(?:Do you (?:want to )?trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Quick safety check\b|Is this a project you created or one you trust\b|이 (?:폴더|디렉터리|작업 공간).{0,35}신뢰)/i;
   const choices = active.map(row => row.replace(/^(?:[›❯>▶]\s*)?(?:\d+[.)]\s*)?/, ''));
   const trust = choices.some(row => /^(?:Yes,\s*I trust\b|Trust (?:this|the) (?:folder|workspace|directory)\b|Trust and continue\b|예[,，]?\s*신뢰)/i.test(row));
-  const decline = choices.some(row => /^(?:No,\s*exit\b|No,?\s*(?:do not|don't) trust\b|Back to Agent Command Center\b|아니요(?:[,，\s.]|$))/i.test(row));
+  const decline = choices.some(row => /^(?:No,\s*(?:exit|go back|continue without these permissions)\b|No,?\s*(?:do not|don't) trust\b|Back to Agent Command Center\b|Open restricted\b|아니요(?:[,，\s.]|$))/i.test(row));
   const stated = active.some(row => header.test(row));
   const proceed = choices.some(row => /^Yes,\s*(?:proceed|continue)\b/i.test(row));
   if (decline && (trust || stated && proceed)) return true;
+  if (stated && trust && active.some(row => /^[›❯>▶]\s*(?:\d+[.)]\s*)?(?:Yes, I trust this folder|Trust and continue)\b/i.test(row))) return true;
   return header.test(active.at(-1) || '') && /[?？]$/.test(active.at(-1));
 }
 
 function codexHookConfirmation(screen) {
-  const rows = screen.trimEnd().split('\n').slice(-14);
-  const header = rows.findLastIndex(line => /^\s*(?:Hooks need review|\d+ hooks? (?:are|is) new or changed\.?)[ \t]*$/i.test(line));
+  const rows = screen.trimEnd().split('\n').slice(-24).map(line => line.trim().replace(/^[│┃║╎]\s*|\s*[│┃║╎]$/g, ''));
+  const header = rows.findLastIndex(line => /^\s*(?:Hooks? need(?:s)? review|\d+ hooks? (?:are|is) new or changed\.?)[ \t]*$/i.test(line));
   if (header < 0) return null;
   const options = [];
   for (const line of rows.slice(header + 1)) {
-    const choice = /^\s*([›❯>]\s+)?(?:\d+[.)]\s+)?(Review hooks|Trust all(?: and continue)?|Continue without trusting(?:\s*\([^)]*\))?)\s*$/i.exec(line);
+    const choice = /^\s*([›❯>]\s+)?(?:\d+[.)]\s+)?(Review hooks?|Trust all(?: hooks)?(?: and continue)?|Continue without trusting(?:\s*\([^)]*\))?)\s*$/i.exec(line);
     if (choice) options.push({ selected: Boolean(choice[1]), label: choice[2] });
     else if (/^\s*[›❯>](?:\s|$)/.test(line)) return null;
   }
-  const review = options.findIndex(option => /^Review hooks$/i.test(option.label));
+  const review = options.findIndex(option => /^Review hooks?$/i.test(option.label));
   const skip = options.findIndex(option => /^Continue without trusting\b/i.test(option.label));
   if (review < 0 || skip < 0) return null;
   return { review, skip, selected: options.findIndex(option => option.selected),
@@ -95,12 +98,14 @@ function sessionStartupBlock(screen) {
     return 'copy-mode';
   }
   const bottom = lines.slice(-14).join('\n');
+  if (/Choose the text style.*terminal/i.test(bottom) && /^[ \t]*[›❯>]\s*(?:\d+[.)]\s*)?(?:Dark|Light) mode\b/im.test(bottom)) return 'confirmation';
   if (codexHookConfirmation(screen)) return 'confirmation';
+  if (/Bypass Permissions mode/i.test(bottom) && /Yes, I accept/i.test(bottom) && /No, exit/i.test(bottom)) return 'confirmation';
   if (/Run without daemon this time/i.test(bottom) && /Restart with these settings/i.test(bottom)) return 'confirmation';
   if (/^\s*(?:🔒\s*)?This\s+conversation\s+is\s+open\s+in\s+another\s+app\b/im.test(bottom)
     && /Close\s+it\s+there\s+and\s+press\s+R\s+to\s+continue\s+here/i.test(bottom)) return 'conversation-lock';
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
-  if (isFolderTrustPrompt(lines.slice(-14))) return 'folder-trust';
+  if (isFolderTrustPrompt(lines.slice(-24))) return 'folder-trust';
   if (/(?:Sign in with (?:ChatGPT|Google)|Login with Google|Select an authentication method)/i.test(bottom)) return 'login';
   if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
   if (/(?:\[(?:y\/N|Y\/n)\]|\(y\/n\))\s*$/i.test(lines.at(-1))) return 'confirmation';
@@ -194,25 +199,46 @@ async function redrawTerminalInput(hub, term) {
   return true;
 }
 
-async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHooks = false } = {}) {
+function startupResponse(screen, block, trust) {
+  if (!block) return '';
+  const menu = screen.split('\n').map(row => row.trim().replace(/^[│┃║╎]\s*|\s*[│┃║╎]$/g, '')).join('\n');
+  if (block === 'hooks-menu' || block === 'confirmation') {
+    const key = codexHookStartupInput(menu, { trust });
+    if (key) return key;
+  }
+  return startupChoice(menu, block, trust);
+}
+
+async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHooks = term.meta?.trustStartupHooks === true } = {}) {
+  const firstInputSeq = term._interactiveInputSeq;
   await term._startupConfirmation;
   const agent = hub.agentOf?.(term);
   const screen = () => {
     const raw = (hub.readTermForInput || hub.readTerm)(term, Math.max(40, term.rows || 0)).join('\n');
     return hub.stripAnsi?.(raw) || raw;
   };
-  const stopped = () => term.exited !== null || !hub.terms.has(term.id);
+  const stopped = () => term.exited !== null || hub.terms.get(term.id) !== term;
   const startedAt = Date.now();
   const firstInputAt = term.lastInputAt;
-  const firstInputSeq = term._interactiveInputSeq;
-  let widened = false, redrawn = false;
+  let widened = false, redrawn = false, checkedStartup = false;
+  // A new Codex process can draw the composer before its hook review dialog.
+  const freshCodex = agent === 'codex' && term.startedAt && startedAt - term.startedAt < 15000
+    && !term.restoredAt && (!firstInputAt || firstInputAt === term.startedAt);
+  let readySince;
   await repairRestoredTerminalInput(hub, term);
   const ready = await (hub.waitFor || waitFor)(async () => {
     if (stopped() || codexResumeFailure(hub, term)) return true;
     if (term.restoring) return false;
     const current = screen();
     const block = sessionStartupBlock(current);
-    if (agent === 'codex' && (trustStartupHooks || term.restoredAt || term.meta?.projectTask) &&
+    if (block) readySince = undefined;
+    if (block && term._interactiveInputSeq !== firstInputSeq) return true;
+    if (trustStartupHooks && !checkedStartup && hub.confirmTerminalStartup && startupResponse(current, block, true)) {
+      checkedStartup = true;
+      await hub.confirmTerminalStartup(term, { trustHooks: true });
+      return false;
+    }
+    if (agent === 'codex' && !checkedStartup && (trustStartupHooks || term.restoredAt || term.meta?.projectTask) &&
         await resumeCodexHookStartup(hub, term, current, trustStartupHooks)) return false;
     if (agent === 'codex' && trustStartupHooks && codexHookStartupInput(current, { trust: true })) return false;
     if (block === 'hooks-menu' && term.meta?.projectTask) {
@@ -228,7 +254,12 @@ async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHo
       return false;
     }
     if ((hub.inputReady?.(term) ?? composerText(current) !== null) && (agent !== 'codex'
-      || composerText(current, hub.termCursorLine?.(term, Math.max(40, term.rows || 0))) !== null)) return true;
+      || composerText(current, hub.termCursorLine?.(term, Math.max(40, term.rows || 0))) !== null)) {
+      if (!freshCodex) return true;
+      readySince ??= Date.now();
+      return Date.now() - readySince >= 1000;
+    }
+    readySince = undefined;
     if (!redrawn && canResize && Date.now() - startedAt >= 2500) {
       redrawn = true;
       await redrawTerminalInput(hub, term);
@@ -240,6 +271,7 @@ async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHo
   if (stopped()) throw Object.assign(new Error('터미널 입력을 확인하지 못했습니다.'), { code: 'TERMINAL_EXITED', delivery: 'not-sent' });
   const message = submissionBlockMessage(screen());
   if (message) throw new Error(message);
+  if (freshCodex && firstInputSeq !== term._interactiveInputSeq) throw new Error('전송 중 터미널 입력 상태가 바뀌었습니다.');
   if (!ready) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
 }
 
@@ -289,7 +321,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
     if (nativeSlash && initial.busy && !goalCommand) throw new Error('CLI가 대기 상태일 때 명령어를 실행하세요.');
     const initialBlock = sessionStartupBlock(initial.screen);
     if (initialBlock === 'conversation-lock') throw new Error(terminalConfirmationMessage(initialBlock));
-    if (cli === 'codex' && term.restoredAt && await resumeCodexHookStartup(hub, term, initial.screen)) {
+    if (cli === 'codex' && term.restoredAt && await resumeCodexHookStartup(hub, term, initial.screen, term.meta?.trustStartupHooks === true)) {
       await waitForTerminalInput(hub, term, 5000);
     }
     if (term.meta?.projectTask && initialBlock === 'hooks-menu') {
@@ -353,6 +385,8 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
           if ([...completed].some(([line]) => !baseline.screen.includes(line.trim()))) return true;
         }
         if (cli === 'codex' && codexQueuedPromptAdded(view.screen, baseline.screen, text)) return true;
+        if (cli === 'codex' && baseline.busy && isPlaceholder(view.draft)
+          && codexStarted(view.screen, baseline.screen, text)) return true;
         if (baseline.busy && (cli === 'agy' || cli === 'claude') && view.screen !== baseline.screen
           && /(?:alt\s*\+\s*m\s*(?:to\s*)?send|^\s*queued:|press up to edit)/im.test(view.screen)
           && !/(?:alt\s*\+\s*m\s*(?:to\s*)?send|^\s*queued:|press up to edit)/im.test(baseline.screen)) return true;
@@ -426,12 +460,12 @@ function createTermManager(hub) {
   const consoleInputAt = new Map();
   const procInfoCache = new Map();
 
-  async function ptyCall(p, b) {
+  async function ptyCall(p, b, timeout = 15000) {
     const r = await fetch(PTY_URL + p, {
       method: b ? 'POST' : 'GET',
       headers: { 'x-token': token, 'content-type': 'application/json' },
       body: b ? JSON.stringify(b) : undefined,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeout),
     });
     return r.json();
   }
@@ -468,7 +502,7 @@ function createTermManager(hub) {
       if (changed) {
         ptyPost(t.id, '/meta', { id: t.id, meta: { model: t.meta.model || '', effort: t.meta.effort || '', mode: t.meta.mode || '' } });
         const ag = agentOf(t);
-        if (!t.meta.projectTask && ['claude', 'codex', 'agy'].includes(ag)) {
+        if (t.meta.rememberPreferences !== false && !t.meta.projectTask && ['claude', 'codex', 'agy'].includes(ag)) {
           accountPrefs?.save?.({ account: t.account?.id || '', agent: ag, model: t.meta.model || '', effort: t.meta.effort || '' });
         }
         hub.overviewStale?.();
@@ -668,7 +702,7 @@ function createTermManager(hub) {
         if (rec?.type !== 'event_msg') continue;
         const ev = rec.payload?.type;
         if (ev === 'task_started' || ev === 'task_complete' || ev === 'turn_complete' || ev === 'turn_aborted') {
-          turn = { active: ev === 'task_started', at: Date.parse(rec.timestamp) || 0 };
+          turn = { active: ev === 'task_started', aborted:ev==='turn_aborted', at: Date.parse(rec.timestamp) || 0 };
           break;
         }
       }
@@ -825,12 +859,14 @@ function createTermManager(hub) {
     if (t.exited !== null) return {};
     const screen = stripAnsi(readTerm(t, 40, false, true).join('\n'));
     const startupBlock = sessionStartupBlock(screen);
-    return { startupBlock, responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
+    const startupHandling = !!(t._startupConfirmation && startupBlock &&
+      (startupBlock === 'hooks-running' || startupResponse(screen, startupBlock, t.meta?.trustStartupHooks === true)));
+    return { startupBlock, ...(startupHandling && { startupHandling }), responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
   }
 
   const codexInfo = t => {
     const turn = t.exited === null && !t.restoring ? codexTurnState(t) : null;
-    return { status: codexStatus(t, turn), turnActive: turn?.active ?? null, turnEndedAt: turn?.active === false ? turn.at : 0 };
+    return { status: codexStatus(t, turn), turnActive: turn?.active ?? null, turnEndedAt: turn?.active === false ? turn.at : 0, ...(turn?.aborted && {turnAborted:true}) };
   };
 
   const termInfo = (t) => ({
@@ -911,12 +947,13 @@ function createTermManager(hub) {
       return true;
     });
     t.proc = {
-      write: async (data) => {
+      write: async (data, stillCurrent) => {
         try { await hub.workspaceExecution?.guardTerm(t); }
         catch (guardError) {
           if (!(guardError instanceof WorkspaceError)) console.error('[workspace] terminal input:', guardError);
           return { ok: false, error: guardError.message, guardError };
         }
+        if (stillCurrent && !stillCurrent()) return { ok: false, cancelled: true };
         return ptyPost(id, '/write', { id, data });
       },
       kill: () => ptyPost(id, '/kill', { id }),
@@ -967,7 +1004,7 @@ function createTermManager(hub) {
     return { kind, args: [...args, ...(prep?.extraArgs || [])], env: { ...env, ...prep?.env }, vault: prep?.vault, blocked: prep?.blocked };
   }
 
-  function createTerm({ cwd, cmd, args = [], title, customTitle, env = {}, account = null, model = '', effort = '', lastInputAt = 0, recoveredActivityAt = 0, research = null, operator = false, projectTask, projectMerge, projectPrompt, parentTermId, windowParent, agent, preparedVault, workspaceLaunch, workspaceCli, remoteRun, appId, trustStartupHooks }) {
+  function createTerm({ cwd, cmd, args = [], title, customTitle, env = {}, account = null, model = '', effort = '', lastInputAt = 0, recoveredActivityAt = 0, research = null, operator = false, projectTask, projectMerge, projectPrompt, parentTermId, windowParent, agent, preparedVault, workspaceLaunch, workspaceCli, remoteRun, appId, trustStartupHooks, rememberPreferences, launchStamp }) {
     const id = String(++termSeq);
     const baseArgs = args;
     const resolved = resolveLaunchFolders({ cli: workspaceCli, cmd, args, env, plan: workspaceLaunch });
@@ -995,7 +1032,9 @@ function createTermManager(hub) {
       title: defaultTitle, defaultTitle, cwd, cmd, args, account, research, envFlags, spawnedAt: now, lastInputAt: Number(lastInputAt) || now,
       ...(recoveredActivityAt && { recoveredActivityAt }),
       trustStartupHooks: trustStartupHooks ?? (!workspaceLaunch && !remoteRun),
+      ...(rememberPreferences===false && {rememberPreferences:false}),
       ...(appId && { appId }),
+      ...(launchStamp && { launchStamp }),
       ...(me.model ? { model: me.model } : {}),
       ...(me.effort ? { effort: me.effort } : {}),
       ...(operator ? { operator: true } : {}),
@@ -1028,14 +1067,35 @@ function createTermManager(hub) {
     const monitorClaude = hub.hookToken && /\bclaude(?:\.exe)?$/i.test(cmd);
     if (hub.hookToken) Object.assign(terminalEnv, { ACH_HOOK_PORT: String(port), ACH_HOOK_TOKEN: hub.hookToken, ACH_HOOK_TERM: id });
     t.spawnResult = ptyPost(id, '/spawn', { id, cmd, args: monitorClaude ? claudeHookArgs(args) : args, cwd, env: terminalEnv, cols, rows: 32, meta })
-      .then(snapshot => {
+      .then(async snapshot => {
+        // ConPTY can return PID 0 until its worker connects. Never infer the new PID from the executable name.
+        if (snapshot?.pid === 0 && snapshot.startedAt && String(snapshot.id) === id) {
+          for (const delay of [80, 160, 320]) {
+            await sleep(delay);
+            if (terms.get(id) !== t || t.exited !== null) break;
+            const info = await ptyCall('/info', undefined, 750).catch(() => null);
+            const row = info?.terms?.find(x => String(x.id) === id && x.startedAt === snapshot.startedAt
+              && x.meta?.spawnedAt === t.meta.spawnedAt);
+            if (!row || row.exited !== null) break;
+            if (row.pid > 0) { snapshot = row; break; }
+          }
+        }
         if (terms.get(id) === t) applyPtyIdentity(t, snapshot);
+        if (t.meta?.projectTask) {
+          t._failedLaunch = !snapshot || !!snapshot.error;
+          recordAttempt(t);
+        }
         return snapshot;
       });
     if (hub.confirmTerminalStartup && !remoteRun && ['codex', 'claude', 'agy'].includes(shared.kind)) {
       t.startupResult = confirmManagedStartup(t);
     }
     return t;
+  }
+
+  function recordAttempt(t) {
+    try { if (t.meta?.projectTask) hub.rememberProjectTerm?.(t); }
+    catch (error) { console.warn('[project] attempt history:', error.message); }
   }
 
   function resizeTerm(t, cols, rows) {
@@ -1143,27 +1203,8 @@ function createTermManager(hub) {
   }
 
   async function sendNoteWhenReady(t, note) {
-    const write = async (data) => {
-      const result = await t.proc.write(data);
-      if (!result?.ok) throw result?.guardError || new Error(result?.error || 'Terminal input failed');
-    };
-    const head = note.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    for (let i = 0; i < 90 && t.exited === null; i++) {
-      await sleep(700);
-      const scr = readTerm(t, 40).join('\n');
-      if (terminalConfirmationMessage(sessionStartupBlock(scr))) return;
-      if (/\? for shortcuts|bypass permissions|auto mode|accept edits|^\s*[>❯]\s*$/m.test(scr)) {
-        await sleep(800);
-        await write(note);
-        await sleep(1200); await write('\r');
-        for (let k = 0; k < 6 && t.exited === null; k++) {
-          await sleep(2500);
-          if (!new RegExp(`^\\s*[>❯]\\s*${head}`, 'm').test(readTerm(t, 12).join('\n'))) break;
-          await write('\x1b[C '); await sleep(600); await write('\r');
-        }
-        return;
-      }
-    }
+    await waitForTerminalInput(hub, t, 63000);
+    await dispatchTerminalPrompt(hub, t, note, { cli: 'claude', repeatSubmit: false });
   }
 
   async function recoveryWorkspace(cli, sessionId, termKey, generation) {
@@ -1275,7 +1316,7 @@ function createTermManager(hub) {
         model: recModel, effort: recEffort, lastInputAt: m.lastInputAt || m.spawnedAt || 0,
         recoveredActivityAt: x.quiet && !x.busy && !m.operator && !m.projectTask && !m.projectMerge && !m.research && !m.remoteRun
           ? x.lastActivityAt : 0,
-        trustStartupHooks: m.trustStartupHooks === true,
+        trustStartupHooks: m.trustStartupHooks ?? (!workspaceLaunch && !m.remoteRun),
         appId: m.appId,
         research: m.research, operator: m.operator === true, projectTask: m.projectTask, projectPrompt: m.projectPrompt, parentTermId: m.parentTermId, windowParent: m.windowParent,
         workspaceLaunch, workspaceCli,
@@ -1371,7 +1412,8 @@ function createTermManager(hub) {
       }
       const t = makeMirror(x);
       applyPtyIdentity(t, x);
-      t.startedAt = x.startedAt || t.meta?.spawnedAt || null;
+      // The Hub generation predates ConPTY startup. Only use the PTY timestamp for legacy entries.
+      t.startedAt = t.meta?.spawnedAt || x.startedAt || null;
       if (!t.lastInputAt) t.lastInputAt = t.startedAt || Date.now();
       const checkpoint = checkpoints.get(x.id);
       if (checkpoint?.meta?.spawnedAt === t.meta.spawnedAt) t.lastOutputAt = checkpoint?.lastOutputAt || 0;
@@ -1417,6 +1459,7 @@ function createTermManager(hub) {
       else if (e.type === 'exit' && t) {
         t.exited = e.code;
         t.exitedAt = Date.now();
+        recordAttempt(t);
         if (e.hibernation) t.meta.hibernation = e.hibernation;
         for (const ws of t.clients) ws.send(JSON.stringify({ type: 'exit', code: e.code }));
       }
@@ -1849,4 +1892,4 @@ function createTermManager(hub) {
   };
 }
 
-module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, codexHookStartupInput, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };
+module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, startupResponse, codexHookStartupInput, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };

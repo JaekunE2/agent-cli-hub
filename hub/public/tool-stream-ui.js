@@ -145,8 +145,12 @@ function mountSubagents(bar, params) {
     };
   }
   connect();
+  let idleTicks = 0;
   const timer = setInterval(() => {
-    if (!document.hidden && (items.some(x => x.status === 'running') || !list.hidden || Math.random() < 0.4)) refresh();
+    if (document.hidden) return;
+    if (ws.readyState === WebSocket.OPEN && list.hidden && !items.some(x => x.status === 'running') && ++idleTicks < 2) return;
+    idleTicks = 0;
+    refresh();
   }, 1500);
   unmountSubagents = () => {
     document.removeEventListener('pointerdown', outside);

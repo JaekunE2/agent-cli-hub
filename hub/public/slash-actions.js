@@ -87,6 +87,7 @@ async function runHubSlash(entry, args, ctx, isCurrent) {
     case 'notice': return openSlashNotice(args);
     case 'mcp':
     case 'skills': return select({ kind: 'vault', tab: entry.name });
+    case 'android': return ctx.openChatAction('android', args);
     case 'model': return ctx.openChatAction('settings', args);
     case 'sidechat': return ctx.openChatAction('sidechat', args);
     case 'dot': return runSlashDot(args, ctx);

@@ -382,14 +382,13 @@ function mountStructuredChat(view, gen, chat) {
   chat.partial ||= '';
   const label = structuredLabels[chat.agent] || '에이전트', id = chat.id;
   const chatName = () => chat.agent === 'local' ? chat.account || label : label;
-  setBar(`<h2>${esc(chat.title || label + ' 채팅')}</h2>${chat.branch?.parentSessionId ? '<button class="ghost btn-sm" data-structured-origin type="button">원본 열기</button>' : ''}<button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
+  setBar(`<h2>${esc(chat.title || label + ' 채팅')}</h2><button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
     <button class="ghost btn-sm" type="button" data-structured-verify>동작 검증</button>
     <button class="ghost btn-sm" type="button" data-structured-device>테스트 기기</button>
     ${chat.agent === 'local' ? `<button class="ghost danger icon-btn btn-sm" type="button" data-delete-local-chat aria-label="대화 삭제" title="대화 삭제">${ICO.trash}</button>` : ''}`);
   $('[data-structured-list]', $('#bar')).onclick = () => select({ kind: 'structured', agent: chat.agent, cwd: chat.cwd, group: chat.group });
-  $('[data-structured-verify]', $('#bar')).onclick = () => openSessionVerification(id);
-  const origin = $('[data-structured-origin]', $('#bar'));
-  if (origin) origin.onclick = () => select({ kind: 'structured', id: chat.branch.parentSessionId });
+  const verify=$('[data-structured-verify]', $('#bar'));
+  verify.onclick=()=>openSessionVerification(id);
   const remove = $('[data-delete-local-chat]', $('#bar'));
   if (remove) remove.onclick = () => hideRecentRecord(id, remove, chat);
   view.innerHTML = `<div class="chat-split api-chat-workspace"><div class="chat-shell" data-link-cwd="${esc(chat.cwd)}">
@@ -424,6 +423,36 @@ function mountStructuredChat(view, gen, chat) {
   const host = $('[data-structured-messages]', view), status = $('[data-structured-status]', view);
   const prompt = $('[data-structured-prompt]', view), form = $('form', view), input = $('textarea', form);
   const send = $('.chat-send-btn', form), stop = $('[data-structured-stop]', form);
+  if(chat.cwd && typeof openPreviewLab==='function' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
+    verify.textContent='개발 도구';
+    verify.setAttribute('aria-haspopup','menu');
+    const scope={sid:id};
+    verify.onclick=()=>openMoreMenu(verify,[
+      {label:'동작 검증',onClick:()=>openSessionVerification(id)},
+      {label:'화면 실행 및 검증',onClick:()=>openPreviewLab(scope)},
+      {label:'여러 에이전트로 비교',onClick:()=>openProjectCandidates(null,null,scope,input.value.trim(),comparisonSent)},
+      {label:'독립 브랜치에서 새 작업',onClick:async()=>{
+        if(!confirm('현재 브랜치의 마지막 커밋에서 별도 작업 폴더와 세션을 만들까요? 저장소의 미커밋 변경은 포함되지 않습니다.'))return;
+        let workspace;
+        try {
+          workspace=await previewRequest({...scope,op:'isolate'});
+          const {agent,account,group,serverId}=chat;
+          const next=await structuredPost({action:'create',agent,account,group,serverId,cwd:workspace.cwd,
+            ...(agent==='local' && {effort:effort.value})});
+          if(gen===viewGen) select({kind:'structured',id:next.id});
+          void refreshOverview();
+          toast(workspace.branch+'에서 시작했습니다.');
+        } catch(e){toast([workspace?.cwd,e.message].filter(Boolean).join(' · '),6000,'danger');}
+      }},
+    ]);
+  }
+  const comparisonSent=text=>{
+    if(gen!==viewGen || !text || input.value.trim()!==text || quoted || attached.snapshot().length)return;
+    inputHistory?.sent(text,{preserveNewerDraft:true});
+    input.value='';
+    render();
+  };
+  const suggestComparison=chat.cwd && typeof candidateSuggestion==='function' ? candidateSuggestion(form,()=>({sid:id}),comparisonSent) : null;
   const effort = $('[data-local-effort]', view);
   const queuePanel = $('[data-structured-queue]', view);
   const scroll = host.parentElement, bottom = $('.chat-bottom-float', scroll);
@@ -478,6 +507,14 @@ function mountStructuredChat(view, gen, chat) {
     attachmentFailed = failed;
     render();
   }, { toPath: (file, cwd) => chat.agent === 'local' && localImageFile.test(file.name) ? uploadChatFile(file) : fileToPath(file, cwd) });
+  form.dataset.reviewChat=id;
+  form._stageReview = text => {
+    const next=input.value+(input.value?'\n\n':'')+text;
+    if(gen!==viewGen || input.disabled || next.length>input.maxLength)return false;
+    input.value=next;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    return true;
+  };
   form._addSessionReference = async ref => {
     const key = ref.sessionId || ref.termId;
     if (pendingReferences.has(key)) return;
@@ -549,10 +586,20 @@ function mountStructuredChat(view, gen, chat) {
       if (receiver?.signal === signal) receiver = null;
     }
   };
-  const visibilityChanged = () => document.hidden ? stopReceiving() : void listen(true);
+  const delivery=chat.deliveryReceipts && typeof structuredDelivery==='function'
+    ? structuredDelivery(id,body=>structuredPost(body,cursor())) : null;
+  const reconnect=()=>{
+    if(document.hidden || gen!==viewGen || posting)return;
+    const item=delivery?.check();
+    if(!item)return void listen(true);
+    void request('receipt',item,item.draft,item.attachments,item.reference);
+  };
+  const visibilityChanged = () => document.hidden ? stopReceiving() : reconnect();
+  window.addEventListener('online',reconnect);
   document.addEventListener('visibilitychange', visibilityChanged);
   stopStructuredChatView = () => {
     stopReceiving();
+    window.removeEventListener('online',reconnect);
     document.removeEventListener('visibilitychange', visibilityChanged);
     if (preview && window.ACH_PREVIEW.getActiveController() === preview) window.ACH_PREVIEW.setActiveController(null);
     stopStructuredChatView = null;
@@ -565,11 +612,14 @@ function mountStructuredChat(view, gen, chat) {
     if (action === 'send') { status.classList.remove('sr-only'); status.textContent = '전송 중'; }
     let errorText;
     try {
-      const next = await structuredPost({ action, id, ...params }, cursor());
-      if (action === 'send' || action === 'queue') inputHistory?.sent(draft, { preserveNewerDraft: true });
+      const message=action==='send'||action==='queue';
+      const body={action,id,...params};
+      const next=action==='receipt'?await delivery.recover(params)
+        : message && delivery?await delivery.send(body,{draft,attachments,reference}):await structuredPost(body,cursor());
+      if (message || action==='receipt') inputHistory?.sent(draft, { preserveNewerDraft: true });
       if (gen !== viewGen) return;
       applyUpdate(next);
-      if (action === 'send' || action === 'queue') {
+      if (message || action==='receipt') {
         if (input.value.trim() === draft) input.value = '';
         attached.discard(attachments);
         if (reference && quoted === reference) setQuote(null);
@@ -582,6 +632,7 @@ function mountStructuredChat(view, gen, chat) {
     }
   };
   function render() {
+    suggestComparison?.(input.value);
     const showLive = working();
     const chatError = chat.agent === 'local' && chat.status === 'failed' ? chat.error || structuredStatus.failed : '';
     if (errorNode && (!chatError || chatError !== errorNode.textContent || rendered !== chat.messages.length)) {
@@ -813,12 +864,9 @@ function mountStructuredChat(view, gen, chat) {
     getHistory: () => chat.messages.filter(message => message.role === 'user' && !message.origin && message.text)
       .slice(-100).reverse().map(message => message.text),
   }) : null;
-  input.onkeydown = event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-      event.preventDefault();
-      if (!send.disabled) form.requestSubmit();
-    }
-  };
+  window.bindEnterSubmit(input, () => {
+    if (!send.disabled) form.requestSubmit();
+  });
   stop.onclick = () => request('stop', { revision: chat.revision });
   function labelCurrentEffort() {
     const label = localEffortLabels[effort.value] || effort.value;
@@ -873,5 +921,6 @@ function mountStructuredChat(view, gen, chat) {
     $('.chat-conn-bar', view).append(runButton);
   }
   render();
-  void listen();
+  if(delivery?.check())reconnect();
+  else void listen();
 }

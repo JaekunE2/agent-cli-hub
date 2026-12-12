@@ -1,3 +1,16 @@
+function mountProjectFormDialog(d) {
+  d.classList.add('pj-form-motion');
+  document.body.append(d);
+  d.onclose = async () => {
+    if (d.open) return;
+    d.inert = true;
+    d.setAttribute('aria-hidden', 'true');
+    const exit = d.getAnimations().find(a => a.transitionProperty === 'opacity');
+    if (exit) await exit.finished.catch(() => {});
+    if (!d.open) d.remove();
+  };
+}
+
 function projectDialog(title, html, save, leftFooter = '', primary = '저장') {
   const ico = window.UI_ICO || {};
   const d = document.createElement('dialog');
@@ -9,9 +22,8 @@ function projectDialog(title, html, save, leftFooter = '', primary = '저장') {
     <p role="alert" class="pj-error"></p>
     <div class="dlg-foot">${leftFooter}<span class="sp"></span><button type="button" data-cancel>취소</button><button class="primary">${esc(primary)}</button></div>
   </form>`;
-  document.body.append(d);
+  mountProjectFormDialog(d);
   d.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => d.close()));
-  d.onclose = () => d.remove();
   let saving = false;
   d.querySelector('form').onsubmit = async e => {
     e.preventDefault();
@@ -94,8 +106,7 @@ function openFolderPickerDialog(initialPath, onPick) {
       <button type="button" class="primary" id="fpSelectBtn">이 폴더 선택</button>
     </div>
   </div>`;
-  document.body.append(d);
-  d.onclose = () => d.remove();
+  mountProjectFormDialog(d);
   d.querySelectorAll('[data-fp-close]').forEach((b) => (b.onclick = () => d.close()));
 
   let curPath = initialPath || '';

@@ -39,7 +39,9 @@ const dumpTcpSnapshot = (reason) => {
     appendHealthLog(`[tcp-snapshot] reason=${reason} states=${JSON.stringify(states)} top=${top}`);
   });
 };
+let lastServerIncident = 0;
 const logServerError = (tag, err) => {
+  if (!tag.startsWith('schedule')) lastServerIncident = Date.now();
   const msg = `[${new Date().toISOString()}] [${tag}] ${err?.stack || err?.message || err}\n`;
   try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
   if (err?.code === 'ENOBUFS' || err?.code === 'EADDRINUSE' || err?.code === 'EMFILE' || err?.code === 'ENFILE') {
@@ -49,7 +51,9 @@ const logServerError = (tag, err) => {
 };
 process.on('uncaughtException', (err) => logServerError('uncaughtException', err));
 process.on('unhandledRejection', (err) => logServerError('unhandledRejection', err));
+let stopSupervisor;
 const logServerLifecycle = (tag, detail) => {
+  if (tag === 'shutdown-request' || tag === 'signal') stopSupervisor?.();
   const msg = `[${new Date().toISOString()}] [${tag}] pid=${process.pid} ${detail}\n`;
   try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
 };
@@ -248,7 +252,10 @@ hub.projectRecord = (t) => {
 hub.rememberProjectTerm = (t) => {
   if (!t.meta.projectTask) return;
   const sid = hub.projectRecord(t);
-  projects.remember([{ projectId: t.meta.projectTask.projectId, taskId: t.meta.projectTask.taskId, sessionId: sid, agent: hub.agentOf(t), accountId: t.account?.id, tokens: sid ? index.get(sid)?.tokens : null }]);
+  const attempt = { termId: String(t.id), startedAt: t.startedAt || t.meta.spawnedAt, model: t.meta.model,
+    exitCode: t.exited, endedAt: t.exitedAt, failedLaunch: t._failedLaunch || undefined };
+  projects.remember([{ projectId: t.meta.projectTask.projectId, taskId: t.meta.projectTask.taskId, sessionId: sid,
+    agent: hub.agentOf(t), accountId: t.account?.id, tokens: sid ? index.get(sid)?.tokens : null, attempt }]);
 };
 
 Object.assign(hub, createTermManager(hub));
@@ -261,6 +268,7 @@ hub.structuredChat = require('./structured-chat').createStructuredChat(hub);
 const structuredChatRoutes = require('./structured-chat-routes')(hub.structuredChat, hub);
 const sandboxRoutes = require('./sandbox-routes')(hub);
 const androidTestRoutes = require('./android-test-routes')();
+const previewRoutes = require('./preview-routes')(hub);
 
 function describePid(pid) {
   if (!pid) return {};
@@ -280,6 +288,10 @@ async function procTable() {
 const artifactsMod = require('./artifacts')({ dir: __dirname, index, terms: hub.terms, termSessionId: hub.termSessionId, loadStructuredChat: hub.structuredChat.load });
 const notifier = require('./notify')(CONFIG);
 const watchdogOn = INSTANCE.watchdog;
+if (INSTANCE.main) {
+  hub.chbookActivity = require('./chbook-activity')(hub);
+  hub.chbookMonitor = require('./chbook-monitor')(hub, hub.chbookActivity);
+}
 
 function makeGpuQ() {
   const config = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })();
@@ -305,8 +317,13 @@ function makeResearch() {
   try {
     return require('./research')({
       terms: hub.terms, createTerm: hub.createTerm, termSessionId: hub.termSessionId, liveSessions: () => hub.liveSessions(), helperCall, index, aiUsage: hub.aiUsage,
-      readTerm: hub.readTerm, sleep: hub.sleep, SUBMIT_DELAY: hub.SUBMIT_DELAY, termInfo: hub.termInfo, tokenAccounts: hub.tokenAccounts,
-      notify: notifier.send, switchCandidates: hub.switchCandidates, dispatchPrompt: (t, text) => require('./term-manager').dispatchTerminalPrompt(hub, t, text, { cli: 'claude' }), publicUrl: () => { try { return remoteInfo().urls[0]; } catch { return null; } },
+      sleep: hub.sleep, SUBMIT_DELAY: hub.SUBMIT_DELAY, termInfo: hub.termInfo, tokenAccounts: hub.tokenAccounts,
+      notify: notifier.send, switchCandidates: hub.switchCandidates,
+      async dispatchPrompt(t, text) {
+        await waitForTerminalInput(hub, t);
+        await dispatchTerminalPrompt(hub, t, text, { cli: 'claude', repeatSubmit: false });
+      },
+      publicUrl: () => { try { return remoteInfo().urls[0]; } catch { return null; } },
     });
   } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') console.error('[research]', e.message); return null; }
 }
@@ -322,6 +339,7 @@ function makeApps() {
   return require('./apps')({
     // update checks of installed store apps (and auto updates) only on the main hub
     updateChecks: Boolean(INSTANCE.main && watchdogOn),
+    onAppRun: hub.chbookMonitor?.app,
     terms: hub.terms,
     createTerm: hub.createTerm,
     codexLaunch: hub.codexLaunch,
@@ -372,6 +390,7 @@ let research = makeResearch();
 let calendarMod = makeCalendar();
 let driveMod = makeDrive();
 let appsMod = makeApps();
+hub.dotsRecovery = require('./dots-recovery')(hub);
 const projectRoutes = createProjectRoutes(hub);
 const hookTransport = createHookTransport(hub);
 hub.toolHooks = hookTransport.toolHooks;
@@ -381,6 +400,7 @@ const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', '
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
 hub.confirmTerminalStartup = (term, options) => autoConfirmBranchStartupPrompts(hub, term, 18000, options);
 if (INSTANCE.autopilot) {
+  hub.forgeWatch=require('./forge-watch')(hub);
   try { hub.projectCiWatch = require('./project-ci-watch').createCiWatch(hub, path.join(__dirname, 'data', 'project-ci-watch.json')); }
   catch (error) { logServerError('project-ci-watch-load', error); }
 }
@@ -801,6 +821,7 @@ const STATIC = {
   '/files-artifacts.js': 'public/files-artifacts.js', '/chat-composer.js': 'public/chat-composer.js',
   '/gemini-chat-ui.js': 'public/gemini-chat-ui.js', '/gemini-chat-settings.js': 'public/gemini-chat-settings.js',
   '/structured-message-display.js': 'public/structured-message-display.js',
+  '/structured-delivery.js': 'public/structured-delivery.js',
   '/structured-chat-ui.js': 'public/structured-chat-ui.js',
   '/structured-sandbox-ui.js': 'public/structured-sandbox-ui.js',
   '/chat-queue-ui.js': 'public/chat-queue-ui.js',
@@ -812,6 +833,9 @@ const STATIC = {
   '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
   '/project-verification-ui.js': 'public/project-verification-ui.js',
   '/project-candidates-ui.js': 'public/project-candidates-ui.js',
+  '/git-range-ui.js': 'public/git-range-ui.js',
+  '/preview-actions.js': 'public/preview-actions.js', '/preview-figure.js': 'public/preview-figure.js',
+  '/preview-lab.js': 'public/preview-lab.js', '/preview-lab.css': 'public/preview-lab.css',
   '/chat-work-html.js': 'public/chat-work-html.js',
   '/chat-work-data.js': 'public/chat-work-data.js', '/usage-ui.js': 'public/usage-ui.js',
   '/switch-gpu-ui.js': 'public/switch-gpu-ui.js', '/research-ui.js': 'public/research-ui.js',
@@ -824,9 +848,29 @@ const STATIC = {
   '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
+  '/chbook-rows.js': 'public/chbook-rows.js',
+  '/preview-history.js': 'public/preview-history.js',
+  '/candidate-targets.js': 'public/candidate-targets.js',
+  '/candidate-refine.js': 'public/candidate-refine.js',
+  '/candidate-combine.js': 'public/candidate-combine.js',
+  '/candidate-suggestion.js': 'public/candidate-suggestion.js',
+  '/candidate-record.js': 'public/candidate-record.js',
+  '/candidate-screen.js': 'public/candidate-screen.js',
+  '/forge-ui.js': 'public/forge-ui.js',
+  '/chbook-ui.js': 'public/chbook-ui.js',
   '/plugin-host.js': 'public/plugin-host.js',
   '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png',
 };
+
+// A process restart changes buildId even when there are no new UI files.
+const uiHash = crypto.createHash('sha256').update(I18N.language()).update(hub.plugins.pageTags());
+for (const file of new Set(['public/index.html','public/app.js','public/calendar.js',...Object.values(STATIC)])) {
+  if (!/^public\/.*\.(?:js|css|html)$/.test(file)) continue;
+  uiHash.update(file);
+  try { uiHash.update(fs.readFileSync(path.join(__dirname,file))); }
+  catch { uiHash.update('missing'); }
+}
+hub.uiRevision = uiHash.digest('hex').slice(0,16);
 
 function send(res, code, obj) {
   if (obj && typeof obj === 'object' && I18N.language() === 'en') {
@@ -912,6 +956,7 @@ const server = http.createServer(async (req, res) => {
     if (await geminiChatRoutes(p, url, req, res, body, send)) return;
     if (await sandboxRoutes(p, url, req, res, body, send)) return;
     if (await androidTestRoutes(p, url, req, res, send)) return;
+    if (await previewRoutes(p, req, res, send)) return;
     if (await structuredChatRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
@@ -1084,11 +1129,20 @@ server.listen(PORT, HOST, () => {
     observer.unref();
   }
   if (PORT === DEFAULT_PORT) {
+    if (watchdogOn && process.platform === 'win32' && INSTANCE.recover) {
+      try { stopSupervisor = require('./hub-supervisor')(PORT,logServerLifecycle); }
+      catch (error) { logServerError('supervisor-start',error); }
+    }
+    require('./hub-service-checks')(hub);
     try { dotsBridge.start(); } catch {}
     try {
       const fallbackRunner = createWorkerRunner(path.join(__dirname, 'data', 'schedule-workers'));
       scheduleEngine = createScheduleEngine({
-        resolveTarget: resolveScheduleTarget, onChange: scheduleTransport.broadcast,
+        resolveTarget: require('./schedule-account')(hub,resolveScheduleTarget), onChange: event => {
+          scheduleTransport.broadcast(event);
+          if (event.runIds.length) hub.chbookMonitor?.schedule(scheduleEngine.snapshot(), event.runIds);
+        },
+        eventSource: require('./schedule-sources')(hub, () => lastServerIncident),
         runner: createScheduleTermRunner({
           getBaseUrl: () => `http://${HOST}:${PORT}`,
           getToken: () => TOKEN,
@@ -1123,8 +1177,10 @@ server.listen(PORT, HOST, () => {
   console.log('Agent CLI Hub:', u);
   hub.plugins.start();
   if (INSTANCE.autopilot) {
+    setTimeout(()=>hub.projectCandidates.resume().catch(err=>logServerError('candidate-recovery',err)),5000).unref();
     watchAutopilot();
     setInterval(watchAutopilot, 3500).unref?.();
+    setInterval(() => hub.forgeWatch?.tick().catch(error => logServerError('review-watch', error)), 300_000).unref?.();
     setInterval(() => hub.projectCiWatch?.tick().catch(error => logServerError('project-ci-watch', error)), 300_000).unref?.();
   } else console.log('[instance] side instance on port', PORT, '— watchdog/operator/autopilot/recovery/GPU grants off (see instance.js)');
   if (watchdogOn) {

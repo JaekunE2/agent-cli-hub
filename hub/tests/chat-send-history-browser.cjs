@@ -1,31 +1,36 @@
 'use strict';
-// Read the running hub's session inventory but serve this checkout's UI assets.
-// Every POST is intercepted; this test never submits a real terminal prompt.
+// Exercise a Claude session without depending on live terminals or delivering input.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const errors = [], sent = [];
+  let fail = false;
+  const term = {id:'3',agent:'claude',claude:true,status:'idle',cwd:'D:\\demo',exited:null,
+    startedAt:100,sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000003'};
+  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async (url,req,res)=>{
+    if(url.pathname==='/api/overview'){
+      res.end(JSON.stringify({terms:[term],consoles:[],live:[],consolesOff:true}));
+      return true;
+    }
+    if(req.method!=='POST') return false;
+    if(url.pathname!=='/api/term/send'){
+      res.writeHead(409).end(JSON.stringify({ok:false,error:'unexpected fixture mutation'}));
+      return true;
+    }
+    let body='';
+    for await(const chunk of req)body+=chunk;
+    sent.push(JSON.parse(body));
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify(fail ? { ok:false,error:'fixture rejected',delivery:'not-sent' } : {ok:true}));
+    return true;
+  });
+  let browser;
   try {
-    const page = await browser.newPage();
-    const errors = [], sent = [];
-    let fail = false;
-    page.on('pageerror', e => errors.push(e.message));
-    await page.route('**/*', async route => {
-      const req = route.request(), url = new URL(req.url());
-      if (req.method() === 'POST') {
-        if (url.pathname === '/api/term/send') {
-          sent.push(req.postDataJSON());
-          return route.fulfill({ json: fail ? { ok: false, error: 'fixture rejected', delivery: 'not-sent' } : { ok: true } });
-        }
-        return route.fulfill({ status: 409, json: { ok: false, error: 'unexpected fixture mutation' } });
-      }
-      const file = path.join(__dirname, '../public', path.basename(url.pathname));
-      if (/\.(js|css)$/.test(url.pathname) && fs.existsSync(file)) return route.fulfill({ path: file });
-      return route.continue();
-    });
-    await page.goto(process.env.HUB_URL || 'http://127.0.0.1:7777/');
+    browser=await chromium.launch();
+    const page=await browser.newPage();
+    page.setDefaultTimeout(7000);
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(app.url);
     await page.waitForFunction(() => booted && state.terms?.length);
     await page.evaluate(() => {
       const term = state.terms.find(t => t.claude && t.exited === null && t.sessionId);
@@ -46,5 +51,5 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(sent.length, 2);
     assert.deepEqual(errors, []);
     console.log('PASS merged composer: successful send enters history, rejected send preserves draft, no page errors');
-  } finally { await browser.close(); }
+  } finally { await browser?.close(); await app.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

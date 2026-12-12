@@ -180,7 +180,10 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     const queue = identify(items(term));
     const [first, ...rest] = queue;
     if (!first || first.sending || first.state) return;
-    if (first.projectFollowup && pending(term) && projectInputBusy(term)) return;
+    if (first.projectFollowup && pending(term) && projectInputBusy(term)) {
+      // A late startup menu makes the project look busy until the readiness check handles it.
+      if (!term.meta?.trustStartupHooks || !sessionStartupBlock(read(term).screen)) return;
+    }
     if (pending(term)) await repairRestoredTerminalInput(hub, term);
     const problem = codexResumeFailure(hub, term);
     if (problem) {

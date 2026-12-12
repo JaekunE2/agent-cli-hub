@@ -72,6 +72,68 @@ async function activate(engine, overrides = {}) {
   return (await engine.resume(item.id, item.revision)).item;
 }
 
+test('event schedules baseline existing files, batch arrivals and deduplicate across reload', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'schedule-inbox-'));
+  t.after(() => fs.rmSync(dir,{ recursive:true }));
+  fs.writeFileSync(path.join(dir,'old.png'),'a');
+  const f = fixture(t);
+  const engine = f.open();
+  await activate(engine,{ trigger:{kind:'event',event:'file',target:dir} });
+  await engine.tick();
+  assert.equal(f.started.length,0);
+  for (const name of ['first.png','second.png']) fs.writeFileSync(path.join(dir,name),'b');
+  await engine.tick();
+  assert.equal(f.started.length,1);
+  assert.match(f.started[0].stdinText,/first.png/);
+  assert.doesNotMatch(f.started[0].stdinText,/old.png/);
+  assert.equal(engine.snapshot().runs[0].eventData.count,2);
+  await f.open().tick();
+  assert.equal(f.started.length,1);
+});
+
+test('a completed API reply starts one follow-up without exposing text or re-running after reload',async t=>{
+  const f=fixture(t),id='chat-'+randomUUID();
+  const chat={id,status:'done',messages:[{id:randomUUID(),role:'assistant',text:'old'}]};
+  const {completedReply}=require('../structured-chat');
+  const eventSource=require('../schedule-sources')({structuredChat:{completedReplyId:()=>completedReply(chat)}});
+  const engine=f.open({eventSource});
+  await activate(engine,{trigger:{kind:'event',event:'agent',target:id}});
+  await engine.tick();
+  chat.messages.push({id:randomUUID(),role:'assistant',text:'private answer'});
+  for(const state of ['waiting','working','failed','stopped']){
+    chat.status=state;
+    await engine.tick();
+  }
+  assert.equal(f.started.length,0);
+  chat.status='done';
+  await engine.tick();
+  assert.equal(f.started.length,1);
+  assert.doesNotMatch(f.started[0].stdinText,/private answer/);
+  await f.open({eventSource}).tick();
+  assert.equal(f.started.length,1);
+});
+
+test('an agent completion chain cannot feed its own source',async t=>{
+  const engine=fixture(t).open({eventSource:async()=>[]});
+  const link=(source,sessionId)=>activate(engine,{trigger:{kind:'event',event:'agent',target:source},target:{sessionId}});
+  await link('a','b');
+  await link('b','c');
+  await assert.rejects(link('c','a'),/같은 세션/);
+});
+
+test('follow-up event fires only after the selected schedule succeeds', async t => {
+  const f = fixture(t), engine = f.open();
+  const first = await activate(engine);
+  const follow = await activate(engine,{ trigger:{kind:'event',event:'succeeded',target:first.id} });
+  await assert.rejects(activate(engine,{ trigger:{kind:'event',event:'failed',target:follow.id} }), /이벤트/);
+  const { run } = await engine.runNow(first.id,first.revision,randomUUID());
+  f.finish(run.id);
+  await engine.tick();
+  await engine.tick();
+  assert.equal(f.started.length,2);
+  assert.equal(engine.snapshot().runs[0].scheduleId,follow.id);
+});
+
 test('save and activate binds the verified session and schedules the first future slot', async t => {
   const f = fixture(t);
   const engine = f.open({
@@ -350,6 +412,32 @@ test('replace waits for confirmed termination and never cancels another schedule
   f.finish(running.run.id, { outcome: 'cancelled', reason: 'REPLACED' });
   await f.open().tick();
   assert.equal(f.started.at(-1).runId, other.run.id);
+});
+
+test('uncertain run rechecks live evidence before releasing blocked schedules without replay',async t=>{
+  const f=fixture(t),engine=f.open();
+  const first=await activate(engine),second=await activate(engine);
+  const old=(await engine.runNow(first.id,first.revision,randomUUID())).run;
+  const next=(await engine.runNow(second.id,second.revision,randomUUID())).run;
+  const confirm=()=>engine.confirmEnded(first.id,first.revision,old.id);
+  f.evidence.set(old.id,{state:'uncertain'});
+  await engine.tick();
+  assert.equal(f.started.length,1);
+  await assert.rejects(engine.confirmEnded(second.id,second.revision,old.id),{code:'SCHEDULE_CONFLICT'});
+  f.evidence.set(old.id,{state:'running',startedAt:at(0)});
+  await assert.rejects(confirm(),{code:'SCHEDULE_CONFLICT'});
+  const get=id=>engine.snapshot().runs.find(run=>run.id===id);
+  assert.equal(get(old.id).status,'running');
+  assert.equal(get(old.id).finishedAt,null);
+  assert.equal(get(next.id).reason,null);
+  f.evidence.set(old.id,{state:'uncertain'});
+  await engine.tick();
+  await confirm();
+  await assert.rejects(confirm(),{code:'SCHEDULE_CONFLICT'});
+  assert.equal(get(old.id).reason,'USER_CONFIRMED_END');
+  assert.equal(get(old.id).status,'interrupted');
+  assert.deepEqual(f.started.map(r=>r.runId),[old.id,next.id]);
+  assert.equal(f.cancelled.size,0);
 });
 
 test('corrupt stores fail closed and history retention protects active rows and request keys', t => {

@@ -6,25 +6,31 @@ function gitDiffLineClass(line) {
 }
 
 async function openProjectCi(id, task) {
-  const drawer = openDrawer({ title: 'PR · CI', focus: true, bodyHTML: '<p role="status">GitHub 상태를 확인 중…</p><section></section>' });
+  const drawer = openDrawer({ title: 'PR · CI', focus: true, bodyHTML: '<p role="status">PR·MR 상태 확인 중…</p><section></section>' });
   const status = $('p[role="status"]', drawer);
   const query = new URLSearchParams({ id, ...(task && { task }) });
   try {
+    if (typeof mountForgeReview === 'function') mountForgeReview(drawer,query);
     const result = await api('/api/projects/ci?' + query, { requireOk: true });
     if (!drawer.isConnected) return;
     const labels = { passed: '통과', failed: '실패', pending: '실행 대기 또는 진행 중', uncertain: '확인 필요',
-      'different-commit': '현재 작업 커밋과 PR 커밋이 다릅니다.', 'no-checks': '보고된 CI 검사 없음' };
+      'different-commit': '현재 작업 커밋과 요청 커밋이 다릅니다.', 'no-checks': '보고된 CI 검사 없음' };
     status.textContent = result.reason || labels[result.state] || '상태 확인 필요';
     if (result.pull) {
+      const review={draft:'초안',changes:'수정 요청',required:'승인 대기',approved:'리뷰 승인',
+        discussion:'미해결 대화',conflict:'병합 충돌',mergeable:'병합 가능'}[result.pull.review];
+      const detail=[result.pull.state==='MERGED'?'병합됨':result.pull.state==='CLOSED'?'닫힘':review,
+        result.pull.mergedResult && '임시 병합 커밋 검증'].filter(Boolean);
+      if(detail.length)status.textContent=['CI '+status.textContent,...detail].join(' · ');
       const area = $('section', drawer);
-      area.innerHTML = `<p><a href="${esc(result.pull.url)}" target="_blank" rel="noopener noreferrer">PR #${esc(result.pull.number)}</a> · <code title="${esc(result.pull.commit)}">${esc(result.pull.commit.slice(0, 8))}</code></p>
+      area.innerHTML = `<p><a href="${esc(result.pull.url)}" target="_blank" rel="noopener noreferrer">${result.pull.url.includes('/-/merge_requests/')?'MR':'PR'} #${esc(result.pull.number)}</a> · <code title="${esc(result.pull.commit)}">${esc(result.pull.commit.slice(0, 8))}</code></p>
         <ul>${result.checks.map(check => `<li>${esc(check.name)} · ${esc(labels[check.status])}</li>`).join('')}</ul>
         <p role="status" data-ci-watch-state></p>
         ${result.canWatch ? '<button type="button" class="btn-sm" data-ci-watch hidden></button>' : ''}`;
       const watchStatus = $('[data-ci-watch-state]', area);
       const button = $('[data-ci-watch]', area);
       const states = { watching: 'CI 실패 감시 중', passed: 'CI 통과', sent: '같은 카드에 수정 요청 전달', queued: '수정 요청 대기',
-        uncertain: '수정 요청 접수 확인 필요', 'needs-review': '수정 요청 상태 확인 필요', stale: 'PR 또는 작업 커밋 변경', cancelled: '감시 해제' };
+        uncertain: '수정 요청 접수 확인 필요', 'needs-review': '수정 요청 상태 확인 필요', stale: '요청 또는 작업 커밋 변경', cancelled: '감시 해제' };
       let watch = result.watch;
       const paint = () => {
         watchStatus.textContent = watch ? states[watch.state] || '' : '';

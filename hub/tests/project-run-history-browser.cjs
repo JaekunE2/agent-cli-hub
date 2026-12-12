@@ -15,6 +15,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     if (url.pathname === '/api/overview') result = { terms, consoles: [], live: [], consolesOff: true };
     if (url.pathname === '/api/projects' && req.method === 'GET') result = { projects: [{ ...store.list()[0],
       tasks: [{ ...store.list()[0].tasks[0], lastRun: { termId: '12', agent: 'codex', source: 'project' } }],
+      attempts:['failed','done'].map((apiState,i)=>({taskId:'card',apiState,sessionId:'chat-prev',
+        apiAttemptId:'id'+i,startedAt:1000+i,agent:'local',model:'test-model'})),
       sessionRuns: terms.map(term => ({ ...term, termId: term.id, taskId: 'card' })),
     }] };
     if (!result) return false;
@@ -31,8 +33,12 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(await page.locator('#side [data-key="term:12"]').count(), 1);
     await page.evaluate(() => { const p = state.projects[0]; openProjectTaskDrawer(p, p.tasks[0]); });
     const history = page.getByRole('dialog').locator('.pj-run-history');
-    await history.locator('summary').focus(); await page.keyboard.press('Enter');
-    assert.equal(await history.locator('li').count(), 3);
+    await history.locator('summary').first().focus(); await page.keyboard.press('Enter');
+    assert.equal(await history.locator('ul li').count(), 3);
+    await history.getByText('실행 시도 · 2회').click();
+    assert.match(await history.locator('ol li').first().innerText(),/test-model.*응답 완료/);
+    assert.match(await history.locator('ol li').last().innerText(),/test-model.*실패/);
+    assert.doesNotMatch(await history.locator('ol').innerText(),/undefined/);
     await history.getByText('Account 10', { exact: false }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await history.evaluate(el => el.scrollWidth <= el.clientWidth + 1));

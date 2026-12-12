@@ -485,7 +485,7 @@ function resolvedFavs() {
 
 function sideLiveStateTag(st, dormant = false) {
   if (st === 'busy') return '<span class="srow-tag srow-status busy">실행 중</span>';
-  if (st === 'approval') return '<span class="srow-tag srow-status waiting">입력 대기</span>';
+  if (st === 'approval') return '<span class="srow-tag srow-status approval">입력 대기</span>';
   if (st === 'exited') return '<span class="srow-tag">종료됨</span>';
   if (dormant) return '<span class="srow-tag srow-status dormant" title="1시간 이상 입력·출력 활동 없음">유휴</span>';
   return '<span class="srow-tag srow-status waiting">대기</span>';
@@ -515,7 +515,7 @@ window.acknowledgeAttention = (item) => {
 };
 
 function sideAttentionReason(term) {
-  if (term.exited !== null) return '';
+  if (term.exited !== null || term.startupHandling || term.startupBlock === 'hooks-running') return '';
   if (term.responseKind === 'approval') return '승인 필요';
   if (term.responseKind === 'selection') return '선택 필요';
   if (term.startupBlock === 'login') return '로그인 필요';
@@ -575,8 +575,7 @@ function renderSide() {
   const prevHistoryTop = $('.side-history', side)?.scrollTop || 0;
   const focusedNav = side.contains(document.activeElement) && document.activeElement.closest('.snav-item')?.dataset.key;
   const focusedAttention = side.contains(document.activeElement) && document.activeElement.closest('[data-side-attention]')?.dataset;
-  const focusedSort = document.activeElement?.matches('#side [data-side-order]');
-  const focusedBranchToggle = document.activeElement?.matches('#side [data-branch-group]');
+  const filterFocus = document.activeElement?.closest('#side [data-session-agent], #side [data-session-menu], #side [data-rfilt]');
   const focusedBranchFold = document.activeElement?.closest('[data-branch-family] [data-sec-fold]')?.dataset.secFold;
   const focusedControl = side.contains(document.activeElement) && document.activeElement.closest('.srow-open, .folder-badge');
   const focusedSession = focusedControl?.closest?.('[data-key]')?.dataset.key;
@@ -640,7 +639,7 @@ function renderSide() {
         const favAliasKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${t.id}`].filter(Boolean))];
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
           ${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}
-          <div class="srow-main"><div class="srow-t">${esc(termLabel(t))}</div><div class="srow-s">${sideLiveStateTag(meta.state, meta.dormant)}</div></div>
+          <div class="srow-main"><div class="srow-t">${esc(termLabel(t))}</div><div class="srow-s">${sideLiveStateTag(meta.needsInput ? 'approval' : meta.state, meta.dormant)}</div></div>
           <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'sid') {
@@ -727,6 +726,9 @@ function renderSide() {
 
   // Unified Recent Conversations & Active Terminals
   const rf = state.recentFilter || '';
+  const agent = state.recentAgent;
+  const matchesAgent = item => !agent || (item?.agent || 'claude') === agent;
+  const filtering = fTerms.length || agent || rf;
   const showBranchFolders = groupBranches && rf !== 'live';
   const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
   const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
@@ -735,28 +737,20 @@ function renderSide() {
     .filter((t) => t.agent && (!isEphemeralTerm(t) || ((showBranchFolders || rf === 'live') && t.branch?.parentSessionId)))
     .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
       showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
-  const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => isProjectSubSession(t)).length;
-  const cons = allCons;
-  const terms = showProjTerms ? allTerms : allTerms.filter(t => !isProjectSubSession(t) || (showBranchFolders && t.branch?.parentSessionId));
-  const fbtn = (val, label, cnt = 0) => `<button data-rfilt="${val}" class="${rf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+  const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => matchesAgent(t) && isProjectSubSession(t)).length;
+  const cons = allCons.filter(c => matchesAgent(sessionOfConsole(c)));
+  const terms = allTerms.filter(t => matchesAgent(t) && (showProjTerms || !isProjectSubSession(t) || (showBranchFolders && t.branch?.parentSessionId)));
+  const fbtn = (val, label, cnt = 0) => `<button type="button" data-rfilt="${val}" aria-pressed="${rf === val}" class="${rf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
 
   const busyCount = terms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const exitedCount = terms.filter((t) => termStateOf(t) === 'exited' && !t.hibernation).length;
   const activeTerms = terms.filter((t) => {
     const meta = termStatusMeta(t, now);
     return meta.state !== 'exited' && !meta.dormant;
   });
   const activeTermCount = activeTerms.length + cons.length;
 
-  const shownTerms = rf === 'live' ? activeTerms : terms.filter((t) => {
-    if (rf === 'claude' || rf === 'codex' || rf === 'agy') return (t.agent || '') === rf;
-    return true;
-  });
-  const shownCons = cons.filter((c) => {
-    if (!rf || rf === 'live') return true;
-    const cs = sessionOfConsole(c);
-    return (cs?.agent || '') === rf;
-  });
+  const shownTerms = rf === 'live' ? activeTerms : terms;
+  const shownCons = cons;
   const seenSids = new Set([
     ...shownTerms.map(t => t.sessionId),
     ...shownCons.map(c => sessionOfConsole(c)?.sessionId),
@@ -785,8 +779,7 @@ function renderSide() {
     }
   }
   const isBranchRelated = r => showBranchFolders && (r.branch?.parentSessionId || lineageIds.has(r.sessionId));
-  const recSourceKey = (rf && rf !== 'live') ? rf : '';
-  const recentEntries = state.recentByAgent?.[recSourceKey] || state.recent;
+  const recentEntries = state.recentByAgent?.[agent] || state.recent;
   const activeApi = state.activeApiChats || [];
   const activeApiById = new Map(activeApi.map(chat => [chat.sessionId, chat]));
   const recentIds = new Set(recentEntries.map(r => r.sessionId));
@@ -799,22 +792,14 @@ function renderSide() {
         && /[\\/]\.hub-worktrees[\\/]|[\\/]hub-project-plan-[\w-]+/i.test(r.cwd || '')) return false;
       if (!matchSide(sessionLabel(r), r.cwd || '', r.agent || '',
         showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : '')) return false;
+      if (!matchesAgent(r)) return false;
       if (rf === 'live') return liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId);
-      if (rf && (r.agent || 'claude') !== rf) return false;
       return true;
     });
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter((r) => isProjectSubRecent(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
   const sgData = getSessionGroupsData();
-  let ungroupedRecentCount = 0;
   const unlinkedRecent = (showProjTerms ? rawRecent : rawRecent.filter(r => !isProjectSubRecent(r) || isBranchRelated(r)))
-    .filter((r) => {
-      if (isBranchRelated(r) || activeApiById.has(r.sessionId)) return true;
-      if (sgData.assignments?.[`sid:${r.sessionId}`]) return true;
-      if (ungroupedRecentCount >= 40) return false;
-      ungroupedRecentCount++;
-      return true;
-    })
     .map((r) => {
       const lp = liveBySid.get(r.sessionId);
       const rank = lp || activeApiById.has(r.sessionId) ? 0 : 9;
@@ -822,7 +807,7 @@ function renderSide() {
     });
 
   const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort((a, b) => compareSideEntries(a, b, recentMap));
-  const liveCount = activeTermCount + new Set([...(state.recent || []), ...activeApi].filter((r) => !seenSids.has(r.sessionId) &&
+  const liveCount = activeTermCount + new Set([...recentEntries, ...activeApi].filter((r) => matchesAgent(r) && !seenSids.has(r.sessionId) &&
     (liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId)) && (showProjTerms || !isProjectSubRecent(r))).map(r => r.sessionId)).size;
 
   const groupButton = `<button type="button" class="ghost icon-btn side-group-btn" data-side-group title="그룹 지정" aria-label="그룹 지정">${ICO.folder}</button>`;
@@ -850,7 +835,7 @@ function renderSide() {
       const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
-        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag busy">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(st, meta.dormant),
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(meta.needsInput ? 'approval' : st, meta.dormant),
         unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
         branchTagHTML(t.branch, true),
@@ -970,6 +955,20 @@ function renderSide() {
       ${gFolded ? '' : `<div class="sgrp-body">${renderBranchRows(g.id, orderedItems, g.id) || '<div class="srow-empty" style="padding-left:22px">여기로 세션을 드래그하세요</div>'}</div>`}
     </div>`;
   };
+  const renderUngrouped = items => {
+    const rows = list => renderBranchRows('_ungrouped', list, '_ungrouped');
+    if (fTerms.length || rf === 'live') return rows(items);
+    let history = 0;
+    const first = items.filter(entry => {
+      if (entry.kind !== 'recent' || entry.rank === 0 || isBranchRelated(entry.item)) return true;
+      const sid = entry.item.sessionId;
+      if (state.sel.id === sid || favs.has('sid:' + sid)) return true;
+      return ++history <= 12;
+    });
+    if (history <= 12) return rows(items);
+    return rows(side._allHistory ? items : first) +
+      `<button type="button" class="ghost btn-sm" data-more-history aria-expanded="${!!side._allHistory}">${side._allHistory ? '이전 대화 접기' : '이전 대화 더 보기'} · ${history-12}</button>`;
+  };
   const renderBranchRows = (scope, items, bucket) => {
     if (!showBranchFolders) return items.map(entry => renderUnifiedRow(entry, bucket)).join('');
     const families = new Map();
@@ -1060,7 +1059,7 @@ function renderSide() {
   const recFolded = folded.has('recent') && !fTerms.length;
   let recentRows = '';
   if (!recFolded) {
-    if (!unifiedEntries.length && !hasCustomGroups) {
+    if (!unifiedEntries.length && (!hasCustomGroups || filtering)) {
       recentRows = `<div class="srow-empty">${rf === 'live' ? '활성 대화 · 터미널 없음' : '최근 기록 없음'}</div>`;
     } else if (state.termGroupByProject) {
       const pjGroups = new Map();
@@ -1087,12 +1086,12 @@ function renderSide() {
       for (const g of sgData.groups) {
         if (g.hidden) continue;
         const items = customBuckets.get(g.id) || [];
-        if (fTerms.length && !items.length) continue;
+        if (filtering && !items.length) continue;
         chunks.push(renderCustomGroupBlock(g, items));
       }
       if (ungrouped.length) {
         const orderedUngrouped = sortEntriesForBucket(ungrouped, '_ungrouped', sgData, recentMap);
-        chunks.push(`<div class="sgrp-block" data-sgrp-id="_ungrouped"><div class="sgrp-lbl">${hasCustomGroups ? '미분류' : '일반 대화 · 터미널'}</div>${renderBranchRows('_ungrouped', orderedUngrouped, '_ungrouped')}</div>`);
+        chunks.push(`<div class="sgrp-block" data-sgrp-id="_ungrouped"><div class="sgrp-lbl">${hasCustomGroups ? '미분류' : '일반 대화 · 터미널'}</div>${renderUngrouped(orderedUngrouped)}</div>`);
       }
       recentRows = chunks.join('');
     } else if (hasCustomGroups) {
@@ -1107,10 +1106,10 @@ function renderSide() {
       for (const g of sgData.groups) {
         if (g.hidden) continue;
         const items = buckets.get(g.id) || [];
-        if (fTerms.length && !items.length) continue;
+        if (filtering && !items.length) continue;
         chunks.push(renderCustomGroupBlock(g, items));
       }
-      if (ungrouped.length || !fTerms.length) {
+      if (ungrouped.length || !filtering) {
         const orderedUngrouped = sortEntriesForBucket(ungrouped, '_ungrouped', sgData, recentMap);
         const ugFolded = folded.has('sgrp:_ungrouped') && !fTerms.length;
         const ugBusy = orderedUngrouped.filter(entryBusy).length;
@@ -1121,14 +1120,15 @@ function renderSide() {
             <span class="srow-meta">${orderedUngrouped.length}</span>
             ${ugFolded && ugBusy ? `<span class="srow-tag busy">실행 ${ugBusy}</span>` : ''}
           </div>
-          ${ugFolded ? '' : `<div class="sgrp-body">${renderBranchRows('_ungrouped', orderedUngrouped, '_ungrouped') || '<div class="srow-empty" style="padding-left:22px">미분류 세션 없음</div>'}</div>`}
+          ${ugFolded ? '' : `<div class="sgrp-body">${renderUngrouped(orderedUngrouped) || '<div class="srow-empty" style="padding-left:22px">미분류 세션 없음</div>'}</div>`}
         </div>`);
       }
       recentRows = chunks.join('');
     } else {
       const orderedFlat = sortEntriesForBucket(unifiedEntries, '_ungrouped', sgData, recentMap);
-      recentRows = renderBranchRows('_ungrouped', orderedFlat, '_ungrouped');
+      recentRows = renderUngrouped(orderedFlat);
     }
+    if (!recentRows && filtering) recentRows = '<div class="srow-empty">일치하는 세션이 없습니다.</div>';
     const hiddenGroupCount = sgData.groups.filter((g) => g.hidden).length;
     if (hiddenGroupCount > 0) {
       recentRows += `<button type="button" class="srow-empty" data-open-sgrp-mgr="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">숨긴 그룹 ${hiddenGroupCount}개 · 관리에서 보이기</button>`;
@@ -1142,18 +1142,16 @@ function renderSide() {
     recentRows += `<button type="button" class="srow-empty" data-open-archive="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">보관된 대화 보기 · 정리</button>`;
   }
 
-  const cleanExitedAria = '터미널 정리';
-  const groupProjLbl = 'Project별 묶어보기';
-  const branchGroupLabel = '분기 묶음';
-  const manageGroupsLbl = '일반 세션 그룹 관리';
-  const sideOrderLbl = '최근 활동순으로 정렬';
   h += `<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('recent', recFolded, isEnUI() ? 'Sessions' : '목록')}
       <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}</span>
-      <span class="ssec-acts">${exitedCount || terms.some(canOfferDormantCleanup) ? `<button class="ghost icon-btn ssec-act" data-side-clean-exited="1" title="${cleanExitedAria}" aria-label="${cleanExitedAria}">${ICO.trash}</button>` : ''}<button class="ghost icon-btn ssec-act${hasCustomGroups ? ' on' : ''}" data-sgrp-manage="1" title="${manageGroupsLbl}" aria-label="${manageGroupsLbl}">${ICO.folder}</button><button class="ghost icon-btn ssec-act${state.termGroupByProject ? ' on' : ''}" data-tgroup="1" title="${groupProjLbl}" aria-pressed="${state.termGroupByProject}" aria-label="${groupProjLbl}">${ICO.layers}</button><button type="button" class="ghost icon-btn ssec-act${groupBranches ? ' on' : ''}" data-branch-group="1"${rf === 'live' ? ' disabled' : ''} title="${branchGroupLabel}" aria-label="${branchGroupLabel}" aria-pressed="${groupBranches}">${ICO.branch}</button><button class="ghost icon-btn ssec-act" type="button" data-side-order="1" title="${sideOrderLbl}" aria-label="${sideOrderLbl}">${SIDE_ORDER_ICO}</button><button class="ghost icon-btn ssec-act" data-rrefresh="1" title="세션 기록 새로고침" aria-label="세션 기록 새로고침">${ICO.refresh}</button><button class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button></span>
+      <span class="ssec-acts">
+        <button type="button" class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button>
+        <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
+      </span>
     </div>
-    ${recFolded ? '' : `<div class="seg sm" role="tablist" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}${fbtn('claude', 'Claude')}${fbtn('codex', 'Codex')}${state.features?.agy === false ? '' : fbtn('agy', 'AGY')}</div><div class="side-history">${recentRows}</div>`}
+    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div><div class="side-history">${recentRows}</div>`}
   </div>`;
 
   // Section 4: Autonomous Research (collapsible; only when active)
@@ -1188,8 +1186,11 @@ function renderSide() {
       ?.focus({ preventScroll: true });
     if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
       ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
-    if (focusedSort) $('[data-side-order]', side)?.focus({ preventScroll: true });
-    if (focusedBranchToggle) $('[data-branch-group]', side)?.focus({ preventScroll: true });
+    if (filterFocus) {
+      const selector = filterFocus.matches('select') ? '[data-session-agent]' :
+        filterFocus.hasAttribute('data-session-menu') ? '[data-session-menu]' : `[data-rfilt="${filterFocus.dataset.rfilt}"]`;
+      $(selector, side)?.focus({ preventScroll: true });
+    }
     if (focusedBranchFold) $(`button[data-sec-fold="${CSS.escape(focusedBranchFold)}"]`, side)?.focus({ preventScroll: true });
   }
 
@@ -1219,6 +1220,10 @@ document.addEventListener('contextmenu', (event) => {
   const anchor = row.querySelector('.srow-open, button.m-row-t, button') || row;
   event.preventDefault();
   openMoreMenu(anchor, [
+    (term && !term.operator) || kind === 'recent' ? {
+      label: '세션 이름 변경', icon: ICO.edit,
+      onClick: () => renameSessionItem({ ...(term ? { termId: keyId } : { sessionId: sid }), currentTitle: name }),
+    } : null,
     cwd && !IS_REMOTE ? {
       label: '세션 위치 열기', icon: ICO.folder,
       onClick: async () => {
@@ -1242,12 +1247,39 @@ $('#side')?.addEventListener('contextmenu', (e) => {
   openMoreMenu(button, [
     { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
     { label: '그룹 숨기기', onClick: async () => {
-      if (await setSessionGroupHidden(id, true)) $('#side [data-sgrp-manage]')?.focus({ preventScroll: true });
+      if (await setSessionGroupHidden(id, true)) $('#side [data-session-menu]')?.focus({ preventScroll: true });
     } },
   ]);
 });
 
+$('#side')?.addEventListener('change', e => {
+  if (e.target.matches('[data-session-agent]')) chooseSessionAgent(e.target.value);
+});
+
 $('#side')?.addEventListener('click', async (e) => {
+  const more = e.target.closest('[data-session-menu]');
+  if (more) {
+    e.stopPropagation();
+    return openMoreMenu(more, [
+      {label:'일반 세션 그룹 관리', icon:ICO.folder, onClick:openSessionGroupModal},
+      {label:'프로젝트별 묶기', checked:!!state.termGroupByProject, icon:ICO.layers, onClick:()=>{
+        state.termGroupByProject = !state.termGroupByProject;
+        try { localStorage.setItem('ach-term-group', state.termGroupByProject ? '1' : '0'); } catch {}
+        renderSide();
+      }},
+      state.recentFilter !== 'live' && {label:'분기 묶기', checked:!!groupBranches, icon:ICO.branch, onClick:()=>{
+        groupBranches = !groupBranches;
+        try { localStorage.setItem('ach-side-branches', groupBranches ? '1' : '0'); } catch {}
+        renderSide();
+        return refreshRecent();
+      }},
+      {divider:true},
+      {label:'최근 활동순으로 정렬', icon:SIDE_ORDER_ICO, onClick:sortSidebarByActivity},
+      {label:'세션 기록 새로고침', icon:ICO.refresh, onClick:()=>refreshRecent(true)},
+      state.terms.some(t => (termStateOf(t) === 'exited' && !t.hibernation) || canOfferDormantCleanup(t)) &&
+        {label:'터미널 정리', icon:ICO.trash, onClick:openTerminalCleanup},
+    ]);
+  }
   const hibernate = e.target.closest('[data-term-hibernate]');
   if (hibernate) {
     e.stopPropagation();
@@ -1265,7 +1297,7 @@ $('#side')?.addEventListener('click', async (e) => {
     if (row) openSessionGroupAssignMenu(grpBtn, row.dataset.key);
     return;
   }
-  if (e.target.closest('[data-sgrp-manage], [data-open-sgrp-mgr]')) {
+  if (e.target.closest('[data-open-sgrp-mgr]')) {
     e.stopPropagation();
     return openSessionGroupModal();
   }
@@ -1273,23 +1305,6 @@ $('#side')?.addEventListener('click', async (e) => {
   if (rename) return renameSidebarItem(rename.closest('[data-key]'));
   const fold = e.target.closest('[data-sec-fold]');
   if (fold) { e.stopPropagation(); return toggleSideFold(fold.dataset.secFold); }
-  if (e.target.closest('[data-tgroup]')) {
-    e.stopPropagation();
-    state.termGroupByProject = !state.termGroupByProject;
-    try { localStorage.setItem('ach-term-group', state.termGroupByProject ? '1' : '0'); } catch {}
-    return renderSide();
-  }
-  if (e.target.closest('[data-branch-group]')) {
-    e.stopPropagation();
-    groupBranches = !groupBranches;
-    try { localStorage.setItem('ach-side-branches', groupBranches ? '1' : '0'); } catch {}
-    renderSide();
-    return refreshRecent();
-  }
-  if (e.target.closest('[data-side-order]')) {
-    e.stopPropagation();
-    return sortSidebarByActivity();
-  }
   const original = e.target.closest('[data-branch-original]');
   if (original) {
     e.stopPropagation();
@@ -1303,10 +1318,6 @@ $('#side')?.addEventListener('click', async (e) => {
     try { localStorage.setItem('ach-show-proj-terms', state.showProjectTerms ? '1' : '0'); } catch {}
     return renderSide();
   }
-  if (e.target.closest('[data-side-clean-exited]')) {
-    e.stopPropagation();
-    return openTerminalCleanup();
-  }
   const closeTerm = e.target.closest('[data-close-term]');
   if (closeTerm) {
     e.stopPropagation();
@@ -1315,6 +1326,14 @@ $('#side')?.addEventListener('click', async (e) => {
   }
   const remove = e.target.closest('[data-hide-record]');
   if (remove) { e.stopPropagation(); return hideRecentRecord(remove.dataset.hideRecord, remove); }
+  if (e.target.closest('[data-more-history]')) {
+    e.stopPropagation();
+    const side = $('#side');
+    side._allHistory = !side._allHistory;
+    renderSide();
+    $('[data-more-history]', side)?.focus({preventScroll:true});
+    return;
+  }
   if (e.target.closest('[data-open-archive]')) { e.stopPropagation(); return window.openArchivedSessions?.(); }
   if (e.target.closest('[data-hopen-new]')) { e.stopPropagation(); return openNewTermDrawer(); }
   if (e.target.closest('[data-side-new-project]')) { e.stopPropagation(); return typeof projectForm === 'function' ? projectForm() : select({ kind: 'projects' }); }
@@ -1326,14 +1345,12 @@ $('#side')?.addEventListener('click', async (e) => {
     if (state.sel.kind === 'terms') paintTermsBody();
     return;
   }
-  const rrBtn = e.target.closest('[data-rrefresh]');
-  if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; }); return; }
   const rfBtn = e.target.closest('[data-rfilt]');
   if (rfBtn) {
     e.stopPropagation();
     state.recentFilter = rfBtn.dataset.rfilt;
     renderSide();
-    if (state.recentFilter !== 'live') refreshRecent();
+    if (state.recentFilter !== 'live') void refreshRecent();
     return;
   }
   const star = e.target.closest('[data-fav]');

@@ -59,7 +59,7 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
     for (const el of controls) el.setAttribute('aria-expanded', String(visible));
     if (!visible) input.removeAttribute('aria-activedescendant');
   };
-  const close = () => { discoveryKey = ''; openedByButton = false; show(false); };
+  const close = () => { if (loadedKey) discoveryKey = ''; openedByButton = false; show(false); };
   const setActive = (index, scroll = false) => {
     active = index;
     for (const [i, el] of [...menu.querySelectorAll('[role=option]')].entries()) {
@@ -107,7 +107,8 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
       if (request !== requestId || signature !== discoveryKey || !input.isConnected) return;
       loadedKey = signature;
       discovered = result.commands || [];
-      if (!menu.hidden) render();
+      if (!menu.hidden && slashDraftToken(input)) render();
+      else syncCommand();
     }).catch(() => { if (request === requestId && signature === discoveryKey) discoveryKey = ''; });
   };
   const choose = (index, complete = false) => {
@@ -197,20 +198,21 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
     else if (key === 'Tab' || key === 'Enter') choose(active, key === 'Tab');
     else setActive((active + (key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length, true);
   }, true);
+  function syncCommand() {
+    if (!onCommand || composing) return;
+    const raw = input.value.trimStart();
+    const parsed = /[\r\n\t]/.test(raw.split(/\s/)[0] || '') ? null : slashInput(raw);
+    let command, kind;
+    if (parsed) {
+      const token = raw.split(/\s/)[0];
+      if (hubSlashEntry(parsed.key)) { command = token; kind = 'Hub'; }
+      else if (catalog().some(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key)) { command = token; kind = 'CLI'; }
+    }
+    if (parsed && !command && !loadedKey && /^\/\S+\s/.test(raw)) load();
+    onCommand(command, kind);
+  }
   return {
-    // called by the composer on input and refresh: report the leading slash command (if any) to onCommand
-    syncCommand() {
-      if (!onCommand || composing) return;
-      const raw = input.value.trimStart();
-      const parsed = /[\r\n\t]/.test(raw.split(/\s/)[0] || '') ? null : slashInput(raw);
-      let command, kind;
-      if (parsed) {
-        const token = raw.split(/\s/)[0];
-        if (hubSlashEntry(parsed.key)) { command = token; kind = 'Hub'; }
-        else if (catalog().some(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key)) { command = token; kind = 'CLI'; }
-      }
-      onCommand(command, kind);
-    },
+    syncCommand,
     native: value => nativeSlashEntry(value, catalog()),
     // getValue/clear let the composer pass the full draft (command badge + text) and clear both
     dispatch(getValue = () => input.value, clear = null) {

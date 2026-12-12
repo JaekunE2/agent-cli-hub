@@ -80,6 +80,10 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     })),
     hidden: () => new Set(read().hidden),
     records: id => read().links[id]?.ids || [],
+    attempts(id) {
+      const data = read();
+      return (data.links[id]?.attempts || []).filter(a => !a.sessionId || !data.hidden.includes(a.sessionId));
+    },
     sessionRuns(id) {
       const data = read(), link = data.links[id];
       const hidden = new Set(data.hidden);
@@ -252,10 +256,23 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       if (!pairs.length) return;
       const data = read();
       let changed = false;
-      for (const { projectId, sessionId, taskId, version, agent, accountId, tokens } of pairs) {
-        if (!sessionId) continue;
+      for (const { projectId, sessionId, taskId, version, agent, accountId, tokens, attempt } of pairs) {
+        if (!sessionId && !attempt) continue;
         if (!Object.hasOwn(data.links, projectId) && !data.projects.some(p => p.id === projectId)) continue;
         const link = data.links[projectId] ||= { ids: [] };
+        if (attempt && taskId && attempt.startedAt) {
+          const list = link.attempts ||= [];
+          const at = list.findIndex(a => attempt.apiAttemptId
+            ? a.apiAttemptId===attempt.apiAttemptId && a.taskId===taskId
+            : !a.apiAttemptId && a.termId === attempt.termId && a.startedAt === attempt.startedAt);
+          const row = { ...list[at], taskId, agent, ...attempt, ...(sessionId && { sessionId }) };
+          if (at < 0 || JSON.stringify(list[at]) !== JSON.stringify(row)) {
+            if (at < 0) list.push(row);
+            else list[at] = row;
+            changed = true;
+          }
+        }
+        if (!sessionId) continue;
         changed = add(link.ids, sessionId) || changed;
         if (agent && link.agents?.[sessionId] !== agent) {
           (link.agents ||= {})[sessionId] = agent;

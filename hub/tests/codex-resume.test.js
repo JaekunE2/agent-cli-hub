@@ -99,8 +99,15 @@ test('missing Codex lineage hands available history and the exact follow-up to a
   const request = { kind: 'codex', resume: sid, cwd: dir };
   assert.equal((await call(request)).code, MISSING_SOURCE);
   assert.equal(terms.size, 0);
-  const recovered = await call({ ...request, recoverMissingSource: true, recoverFollowUp: followUp });
+  const launch={ ...request, launchId:require('node:crypto').randomUUID(), recoverMissingSource: true, recoverFollowUp: followUp };
+  const recovered = await call(launch);
   assert.equal(recovered.status, 200, recovered.error);
+  const replay=await call(launch,'/api/term/launch');
+  assert.equal(replay.replayed,true);
+  assert.equal(replay.recovered,true);
+  assert.equal(replay.submittedText,sent);
+  assert.equal((await call(launch)).id,recovered.id);
+  assert.equal(terms.size,1);
   assert.equal(recovered.recovered, true);
   assert.equal(resumeArgs.includes('resume'), false);
   assert.equal(branch.parentSessionId, sid);
