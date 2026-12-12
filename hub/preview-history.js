@@ -3,7 +3,7 @@ const path=require('node:path');
 const {createHash,randomUUID}=require('node:crypto');
 const {readJsonSafe,writeJsonAtomic}=require('./vault-formats');
 
-const key=(root,b)=>createHash('sha256').update(JSON.stringify([root,String(b.term||''),String(b.startedAt||''),
+const key=(root,b)=>createHash('sha256').update(JSON.stringify(b.appId ? [root,'app',b.appId] : b.scheduleRunId ? [root,'schedule',b.sid,b.scheduleRunId] : [root,String(b.term||''),String(b.startedAt||''),
   b.sid,b.project,b.task,b.candidate])).digest('hex');
 
 module.exports=function history(baseDir) {

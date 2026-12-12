@@ -12,20 +12,77 @@ function openSessionVerification(sid, scheduleRunId) {
 function mountBehaviorVerification(host, endpoint, scope) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   host.innerHTML = `<div class="drw-lbl">사용자 동작 검증</div>
-    <div data-behavior-runs></div><p role="status" class="ums" data-behavior-status></p>
-    ${local ? `<button type="button" class="btn-sm" data-preview-lab>화면 실행 및 검증</button><details><summary>새 동작 검증</summary>
+    ${local ? `<div class="review-controls"><button type="button" class="btn-sm" data-preview-lab>화면 실행 및 검증</button>
+      <button type="button" class="btn-sm" data-screen-history hidden>화면 검증 기록</button></div>
+      <p class="ums">화면 결과 저장을 켜고 PC·모바일에서 재생하면 결과가 여기에 남습니다.</p>
+      <details data-new-behavior><summary>새 동작 검증</summary>
+      <p class="ums">작업 폴더에 있는 .test.js, .test.cjs 또는 .test.mjs 파일을 실행하면 기록이 추가됩니다. 기대 동작은 기록 제목이며 실제 판정은 테스트 코드가 합니다.</p>
       <form class="review-controls">
         <label>기대 동작<input name="behavior" required maxlength="500" placeholder="저장 후 새로고침해도 값이 유지됨"></label>
+        <label hidden>테스트 파일 선택<select data-test-options></select></label>
         <label>작업 폴더의 테스트 파일<input name="path" required maxlength="260" placeholder="tests/save.test.js"></label>
         <button class="btn-sm" type="submit">검증 실행</button>
-      </form></details>` : ''}`;
+      </form></details>` : '<p class="ums">Hub가 설치된 PC에서 검증을 실행하세요. 여기서는 테스트 이력을 확인할 수 있습니다.</p>'}
+    <details class="behavior-help"><summary>기록은 언제 추가되나요?</summary>
+      <p>앱이나 대화를 열거나 일반 작업을 완료해도 검증 기록은 생기지 않습니다. 검증 실행을 누르면 테스트를 시작하고 통과·실패·확인 불가로 표시합니다.</p>
+      <p>같은 검증 실행을 누르면 기존 항목의 실행 이력에 쌓입니다. 파일이나 작업 폴더를 바꿨다면 새 동작 검증으로 등록하세요.</p>
+      ${scope.appId ? '<p>이 앱의 작업 폴더에서 실행한 검증만 표시합니다. 다른 앱의 기록과 섞이지 않습니다.</p>' :
+        scope.project ? '<p>현재 프로젝트 카드에 연결된 테스트 이력을 표시합니다.</p>' :
+        '<p>세션 실행 후 자동 검증을 설정한 예약은 세션 작업에 성공한 뒤 테스트를 실행합니다.</p>'}
+    </details>
+    <p role="status" class="ums" data-behavior-status></p><div data-behavior-runs></div>`;
   if (local) {
     const button = $('[data-preview-lab]', host);
-    if (typeof openPreviewLab === 'function') button.onclick = () => openPreviewLab(scope);
-    else button.remove();
+    const history = $('[data-screen-history]',host);
+    const term = scope.sid && !scope.scheduleRunId && state.terms?.find(t =>
+      t.sessionId === scope.sid && t.exited === null && t.startedAt && !t.remoteRun);
+    const screenScope = term ? {term:term.id, startedAt:term.startedAt, linkedSid:scope.sid} : scope;
+    const refresh = async () => {
+      if (!host.isConnected || typeof previewRequest !== 'function') return;
+      try {
+        const {reports} = await previewRequest({...screenScope,op:'history'});
+        const latest = reports?.[0];
+        history.hidden = !latest;
+        if (latest) history.textContent = '화면 검증 기록' + ' (' + reports.length + ') · ' + (latest.passed ? '통과' : '실패');
+      } catch { history.hidden = true; }
+    };
+    if (typeof openPreviewLab === 'function') {
+      button.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh});
+      history.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh, history:true});
+      void refresh();
+    } else button.remove();
   }
   const items = $('[data-behavior-runs]', host), status = $('[data-behavior-status]', host);
   const form = $('form', host);
+  if (form) {
+    const details = form.closest('details');
+    const picker = $('[data-test-options]',form);
+    const path = form.elements.path;
+    let revision = 0;
+    details.ontoggle = async () => {
+      const request = ++revision;
+      if (!details.open || typeof previewRequest !== 'function') return;
+      try {
+        const {files} = await previewRequest({...scope,op:'test-files'});
+        if (request !== revision || !form.isConnected) return;
+        if (!files?.length) {
+          picker.parentElement.hidden = true;
+          path.parentElement.hidden = false;
+          return;
+        }
+        picker.replaceChildren(new Option('직접 입력',''), ...files.map(file=>new Option(file,file)));
+        picker.value = files.includes(path.value) ? path.value : '';
+        picker.parentElement.hidden = false;
+        path.parentElement.hidden = !!picker.value;
+        path.oninput = () => { picker.value = ''; };
+        picker.onchange = () => {
+          path.value = picker.value;
+          path.parentElement.hidden = !!picker.value;
+          if (!picker.value) path.focus();
+        };
+      } catch { picker.parentElement.hidden = true; path.parentElement.hidden = false; }
+    };
+  }
   let running = false;
   const label = run => ({ pass: '통과', fail: '실패', running: '실행 중', unknown: '확인 불가' })[run.status];
   async function load() {
@@ -37,6 +94,7 @@ function mountBehaviorVerification(host, endpoint, scope) {
       if (host.isConnected) void load().catch(error => { status.textContent = error.message; });
     }, 2500);
     items.innerHTML = latest.map(run => `<div class="chat-work-observations">
+      <small class="muted">${run.automatic ? '예약 후 자동 검증' : '테스트 파일'} · ${esc(new Date(run.createdAt).toLocaleString(uiLocale()))}</small><br>
       <strong>${esc(run.criteria.behavior)}</strong> <span class="badge ${run.status === 'pass' ? 'ok' : run.status === 'fail' ? 'lim' : 'warn'}">${label(run)}</span>
       ${local && run.status !== 'running' ? `<button type="button" class="ghost btn-sm" data-behavior-repeat="${esc(run.id)}" data-verification-schedule="${esc(run.scheduleRunId || '')}">같은 검증 실행</button>` : ''}
       ${scope.project && run.status === 'fail' ? `<button type="button" class="ghost btn-sm" data-behavior-fix="${esc(run.id)}">이 실패 수정 요청</button>` : ''}
@@ -45,7 +103,7 @@ function mountBehaviorVerification(host, endpoint, scope) {
         `<p>${esc(new Date(row.createdAt).toLocaleString(uiLocale()))} · ${label(row)} · ${row.commit ? `<code title="${esc(row.commit)}">${esc(row.commit.slice(0, 8))}</code>` : '작업 폴더 기준'}</p>
           <p><code title="${esc(row.version)}">${esc(row.evidence?.command || row.path)}</code>${Number.isInteger(row.evidence?.exitCode) ? ` · 종료 코드 ${row.evidence.exitCode}` : ''}</p>
           ${row.evidence?.summary ? `<pre class="mdpre">${esc(row.evidence.summary)}</pre>` : ''}`).join('')}</details></div>`).join('');
-    if (!latest.length) items.textContent = '아직 동작 검증 이력이 없습니다.';
+    if (!latest.length) items.textContent = '아직 테스트 파일 실행 이력이 없습니다.';
     for (const button of items.querySelectorAll('[data-behavior-fix]')) {
       const run = latest.find(row => row.id === button.dataset.behaviorFix);
       button.onclick = () => {
@@ -88,7 +146,11 @@ function mountBehaviorVerification(host, endpoint, scope) {
     event.preventDefault();
     void execute(Object.fromEntries(new FormData(form)));
   };
-  void load().catch(error => { status.textContent = error.message; });
+  void load().catch(error => {
+    if (scope.appId && error.status === 404) {
+      host.textContent = '앱 검증을 불러오지 못했습니다. 앱 등록 상태와 Hub 서버 업데이트를 확인하세요.';
+    } else status.textContent = error.message;
+  });
 }
 
 function mountProjectTaskResult(drawer, project, task) {

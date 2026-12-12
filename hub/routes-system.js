@@ -1182,6 +1182,10 @@ function createSystemRoutes(hub) {
       if (handled !== false) return true;
     }
     if (hub.appsMod && p.startsWith('/api/apps')) {
+      const verification = /^\/api\/apps\/([a-z0-9_-]+)\/behavior-verification$/.exec(p);
+      if (verification && ['GET', 'POST'].includes(req.method)) {
+        return require('./app-verification').handle(hub, verification[1], req, res, send);
+      }
       const handled = await hub.appsMod().handle(p, url, req, () => body(req), (code, obj) => send(res, code, obj), res);
       if (handled !== false) return true;
     }

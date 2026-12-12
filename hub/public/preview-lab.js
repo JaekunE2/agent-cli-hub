@@ -11,7 +11,7 @@ function showPreviewSetup(host,setup) {
   host.prepend(box);
 }
 
-function openPreviewLab(scope, candidates = [], screen, saveSteps) {
+function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {}) {
   const compare = candidates.length > 0;
   const runs = [], videos = [];
   let busy = false, timer;
@@ -20,6 +20,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps) {
       clearTimeout(timer);
       for (const run of runs) previewRequest({ id: run.id, op:'close' }).catch(() => {});
       videos.forEach(url => URL.revokeObjectURL(url));
+      options.onClose?.();
     },
     bodyHTML: `<section class="preview-lab">
       <form data-start>${compare || saveSteps ? '' : '<select name="mode" aria-label="실행 방식"><option value="html">HTML</option><option value="node">Node HTTP 앱</option></select><label hidden><input type="checkbox" name="install"> npm 의존성 준비</label>'}<input name="entry" type="text" aria-label="시작 HTML 파일" value="index.html" required>
@@ -49,6 +50,10 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps) {
   if (compare) {
     $('details',actions).hidden=true;
     $('[data-start-help]',host).textContent='각 후보에서 같은 작업을 클릭해 기록하세요. 입력과 재생은 모든 후보에 적용됩니다.';
+  }
+  if (options.history) {
+    const history = $('[data-reports]',host)?.closest('details');
+    if (history) { history.open=true; history.scrollIntoView({block:'nearest'}); }
   }
   if(saveSteps || compare && screen?.actions?.length)previewStepButton(actions,saveSteps,screen,send);
   if(saveSteps) {
@@ -173,7 +178,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps) {
       for (const button of tools.querySelectorAll('button')) button.disabled = false;
       host.setAttribute('aria-busy', 'false');
       paint();
-      status.textContent = errors.join(' · ') || ({ apply:more.sheet?'CSS에 스타일을 반영했습니다.':'HTML에 스타일을 반영했습니다.', check:'PC 및 모바일 재생을 마쳤습니다.', close:'종료했습니다.' }[op] || '');
+      status.textContent = errors.join(' · ') || ({ apply:more.sheet?'CSS에 스타일을 반영했습니다.':'HTML에 스타일을 반영했습니다.', check:start.elements.keep?.checked ? 'PC 및 모바일 재생 결과를 저장했습니다.' : 'PC 및 모바일 재생을 마쳤습니다.', close:'종료했습니다.' }[op] || '');
       if (runs.length && !errors.length && $('[data-live]:checked', host)) timer = setTimeout(() => send('frame'), 1000);
     }
     if (recorded && !errors.length && drawer.close())saveSteps(recorded);

@@ -10,11 +10,12 @@ function createVerificationRuns(file) {
   catch (err) { if (err.code !== 'ENOENT') throw err; }
   records = records.map(run => run.status === 'running' ? { ...run, status: 'unknown' } : run);
   const list = sid => records.filter(run => run.sid === sid);
+  const forApp = (id, root) => records.filter(run => run.appId === id && run.workspace === root);
   const forTask = (project, task, candidateId) => records.filter(run =>
     run.project === project && run.task === task && run.candidateId === candidateId);
   function add(input) {
     const previous = records.find(run => run.id === input.previousId);
-    if (input.previousId && (!previous || previous.sid !== input.sid || previous.project !== input.project
+    if (input.previousId && (!previous || previous.appId !== input.appId || previous.sid !== input.sid || previous.project !== input.project
       || previous.task !== input.task || previous.scheduleRunId !== input.scheduleRunId ||
       previous.candidateId !== input.candidateId || previous.path !== input.path
       || previous.kind !== input.kind || JSON.stringify(previous.criteria) !== JSON.stringify(input.criteria))) {
@@ -41,7 +42,7 @@ function createVerificationRuns(file) {
       return run.status === 'fail';
     });
   }
-  return { list, forTask, add, attention };
+  return { list, forTask, forApp, add, attention };
 }
 
 const pixel = n => Number.isInteger(n) && n >= 0 && n <= 4294967295;

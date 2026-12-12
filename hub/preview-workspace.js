@@ -8,17 +8,29 @@ const { candidateBaseline } = require('./project-candidate-git');
 
 async function workspace(hub, input) {
   let cwd;
-  if (input.project && input.task) {
+  if (input.appId) {
+    if (input.project || input.task || input.term || input.sid || input.candidate) throw Error('앱을 하나만 선택하세요.');
+    cwd = await require('./app-verification').appRoot(hub, input.appId);
+  } else if (input.scheduleRunId) {
+    const run = hub.findScheduleRun?.(input.scheduleRunId);
+    if (!run?.finishedAt || !input.sid || run.sessionId !== input.sid || hub.projects.hidden().has(input.sid)) {
+      throw Error('완료된 예약 실행과 연결된 대화를 확인하세요.');
+    }
+    cwd = run.targetSnapshot?.primaryCwd;
+  } else if (input.project && input.task) {
     const p = hub.projects.list().find(p => p.id === input.project);
     const t = p?.tasks.find(t => t.id === input.task);
     if (t) cwd = input.candidate
       ? await hub.projectCandidates.directory(p, t, input.candidate)
       : t.worktreePath || versionWorkspace(p, t.version);
   } else if (input.term || require('./structured-chat').validId(input.sid)) {
-    const {project,task}=require('./candidate-chat').chatTarget(hub,input);
+    const {project,task,term}=require('./candidate-chat').chatTarget(hub,input);
+    if (input.linkedSid && (!term || hub.termSessionId(term) !== input.linkedSid)) throw Error('연결된 대화가 변경되었습니다.');
     cwd=input.candidate ? await hub.projectCandidates.directory(project,task,input.candidate) : project.cwd;
   } else if (input.sid && !hub.projects.hidden().has(input.sid)) {
-    cwd = hub.index.get(input.sid)?.cwd;
+    const term = hub.terms && [...hub.terms.values()].find(t =>
+      t.exited === null && !t.meta?.remoteRun && hub.termSessionId?.(t) === input.sid);
+    cwd = hub.geminiChat?.load(input.sid)?.cwd || term?.cwd || hub.index.get(input.sid)?.cwd;
   }
   if (!cwd) throw Error('연결된 로컬 작업 폴더를 확인하세요.');
   const root = await fs.realpath(cwd);

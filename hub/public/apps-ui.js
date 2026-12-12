@@ -590,12 +590,23 @@
         <button type="button" class="btn-sm ${activeTab === 'view' ? 'primary' : ''}" data-apptab="view">${ICO.eye} ${app.type === 'url' && (app.viewUrl || app.entryUrl) ? '웹 화면' : '화면 (' + (app.counts?.views || 0) + ')'}</button>
         <button type="button" class="btn-sm ${activeTab === 'data' ? 'primary' : ''}" data-apptab="data">${ICO.code} 데이터${app.type === 'url' && !app.counts?.data ? '' : ' (' + (app.counts?.data || 0) + ')'}</button>
         <button type="button" class="btn-sm ${activeTab === 'runs' ? 'primary' : ''}" data-apptab="runs">${ICO.clock} 실행 로그</button>
+        <button type="button" class="btn-sm" data-app-verify aria-haspopup="dialog">${ICO.check} 동작 검증</button>
       </div>
       <div id="appTabContent">불러오는 중…</div>`;
 
     body.querySelectorAll('[data-apptab]').forEach((b) => {
       b.onclick = () => { activeTab = b.dataset.apptab; renderAppBody(app); };
     });
+    body.querySelector('[data-app-verify]').onclick = () => {
+      const drawer = openDrawer({ title: '동작 검증', focus: true, bodyHTML:'<section data-app-verification></section>' });
+      const host = drawer.querySelector('[data-app-verification]');
+      if (!app.cwd) {
+        host.innerHTML = '<p>앱에 로컬 작업 폴더가 없습니다. 외부 URL만으로는 검증할 수 없습니다.</p><button class="btn-sm">앱 설정</button>';
+        host.querySelector('button').onclick = () => { if (drawer.close()) body.querySelector('#btnEditApp').click(); };
+        return;
+      }
+      mountBehaviorVerification(host, '/api/apps/' + encodeURIComponent(app.id) + '/behavior-verification', { appId:app.id });
+    };
     body.querySelector('#btnExportApp').onclick = () => showExportModal(app);
     body.querySelector('#btnScheduleApp')?.addEventListener('click', async event => {
       const button = event.currentTarget;

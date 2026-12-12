@@ -41,7 +41,8 @@ function createProjectVerification(store, checkTrust) {
     running.add(workspace);
     try {
       await checkTrust(cwd);
-      const history = target.sid ? store.list(target.sid).filter(run => run.scheduleRunId === target.scheduleRunId)
+      const history = target.appId ? store.forApp(target.appId, workspace)
+        : target.sid ? store.list(target.sid).filter(run => run.scheduleRunId === target.scheduleRunId)
         : store.forTask(project, task, target.candidateId);
       const previous = input.previousId && history.find(run => run.id === input.previousId);
       if (input.previousId && !previous) reject('이전 검증을 찾을 수 없습니다.', 404);
