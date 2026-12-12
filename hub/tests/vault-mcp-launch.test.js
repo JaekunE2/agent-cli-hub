@@ -56,10 +56,13 @@ test('task start verifies required MCPs, activates by consent, and records fallb
   saveMcp({ enabled: false, autoEnable: true });
   assert.equal((await start(1)).agent, 'codex');
   assert.equal(unifiedVault.getState().mcps[0].enabled, true);
+  const beforeFallback=Date.now();
   const fallback = await start(2);
   assert.equal(fallback.agent, 'codex');
   assert.equal((await start(2)).id, fallback.id);
-  assert.deepEqual(read().tasks[2].lastRun, {
+  const {startedAt,...run}=read().tasks[2].lastRun;
+  assert.ok(Number.isFinite(startedAt) && startedAt>=beforeFallback && startedAt<=Date.now());
+  assert.deepEqual(run, {
     agent: 'codex', source: 'project', termId: fallback.id,
     mcpFallback: { from: 'agy', reason: 'fixture (CLI 또는 스킬의 적용 대상에서 제외됨)' },
   });

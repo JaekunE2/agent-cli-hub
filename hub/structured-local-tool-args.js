@@ -44,10 +44,18 @@ function prepareLocalToolArgs(name, raw, schema) {
   const fields = aliases[name] || {};
   const properties = schema.properties || {};
   const args = Object.create(null);
-  for (const [key, value] of Object.entries(raw)) {
+  for (const [key, input] of Object.entries(raw)) {
+    let value = input;
     const field = Object.hasOwn(fields, key) ? fields[key]
       : key === 'file_path' && Object.hasOwn(properties, 'path') ? 'path' : key;
     if (!Object.hasOwn(properties, field)) throw invalid(name + ' does not accept ' + key + '. Accepted: ' + Object.keys(properties).join(', '));
+    // max_lines is an upper bound for a read, not a request to raise the file limit.
+    if (name === 'read_files' && field === 'max_lines') {
+      if (value === null) continue;
+      if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+      const limit = properties[field].maximum;
+      if (Number.isSafeInteger(value) && value > limit) value = limit;
+    }
     if (Object.hasOwn(args, field) && JSON.stringify(args[field]) !== JSON.stringify(value)) throw invalid('Conflicting values for ' + field);
     const { type, items, minimum, maximum } = properties[field];
     if ((type && ![].concat(type).some(kind => matchesType(value, kind))) ||

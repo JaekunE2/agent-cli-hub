@@ -378,7 +378,7 @@ function createCliModelEffortController({
   };
 }
 
-function bindProjectAccounts(dialog, selected, project, initModel = '', initEffort = '', { autoPickAccount = true, ignoreAgent } = {}) {
+function bindProjectAccounts(dialog, selected, project, initModel = '', initEffort = '', { readDefaults = false, ignoreAgent } = {}) {
   const agent = dialog.querySelector('[name=agent]');
   const account = dialog.querySelector('[name=account]');
   const status = dialog.querySelector('[data-account-status]');
@@ -391,21 +391,18 @@ function bindProjectAccounts(dialog, selected, project, initModel = '', initEffo
     initialKind: agent.value || project?.agent || 'codex',
     initialModel: initModel || '',
     initialEffort: initEffort || '',
-    useSavedDefaults: !project && !initModel && !initEffort,
-    persistDefaults: !project,
+    useSavedDefaults: readDefaults && !initModel && !initEffort,
+    persistDefaults: false,
     inheritProjectAgent: () => agent.value,
   });
 
   let version = 0;
   const selectedByCli = new Map();
-  const userPickedByCli = new Set();
   let activeCli;
   if (account) {
     account.addEventListener('change', () => {
       const k = agent.value || project?.agent || 'codex';
-      userPickedByCli.add(k);
       selectedByCli.set(k, account.value);
-      if (!project) saveCliDefaults(k, { account: account.value });
     });
   }
 
@@ -414,18 +411,15 @@ function bindProjectAccounts(dialog, selected, project, initModel = '', initEffo
     if (ignoreAgent?.(agent.value)) return;
     const kind = agent.value || project?.agent || 'codex';
     const inherited = !!(project && kind === (project.agent || 'codex'));
+    const defaults = inherited ? 'inherit' : readDefaults ? readSavedCliDefaults(kind).account : '';
+    const fallback = defaults === 'default' || defaults.startsWith('__cli__:') ? '' : defaults;
     if (!activeCli) {
-      const initialSel = (selected === undefined || selected === null)
-        ? (inherited ? 'inherit' : (!project ? readSavedCliDefaults(kind).account : ''))
-        : selected;
-      selectedByCli.set(kind, initialSel);
+      selectedByCli.set(kind, selected ?? fallback);
     } else {
       selectedByCli.set(activeCli, account.value);
     }
     activeCli = kind;
-    const preferred = selectedByCli.has(kind)
-      ? selectedByCli.get(kind)
-      : (inherited ? 'inherit' : (!project ? readSavedCliDefaults(kind).account : ''));
+    const preferred = selectedByCli.get(kind) ?? fallback;
     const options = inherited ? [['inherit', 'Project 기본 계정'], ['', '이 PC의 CLI 로그인']] : [['', '이 PC의 CLI 로그인']];
     const paint = (value = preferred) => {
       account.replaceChildren(...options.map(([id, label]) => new Option(label, id)));
@@ -444,13 +438,7 @@ function bindProjectAccounts(dialog, selected, project, initModel = '', initEffo
         const i = options.findIndex(([key]) => key === id);
         if (i >= 0) options[i] = [id, label]; else options.push([id, label]);
       }
-      let targetVal = account.value;
-      const isDefaultCliLogin = !targetVal || targetVal === 'default' || targetVal.startsWith('__cli__:');
-      if (autoPickAccount && !userPickedByCli.has(kind) && !inherited && isDefaultCliLogin && r.accounts.length > 0) {
-        targetVal = r.accounts[0].id;
-        selectedByCli.set(kind, targetVal);
-      }
-      paint(targetVal);
+      paint(account.value);
       status.textContent = r.accounts.length ? `등록 계정 ${r.accounts.length}개` : '등록된 추가 계정이 없어 이 PC의 CLI 로그인을 사용할 수 있습니다.';
     } catch (e) { if (load === version) status.textContent = e.message; }
   };
@@ -510,6 +498,38 @@ async function runPlanWithProgress(hostEl, cliName, apiCall, initialStage) {
   }
 }
 
+function projectTaskSizeField(size) {
+  return `<label class="pj-task-size" title="세부 분해는 카드당 최대 12개 항목으로 나눕니다. 파일 단독 검증은 테스트와 함께 시작하며, 검토 요청은 설정한 동시 한도를 따릅니다.">작업 크기<select name="taskSize">
+    <option value="detailed">세부 분해 · 병렬 검증</option>
+    <option value="auto"${size === 'auto' ? ' selected' : ''}>결과별 자동</option>
+    <option value="single"${size === 'single' ? ' selected' : ''}>한 카드</option>
+    <option value="parallel"${size === 'parallel' ? ' selected' : ''}>독립 작업 우선</option>
+  </select></label>`;
+}
+
+function projectPlanSummary(tasks, limit) {
+  const first = tasks.filter(t => !t.after.length && !t.planTarget);
+  const ready = first.length;
+  const names = new Map(), waits = [];
+  const key = path => path.replaceAll('\\', '/').normalize('NFC').toLowerCase() + '/';
+  for (const t of first) {
+    if (!t.writePaths) continue;
+    const files = t.writePaths.map(key);
+    const owner = [...names].find(([file]) => files.some(f => file.startsWith(f) || f.startsWith(file)));
+    if (owner) waits.push(esc(owner[1].title) + ' → ' + esc(t.title) + ' · ' + esc(owner[0].slice(0, -1)));
+    else for (const file of files) names.set(file, t);
+  }
+  const missing = first.filter(t => !t.writePaths).length;
+  const checks = tasks.reduce((n, t) => n + (t.checks?.length || 0), 0);
+  if (!ready && !checks) return '';
+  const blocked = tasks.filter(t => t.after.length).length;
+  const count = ready - waits.length - missing;
+  return `<p class="ums">${checks ? `세부 검증 ${checks}개 · ` : ''}선행 조건 없는 새 작업 ${ready}개 · 선행 작업 필요 ${blocked}개</p>`
+    + (first.length > 1 ? `<p class="ums">경로가 독립적인 후보 ${count}개${missing ? ` · 담당 미지정 ${missing}개` : ''} · 실제 배정은 작업 폴더와 동시 한도에 따릅니다.</p>` : '')
+    + (typeof projectRoundComparison === 'function' ? projectRoundComparison(tasks, limit) : '')
+    + (waits.length ? `<details><summary>담당 경로 겹침 · 순차 실행 ${waits.length}개</summary><ul>${waits.map(s => '<li>' + s + '</li>').join('')}</ul></details>` : '');
+}
+
 function projectPlanSelection(tasks, selectedIds) {
   const byId = new Map(tasks.map(task => [task.id, task]));
   const selected = new Set(selectedIds);
@@ -523,11 +543,12 @@ function projectPlanSelection(tasks, selectedIds) {
   };
 }
 
-function renderProjectPlanChanges(preview, tasks, previousSelection) {
+function renderProjectPlanChanges(preview, tasks, previousSelection, limit) {
   const byId = new Map(tasks.map(task => [task.id, task]));
   const restored = previousSelection && new Set(previousSelection);
   preview.removeAttribute('role');
   preview.innerHTML = `<strong tabindex="-1">카드 변경 초안 · ${tasks.length}개</strong>
+    <div data-plan-comparison></div>
     <p>적용할 카드를 선택하세요. 새 카드는 등록만 합니다.</p>
     <p data-plan-selection role="status" tabindex="-1"></p>
     <button type="button" class="btn-sm" data-plan-prerequisites hidden>필요한 선행 카드 함께 선택</button>
@@ -537,6 +558,7 @@ function renderProjectPlanChanges(preview, tasks, previousSelection) {
       return `<li><label class="pj-plan-choice"><input type="checkbox" name="planTask" value="${esc(task.id)}"${checked ? ' checked' : ''}>
         <b>${target ? '기존 카드 수정' : '새 카드'} · ${esc(task.title)}</b></label>
         <details><summary>작업 내용 보기</summary><p>${esc(task.detail)}</p></details>
+        ${projectChecksHTML(task)}
         ${target ? `<details><summary>수정 전 내용 보기</summary><b>${esc(target.title)}</b><p>${esc(target.detail)}</p></details>` : ''}
         ${task.after.length ? `<small>선행 제안 · ${task.after.map(id => esc(byId.get(id)?.title || id)).join(', ')}</small>` : ''}</li>`;
     }).join('')}</ol>`;
@@ -551,6 +573,8 @@ function renderProjectPlanChanges(preview, tasks, previousSelection) {
     const text = missing.length ? `${count}. 필요한 선행 카드 · ${missing.map(task => task.title).join(', ')}` : count;
     if (status.textContent !== text) status.textContent = text;
     button.hidden = !missing.length;
+    const summary = preview.querySelector('[data-plan-comparison]');
+    summary.innerHTML = missing.length ? '' : projectPlanSummary(selected, limit);
   };
   const notifySelection = () => {
     updateSelection();
@@ -579,8 +603,11 @@ function applyProjectPlanChanges(latest, tasks, selectedIds, version) {
     if (planTarget) {
       const current = latest.tasks.find(item => item.id === planTarget.id);
       if (!current || current.stage !== 'planned' || current.termId || current.lastRun || (current.version || '') !== version
-        || current.title !== planTarget.title || current.detail !== planTarget.detail) return null;
-      edits.set(current.id, { ...current, title: task.title, detail: task.detail });
+        || current.title !== planTarget.title || current.detail !== planTarget.detail
+         || JSON.stringify(current.writePaths) !== JSON.stringify(planTarget.writePaths)
+        || JSON.stringify(current.checks) !== JSON.stringify(planTarget.checks)) return null;
+      edits.set(current.id, { ...current, title: task.title, detail: task.detail, ...(task.checks && { checks: task.checks }),
+        ...(task.writePaths && { writePaths: task.writePaths }) });
     } else {
       additions.push({ ...task, version, autoExclude: true, after: task.after.map(id => proposed.get(id)?.planTarget?.id || id) });
     }
@@ -588,18 +615,20 @@ function applyProjectPlanChanges(latest, tasks, selectedIds, version) {
   return [...latest.tasks.map(task => edits.get(task.id) || task), ...additions];
 }
 
-async function previewProjectPlan(dialog, draft, showPreview) {
+async function previewProjectPlan(dialog, draft, showPreview, limit) {
   const preview = dialog.querySelector('[data-plan-preview]');
   if (!draft.goal.trim()) throw new Error('목표·완료 기준을 먼저 입력하세요.');
-  if (draft.agent === 'cursor') throw new Error('Cursor는 작업 실행에 사용할 수 있습니다. 자동 설계에는 AGY, Claude Code 또는 Codex를 선택하세요.');
-  if (draft.reviewChanges) {
+  const agent = draft.execution?.plan?.agent || draft.agent;
+  if (agent === 'cursor') throw new Error('자동 설계에 사용할 CLI 또는 API를 선택하세요. Cursor는 작업 실행에 사용할 수 있습니다.');
+  if (draft.reviewChanges || draft.execution?.plan) {
     const status = await api('/api/projects/plan/status', { requireOk: true });
-    if (!status.reviewChanges || (draft.newVersionPlan && !status.newVersionPlan) || (draft.sourceVersion && !status.sourceVersionPlan)) {
+    if (draft.execution?.plan && !status.executionTargets) throw new Error('실행기 지정은 최신 Hub 서버에서 사용할 수 있습니다.');
+    if ((draft.reviewChanges && !status.reviewChanges) || (draft.newVersionPlan && !status.newVersionPlan) || (draft.sourceVersion && !status.sourceVersionPlan)) {
       throw new Error('카드 변경 초안은 최신 Hub 서버가 실행된 후에 사용할 수 있습니다.');
     }
   }
 
-  const cliName = typeof providerName === 'function' ? providerName(draft.agent) : draft.agent;
+  const cliName = typeof projectApiName === 'function' ? projectApiName(agent) : providerName(agent);
   try {
     preview.setAttribute('role', 'status');
     const { r, elapsedMs } = await runPlanWithProgress(
@@ -613,8 +642,8 @@ async function previewProjectPlan(dialog, draft, showPreview) {
       preview.innerHTML = `<div class="pj-plan-prog done"><div class="pj-plan-prog-top"><span class="pj-plan-stage"><b>✓ 작업 ${r.tasks.length}개 생성 완료</b> · 저장 중…</span><span class="pj-plan-time mono">${fmtPlanElapsed(elapsedMs)} · 100%</span></div><div class="pj-plan-bar"><i style="width:100%"></i></div></div>`;
       return r.tasks;
     }
-    if (draft.reviewChanges) renderProjectPlanChanges(preview, r.tasks);
-    else preview.innerHTML = `<strong tabindex="-1">작업 흐름 초안 · ${r.tasks.length}개</strong><ol>${r.tasks.map(t => `<li><details><summary>${esc(t.title)}</summary><p>${esc(t.detail)}</p></details>${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
+    if (draft.reviewChanges) renderProjectPlanChanges(preview, r.tasks, null, limit);
+    else preview.innerHTML = `<strong tabindex="-1">작업 흐름 초안 · ${r.tasks.length}개</strong>${projectPlanSummary(r.tasks, limit)}<ol>${r.tasks.map(t => `<li><details><summary>${esc(t.title)}</summary><p>${esc(t.detail)}</p></details>${projectChecksHTML(t)}${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
     preview.scrollIntoView({ block: 'nearest' });
     return r.tasks;
   } catch (e) {

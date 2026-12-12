@@ -19,6 +19,7 @@ function updateSince(view, query) {
   return {
     ...fields, changed: after !== messages.length || offset !== partial.length || query.get('status') !== fields.status ||
       (query.get('phase') || '') !== (fields.phase || '') || promptChanged ||
+      Number(query.get('settingsRevision')) !== (fields.settingsRevision || 0) ||
       Number(query.get('toolSeq')) !== (fields.toolSeq || 0) ||
       (query.get('queue') || '') !== (fields.queue || []).map(item => item.id).join(','),
     messagesFrom, messages: append, ...(completedFrom ? { completedFrom } : {}),

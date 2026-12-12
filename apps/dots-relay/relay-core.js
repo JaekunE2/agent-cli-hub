@@ -138,6 +138,15 @@ class RelayEngine {
           threads: parsed.threads && typeof parsed.threads === 'object' ? parsed.threads : {},
           events: Array.isArray(parsed.events) ? parsed.events.slice(-60) : [],
         };
+        // Restore only the unsent debounce window. In-flight sends already have a delivery guard.
+        for (const [id, batch] of Object.entries(parsed.pendingPickleBatches || {})) {
+          const thread = this.state.threads[id];
+          if (!thread || thread.taskId !== id || thread.state.startsWith('paused_') || thread.state === 'finished') continue;
+          if (batch?.dotId !== thread.dotId || !Number.isFinite(batch.lastAtMs) || !Array.isArray(batch.texts)
+              || !batch.texts.length || !batch.texts.every(text => typeof text === 'string')) continue;
+          this.pendingPickleBatches.set(id, batch);
+        }
+        delete this.state.pendingPickleBatches;
       } else {
         // Legacy or corrupt state: reset cleanly with current watermark so historical messages are never replayed
         this.state = this.freshState(parsed?.maxTurns ?? defaultMaxTurns);
@@ -159,10 +168,11 @@ class RelayEngine {
       const tmp = `${this.stateFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({
         ...this.state,
+        pendingPickleBatches: Object.fromEntries(this.pendingPickleBatches),
         handledDotMsgIds: this.state.handledDotMsgIds.slice(-300),
         handledPickleMsgKeys: this.state.handledPickleMsgKeys.slice(-500),
         events: this.state.events.slice(-60),
-      }, null, 2));
+      }, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, this.stateFile);
     } catch { throw Error('릴레이 상태를 저장할 수 없어 전송을 보류합니다.'); }
   }
@@ -629,7 +639,7 @@ class RelayEngine {
       }
 
       // Buffer consecutive Pickle replies within debounceMs so progress pings + final answer become 1 round-trip
-      const batch = this.pendingPickleBatches.get(taskId) || { title: item.title || taskId, texts: [], lastAtMs: 0 };
+      const batch = this.pendingPickleBatches.get(taskId) || { title: item.title || taskId, dotId: th.dotId, texts: [], lastAtMs: 0 };
       if (item.status === 'done') batch.final = true;
       if (txt) batch.texts.push(txt);
       batch.lastAtMs = this.nowFn();
@@ -645,6 +655,11 @@ class RelayEngine {
       this.pendingPickleBatches.delete(taskId);
       const th = this.state.threads[taskId];
       if (!th || th.state.startsWith('paused_') || th.state === 'finished') continue;
+      if (batch.dotId !== th.dotId) {
+        th.state = 'paused_target';
+        this.pushEvent('pause', taskId + ' 전달 대상 변경 · 상대 대화를 확인하세요.');
+        continue;
+      }
       if (th.round >= this.state.maxTurns) {
         th.state = 'paused_limit';
         continue;

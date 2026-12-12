@@ -35,9 +35,12 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
     return r;
   };
 
-  const paint = (data) => {
+  const paint = (data, savedNote = false) => {
     if (gen !== viewGen || !host.isConnected) return;
     const dir = data?.dir || '';
+    const previous = !savedNote && host.querySelector('[data-ref-note]');
+    const tasks = (project.tasks || []).filter(task => task.stage !== 'planned' || task.termId || task.sessionId || task.attempt);
+    const label = scope.version ? 'v' + scope.version : '기본 작업';
     const files = Array.isArray(data?.files) ? data.files : [];
     const cardsHTML = files.length
       ? `<div class="pj-refs-grid">${files.map((f) => {
@@ -59,10 +62,19 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
             </div>
           </div>`;
         }).join('')}</div>`
-      : '<div class="pj-empty"><p>아직 저장된 참조 파일이 없습니다. 파일·이미지를 업로드하거나 메모를 추가하면 모든 태스크가 자동으로 참조합니다.</p></div>';
+      : '<div class="pj-empty"><p>업로드한 파일과 직접 쓴 메모는 이 작업 범위에서 참고합니다.</p></div>';
 
     host.innerHTML = `<div class="pj-refs">
-      <div class="pj-refs-bar">
+      <div class="row"><b>산출물</b><span class="badge">${esc(label)}</span></div>
+      <details class="pj-refs-note"${tasks.length > 0 && tasks.length < 4 ? ' open' : ''}>
+        <summary>생성 결과 · 작업별 응답과 변경 파일 (${tasks.length})</summary>
+        <div class="pj-refs-results">
+        ${tasks.map(task => `<button type="button" data-ref-result="${esc(task.id)}">${stageBadgeHTML(task.stage)}<span>${esc(task.title)}</span>${ico.chevronRight || '›'}</button>`).join('') ||
+          '<p class="ums">실행한 작업이 있으면 여기서 결과를 볼 수 있습니다.</p>'}
+        </div>
+      </details>
+      <b>입력 자료 · ${files.length}개</b>
+      <div class="pj-refs-bar"${dir ? '' : ' hidden'}>
         <code class="pj-refs-path" title="${esc(dir)}">${esc(dir)}</code>
         <div class="row" style="gap:6px">
           <button type="button" class="btn-sm" id="refCopyDir">${ico.copy || ''} 경로 복사</button>
@@ -72,13 +84,13 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
       <div class="pj-refs-drop" id="refDrop">
         <input type="file" id="refFileInput" multiple style="display:none">
         <button type="button" class="primary btn-sm" id="refPickBtn">${ico.plus || ''} 파일 · 이미지 업로드</button>
-        <span class="ums" style="margin:0">또는 여기에 파일을 끌어다 놓으세요 (최대 25MB)</span>
+        <span class="ums" style="margin:0"><span class="pj-refs-drag">또는 여기에 파일을 끌어다 놓으세요 </span>(최대 25MB)</span>
       </div>
-      <details class="pj-refs-note">
+      <details class="pj-refs-note" data-ref-note>
         <summary>+ 텍스트 · 마크다운 레퍼런스 직접 작성</summary>
         <div class="pj-refs-note-form">
-          <input id="refNoteName" maxlength="100" placeholder="파일명 (예: api-spec.md, rules.txt)">
-          <textarea id="refNoteText" rows="4" placeholder="참조할 명세, 데이터, 프롬프트 컨텍스트를 입력하세요"></textarea>
+          <input id="refNoteName" aria-label="파일명" maxlength="100" placeholder="파일명 (예: api-spec.md, rules.txt)">
+          <textarea id="refNoteText" aria-label="참고 내용" rows="4" placeholder="참조할 명세, 데이터, 프롬프트 컨텍스트를 입력하세요"></textarea>
           <div class="row" style="justify-content:flex-end">
             <button type="button" class="primary btn-sm" id="refNoteSave">저장소에 추가</button>
           </div>
@@ -87,6 +99,21 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
       ${cardsHTML}
     </div>`;
 
+    if (previous) $('[data-ref-note]', host).replaceWith(previous);
+    host.querySelectorAll('[data-ref-result]').forEach(button => {
+      button.onclick = () => {
+        const task = tasks.find(t => t.id === button.dataset.refResult);
+        const drawer = openProjectTaskDrawer(project, task);
+        const result = drawer?.querySelector('[data-project-task-result]');
+        if (!result) return;
+        requestAnimationFrame(() => {
+          result.tabIndex = -1;
+          result.focus({ preventScroll: true });
+          result.scrollIntoView({ block: 'nearest' });
+        });
+      };
+    });
+    _pjRefsCache.set(cacheKey, data);
     $('#refCopyDir', host).onclick = () => copyText(dir);
     $('#refOpenDir', host)?.addEventListener('click', () => {
       api('/api/fs/open-dir', { method: 'POST', body: { path: dir } }).catch((e) => toast(e.message, 4000, 'danger'));
@@ -124,7 +151,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
       try {
         const r = await api('/api/projects/refs', { method: 'POST', body: { ...scope, name, text } });
         if (r?.error) throw new Error(r.error);
-        paint(r);
+        paint(r, true);
         toast('참조 텍스트를 저장했습니다');
       } catch (er) { toast(er.message, 5000, 'danger'); }
     };
@@ -163,7 +190,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
     const r = await api(`/api/projects/refs?${query}`);
     if (r?.error) throw new Error(r.error);
     const sig = (d) => JSON.stringify((d?.files || []).map((f) => [f.name, f.size, f.mtime]));
-    _pjRefsCache.set(cacheKey, r);
+    if (_pjRefsCache.get(cacheKey) !== cached) return;
     if (!cached || sig(cached) !== sig(r)) paint(r);
   } catch (e) {
     if (gen === viewGen && !cached) host.innerHTML = `<div class="err">${esc(e.message)}</div>`;

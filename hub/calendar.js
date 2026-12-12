@@ -99,8 +99,10 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
   const saveEvents = (events) => writeJson(EVENTS, { _comment: '대시보드 캘린더의 일정 (할 일·마감은 todo.md). 대시보드에서 편집하세요.', events });
   function upsertEvent(ev) {
     if (!ev.title || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date || '')) throw new Error('제목과 날짜(YYYY-MM-DD)가 필요합니다');
-    if (ev.time && !/^\d{1,2}:\d{2}$/.test(ev.time)) throw new Error('시간은 HH:MM');
-    if (ev.end && !/^\d{1,2}:\d{2}$/.test(ev.end)) throw new Error('시간은 HH:MM');
+    const day = new Date(ev.date + 'T00:00:00Z');
+    if (!Number.isFinite(+day) || day.toISOString().slice(0,10) !== ev.date) throw new Error('날짜를 확인하세요.');
+    if ([ev.time,ev.end].some(value=>value && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(value))) throw new Error('시간은 HH:MM');
+    if (ev.end && !ev.time) throw new Error('시작 시각을 입력하세요.');
     if (ev.time && ev.end && toMinutes(ev.end) <= toMinutes(ev.time)) {
       throw new Error('끝 시간은 시작 시간보다 늦어야 합니다');
     }
@@ -172,7 +174,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       start = { date: it.date };
       end = { date: addDays(it.date, 1) };
     }
-    const body = { summary, description, extendedProperties: { private: { hubId: it.id } }, start, end };
+    const body = { summary, description, extendedProperties: { private: { hubId: it.id, hubSource: 'local' } }, start, end };
     body.extendedProperties.private.hubHash = sha(JSON.stringify([body.summary, body.description, body.start, body.end]));
     return body;
   }
@@ -188,7 +190,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       }
       const cid = encodeURIComponent(gState.calendarId);
       const today = new Date().toISOString().slice(0, 10);
-      const want = allItems().filter((x) => x.kind !== 'gcal' && !(x.kind === 'task' && x.done) && x.date >= addDays(today, -30));
+      const want = localItems().filter((x) => !(x.kind === 'task' && x.done) && x.date >= addDays(today, -30));
       const have = new Map();
       let pageToken = '';
       do {
@@ -203,7 +205,14 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
         else if (cur.extendedProperties?.private?.hubHash !== body.extendedProperties.private.hubHash) { await gapi('PUT', `/calendars/${cid}/events/${cur.id}`, body); changed++; }
         have.delete(it.id);
       }
-      for (const e of have.values()) { await gapi('DELETE', `/calendars/${cid}/events/${e.id}`); removed++; }
+      for (const [id,e] of have) {
+        // Legacy ICS and milestone IDs share the ms: prefix. Leave unowned copies intact.
+        const local = e.extendedProperties.private.hubSource === 'local'
+          || /^(?:ev-|todo:)[a-f0-9]+$/i.test(id)
+          || (String(id).startsWith('ms:') && e.summary?.startsWith('📌 ') && e.description?.includes('todo.md 마일스톤'));
+        if (!local) continue;
+        await gapi('DELETE', `/calendars/${cid}/events/${e.id}`); removed++;
+      }
       // read the account's primary calendar for display
       const tMin = new Date(Date.now() - 45 * 864e5).toISOString(), tMax = new Date(Date.now() + 200 * 864e5).toISOString();
       const pj = await gapi('GET', `/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(tMin)}&timeMax=${encodeURIComponent(tMax)}`);
@@ -225,7 +234,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
 
 
   // ---------- Microsoft Teams / Outlook (published ICS link, read-only) ----------
-  // Not part of allItems(): these are shown in the hub only, never pushed to the Google calendar.
+  // Not part of localItems(): these are shown in the hub only, never pushed to the Google calendar.
   let msState = readJson(MS_FILE, C.msIcsUrl ? { url: C.msIcsUrl, label: C.msAccount || 'Teams' } : null);
   let msCache = { events: [], at: 0, error: null };
   let msSyncing = null;
@@ -290,10 +299,12 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
     return msSyncing;
   }
 
-  function allItems() {
+  function localItems() {
     const t = parseTodo();
-    const ev = loadEvents().map((e) => ({ kind: 'event', ...e }));
-    return [...t.items, ...ev, ...gCache.events, ...srcEvents(), ...msCache.events];
+    if (t.error) throw new Error(t.error);
+    const rows = fs.existsSync(EVENTS) ? readJson(EVENTS,null)?.events : [];
+    if (!Array.isArray(rows)) throw new Error('저장된 일정을 읽을 수 없어 동기화를 보류했습니다.');
+    return [...t.items, ...rows.map(e => ({ ...e, kind:'event' }))];
   }
 
   async function oauthCallback(url, res) {

@@ -2,11 +2,11 @@
 'use strict';
 const REQ_TYPES = { bug: '🐞 버그', connection: '🔌 연결', feature: '✨ 기능 요청', other: '📝 기타' };
 const REQ_STATUS = { open: '대기', doing: '진행 중', done: '완료', blocked: '막힘', dropped: '취소' };
-let reqFilter = 'active';
+let reqFilter='active',rqBusy=false,rqDraft={type:'bug',title:'',text:''};
 async function viewRequests() {
   const gen = viewGen;
-  setBar('<h2>📝 요청함</h2><span class="sp"></span>'
-    + `<select id="rqFilter" class="btn-sm">${[['active', '처리할 것'], ['done', '완료'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === reqFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`);
+  setBar('<h2>요청함</h2>');
+  const filters=`<select id="rqFilter" aria-label="처리 상태" class="btn-sm">${[['active', '처리할 것'], ['done', '완료'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === reqFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
   const v = $('#view');
   v.innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
   const q = reqFilter === 'active' ? '?status=open,doing,blocked' : reqFilter === 'done' ? '?status=done,dropped' : '';
@@ -31,30 +31,64 @@ async function viewRequests() {
              <button class="btn-sm" data-act="done">완료</button>
              <button class="btn-sm" data-act="dropped">취소</button>`}
       </div></div>`;
-  v.innerHTML = `<div class="rwrap">
-    <div class="rcard"><b>새 요청</b>
-      <div class="empty" style="padding:0">오류·연결 문제·기능 요청을 글로만 남깁니다. 나중에 에이전트가 이 글을 받아 처리하고 결과를 기록합니다.</div>
-      ${ghLine}
-      <div class="row" style="margin-top:6px;gap:6px"><select id="rqType">${Object.entries(REQ_TYPES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
-        <input id="rqTitle" placeholder="제목 (비우면 첫 줄)" style="flex:1"></div>
-      <textarea id="rqText" rows="5" style="width:100%;margin-top:6px" placeholder="무엇이 안 되는지 / 무엇을 원하는지. 재현 방법, 에러 문구, 관련 경로를 적으면 에이전트가 더 잘 처리합니다."></textarea>
-      <div class="row" style="justify-content:flex-end"><button class="btn-sm primary" id="rqAdd">등록</button></div>
-    </div>
-    ${r.items.map(item).join('') || '<div class="empty" style="padding:16px">요청이 없습니다</div>'}
+  v.innerHTML=`<div class="rwrap rq-list">
+    <form class="rcard" id="rqForm">
+      <strong>새 요청</strong>
+      <div class="rq-fields"><label>분류<select id="rqType">${Object.entries(REQ_TYPES).map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select></label>
+        <label>제목 (선택)<input id="rqTitle" maxlength="140" placeholder="비워 두면 내용의 첫 줄을 사용합니다."></label>
+      </div>
+      <label>내용 (필수)<textarea required rows="5" id="rqText" placeholder="예: 새 대화를 연 뒤 입력해도 전송되지 않습니다."></textarea></label>
+      <div class="ops-toolbar"><output id="rqResult" role="status"></output><button class="primary" id="rqAdd">등록</button></div>
+    </form>
+    <div class="ops-toolbar"><strong>요청 목록 · ${r.items.length}</strong>${filters}</div>
+    ${ghLine}
+    ${r.items.map(item).join('')||'<div class="empty">요청이 없습니다</div>'}
   </div>`;
+  const form=$('#rqForm',v), title=$('#rqTitle',v), text=$('#rqText',v), type=$('#rqType',v), result=$('#rqResult',v);
+  type.value=rqDraft.type;
+  title.value=rqDraft.title;
+  text.value=rqDraft.text;
+  const max=r.maxText||20000;
+  const summarize=()=>{
+    if(rqDraft.receipt){
+      const last=r.items.find(x=>x.id===rqDraft.receipt.id)||rqDraft.receipt;
+      result.textContent=`접수 ${last.id} · ${REQ_STATUS[last.status]||last.status}`;
+    }else result.textContent=`${text.value.length} / ${max}`;
+    $('#rqAdd',v).disabled=rqBusy||text.value.length>max;
+  };
+  form.oninput=()=>{
+    rqDraft={type:type.value,title:title.value,text:text.value};
+    summarize();
+  };
+  summarize();
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
   $('#rqFilter').onchange = (e) => { reqFilter = e.target.value; viewRequests(); };
   if ($('#rqSync')) $('#rqSync').onclick = async () => {
     const x = await post('/api/plugins/requests/sync', {});
     toast(x.error || (x.changed?.length ? `GitHub: ${[...new Set(x.changed)].join(', ')}` : 'GitHub: 새 이슈 없음'), 4000);
-    viewRequests();
+    if(gen===viewGen)viewRequests();
   };
-  $('#rqAdd').onclick = async () => {
-    const text = $('#rqText').value.trim();
-    if (!text) return toast('내용을 적어 주세요', 3000);
-    const x = await post('/api/plugins/requests/add', { type: $('#rqType').value, title: $('#rqTitle').value, text, source: 'web' });
-    toast(x.error || `${x.item.id} 등록했습니다`, 4000);
-    if (!x.error) viewRequests();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(rqBusy||!text.value.trim()||text.value.length>max){
+      if(!text.value.trim()){result.textContent='내용을 적어 주세요';text.focus();}
+      return;
+    }
+    const draft=rqDraft;
+    rqBusy=true;
+    summarize();
+    result.textContent='등록 중…';
+    const x=await post('/api/plugins/requests/add',{type:type.value,title:title.value,text:text.value.trim(),source:'web'});
+    rqBusy=false;
+    if(x?.item){
+      if(draft===rqDraft)rqDraft={type:draft.type,title:'',text:'',receipt:x.item};
+      else rqDraft.receipt=x.item;
+      if(reqFilter==='done')reqFilter='active';
+    }
+    if(state.sel.kind!=='requests')return;
+    if(!form.isConnected||x?.item)return viewRequests();
+    summarize();
+    result.textContent=x?.error||'등록 여부를 확인하지 못했습니다. 목록을 확인하세요.';
   };
   v.onclick = async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -72,7 +106,8 @@ async function viewRequests() {
       b.disabled = true; toast('세션을 준비하는 중… (최대 30초)', 6000);
       const x = await post('/api/plugins/requests/dispatch', body);
       toast(x.error || (x.sent ? `${id} → ${x.target} 에 보냈습니다` : `${x.target} 이 확인 창을 띄워 보내지 못했습니다`), 6000);
-      return viewRequests();
+      if(gen===viewGen)viewRequests();
+      return;
     }
     let note;
     if (act === 'note' || act === 'done' || act === 'dropped') {
@@ -82,7 +117,7 @@ async function viewRequests() {
     }
     const x = await post('/api/plugins/requests/update', { id, status: act === 'note' ? undefined : act, note: note || undefined, by: 'web' });
     toast(x.error || '처리했습니다', 3000);
-    viewRequests();
+    if(gen===viewGen)viewRequests();
   };
 }
 HubPlugins.register({

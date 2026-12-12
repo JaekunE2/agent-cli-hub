@@ -11,7 +11,7 @@ const CODEX_STATUS_ROW = /^\s*(?:← for agents\b.*|Goal (?:achieved|active|paus
 
 function composerText(screen, cursorLine) {
   const lines = screen.trimEnd().split('\n');
-  const start = lines.findLastIndex((line) => /^\s*[›❯>](?:\s|$)/.test(line));
+  const start = lines.findLastIndex((line) => /^\s*[›»❯>](?:\s|$)/.test(line));
   if (start < 0) return null;
   // A truncated PTY snapshot can preserve the placeholder but lose its prompt marker.
   if (cursorLine > start && isPlaceholder(lines[cursorLine]) && !lines[cursorLine - 1]?.trim()) return null;
@@ -21,8 +21,12 @@ function composerText(screen, cursorLine) {
     const wrappedDrive = lines.findLastIndex((line, i) => i > start + 1 && i < lines.length - 2
       && !lines[i - 1].trim() && / · [A-Z]:\s*$/i.test(line) && /^\s*[\\/]/.test(lines[i + 1]));
     if (wrappedDrive !== -1) footer = wrappedDrive;
+    else if (lines.length > start + 2 && !lines.at(-2).trim()
+      && (isPlaceholder(lines[start].replace(/^\s*[›»]\s*/, '')) || /^\s*[›»]\s*\[+pasted /i.test(lines[start]))) {
+      footer = lines.length - 1;
+    }
   }
-  const draft = lines.slice(start, footer).join('\n').replace(/^[ \t]*[›❯>][ \t]*/, '').split(
+  const draft = lines.slice(start, footer).join('\n').replace(/^[ \t]*[›»❯>][ \t]*/, '').split(
     /\n\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer))/i, 1
   )[0].replace(/[ \t]{2,}(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts)[ \t]*$/gim, '');
   const draftLines = draft.split('\n').length;

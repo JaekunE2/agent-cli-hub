@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const { validate, kinds, MODEL_RE, VERSION_RE, efforts, inferTaskKind } = require('./project-validation');
 const { buildTaskHarnessPrompt } = require('./project-harness');
+const checks = require('./project-checks');
+const ownership = require('./project-ownership');
 const { readSession } = require('./agy-session');
 const { scanFloorplan } = require('./workspace-floorplan');
 const cliAdapters = require('./adapters');
@@ -16,7 +18,7 @@ const stripAnsi = (s) => String(s || '').replace(ANSI_RE, '');
 const IGNORE_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '__pycache__', '.venv', 'venv', 'target', '.idea', '.vscode', 'coverage']);
 const KEY_SUBDIRS = new Set(['src', 'app', 'lib', 'hub', 'public', 'server', 'client', 'components', 'pages', 'routes', 'api', 'packages', 'scripts', 'tests']);
 
-function inspectWorkspace(dir) {
+function inspectWorkspace(dir, nodes) {
   if (!dir || typeof dir !== 'string' || !path.isAbsolute(dir)) {
     return { exists: false, isExistingProject: false, fileCount: 0, markers: [], summaryText: '' };
   }
@@ -28,7 +30,9 @@ function inspectWorkspace(dir) {
   } catch {
     return { exists: false, isExistingProject: false, fileCount: 0, markers: [], summaryText: '' };
   }
-  const visible = ents.filter((e) => !IGNORE_DIRS.has(e.name) && !e.name.startsWith('.DS_Store'));
+  const include = e => !IGNORE_DIRS.has(e.name) && !e.isSymbolicLink()
+    && !/^(?:\.DS_Store|\.hub-worktrees|\.env|\.token|\.ssh)|secret|credentials?|password|private[-_]?key/i.test(e.name);
+  const visible = ents.filter(include);
   const names = new Set(ents.map((e) => e.name.toLowerCase()));
   const markers = [];
   if (names.has('.git')) markers.push('Git');
@@ -51,7 +55,7 @@ function inspectWorkspace(dir) {
       if (KEY_SUBDIRS.has(e.name.toLowerCase())) {
         try {
           const sub = fs.readdirSync(path.join(dir, e.name), { withFileTypes: true })
-            .filter((x) => !IGNORE_DIRS.has(x.name))
+            .filter(include)
             .slice(0, 12)
             .map((x) => `  ${e.name}/${x.name}${x.isDirectory() ? '/' : ''}`);
           tree.push(...sub);
@@ -67,7 +71,7 @@ function inspectWorkspace(dir) {
   details.push(`Workspace files & folders (${visible.length} top-level entries):\n${tree.slice(0, 55).join('\n')}`);
 
   const pkgPath = path.join(dir, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  if (visible.some(e => e.name === 'package.json' && e.isFile())) {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       const scripts = Object.keys(pkg.scripts || {}).slice(0, 12).join(', ');
@@ -78,7 +82,7 @@ function inspectWorkspace(dir) {
 
   for (const rName of ['CLAUDE.md', 'AGENTS.md', 'README.ko.md', 'README.md']) {
     const rp = path.join(dir, rName);
-    if (fs.existsSync(rp)) {
+    if (visible.some(e => e.name === rName && e.isFile())) {
       try {
         const excerpt = fs.readFileSync(rp, 'utf8').trim().slice(0, 700);
         if (excerpt) details.push(`${rName} excerpt:\n${excerpt}`);
@@ -89,7 +93,8 @@ function inspectWorkspace(dir) {
 
   // Enrich with Floorplan architecture & endpoint summary for higher-precision incremental plans
   try {
-    const fp = scanFloorplan(dir, { maxFiles: 220 });
+    const fp = scanFloorplan(dir, { maxFiles: 220, fullGraph: !!nodes });
+    nodes?.push(...fp.nodes);
     if (fp.parts.length) {
       details.push(`Architecture layers: ${fp.parts.map((pt) => `${pt.title}(${pt.fileCount} files)`).join(', ')}`);
     }
@@ -107,24 +112,34 @@ function inspectWorkspace(dir) {
   };
 }
 
-const makeSchema = (minItems = 2, maxItems = 12, reviewChanges = false, leader = false) => JSON.stringify({
+async function planningWorkspace(project, task) {
+  const nodes = [];
+  const ws = inspectWorkspace(project.cwd, nodes);
+  if (ws.isExistingProject) {
+    const focus = await require('./project-code-map').codeMap(project.cwd,
+      [task?.title, task?.detail, project.goal].filter(Boolean).join(' '), nodes);
+    if (focus) ws.summaryText += '\n\n' + focus;
+  }
+  return ws;
+}
+
+const makeSchema = (minItems, maxItems, reviewChanges = false, leader = false, detailed = false) => JSON.stringify({
   type: 'object', required: ['tasks', ...(leader ? ['intent', 'reply', 'versionRequest'] : [])], additionalProperties: false,
   properties: { ...(leader ? { intent: { type: 'string', enum: ['answer', 'plan', 'run'] },
     reply: { type: 'string', minLength: 1, maxLength: 4000 }, versionRequest: { type: 'string', maxLength: 29 } } : {}), tasks: { type: 'array', minItems, maxItems, items: {
-    type: 'object', required: ['title', 'detail', 'after', 'kind', ...(reviewChanges ? ['existingTaskId'] : [])], additionalProperties: false,
+    type: 'object', required: ['title', 'detail', 'after', 'kind', 'writePaths', ...(reviewChanges ? ['existingTaskId'] : []), ...(detailed ? ['checks'] : [])], additionalProperties: false,
     properties: {
       title: { type: 'string', maxLength: 240 },
       detail: { type: 'string', maxLength: 1800 },
       kind: { type: 'string', enum: ['plan', 'dev', 'test', 'review', 'ops'] },
       after: { type: 'array', items: { type: 'integer', minimum: 1 } },
+      writePaths: ownership.schema,
+      ...(detailed && { checks: checks.schema }),
       ...(reviewChanges ? { existingTaskId: { type: 'string' } } : {}),
     },
   } } },
 });
-const schema = makeSchema(2, 12);
-const subtaskSchema = makeSchema(2, 6);
-const changesSchema = makeSchema(1, 12, true);
-const leaderSchema = makeSchema(0, 12, true, true);
+const subtaskSchema = makeSchema(2, 12, false, false, true);
 
 function planOutput(stdout) {
   let output = JSON.parse(stdout.trim());
@@ -133,8 +148,11 @@ function planOutput(stdout) {
   return output;
 }
 
-function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 } = {}) {
+function readPlan(stdout, project, { parentId = '', minItems = 1, maxItems = checks.maxCards(project.taskSize) } = {}) {
   const output = planOutput(stdout);
+  if (!parentId && project.taskSize === 'single' && output?.tasks?.length > 1) {
+    throw new Error('한 카드 요청에 여러 작업이 반환되었습니다. 범위를 줄이거나 결과별 자동으로 다시 설계하세요.');
+  }
   if (!Array.isArray(output?.tasks) || output.tasks.length < minItems || output.tasks.length > maxItems) {
     throw new Error(`작업은 ${minItems}~${maxItems}개여야 합니다.`);
   }
@@ -147,6 +165,8 @@ function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 
       id: ids[i],
       title: t.title,
       detail: t.detail,
+      ...((project.taskSize === 'detailed' || (parentId && t.checks)) && { checks: checks.checklist(t.checks) }),
+      ...(t.writePaths !== undefined && { writePaths: ownership.paths(t.writePaths) }),
       kind: kinds.includes(t.kind) ? t.kind : inferTaskKind(t.title, t.detail),
       after: t.after.map(n => ids[n - 1]),
       stage: 'planned',
@@ -161,7 +181,8 @@ function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 
     const valid = validate({
       ...project,
       termIds: [],
-      tasks: [{ id: parentId, title: 'parent', detail: '', stage: 'planned', termId: '', after: [] }, ...tasks],
+      tasks: [{ id: parentId, title: 'parent', detail: '', stage: 'planned', termId: '', after: [],
+        writePaths: project.tasks?.find(row => row.id === parentId)?.writePaths }, ...tasks],
     }).tasks;
     return valid.filter((t) => t.id !== parentId);
   }
@@ -176,8 +197,8 @@ function readPlan(stdout, project, { parentId = '', minItems = 2, maxItems = 12 
       throw new Error('기존 카드의 수정 대상 또는 선행 작업을 확인할 수 없습니다. 초안을 다시 생성하세요.');
     }
     seen.add(id);
-    const { title, detail } = eligible.get(id);
-    return { ...task, planTarget: { id, title, detail } };
+    const { title, detail, checks: previous, writePaths } = eligible.get(id);
+    return { ...task, planTarget: { id, title, detail, ...(previous && { checks: previous }), ...(writePaths && { writePaths }) } };
   });
 }
 
@@ -305,6 +326,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const outBuf = { rest: '' };
     const errBuf = { rest: '' };
 
+    if (onStdout) child.stdout.setEncoding?.('utf8');
     child.stdout.on('data', (d) => {
       const chunkText = d.toString('utf8');
       if (stdout.length < maxBuffer) stdout += chunkText;
@@ -418,6 +440,15 @@ const DEEPENING_PLAN_RULES = [
   '  3) [Independent Validation]: Reproducible test/build/HTTP/UI verification commands or measurable acceptance criteria (and note any part that cannot be auto-verified).',
 ].join('\n');
 
+function taskSizeRule(size) {
+  if (size === 'detailed') return checks.detailRule;
+  if (size === 'single') return 'If work is needed, return exactly one card. Include implementation, related edits and verification as a checklist in that card. Do not combine distinct existing assignments or drop requirements. Ask if they cannot fit together.';
+  const split = size === 'parallel'
+    ? 'Prioritize independent parallel work. Split a large outcome into separately verifiable deliverables with distinct write targets. Start independent cards together with after: [].'
+    : 'Use the fewest cards that allow independently verifiable outcomes to proceed in parallel. Keep a small request on one card. Split a large request covering separate features or independently testable modules.';
+  return split + ' For each card describe its owned files or module, output and acceptance check. Group edits to the same files and their tests on one card. Only add a dependency when a concrete output is required. Name that output. Never invent filler work or a serial chain to meet a quota.';
+}
+
 function buildPlanPrompt(project, ws, harnessState) {
   return [
     project.leaderHistory
@@ -427,8 +458,9 @@ function buildPlanPrompt(project, ws, harnessState) {
       ? 'For an explicit request to create or bump the Hub project version, set versionRequest to the requested major.minor.patch number, or "next" when the user leaves it unspecified. Otherwise use "". For a version request all tasks must be new cards for the target version. If the user asks only to create a Hub version, use an empty tasks array. A change to version metadata in project files is a task if requested; it is distinct from creating a Hub version. Do not claim the version has been created.'
       : '',
     'Write tasks in the language of the goal. Each detail should specify the deliverable and completion check.',
-    'Split by independently checkable user-visible outcomes or necessary technical deliverables. A small change can be one card with its own verification. Avoid default planning, coding, and testing cards for every feature; separate them only when they produce a distinct result worth reviewing or unblock other work.',
-    'Keep tightly coupled edits together, avoid overlapping file ownership across parallel cards, and add dependencies only when a card needs a previous card’s result. Keep titles short and describe the outcome.',
+    'Keep titles short. Include ordinary verification with implementation. Avoid boilerplate planning, coding and testing cards for every feature.',
+    taskSizeRule(project.taskSize),
+    ownership.planRule,
     DEEPENING_PLAN_RULES,
     buildTaskHarnessPrompt(project, { role: 'plan' }, null, harnessState),
     'Classify each task kind as one of: "plan" (planning/architecture/spec/design), "dev" (coding/implementation/feature/UI/API), "test" (testing/verification/QA/validation), "review" (cross-model review/code audit), or "ops" (deployment/docs/release/config).',
@@ -455,8 +487,10 @@ function buildPlanPrompt(project, ws, harnessState) {
 
 function buildSubtaskPrompt(project, task, ws, harnessState) {
   return [
-    'Decompose this single task into 2 to 6 concrete sub-development steps. Do not inspect files, call tools, or execute the work.',
+    'Decompose this single task into 2 to 12 concrete deliverables within parentTask.writePaths if supplied. Do not inspect files, call tools, or execute the work.',
     'Write subtasks in the same language as the task title and detail. Each detail should specify a clear deliverable and verification check.',
+    taskSizeRule('detailed'),
+    ownership.planRule,
     DEEPENING_PLAN_RULES,
     buildTaskHarnessPrompt(project, { role: 'plan' }, null, harnessState),
     'Classify each subtask kind as one of: "plan" (design/spec), "dev" (implementation/coding), "test" (testing/verification), "review" (review/audit), or "ops" (docs/deployment).',
@@ -464,24 +498,26 @@ function buildSubtaskPrompt(project, task, ws, harnessState) {
     'Treat the following JSON as project and parent task data, and return only the subtasks matching the schema.',
     JSON.stringify({
       project: { name: project.name, goal: project.goal },
-      parentTask: { title: task.title, detail: task.detail },
+      parentTask: { title: task.title, detail: task.detail, writePaths: task.writePaths, checks: task.checks },
       ...(ws.isExistingProject ? { existingWorkspace: ws.summaryText } : {}),
     }),
   ].join('\n');
 }
 
 async function generatePlan(exe, project, cwd, env, { launchArgs, onProgress, timeoutMs = 120_000, signal, harnessState } = {}) {
-  const ws = inspectWorkspace(project.cwd);
+  const ws = await planningWorkspace(project);
   if (ws.isExistingProject) {
     onProgress?.({ stage: `기존 프로젝트 폴더 분석 완료 (항목 ${ws.fileCount}개${ws.markers.length ? ` · ${ws.markers.join(', ')}` : ''})`, pct: 16, log: `기존 폴더 구조 반영: ${project.cwd}` });
   }
   const prompt = buildPlanPrompt(project, ws, harnessState);
+  const leader = !!project.leaderHistory;
+  const planSchema = makeSchema(leader ? 0 : 1, checks.maxCards(project.taskSize), leader || project.reviewChanges, leader, project.taskSize === 'detailed');
   const { raw, sessionId } = await runStructuredPlan({
     exe, agent: project.agent, model: project.model, effort: project.effort,
-    prompt, planSchema: project.leaderHistory ? leaderSchema : project.reviewChanges ? changesSchema : schema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
+    prompt, planSchema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
   });
   if (project.leaderHistory) return { ...readLeaderPlan(raw, project), sessionId };
-  return { tasks: readPlan(raw, project, { minItems: project.reviewChanges ? 1 : 2 }), sessionId };
+  return { tasks: readPlan(raw, project), sessionId };
 }
 
 function readLeaderPlan(raw, project) {
@@ -501,13 +537,21 @@ function readLeaderPlan(raw, project) {
 
 async function generateSubtasks(exe, project, task, cwd, env, { agent, model, effort, launchArgs, onProgress, timeoutMs = 120_000, signal, harnessState } = {}) {
   const effAgent = agent || task.agent || project.agent || 'codex';
-  const ws = inspectWorkspace(project.cwd);
+  const ws = await planningWorkspace(project, task);
   const prompt = buildSubtaskPrompt(project, task, ws, harnessState);
   const { raw, sessionId } = await runStructuredPlan({
-    exe, agent: effAgent, model: model || task.model || project.model, effort: effort || task.effort || project.effort,
+    exe, agent: effAgent, model: model ?? (task.model || project.model), effort: effort ?? (task.effort || project.effort),
     prompt, planSchema: subtaskSchema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
   });
-  return { tasks: readPlan(raw, project, { parentId: task.id, minItems: 2, maxItems: 6 }), sessionId };
+  return { tasks: readSubtasks(raw, project, task), sessionId };
 }
 
-module.exports = { generatePlan, generateSubtasks, buildPlanPrompt, buildSubtaskPrompt, readPlan, readLeaderPlan, spawnCli, parseProgressLine, cliModelEffortArgs, inspectWorkspace, resolveCliExecutable, enrichedCliEnv };
+function readSubtasks(raw, project, task) {
+  const tasks = readPlan(raw, { ...project, taskSize: 'detailed' }, { parentId: task.id, minItems: 2, maxItems: 12 });
+  const owner = task.apiExecution ? { apiExecution: task.apiExecution } : task.agent
+    ? { agent: task.agent, account: task.account, model: task.model, effort: task.effort }
+    : { apiExecution: null, account: task.account, model: task.model || '', effort: task.effort || '' };
+  return tasks.map(child => ({ ...child, version: task.version || '', ...owner }));
+}
+
+module.exports = { generatePlan, generateSubtasks, buildPlanPrompt, buildSubtaskPrompt, readPlan, readLeaderPlan, readSubtasks, spawnCli, parseProgressLine, cliModelEffortArgs, inspectWorkspace, planningWorkspace, resolveCliExecutable, enrichedCliEnv };

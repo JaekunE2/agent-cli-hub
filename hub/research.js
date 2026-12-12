@@ -226,10 +226,10 @@ module.exports = function research(d) {
   // Research artifacts worth showing (newest first): docs, LaTeX, results, figures, videos, papers.
   const OUT_EXT = /\.(md|tex|bib|json|py|yaml|yml|csv|txt|png|jpe?g|gif|webp|svg|pdf|sh|ps1|mp4|webm|mov|html?|ply|glb|obj|docx|xlsx|pptx)$/i;
   const OUT_SKIP = /^(\.git|\.claude|node_modules|__pycache__|checkpoints|data|wandb|\.venv)$/;
-  function listOutputs(dir) {
+  function listOutputs(dir, errors) {
     const out = [];
     const walk = (d, depth) => {
-      let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+      let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { errors.count++; return; }
       for (const e of ents) {
         if (OUT_SKIP.test(e.name)) continue;
         const p = path.join(d, e.name);
@@ -238,7 +238,7 @@ module.exports = function research(d) {
         try {
           const st = fs.statSync(p);
           out.push({ path: path.relative(dir, p).replace(/\\/g, '/'), name: e.name, ext: path.extname(e.name).slice(1).toLowerCase(), kind: kindOf(e.name), size: st.size, mtime: st.mtimeMs });
-        } catch {}
+        } catch { errors.count++; }
       }
     };
     walk(dir, 0);
@@ -285,13 +285,19 @@ module.exports = function research(d) {
       const pr = bySlug(url.searchParams.get('slug'));
       if (!pr) return send(404, { error: 'no such project' });
       const r = path.join(pr.dir, 'research');
+      const errors = { count: 0 };
+      const outputs = listOutputs(pr.dir, errors);
+      const savedAt = {};
+      for (const key of ['PLAN', 'REPORT', 'FINAL', 'DECISIONS', 'FAILED']) {
+        try { savedAt[key] = fs.statSync(path.join(r, key + '.md')).mtimeMs; } catch {}
+      }
       return send(200, {
         ...(await summary(pr, await consoles())),
         created_at: pr.state.created_at, config: pr.state.config || {}, phases: P.PHASES,
         brief: headFile(path.join(r, 'BRIEF.md'), 120), report: tailFile(path.join(r, 'REPORT.md'), 300), journal: tailFile(path.join(r, 'JOURNAL.md'), 200),
         plan: headFile(path.join(r, 'PLAN.md'), 400), questions: tailFile(path.join(r, 'QUESTIONS.md'), 80), inbox: tailFile(path.join(r, 'INBOX.md'), 40),
         decisions: tailFile(path.join(r, 'DECISIONS.md'), 80), failed: tailFile(path.join(r, 'FAILED.md'), 60), final: headFile(path.join(r, 'FINAL.md'), 200),
-        harnessLog: tailFile(path.join(r, '.harness.log'), 20), outputs: listOutputs(pr.dir),
+        harnessLog: tailFile(path.join(r, '.harness.log'), 20), outputs, outputErrors: errors.count, savedAt,
       });
     }
     // raw bytes for the viewer (video range requests, PDF, images); only output-type files inside the project

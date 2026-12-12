@@ -3,7 +3,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const CA = require('./codex-accounts');
-const { rolloutRoots, readState, saveState, restoreWeeklyObservations } = require('./codex-token-storage');
+const { rolloutRoots, retryFileOp, readState, saveState, restoreWeeklyObservations } = require('./codex-token-storage');
 const { reportTokens } = require('./codex-token-report');
 const { watchRollouts } = require('./codex-token-watcher');
 const { restoreEndedUsage } = require('./codex-token-recovery');
@@ -13,7 +13,7 @@ const FILE = path.join(__dirname, 'data', 'codex-cli-tokens.json');
 async function lock(file) {
   const lockPath = file + '.lock';
   try {
-    await fs.writeFile(lockPath, String(process.pid), { flag: 'wx', mode: 0o600 });
+    await retryFileOp(() => fs.writeFile(lockPath, String(process.pid), { flag: 'wx', mode: 0o600 }), 'open');
   } catch (e) {
     if (e.code !== 'EEXIST') throw e;
     const pid = Number(await fs.readFile(lockPath, 'utf8').catch(() => ''));

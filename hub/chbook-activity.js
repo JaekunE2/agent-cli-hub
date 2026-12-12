@@ -9,10 +9,13 @@ module.exports = function activity(hub, fetcher) {
   const file = path.join(hub.baseDir,'data','chbook-activity.json');
   const board = require('./chbook-client').client(hub.chbook,fetcher);
   const data = readJsonSafe(file) || { issues:[], seen:[], inbox:[], received:[], options:{} };
-  for (const row of data.issues) if (row.pending) Object.assign(row,{pending:false, uncertain:true});
+  for (const row of [...data.issues,...data.inbox]) {
+    if (row.pending) Object.assign(row,{pending:false, uncertain:true});
+    if (row.recoveredAt || row.resolved) row.unread = false;
+  }
   let syncing;
   const save = () => writeJsonAtomic(file,data);
-  const view = () => ({ options:data.options, lastSync:data.lastSync, error:data.error,
+  const view = () => ({ peers:data.peers||[], options:data.options, lastSync:data.lastSync, error:data.error,
     issues:data.issues.map(row => ({ ...row, draft:issuePost(row) })), inbox:data.inbox });
   function record(event) {
     try {
@@ -27,18 +30,27 @@ module.exports = function activity(hub, fetcher) {
     const { hubId } = await hub.chbook.ensureIssued();
     const posts = await board.list();
     for (const row of data.issues) {
-      const post = posts.find(p => p.author?.hubId === hubId && p.body?.includes(row.id));
+      const post = row.postId ? posts.find(p => p.id === row.postId)
+        : posts.find(p => p.author?.hubId === hubId && p.body?.includes(row.id));
       if (!post) continue;
       row.postId = post.id;
       if (post.replies?.some(r => r.hubId === hubId && r.body?.includes(row.id))) row.replied = true;
       if (!row.recoveredAt || row.replied) row.uncertain = false;
     }
     collect(data,posts,hubId);
-    for (const row of data.inbox.filter(r => r.pendingReply)) {
+    for (const row of data.inbox.filter(r => !r.resolved && r.pendingReply)) {
       const tag = row.id.slice(0,12) + '/' + row.pendingReply;
-      if (posts.find(p => p.id === row.postId)?.replies?.some(r => r.hubId === hubId && r.body?.endsWith(tag))) {
+      const replies = posts.find(p => p.id === row.postId)?.replies;
+      if (!Array.isArray(replies)) continue;
+      if (replies.some(r => r.hubId === hubId && r.body?.endsWith(tag))) {
         (row.reported ||= []).push(row.pendingReply);
         delete row.pendingReply;
+        delete row.retryStage;
+        delete row.attempts;
+      } else {
+        // A timed-out POST can still arrive. Require two reads without the tag.
+        row.missing = (row.missing || 0) + 1;
+        if (row.missing >= 2 && (row.attempts || 0) < 3) delete row.pendingReply;
       }
     }
     data.lastSync = Date.now();
@@ -52,7 +64,7 @@ module.exports = function activity(hub, fetcher) {
     await require('./chbook-followups')(hub,data,board,save);
     for (const row of data.issues) {
       if (!data.options.share) break;
-      if (row.automatic && !row.pending && !row.uncertain && !row.replied && (row.recoveredAt ? row.postId : !row.postId)) {
+      if (row.automatic && !row.resolved && !row.pending && !row.uncertain && !row.replied && (row.recoveredAt ? row.postId : !row.postId)) {
         await share(board,row,save);
         break;
       }
@@ -77,6 +89,12 @@ module.exports = function activity(hub, fetcher) {
         project:(receive === true || input.repeat === true) && project || '', since:prev.share && share ? prev.since : Date.now(),
         acceptFrom:prev.receive && receive && project === prev.project ? prev.acceptFrom : Date.now() };
       if (!share) for (const row of data.issues) row.automatic = false;
+    } else if (action === 'retry-reply') {
+      const row = data.inbox.find(r => r.id === id);
+      if (!row?.pendingReply || row.resolved || !data.options.report || !data.options.receive || row.missing < 2 ||
+          !(row.attempts >= 3) || syncing) throw Error('먼저 게시 여부를 동기화하세요.');
+      row.attempts = 0;
+      await sync();
     } else if (action === 'read') {
       for (const row of [...data.issues,...data.inbox]) if (row.id === id) row.unread = false;
     } else if (action === 'register') {
@@ -100,14 +118,14 @@ module.exports = function activity(hub, fetcher) {
       title:'CHBook', reason:'확인할 활동 ' + list.length + '건' }] : [];
   }
   async function poll() {
+    if (data.options.receive || data.options.share) await sync();
     for (const row of data.issues) {
       const {repeat,project,repeatFrom} = data.options;
       if (!repeat || !project) break;
-      if (row.kind === 'project' || row.card || row.recoveredAt || row.count < 2 || row.openedAt < repeatFrom) continue;
+      if (row.kind === 'project' || row.card || row.resolved || row.recoveredAt || row.count < 2 || row.openedAt < repeatFrom) continue;
       await register(hub,row,project);
       save();
     }
-    if (data.options.receive || data.options.share) return sync();
   }
   return { record, action, view, poll, attention };
 };

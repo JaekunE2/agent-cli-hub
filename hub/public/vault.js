@@ -2,7 +2,8 @@
 'use strict';
 (function () {
   let vaultTab = 'skills';
-  let skillQuery = '';
+  let skillQuery = '',filterMode='related',statusFilter='all',harnessCli='codex';
+  const sharedDrafts=new Map();
   let sourceFilter = 'all'; // 'all' | 'claude' | 'codex' | 'agy' | 'vault'
   let vaultState = null;
   const descFixCache = new Map();
@@ -114,18 +115,7 @@
 
   function switchHTML(kind, id, enabled) {
     const on = !!enabled;
-    return `<button type="button" class="sw ${on ? 'on' : ''}" data-v-sw="${esc(kind)}" data-v-id="${esc(id)}" data-on="${on ? 1 : 0}" aria-pressed="${on}" title="이 항목 전체 켜기/끄기"><i></i>${on ? 'ON' : 'OFF'}</button>`;
-  }
-
-  function targetPillsHTML(kind, id, selectedTargets, enabled) {
-    const sel = new Set(selectedTargets || []);
-    const disCls = enabled ? '' : ' dis';
-    const clis = ['claude', 'codex', 'agy'];
-    const scopeTxt = clis.every(cli => sel.has(cli)) ? '전체 CLI' : sel.size === 1 ? `${CLI_LABELS[[...sel][0]]} 전용` : sel.size === 0 ? '미적용' : `${sel.size}개 대상`;
-    return `${(kind === 'rule' ? clis : [...clis, 'local']).map((cli) => {
-      const active = sel.has(cli);
-      return `<button type="button" class="v-cli-pill${active ? ' on' : ''}${disCls}" data-v-tgt="${esc(kind)}" data-v-id="${esc(id)}" data-cli="${cli}" aria-pressed="${active}" title="이 CLI 적용 켜기/끄기">${CLI_LABELS[cli]}</button>`;
-    }).join('')}<button type="button" class="ghost btn-sm" data-v-tgt-cycle="${esc(kind)}" data-v-id="${esc(id)}" title="클릭하여 전체 CLI 적용 / 단독 전환" style="min-height:28px;height:28px;padding:0 8px;font-size:11.5px">${esc(scopeTxt)}</button>`;
+    return `<button type="button" class="sw ${on ? 'on' : ''}" data-v-sw="${esc(kind)}" data-v-id="${esc(id)}" data-on="${on ? 1 : 0}" aria-pressed="${on}" aria-label="${esc(id)} · ${on ? '전체 켜짐' : '전체 꺼짐'}"><i></i>${on ? '전체 켜짐' : '전체 꺼짐'}</button>`;
   }
 
   function renderGroupedBySource(items, renderRowFn) {
@@ -146,247 +136,356 @@
     }).join('');
   }
 
-  function openSkillModal(existing) {
-    const d = document.createElement('dialog');
-    d.className = 'pj-dialog';
-    d.style.width = 'min(640px, 94vw)';
-    d.setAttribute('aria-label', existing ? '공통 스킬 수정' : '새 공통 스킬 만들기');
-    const initMd = existing
-      ? null
-      : `---\nname: my-shared-skill\ndescription: Describe when and how Claude, Codex, and AGY should use this skill.\n---\n\n# Instructions\n`;
-    const required = new Set(existing?.requiredMcps || []);
-    const mcpNames = [...new Set([...(vaultState?.mcps || []).map((mcp) => mcp.name), ...required])];
-    d.innerHTML = `<form style="display:flex;flex-direction:column;gap:11px">
-      <div class="dlg-head"><h3>${existing ? `스킬 수정 · ${esc(existing.name)}` : '새 공통 스킬 추가'}</h3><button type="button" class="ghost icon-btn btn-sm" data-v-close aria-label="닫기">${UI_ICO.close}</button></div>
-      <label>스킬 폴더 이름<input name="name" value="${esc(existing?.name || '')}" ${existing ? 'readonly' : ''} placeholder="my-shared-skill" required></label>
-      ${mcpNames.length ? `<label>필수 MCP<select multiple name="requiredMcps">
-        ${mcpNames.map((name) => `<option value="${esc(name)}" ${required.has(name) ? 'selected' : ''}>${esc(name)}</option>`).join('')}
-      </select></label>` : ''}
-      <label>SKILL.md 내용<textarea name="content" rows="12" class="mono" style="font-size:12.5px" required>${esc(existing ? '' : initMd)}</textarea></label>
-      <p role="alert" class="pj-error"></p>
-      <div class="dlg-foot">
-        <button type="button" data-v-close>취소</button>
-        <button type="submit" class="primary">공통 자원에 저장</button>
-      </div>
-    </form>`;
+  const drafts=new Map();
+  const clis=['claude','codex','agy'];
+  const namesFor=list=>list.map(k=>CLI_LABELS[k]).filter(Boolean).join(' · ')||'미지정';
+  function targetFields(kind,item){
+    const options=kind==='rule'?clis:item?.cliOnly?[item.source]:[...clis,'local'];
+    const targets=item?.targets||clis;
+    return `<fieldset class="v-choice"><legend>적용 대상</legend>${options.map(k=>
+      `<label><input type="checkbox" name="targets" value="${esc(k)}" ${targets.includes(k)?'checked':''}>${esc(CLI_LABELS[k])}</label>`).join('')}</fieldset>`;
+  }
+  function vaultFeedback(text){
+    const el=$('#vFeedback');
+    if(el)el.textContent=text;
+    else toast(text);
+  }
+  function savedFeedback(text){
+    const failed=Object.keys(vaultState.lastSyncSummary||{}).filter(c=>vaultState.lastSyncSummary[c].failed);
+    if(failed.length) toast(`저장 완료 · ${namesFor(failed)} 적용 실패 · CLI 상태를 확인하세요.`,6000,'warn');
+    else vaultFeedback(text);
+  }
+  function openDocument(kind,existing){
+    const skill=kind==='skill';
+    const title=(skill?'공통 스킬':'하네스 규칙')+(existing?` 수정 · ${existing.name}`:' 추가');
+    const d=document.createElement('dialog');
+    d.className='pj-dialog v-edit';
+    d.setAttribute('aria-label',title);
+    const key=JSON.stringify([vaultState.vaultDir,kind,existing?.name]);
+    const draft=drafts.get(key);
+    const registered=(vaultState.mcps||[]).map(m=>m.name);
+    const needed=existing?.requiredMcps||[];
+    const mcps=[...new Set([...needed,...registered,...(draft?.requiredMcps||[])])];
+    const md=name=>`---\nname: ${name||'my-shared-skill'}\ndescription: 이 스킬이 필요한 작업을 설명하세요.\n---\n\n# ${name||'my-shared-skill'}\n`;
+    d.innerHTML=`<form>
+      <div class="dlg-head"><h3>${esc(title)}</h3><button type="button" class="ghost icon-btn" data-close aria-label="닫기">${UI_ICO.close}</button></div>
+      <label>${skill?'스킬 폴더 이름':'규칙 파일명'}<input name="name" maxlength="80" ${existing?'readonly':''} required placeholder="${skill?'my-shared-skill':'coding-standards.md'}"></label>
+      <output data-location class="ums"></output>
+      ${targetFields(kind,draft||existing)}
+      ${skill?`<details class="v-required"><summary>필수 MCP <span></span></summary>
+        ${mcps.map(k=>`<label><input type="checkbox" name="requiredMcps" value="${esc(k)}" ${(draft?.requiredMcps||needed).includes(k)?'checked':''}>${esc(k)}${!registered.includes(k)?' · 미등록':''}</label>`).join('')||'<p>등록된 MCP가 없습니다.</p>'}</details>`:''}
+      <label>${skill?'SKILL.md 내용':'규칙 내용 (Markdown)'}<textarea class="mono" name="content" rows="9" required></textarea></label>
+      <output data-impact class="ums"></output><p role="alert" class="pj-error"></p>
+      <div class="dlg-foot">${draft?'<button type="button" data-reset>초안 버리기</button>':''}
+        <button type="button" data-close>취소</button>
+        <button type="submit" class="primary">공통 자원에 저장</button></div></form>`;
+    const form=$('form',d),name=form.elements.name,content=form.elements.content;
+    const save=$('[type=submit]',d), error=$('.pj-error',d);
+    let baseContent=existing?.content,dirty=false,busy=false,restored=false;
+    let loading=!!(existing && skill);
+    name.value=draft?.name||existing?.name||'';
+    content.value=draft?.content??existing?.content??(existing?'':skill?md(''):'# Shared Rule\n');
+    const collect=()=>{
+      const fd=new FormData(form);
+      return {name:name.value.trim(),content:content.value,targets:fd.getAll('targets'),
+        requiredMcps:fd.getAll('requiredMcps'),baseContent:existing?(draft?.baseContent??baseContent):undefined};
+    };
+    const check=()=>{
+      if(loading)return false;
+      const data=collect(), n=data.name;
+      const file=skill || /\.(md|rules|txt)$/i.test(n)?n:n+'.md';
+      const list=skill?vaultState.skills:vaultState.rules;
+      let problem='';
+      if(n && (/[<>:"/\\|?*\x00-\x1f]|\.\.|^[-.]|[-.]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(n)))problem='이름에 사용할 수 없는 문자나 예약어가 있습니다.';
+      else if(!existing && n && list.some(i=>i.name.toLowerCase()===file.toLowerCase())) problem='이미 등록된 이름입니다. 기존 항목을 수정하세요.';
+      else if(n && !data.content.trim())problem='본문을 입력하세요.';
+      if(skill){
+        $('.v-required span',d).textContent=data.requiredMcps.join(', ')||'없음';
+        const meta=/^---\r?\n([\s\S]*?)\r?\n---(?:\s|$)/.exec(data.content)?.[1]||'';
+        const heading=/^name:[ \t]*(.+)$/m.exec(meta)?.[1]?.trim().replace(/^['"]|['"]$/g,'');
+        const missing=data.requiredMcps.filter(k=>!registered.includes(k));
+        if(!problem && n && (!heading || !/^description:[ \t]*\S/m.test(meta)))problem='SKILL.md 머리말에 name과 description을 입력하세요.';
+        else if(!problem && heading && n && heading!==n)problem='SKILL.md의 name과 폴더 이름을 맞추세요.';
+        if(!problem && missing.length){problem=`필수 MCP 미등록 · ${missing.join(', ')}`;$('.v-required',d).open=true;}
+      }
+      const root=skill?vaultState.vaultDir+'/skills':vaultState.rulesDir||vaultState.vaultDir+'/harness/rules';
+      $('[data-location]',d).textContent=root+'/'+(n?file:'…')+(skill?'/SKILL.md':'');
+      const prev=existing?`${namesFor(existing.targets||[])} → `:'';
+      const prevMcps=skill&&existing?` · 필수 MCP ${needed.join(', ')||'없음'} → ${data.requiredMcps.join(', ')||'없음'}`:'';
+      $('[data-impact]',d).textContent=`${draft?'초안 복원 · ':''}${existing?'현재 문서 수정':'새 파일 생성'} · ${prev}${namesFor(data.targets)}${prevMcps} · ${existing?.enabled===false?'전체 꺼짐':vaultState.autoLoad===false?'수동 적용':'저장 시 적용 · 새 세션에서 확인'}`;
+      error.textContent=problem;
+      save.disabled=!!problem || busy;
+      return !problem && !!n;
+    };
+    form.oninput=e=>{
+      dirty=true;
+      if(skill && !existing && e.target===name){
+        const value=name.value.trim();
+        if(!restored) content.value=md(value);
+      }
+      if(e.target===content)restored=true;
+      check();
+    };
+    restored=!!draft;
+    d.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if(!busy || loading)d.close();});
+    d.oncancel=e=>{if(busy && !loading)e.preventDefault();};
+    d.onclose=()=>{
+      if(!loading && dirty && d.returnValue!=='saved'){
+        drafts.set(key,collect());
+        vaultFeedback('초안을 보관했습니다. 같은 항목을 다시 열어 이어서 편집하세요.');
+      }
+      d.remove();
+    };
+    const discard=$('[data-reset]',d);
+    if(discard)discard.onclick=()=>{
+      if(!confirm('보관된 초안을 버리고 원본으로 돌아갈까요?'))return;
+      drafts.delete(key);dirty=false;d.close();openDocument(kind,existing);
+    };
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(busy || !check())return;
+      const data=collect();
+      if(!skill)delete data.requiredMcps;
+      form.querySelectorAll('input,textarea').forEach(c=>c.disabled=true);
+      busy=save.disabled=true;
+      try{
+        const r=await api(skill?'/api/vault/skill':'/api/vault/harness',{method:'POST',requireOk:true,body:{
+          action:skill?'save':'save-rule',...data,createOnly:!existing,enabled:existing?.enabled!==false,sync:vaultState.autoLoad!==false}});
+        if(!r.state)throw Error('저장하지 못했습니다.');
+        drafts.delete(key);
+        vaultState=r.state;
+        descFixCache.delete(data.name);
+        d.close('saved');
+        paintVault();
+        savedFeedback('공통 자원에 저장했습니다.');
+      }catch(err){error.textContent=err.message;dirty=true;}
+      finally{busy=save.disabled=false;form.querySelectorAll('input,textarea').forEach(c=>c.disabled=false);}
+    };
     document.body.append(d);
-    d.onclose = () => d.remove();
-    d.querySelectorAll('[data-v-close]').forEach((b) => (b.onclick = () => d.close()));
-    if (existing) {
-      const ta = $('textarea[name="content"]', d);
-      ta.value = `---\nname: ${existing.displayName || existing.name}\ndescription: ${existing.description || ''}\n---\n`;
-      let edited = false;
-      ta.addEventListener('input', () => { edited = true; }, { once: true });
-      api('/api/vault/skill?name=' + encodeURIComponent(existing.name))
-        .then((r) => {
-          if (!edited && typeof r?.content === 'string' && r.content) ta.value = r.content;
-        })
-        .catch(() => {});
+    if(existing && skill){
+      content.disabled=busy=save.disabled=true;
+      error.textContent='원본을 읽는 중…';
+      api('/api/vault/skill?name='+encodeURIComponent(existing.name),{requireOk:true}).then(result=>{
+        if(typeof result?.content!=='string')throw Error();
+        baseContent=result.content;
+        content.value=draft?.content??baseContent;
+        content.disabled=busy=loading=false;
+        check();
+      }).catch(()=>{busy=false;save.disabled=true;error.textContent='원본을 읽지 못했습니다. 다시 열어주세요.';});
+    }else check();
+    d.showModal();
+  }
+  const openSkillModal=item=>openDocument('skill',item);
+  const openRuleModal=item=>openDocument('rule',item);
+
+  function mcpStart(item){
+    if(item?.enabled!==false)return 'on';
+    return item.lazy?'lazy':item.autoEnable?'auto':'off';
+  }
+  const startLabels={on:'사용 중',lazy:'필요한 세션에서만',auto:'필요할 때 켜고 유지',off:'사용 안 함'};
+  function openMcpModal(existing){
+    const d=document.createElement('dialog');
+    d.className='pj-dialog v-edit';
+    const title=existing?`MCP 수정 · ${existing.name}`:'새 MCP 서버 추가';
+    d.setAttribute('aria-label',title);
+    const fields=(name,label)=>`<div class="v-fieldset"><div class="row"><b>${label}</b><button type="button" class="btn-sm" data-v-add="${name}">${UI_ICO.plus} 추가</button></div>
+      <div data-v-fields="${name}"></div></div>`;
+    d.innerHTML=`<form>
+      <div class="dlg-head"><h3>${esc(title)}</h3><button type="button" class="ghost icon-btn" data-m-close aria-label="닫기">${UI_ICO.close}</button></div>
+      <label>MCP 이름<input name="name" maxlength="80" value="${esc(existing?.name||'')}" ${existing?'readonly':''} required placeholder="context7"></label>
+      ${targetFields('mcp',existing)}
+      <label>언제 실행할지<select name="start">${Object.entries(startLabels).map(([id,label])=>
+        `<option value="${id}" ${id===mcpStart(existing)?'selected':''}>${label}</option>`).join('')}</select></label>
+      <div class="v-transport">
+        <label>연결 방식<select id="vMcpTransport" name="transport"><option value="stdio">stdio</option><option value="http">HTTP</option></select></label>
+        <label>세션 공유<select id="vMcpIsolation" name="sessionIsolation">
+          <option value="per-session">세션별 실행</option><option value="shared">서버 공유</option><option value="shared-isolated">서버 공유 · 세션 분리</option>
+        </select></label>
+      </div>
+      <output class="ums" data-v-behavior></output>
+      <div id="vMcpStdio">
+        <label>실행 명령<input name="command" value="${esc(existing?.command||'')}" placeholder="npx, python, cmd"></label>
+        ${fields('args','인자 · 한 칸에 하나씩')}
+        ${fields('env','환경 변수')}
+      </div>
+      <div id="vMcpHttp">
+        <label>서버 URL<input type="url" name="url" value="${esc(existing?.url||'')}" placeholder="https://mcp.example.com/mcp"></label>
+        ${fields('headers','HTTP 헤더')}
+      </div>
+      <p role="alert" class="pj-error"></p>
+      <div class="dlg-foot"><button type="button" data-m-close>취소</button><button type="submit" class="primary">MCP 저장</button></div></form>`;
+    const form=$('form',d), f=form.elements, error=$('.pj-error',d),save=$('[type=submit]',d);
+    const read=vaultMcpFields(form,existing);
+    f.transport.value=existing?.transport==='http'||existing?.url?'http':'stdio';
+    f.sessionIsolation.value=existing?.sessionIsolation||'per-session';
+    function show(){
+      const http=f.transport.value==='http';
+      $('#vMcpStdio',form).hidden=http;
+      $('#vMcpHttp',form).hidden=!http;
+      for(const el of form.querySelectorAll('#vMcpStdio input,#vMcpHttp input'))el.disabled=el.closest('[hidden]')!==null && !el.hidden;
+      f.url.required=http;
+      f.command.required=!http;
+      if(http && f.sessionIsolation.value==='per-session')f.sessionIsolation.value='shared';
+      if(!http)f.sessionIsolation.value='per-session';
+      for(const opt of f.sessionIsolation.options)opt.disabled=(opt.value==='per-session')===http;
+      const mode=f.start.value;
+      const trigger={on:'선택한 세션 시작 시 사용합니다.',lazy:'필수 스킬이 요청한 CLI 세션을 시작할 때만 활성화합니다.',
+        auto:'필수 스킬을 처음 실행할 때 켠 뒤 유지합니다.',off:'자동 시작하지 않습니다.'}[mode];
+      const share=http?(f.sessionIsolation.value==='shared-isolated'?'두 세션이 서버 하나에 연결합니다. 격리는 서버의 세션 ID 지원이 필요합니다.':'두 세션이 HTTP 서버 하나에 연결합니다.'):'두 세션에서 각각 사용하면 프로세스가 2개 실행됩니다.';
+      $('[data-v-behavior]',form).textContent=trigger+(mode==='off'?'':' '+share)+(mode!=='on' && Array.from(form.querySelectorAll('[name=targets]')).some(c=>c.value==='local' && c.checked)?' 로컬 LLM에서는 사용 중인 MCP만 연결합니다.':'');
     }
-    $('form', d).onsubmit = async (e) => {
+    form.onchange=()=>{
+      if(f.sessionIsolation.value==='shared-isolated'&&!f.url.value.trim()){
+        if(f.name.value.trim()==='sequential-thinking')f.url.value='http://127.0.0.1:4789/mcp/sequential-thinking';
+        else if(f.name.value.trim()==='chatgpt-dot')f.url.value='http://127.0.0.1:4789/mcp';
+      }
+      show();
+    };
+    show();
+    d.onclose=()=>d.remove();
+    d.oncancel=e=>{if(save.disabled)e.preventDefault();};
+    d.querySelectorAll('[data-m-close]').forEach(b=>b.onclick=()=>{if(!save.disabled)d.close();});
+    form.onsubmit=async e=>{
       e.preventDefault();
-      try {
-        const fd = new FormData(e.target);
-        const r = await api('/api/vault/skill', {
-          method: 'POST',
-          body: {
-            action: 'save',
-            name: String(fd.get('name') || '').trim(),
-            content: String(fd.get('content') || ''),
-            requiredMcps: fd.getAll('requiredMcps'),
-            enabled: existing ? existing.enabled : true,
-            targets: existing ? existing.targets : ['claude', 'codex', 'agy'],
-            sync: vaultState?.autoLoad !== false,
-          },
-        });
-        if (r.error) throw new Error(r.error);
-        vaultState = r.state;
+      if(save.disabled)return;
+      const http=f.transport.value==='http', mode=f.start.value, name=f.name.value.trim();
+      const url=http?f.url.value.trim():'';
+      if(!name || (!existing && vaultState.mcps.some(m=>m.name.toLowerCase()===name.toLowerCase()))){
+        error.textContent='이름을 입력하고 중복 여부를 확인하세요.';f.name.focus();return;
+      }
+      if(http && !/^https?:\/\//i.test(url)){error.textContent='HTTP 서버 주소를 확인하세요.';f.url.focus();return;}
+      if(existing && http!==(existing.transport==='http') && !confirm('연결 방식을 바꾸면 이전 연결의 인자와 인증 정보는 제거됩니다. 저장할까요?'))return;
+      try{
+        const data={...read(http),action:'save',name,createOnly:!existing,url,command:http?'':f.command.value.trim(),
+          enabled:mode==='on',sessionIsolation:f.sessionIsolation.value,targets:new FormData(form).getAll('targets'),
+          sync:vaultState.autoLoad!==false};
+        if(!existing || mode!==mcpStart(existing)){
+          data.lazy=mode==='lazy';
+          data.autoEnable=mode==='auto';
+        }
+        save.disabled=true;
+        const r=await api('/api/vault/mcp',{method:'POST',requireOk:true,body:data});
+        if(!r.state)throw Error('저장하지 못했습니다.');
+        vaultState=r.state;
         d.close();
         paintVault();
-        toast('스킬을 공통 자원에 저장했습니다');
-      } catch (err) {
-        $('.pj-error', d).textContent = err.message;
-      }
+        savedFeedback('MCP 설정을 공통 자원에 저장했습니다');
+      }catch(err){error.textContent=err.message;}
+      finally{save.disabled=false;}
     };
-    d.showModal();
-  }
-
-  function openMcpModal(existing) {
-    const d = document.createElement('dialog');
-    d.className = 'pj-dialog';
-    d.style.width = 'min(580px, 94vw)';
-    d.setAttribute('aria-label', existing ? 'MCP 서버 수정' : '새 MCP 서버 추가');
-    const isHttp = existing?.transport === 'http' || !!existing?.url;
-    const envLines = Object.entries(existing?.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
-    const hdrLines = Object.entries(existing?.headers || {}).map(([k, v]) => `${k}=${v}`).join('\n');
-    const curIso = existing?.sessionIsolation || (isHttp ? 'shared' : 'per-session');
-    d.innerHTML = `<form style="display:flex;flex-direction:column;gap:10px">
-      <div class="dlg-head"><h3>${existing ? `MCP 수정 · ${esc(existing.name)}` : '새 공통 MCP 서버 추가'}</h3><button type="button" class="ghost icon-btn btn-sm" data-m-close aria-label="닫기">${UI_ICO.close}</button></div>
-      <label>MCP 이름<input name="name" value="${esc(existing?.name || '')}" ${existing ? 'readonly' : ''} placeholder="예: context7, sequential-thinking" required></label>
-      <label><input type="checkbox" name="autoEnable" ${existing?.autoEnable ? 'checked' : ''}> 필요한 작업이 시작될 때 자동 활성화 허용</label>
-      <label><input type="checkbox" name="lazy" id="vMcpLazy" ${existing?.lazy ? 'checked' : ''}> Lazy 활성화 (요청 · 호출 시에만 세션 할당, 전역 자동 ON 방지)</label>
-      <div class="ums" style="margin:-4px 0 0">OFF + Lazy: 해당 스킬이 필요한 세션 시작 시에만 일시 활성화 · ON + 공용 세션 격리형: 모든 실행 중 세션에서 즉시 호출 가능(미사용 세션 메모리 0B).</div>
-      <label>실행 · 세션 격리 모드
-        <select name="sessionIsolation" id="vMcpIsolation">
-          <option value="per-session"${curIso === 'per-session' ? ' selected' : ''}>세션별 독립 실행 (Stdio · 프로세스 개별 기동)</option>
-          <option value="shared-isolated"${curIso === 'shared-isolated' ? ' selected' : ''}>공용 단일 서버 · 세션 격리형 (HTTP · Mcp-Session-Id 분리)</option>
-          <option value="shared"${curIso === 'shared' ? ' selected' : ''}>공용 단일 서버 · 상태 공유 (Stateless HTTP)</option>
-        </select>
-      </label>
-      <label>전송 방식
-        <select name="transport" id="vMcpTransport">
-          <option value="stdio"${!isHttp ? ' selected' : ''}>Stdio (로컬 실행 명령)</option>
-          <option value="http"${isHttp ? ' selected' : ''}>Streamable HTTP (URL)</option>
-        </select>
-      </label>
-      <div id="vMcpStdio" ${isHttp ? 'hidden' : ''} style="display:flex;flex-direction:column;gap:8px">
-        <label>실행 명령 (command)<input name="command" value="${esc(existing?.command || '')}" placeholder="예: npx, python, cmd"></label>
-        <label>인자 (args · 공백 구분)<input name="args" value="${esc((existing?.args || []).join(' '))}" placeholder="예: -y @modelcontextprotocol/server-sequential-thinking"></label>
-        <label>환경 변수 (KEY=VALUE, 줄바꿈 구분 · 기존 비밀값은 유지됨)<textarea name="env" rows="3" class="mono" style="font-size:12px">${esc(envLines)}</textarea></label>
-      </div>
-      <div id="vMcpHttp" ${!isHttp ? 'hidden' : ''} style="display:flex;flex-direction:column;gap:8px">
-        <label>서버 URL<input name="url" value="${esc(existing?.url || '')}" placeholder="https://mcp.example.com/mcp"></label>
-        <label>HTTP 헤더 (KEY=VALUE, 줄바꿈 구분)<textarea name="headers" rows="2" class="mono" style="font-size:12px">${esc(hdrLines)}</textarea></label>
-      </div>
-      <p role="alert" class="pj-error"></p>
-      <div class="dlg-foot">
-        <button type="button" data-m-close>취소</button>
-        <button type="submit" class="primary">MCP 저장</button>
-      </div>
-    </form>`;
     document.body.append(d);
-    d.onclose = () => d.remove();
-    d.querySelectorAll('[data-m-close]').forEach((b) => (b.onclick = () => d.close()));
-    const syncTransportUi = (isH) => {
-      $('#vMcpStdio', d).hidden = isH;
-      $('#vMcpHttp', d).hidden = !isH;
-    };
-    $('#vMcpTransport', d).onchange = (e) => syncTransportUi(e.target.value === 'http');
-    $('#vMcpIsolation', d).onchange = (e) => {
-      const mode = e.target.value;
-      const isH = mode === 'shared-isolated' || mode === 'shared';
-      $('#vMcpTransport', d).value = isH ? 'http' : 'stdio';
-      syncTransportUi(isH);
-      const urlIn = $('input[name=url]', d);
-      const nameVal = String($('input[name=name]', d)?.value || '').trim();
-      if (mode === 'shared-isolated' && urlIn && !urlIn.value.trim()) {
-        if (nameVal === 'sequential-thinking') urlIn.value = 'http://127.0.0.1:4789/mcp/sequential-thinking';
-        else if (nameVal === 'chatgpt-dot') urlIn.value = 'http://127.0.0.1:4789/mcp';
-      }
-    };
-    const parseKv = (txt) => {
-      const out = {};
-      for (const line of String(txt || '').split(/\r?\n/)) {
-        const i = line.indexOf('=');
-        if (i <= 0) continue;
-        out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-      }
-      return out;
-    };
-    $('form', d).onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const fd = new FormData(e.target);
-        const isH = fd.get('transport') === 'http';
-        const r = await api('/api/vault/mcp', {
-          method: 'POST',
-          body: {
-            action: 'save',
-            name: String(fd.get('name') || '').trim(),
-            command: isH ? '' : String(fd.get('command') || '').trim(),
-            args: isH ? [] : String(fd.get('args') || '').trim().split(/\s+/).filter(Boolean),
-            url: isH ? String(fd.get('url') || '').trim() : '',
-            env: isH ? null : parseKv(fd.get('env')),
-            headers: isH ? parseKv(fd.get('headers')) : null,
-            autoEnable: fd.has('autoEnable'),
-            lazy: fd.has('lazy'),
-            sessionIsolation: String(fd.get('sessionIsolation') || (isH ? 'shared' : 'per-session')),
-            enabled: existing ? existing.enabled : true,
-            targets: existing ? existing.targets : ['claude', 'codex', 'agy'],
-            sync: vaultState?.autoLoad !== false,
-          },
-        });
-        if (r.error) throw new Error(r.error);
-        vaultState = r.state;
-        d.close();
-        paintVault();
-        toast('MCP 설정을 공통 자원에 저장했습니다');
-      } catch (err) {
-        $('.pj-error', d).textContent = err.message;
-      }
-    };
     d.showModal();
   }
 
-  function openRuleModal(existing) {
-    const d = document.createElement('dialog');
-    d.className = 'pj-dialog';
-    d.style.width = 'min(620px, 94vw)';
-    d.setAttribute('aria-label', existing ? '하네스 규칙 수정' : '새 하네스 규칙 추가');
-    d.innerHTML = `<form style="display:flex;flex-direction:column;gap:10px">
-      <div class="dlg-head"><h3>${existing ? `하네스 · 규칙 수정 (${esc(existing.name)})` : '새 하네스 규칙 추가'}</h3><button type="button" class="ghost icon-btn btn-sm" data-r-close aria-label="닫기">${UI_ICO.close}</button></div>
-      <label>규칙 파일명<input name="name" value="${esc(existing?.name || '')}" ${existing ? 'readonly' : ''} placeholder="예: coding-standards.md" required></label>
-      <label>규칙 내용 (Markdown)<textarea name="content" rows="11" class="mono" style="font-size:12.5px" required>${esc(existing?.content || '# Shared Rule\n')}</textarea></label>
-      <p role="alert" class="pj-error"></p>
-      <div class="dlg-foot">
-        <button type="button" data-r-close>취소</button>
-        <button type="submit" class="primary">규칙 저장</button>
-      </div>
-    </form>`;
+  function hasTarget(item,cli){
+    return !!(item.enabled && item.targets?.includes(cli) && (!item.cliOnly || item.source===cli));
+  }
+  function targetState(item,cli){
+    const slots=item.slots?.[cli]||[],applied=slots.filter(x=>['linked','configured'].includes(x)).length;
+    const issue=vaultState.lastSyncSummary?.[cli];
+    if(item.cliOnly && cli!==item.source)return '지원 안 함';
+    if(!hasTarget(item,cli)){
+      if(applied)return '해제 대기';
+      return item.targets?.includes(cli)?'전체 꺼짐':'미지정';
+    }
+    if(cli==='local')return item.hasSkillMd===false?'파일 없음':'사용 가능';
+    if(applied && applied===slots.length)return slots[0]==='linked'?'연결됨':'설정됨';
+    if(issue?.failed && (!issue.onlySkills||issue.onlySkills.includes(item.name)))return '적용 실패';
+    if(slots.some(s=>s==='conflict'||s==='otherLink'))return '이름 충돌';
+    if(applied)return '일부 연결';
+    return '적용 대기';
+  }
+  function targetPillsHTML(kind,item){
+    const list=kind==='rule'?clis:[...clis,'local'];
+    return list.map(cli=>{
+      const active=item.targets?.includes(cli), status=targetState(item,cli);
+      return `<button type="button" class="v-cli-pill${active?' on':''}" data-v-tgt="${kind}" data-v-id="${esc(item.name)}"
+        data-cli="${cli}" aria-pressed="${!!active}" ${item.cliOnly&&item.source!==cli?'disabled':''}>
+        ${CLI_LABELS[cli]}<span>${status}</span></button>`;
+    }).join('')+(item.cliOnly?'':`<button class="ghost btn-sm" data-v-tgt-cycle="${kind}" data-v-id="${esc(item.name)}">
+       ${clis.every(c=>item.targets?.includes(c))?(clis.some(c=>(item.sources||[item.source]).includes(c))?'출처 CLI만':'전체 CLI 해제'):'전체 CLI 선택'}</button>`);
+  }
+  function skillAction(sk,cli,slot){
+    if(!hasTarget(sk,cli))return slot==='linked'?'링크 해제':'유지';
+    return {linked:'연결 유지',otherLink:'기존 링크 교체',conflict:'이름 충돌 · 백업 후 연결',empty:'링크 생성'}[slot]||'경로 확인 필요';
+  }
+  function reviewAction(title,body,apply,action){
+    const d=document.createElement('dialog');
+    d.className='pj-dialog v-edit';
+    d.setAttribute('aria-label',title);
+    d.innerHTML=`<form><h3>${esc(title)}</h3>${body}
+      <p class="pj-error" role="alert"></p><div class="dlg-foot">
+      <button type="button" data-close>취소</button><button class="primary" type="submit">${esc(apply)}</button></div></form>`;
+    const btn=$('button.primary',d);
+    $('[data-close]',d).onclick=()=>{if(!btn.disabled)d.close();};
+    d.oncancel=e=>{if(btn.disabled)e.preventDefault();};
+    d.onclose=()=>d.remove();
+    $('form',d).onsubmit=async e=>{
+      e.preventDefault();
+      if(btn.disabled)return;
+      btn.disabled=true;
+      try{await action();d.close();}
+      catch(err){$('.pj-error',d).textContent=err.message;btn.disabled=false;}
+    };
     document.body.append(d);
-    d.onclose = () => d.remove();
-    d.querySelectorAll('[data-r-close]').forEach((b) => (b.onclick = () => d.close()));
-    $('form', d).onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const fd = new FormData(e.target);
-        const r = await api('/api/vault/harness', {
-          method: 'POST',
-          body: {
-            action: 'save-rule',
-            name: String(fd.get('name') || '').trim(),
-            content: String(fd.get('content') || ''),
-            enabled: existing ? existing.enabled : true,
-            targets: existing ? existing.targets : ['claude', 'codex', 'agy'],
-            sync: vaultState?.autoLoad !== false,
-          },
-        });
-        if (r.error) throw new Error(r.error);
-        vaultState = r.state;
-        d.close();
-        paintVault();
-        toast('하네스 규칙을 저장했습니다');
-      } catch (err) {
-        $('.pj-error', d).textContent = err.message;
-      }
-    };
     d.showModal();
+    return d;
   }
-
-  async function saveItemTargets(kind, id, nextEnabled, nextTargets) {
-    const list = kind === 'skill' ? vaultState?.skills : kind === 'mcp' ? vaultState?.mcps : vaultState?.rules;
-    const targetItem = (list || []).find((x) => x.name === id);
-    if (targetItem) {
-      targetItem.enabled = !!nextEnabled;
-      targetItem.targets = [...nextTargets];
+  async function reviewGather(){
+    const {plan}=await api('/api/vault/gather',{requireOk:true});
+    const labels={move:'원본 이동',keep:'원본 유지',backup:'충돌 · 원본 백업 후 Vault 항목 유지',unlink:'기존 링크 해제 · Vault 항목 유지',
+      copy:'원본 유지 · 가져오기',follow:'참조 원본 유지 · 가져온 뒤 기존 링크 해제'};
+    if(!plan?.length)return toast('가져올 항목이 없습니다.');
+    const rows=plan.map(p=>`<li><b>${esc(p.name)} · ${esc(labels[p.action])}</b><div>${esc(p.src)}</div></li>`).join('');
+    reviewAction('CLI에서 가져오기',`<p>${esc(vaultState.vaultDir)}</p><ul class="v-preview">${rows}</ul>`,'가져오기',async()=>{
+      const r=await api('/api/vault/gather',{method:'POST',requireOk:true});
+      if(!r.state)throw Error('가져올 항목을 확인하세요.');
+      vaultState=r.state;
       paintVault();
-    }
-    const sync = vaultState?.autoLoad !== false;
-    let r;
-    if (kind === 'skill') {
-      r = await api('/api/vault/skill', { method: 'POST', body: { action: 'save', name: id, enabled: nextEnabled, targets: nextTargets, sync } });
-    } else if (kind === 'mcp') {
-      const cur = (vaultState?.mcps || []).find((x) => x.name === id);
-      if (!cur) return;
-      r = await api('/api/vault/mcp', { method: 'POST', body: { action: 'save', ...cur, enabled: nextEnabled, targets: nextTargets, sync } });
-    } else if (kind === 'rule') {
-      r = await api('/api/vault/harness', { method: 'POST', body: { action: 'save-rule', name: id, enabled: nextEnabled, targets: nextTargets, sync } });
-    }
-    if (r?.error) return toast(r.error, 4000, 'danger');
-    if (r?.state) {
-      vaultState = r.state;
+      toast(`수집 완료 · 스킬 ${r.addedSkills} · MCP ${r.addedMcps} · 규칙 ${r.addedRules}`);
+    });
+  }
+  function reviewApply(targets=clis,onlySkills){
+    const st=vaultState;
+    const selected=onlySkills?st.skills.filter(s=>onlySkills.includes(s.name)):st.skills;
+    const layout=targets.map(cli=>{
+      const rows=selected.map(sk=>{
+        const actions=sk.slots?.[cli]?.map(x=>skillAction(sk,cli,x))||['경로 확인 필요'];
+        const actionsText=[...new Set(actions)].join(' · ');
+        return `<li><b>${esc(sk.name)} · ${actionsText}</b><div>${esc(sk.path||'')}</div></li>`;
+      });
+      if(!onlySkills){
+        for(const m of st.mcps)rows.push(`<li>MCP · ${esc(m.name)} · ${hasTarget(m,cli)?'설정 적용':m.slots?.[cli]?.[0]==='empty'?'유지':'설정 해제'}</li>`);
+        rows.push(`<li>기본 지침 · ${st.sharedHarness?.trim()?'적용':'비어 있음'} · 규칙 ${st.rules.filter(r=>hasTarget(r,cli)).length}</li>`);
+      }
+      return `<section><strong>${CLI_LABELS[cli]}</strong><p>${esc(st.clis?.[cli]?.skillDirs?.join(' · ')||'')}</p><ul class="v-preview">${rows.join('')}</ul></section>`;
+    }).join('');
+    reviewAction('CLI에 적용',layout,'적용',async()=>{
+      const r=await api('/api/vault/sync',{method:'POST',requireOk:true,body:{clis:targets,onlySkills,partial:true}});
+      if(!r.state)throw Error('적용할 대상을 확인하세요.');
+      vaultState=r.state;
       paintVault();
-    }
+      savedFeedback('CLI에 적용했습니다.');
+    });
+  }
+  let savingTargets=false;
+  async function saveItemTargets(kind,id,enabled,targets){
+    if(savingTargets)return;
+    const item=(kind==='skill'?vaultState.skills:kind==='mcp'?vaultState.mcps:vaultState.rules).find(v=>v.name===id);
+    if(!item)return;
+    const sync=vaultState.autoLoad!==false;
+    const conflicts=kind==='skill' && enabled && sync && targets.filter(c=>item.slots?.[c]?.some(s=>['otherLink','conflict'].includes(s)));
+    if(conflicts?.length && !confirm(`${id} · ${namesFor(conflicts)} · 같은 이름의 원본은 백업하고 기존 링크는 교체합니다. 적용할까요?`))return;
+    const action=kind==='skill'?'save':kind==='mcp'?'targets':'save-rule';
+    savingTargets=true;
+    try{
+      const r=await api('/api/vault/'+(kind==='rule'?'harness':kind),{method:'POST',requireOk:true,body:{action,name:id,enabled,targets,sync}});
+      if(!r.state)throw Error();
+      vaultState=r.state;
+      paintVault();
+      savedFeedback(sync?'적용 대상을 갱신했습니다.':'대상을 저장했습니다. CLI에 적용을 눌러 반영하세요.');
+    }catch{toast('대상을 저장하지 못했습니다. 현재 설정을 다시 확인하세요.',4000,'danger');}
+    finally{savingTargets=false;}
   }
 
   async function openCliInspectDrawer(cliKey) {
@@ -409,7 +508,7 @@
       const mcps = (cliData.mcps || []).filter((m) => !m.isForeignShared && (!onlyUnvaulted || !m.inVault));
       const rules = cliData.rules || [];
       const h = cliData.harness || {};
-      const unlinkedSkills = (cliData.skills || []).filter((s) => !s.inVault || !s.isLinkedToVault).map((s) => s.name);
+      const unlinkedSkills = (cliData.skills || []).filter((s) => !s.isForeignShared && (!s.inVault || !s.isLinkedToVault)).map((s) => s.name);
       const unvaultedMcps = (cliData.mcps || []).filter((m) => !m.inVault).map((m) => m.name);
 
       const vaultSkillMap = new Map((vaultState?.skills || []).map((x) => [x.name, x]));
@@ -455,7 +554,7 @@
                 ${stBadge}
                 ${m.cliOnly ? '<span class="badge">CLI 전용</span>' : ''}
               </div>
-              <div class="ums mono" style="margin:2px 0 0">${esc(m.url || `${m.command} ${(m.args || []).join(' ')}`)}</div>
+              <div class="ums mono" style="margin:2px 0 0">${esc(m.command||'HTTP')}</div>
             </div>
             <div class="v-row-right">
               ${vm ? `<button type="button" class="sw ${cliActive ? 'on' : ''}" data-dc-cli-sw="mcp" data-dc-id="${esc(m.name)}" title="이 CLI에서 켜기/끄기"><i></i>${cliActive ? 'ON' : 'OFF'}</button>` : ''}
@@ -516,6 +615,14 @@
         const enabled = importScope !== 'none';
         const hasSkills = Boolean(payload.skills?.length);
         const sync = (hasSkills && enabled) || ((!hasSkills || payload.mcps?.length) && vaultState?.autoLoad !== false);
+        const rows=(payload.skills||[]).map(name=>{
+          const sk=cliData.skills.find(x=>x.name===name);
+          const move=sk?.isLinkedToVault?'기존 링크 갱신':sk?.inVault?(sk.linkedSource?'기존 링크 해제':'이름 충돌 · 원본 백업'):sk?.linkedSource?'참조 원본 유지 · 기존 링크 해제':'원본 이동';
+          return `${sk?.dir||name} · ${move}\n${clis.map(cli=>CLI_LABELS[cli]+' '+(enabled&&targets.includes(cli)?'연결':'미적용')).join(' · ')}`;
+        });
+        if(payload.mcps?.length)rows.push(`MCP · ${payload.mcps.join(', ')} · ${sync?'설정 동기화':'원본 유지'}`);
+        if(payload.importHarness||payload.rules?.length)rows.push('기본 지침·규칙 · 원본 유지');
+        if(!rows.length || !confirm(`CLI에서 가져오기 · ${vaultState.vaultDir}\n${rows.join('\n')}\n계속할까요?`))return;
         const res = await api('/api/vault/import', {
           method: 'POST',
           body: { cli: cliKey, targets, enabled, sync, ...payload },
@@ -601,35 +708,45 @@
 
     hydrateBrokenSkillDescs(skills);
 
-    const filteredSkills = skills.filter((s) => {
-      if (!matchesSourceFilter(s, sourceFilter)) return false;
-      if (!skillQuery) return true;
-      return (`${s.name} ${resolvedSkillDesc(s)}`).toLowerCase().includes(skillQuery.toLowerCase());
-    });
-    const filteredMcps = mcps.filter((m) => matchesSourceFilter(m, sourceFilter));
-
-    const countBySource = (list) => ({
-      all: list.length,
-      claude: list.filter((x) => matchesSourceFilter(x, 'claude')).length,
-      codex: list.filter((x) => matchesSourceFilter(x, 'codex')).length,
-      agy: list.filter((x) => matchesSourceFilter(x, 'agy')).length,
-      vault: list.filter((x) => matchesSourceFilter(x, 'vault')).length,
-    });
-    const srcCounts = countBySource(vaultTab === 'mcp' ? mcps : skills);
-    const sourceButton = (id, label) => `<button type="button" data-vsrc="${id}" aria-pressed="${sourceFilter === id}" class="${sourceFilter === id ? 'on' : ''}">${label} (${srcCounts[id]})</button>`;
-    const sourceStripHTML = `<div class="seg" role="group" aria-label="명칭 · 출처별 필터">
-      ${sourceButton('all', '전체')}
-      ${sourceButton('claude', 'Claude')}
-      ${sourceButton('codex', 'Codex')}
-      ${sourceButton('agy', 'AGY')}
-      ${sourceButton('vault', '직접 추가')}
-    </div>`;
+    const list=vaultTab==='mcp'?mcps:skills;
+    const matches=(item,filter)=>{
+      if(filter==='all')return true;
+      if(filter==='vault')return matchesSourceFilter(item,'vault');
+      if(filterMode==='target')return !!item.targets?.includes(filter);
+      if(filterMode==='origin')return (item.sources||[item.source]).includes(filter);
+      return matchesSourceFilter(item,filter);
+    };
+    const byQuery=item=>{
+      if(!matches(item,sourceFilter))return false;
+      if(statusFilter==='on'&&!item.enabled || statusFilter==='off'&&item.enabled)return false;
+      if(statusFilter==='pending' && !Object.keys(CLI_LABELS).some(cli=>['이름 충돌','적용 실패','일부 연결','적용 대기','해제 대기'].includes(targetState(item,cli))))return false;
+      return !skillQuery || `${item.name} ${item.command||''} ${resolvedSkillDesc(item)}`.toLowerCase().includes(skillQuery.trim().toLowerCase());
+    };
+    const filteredSkills=skills.filter(byQuery), filteredMcps=mcps.filter(byQuery);
+    const sourceButton=(id,label)=>{
+      const related=list.filter(i=>matches(i,id));
+      return `<button type="button" data-vsrc="${id}" aria-pressed="${sourceFilter===id}" class="${sourceFilter===id?'on':''}">${label} ${related.length}</button>`;
+    };
+    const selected=list.filter(i=>matches(i,sourceFilter));
+    const options=(map,val)=>Object.entries(map).map(([id,label])=>`<option value="${id}" ${id===val?'selected':''}>${label}</option>`).join('');
+    const sourceStripHTML=`<div class="v-filter">
+      <div class="seg" role="group" aria-label="공통 자원 필터">${sourceButton('all','전체')}${sourceButton('claude','Claude')}${sourceButton('codex','Codex')}${sourceButton('agy','AGY')}
+      ${filterMode==='origin'?'':sourceButton('local','로컬 LLM')}${filterMode==='target'?'':sourceButton('vault','직접 추가')}</div>
+      <div class="row">
+        <select id="vScope" aria-label="필터 범위">${options({related:'관련 전체',origin:'출처',target:'적용 대상'},filterMode)}</select>
+        <select id="vStatus" aria-label="적용 상태">${options({all:'모든 상태',on:'켜짐',off:'꺼짐',pending:'확인 필요'},statusFilter)}</select>
+        <span role="status" class="ums">관련 ${selected.length} · 사용 중 ${selected.filter(i=>i.enabled && i.targets?.length && (!Object.hasOwn(CLI_LABELS,sourceFilter)||hasTarget(i,sourceFilter))).length} · 결과 ${vaultTab==='skills'?filteredSkills.length:filteredMcps.length}</span>
+      </div></div>`;
+    const cliSummary=c=>`${c.installed===true?'설치 확인':c.installed===false?'실행 파일 미확인':'설치 미확인'} · ${c.searchable===false?'경로 미설정':[
+      c.scannedSkills!==false && Number.isFinite(c.skillsCount)?`스킬 ${c.skillsCount}`:'스킬 경로 미확인',
+      c.scannedMcp!==false && Number.isFinite(c.mcpCount)?`MCP ${c.mcpCount}`:'MCP 경로 미확인'].join(' · ')}`;
+    const search=`<input id="vSkillSearch" type="search" aria-label="공통 자원 검색" value="${esc(skillQuery)}" placeholder="이름 · 설명 검색">`;
 
     const cliCards = ['claude', 'codex', 'agy'].map((k) => {
       const c = clis[k] || {};
       return `<button type="button" class="h-stat v-cli-card" data-v-cli="${k}" title="스킬 · MCP · 하네스 목록 열기 및 가져오기">
-        <div class="h-stat-lbl"><span>${agentIcon(k)} ${esc(c.label || k)}</span><span class="badge ${c.hasHarness ? 'c' : ''}">${c.hasHarness ? '하네스 연결' : '미설정'}</span></div>
-        <div class="h-stat-val" style="font-size:16px">로컬 스킬 ${c.skillsCount || 0} · MCP ${c.mcpCount || 0}</div>
+        <div class="h-stat-lbl"><span>${agentIcon(k)} ${esc(c.label || k)}</span><span class="badge ${c.hasHarness ? 'c' : ''}">${c.hasHarness ? '지침 파일 있음' : '지침 미설정'}</span></div>
+        <div class="ums">${esc(cliSummary(c))}</div>
         <div class="h-stat-sub mono" title="${esc(c.skillDir || '')}">${esc(c.skillDir || '')}</div>
         <div class="v-cli-hint">눌러서 보기 · 가져오기 ↗</div>
       </button>`;
@@ -643,22 +760,21 @@
         return `<details class="v-row v-skill" name="vault-skill" data-v-skill="${esc(sk.name)}"${openSkill === sk.name ? ' open' : ''}>
         <summary><b>${esc(sk.name)}</b><span class="v-skill-meta">${sk.enabled ? esc(targets || '미적용') : 'OFF'}</span></summary>
         ${descTxt ? `<p class="ums">${esc(descTxt)}</p>` : ''}
-        ${(sk.sources || []).map((src) => `<span class="badge tag">${esc(src)}</span>`).join('')}
+        <div class="ums">출처 · ${esc(sk.sources?.join(' · ')||'직접 추가')}</div>
+        <div class="ums mono">${esc(sk.path||'')}</div>
+        ${!sk.enabled?'<p class="ums">전체 꺼짐 · 선택한 모든 대상에서 사용하지 않습니다.</p>':''}
         <div class="v-row-right">
-          <div class="v-tgts">${targetPillsHTML('skill', sk.name, sk.targets, sk.enabled)}</div>
+          <div class="v-tgts">${targetPillsHTML('skill',sk)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
+          <button type="button" class="btn-sm" data-v-apply="${esc(sk.name)}">CLI에 적용</button>
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
       </details>`;
       };
-      tabBody = `<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      tabBody = `<div class="v-search">${search}
+        <button type="button" class="primary btn-sm" id="vNewSkill">${UI_ICO.plus} 새 공통 스킬</button></div>
         ${sourceStripHTML}
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          <input id="vSkillSearch" type="search" value="${esc(skillQuery)}" placeholder="스킬 이름 · 설명 필터…" style="max-width:220px">
-          <button type="button" class="primary btn-sm" id="vNewSkill">${UI_ICO.plus} 새 공통 스킬</button>
-        </div>
-      </div>
       ${filteredSkills.length ? renderGroupedBySource(filteredSkills, renderSkillRow) : '<div class="empty">표시할 스킬이 없습니다. 공통 자원 설정에서 CLI 스킬을 가져올 수 있습니다.</div>'}`;
     } else if (vaultTab === 'mcp') {
       const renderMcpRow = (m) => `<div class="v-row${m.enabled ? '' : ' off'}">
@@ -671,28 +787,33 @@
             ${m.source ? `<span class="badge">${esc(m.source)}</span>` : ''}
             ${m.cliOnly ? `<span class="badge lim">전용</span>` : ''}
           </div>
-          <div class="ums mono" style="margin:2px 0 0">${esc(m.url || `${m.command} ${(m.args || []).join(' ')}`)}</div>
+          <div class="ums mono" style="margin:2px 0 0">${esc(m.command||'HTTP')} · ${startLabels[mcpStart(m)]}</div>
+          <div class="ums" role="status">${m.check?`${m.check.ok?'연결 확인':'연결 실패'} · ${esc(new Date(m.check.at).toLocaleString(uiLocale()))}`:'연결 검사 전'}</div>
         </div>
         <div class="v-row-right">
-          <div class="v-tgts">${targetPillsHTML('mcp', m.name, m.targets, m.enabled)}</div>
+          <div class="v-tgts">${targetPillsHTML('mcp',m)}</div>
           ${switchHTML('mcp', m.name, m.enabled)}
+          <button type="button" class="btn-sm" data-v-check="${esc(m.name)}">연결 검사</button>
           <button type="button" class="btn-sm" data-v-edit-mcp="${esc(m.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="mcp" data-v-id="${esc(m.name)}" title="삭제">${UI_ICO.trash}</button>
         </div>
       </div>`;
-      tabBody = `<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      tabBody = `<div class="v-search">${search}
+        <button type="button" class="primary btn-sm" id="vNewMcp">${UI_ICO.plus} MCP 추가</button></div>
         ${sourceStripHTML}
-        <button type="button" class="primary btn-sm" id="vNewMcp">${UI_ICO.plus} MCP 추가</button>
-      </div>
-      <div class="ums" style="margin:0 0 8px">한 번 등록하면 Claude · Codex · Antigravity 형식으로 자동 변환되며, 스위치와 CLI 버튼으로 개별/전용 적용할 수 있습니다.</div>
       ${filteredMcps.length ? renderGroupedBySource(filteredMcps, renderMcpRow) : '<div class="empty">표시할 MCP 서버가 없습니다.</div>'}`;
     } else {
-      tabBody = `<div class="rcard" style="margin-bottom:12px">
+      const order=[st.sharedHarness?.trim()?'기본 지침':'',...rules.filter(r=>hasTarget(r,harnessCli)).map(r=>r.name)].filter(Boolean);
+      tabBody = `<div class="rcard v-rules" style="margin-bottom:12px">
+        <div class="row"><b>기본 지침 ${st.sharedHarness?.trim()?1:0} + 규칙 ${rules.length}</b>
+        <select id="vRuleCli" aria-label="적용 순서 확인">${options({claude:'Claude',codex:'Codex',agy:'AGY'},harnessCli)}</select></div>
+        <div class="ums">${esc(order.join(' → ')||'지정된 지침 없음')}</div>
+        <div class="ums mono">${esc(clis[harnessCli]?.harnessFile||({claude:'CLAUDE.md',codex:'AGENTS.md',agy:'GEMINI.md'})[harnessCli])}</div>
         <div class="row" style="justify-content:space-between;gap:8px">
-          <b>공통 하네스 지침 (shared.md → CLAUDE.md · AGENTS.md · GEMINI.md)</b>
+          <label for="vSharedHarness"><b>기본 지침 (shared.md)</b></label>
           <button type="button" class="primary btn-sm" id="vSaveShared">공통 지침 저장</button>
         </div>
-        <textarea id="vSharedHarness" rows="6" style="font-size:13px">${esc(st.sharedHarness || '')}</textarea>
+        <textarea id="vSharedHarness" rows="6" style="font-size:13px">${esc(sharedDrafts.get(st.vaultDir)??st.sharedHarness??'')}</textarea>
       </div>
       <div class="row" style="justify-content:space-between;gap:8px;margin-bottom:8px">
         <b>하네스 규칙 파일 (${rules.length}개)</b>
@@ -707,7 +828,7 @@
           <div class="ums" style="margin:2px 0 0">${esc(String(r.content || '').replace(/\s+/g, ' ').slice(0, 120))}</div>
         </div>
         <div class="v-row-right">
-          <div class="v-tgts">${targetPillsHTML('rule', r.name, r.targets, r.enabled)}</div>
+          <div class="v-tgts">${targetPillsHTML('rule',r)}</div>
           ${switchHTML('rule', r.name, r.enabled)}
           <button type="button" class="btn-sm" data-v-edit-rule="${esc(r.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="rule" data-v-id="${esc(r.name)}" title="삭제">${UI_ICO.trash}</button>
@@ -719,15 +840,22 @@
       const c = clis[k] || {};
       return `<button type="button" class="v-cli-mini" data-v-cli="${k}" title="스킬 · MCP · 하네스 목록 열기 및 가져오기">
         <div class="v-cli-mini-top"><span style="display:inline-flex;align-items:center;gap:5px">${agentIcon(k)} ${esc(CLI_LABELS[k] || k)}</span><span class="dot ${c.hasHarness ? 'idle' : 'dead'}"></span></div>
-        <div class="v-cli-mini-cnt">스킬 ${c.skillsCount || 0} · MCP ${c.mcpCount || 0}</div>
+        <div class="v-cli-mini-cnt">${esc(cliSummary(c))}</div>
       </button>`;
     }).join('');
 
     const settingsOpen = $('#vSettings', body)?.open;
     const diagnosticsOpen = $('#vDiagnostics', body)?.open;
     const vaultTabButton = (id, label) => `<button type="button" role="tab" data-vtab="${id}" aria-selected="${vaultTab === id}" tabindex="${vaultTab === id ? 0 : -1}" class="${vaultTab === id ? 'on' : ''}">${label}</button>`;
-    replaceTabbedContent(body, `<details id="vDiagnostics" class="v-settings v-diagnostics"${diagnosticsOpen ? ' open' : ''}>
-    <summary>CLI 상태 · 동기화</summary>
+    const failures=Object.entries(st.lastSyncSummary||{}).filter(([,v])=>v.failed);
+    replaceTabbedContent(body, `<div class="vault-toolbar">
+    <div class="seg v-tabs" role="tablist" data-keyboard-tabs aria-label="공통 자원">
+      ${vaultTabButton('skills', `스킬 ${skills.length}`)}
+      ${vaultTabButton('mcp', `MCP ${mcps.length}`)}
+      ${vaultTabButton('harness', `지침·규칙 ${rules.length+(st.sharedHarness?.trim()?1:0)}`)}
+    </div>
+    <details id="vDiagnostics" class="v-settings v-diagnostics"${diagnosticsOpen ? ' open' : ''}>
+    <summary>CLI 상태 · ${st.autoLoad===false?'수동 적용':'자동 적용'}</summary>
     <div class="v-top-band">
       <div class="v-diag-card">
         <div class="v-diag-hd">
@@ -740,8 +868,8 @@
         <div class="row" style="justify-content:space-between;gap:8px">
           <b style="font-size:13px">연결된 CLI 환경 점검 · 동기화</b>
           <div class="row" style="gap:6px">
-            <button type="button" class="btn-sm" id="vGatherBtn" title="모든 CLI에서 미등록 스킬·MCP·규칙 수집">${UI_ICO.refresh} CLI 수집</button>
-            <button type="button" class="primary btn-sm" id="vSyncAllBtn" title="공통 자원을 모든 CLI에 즉시 배포">${UI_ICO.swap} 전체 동기화</button>
+            <button type="button" class="btn-sm" id="vGatherBtn" title="모든 CLI에서 미등록 스킬·MCP·규칙 수집">${UI_ICO.refresh} CLI에서 가져오기</button>
+            <button type="button" class="primary btn-sm" id="vSyncAllBtn" title="CLI에 적용할 변경 사항 확인">${UI_ICO.swap} CLI에 적용</button>
           </div>
         </div>
         <div class="v-cli-mini-grid">${cliMiniCards}</div>
@@ -751,13 +879,8 @@
         </label>
       </div>
     </div></details>
-    <div class="vault-toolbar"><div class="seg" role="tablist" data-keyboard-tabs aria-label="공통 자원">
-      ${vaultTabButton('skills', `스킬 (${skills.length})`)}
-      ${vaultTabButton('mcp', `MCP 서버 (${mcps.length})`)}
-      ${vaultTabButton('harness', `하네스 · 규칙 (${rules.length + 1})`)}
-    </div>
     <details id="vSettings" class="v-settings"${settingsOpen ? ' open' : ''}>
-    <summary>${UI_ICO.settings || ''} 경로 · 상세 설정</summary>
+    <summary>${UI_ICO.settings || ''} 경로 설정</summary>
     <div class="rcard">
       <div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div style="min-width:0;flex:1">
@@ -772,7 +895,9 @@
       <div class="h-stats v-cli-grid">${cliCards}</div>
     </div>
     </details></div>
-    ${tabBody}`);
+    ${failures.map(([k,v])=>`<div class="row v-retry" role="status">${esc(CLI_LABELS[k]||k)} 적용 실패 · ${esc(v.code)}
+      <button class="btn-sm" data-v-retry="${esc(k)}">이 대상만 다시 적용</button></div>`).join('')}
+    <output id="vFeedback" role="status" class="ums"></output>${tabBody}`);
 
     if (openSkill && focused?.closest('details[data-v-skill]')?.dataset.vSkill === openSkill) {
       const row = $(`details[data-v-skill="${CSS.escape(openSkill)}"]`, body);
@@ -786,6 +911,7 @@
     $('#vPickDir', body).onclick = () => {
       if (typeof openFolderPickerDialog !== 'function') return;
       openFolderPickerDialog(st.vaultDir, async (chosen) => {
+        if(chosen===st.vaultDir || !confirm(`${st.vaultDir} → ${chosen}\n스킬·MCP·규칙의 공통 경로가 바뀝니다. 파일은 자동으로 이동하지 않습니다. 기존 CLI 링크를 확인하세요.`))return;
         const r = await api('/api/vault/dir', { method: 'POST', body: { vaultDir: chosen } });
         if (r.error) return toast(r.error, 4000, 'danger');
         vaultState = r.state;
@@ -799,42 +925,27 @@
         const r = await api('/api/vault/autoload', { method: 'POST', body: { enabled: !!autoChk.checked } });
         if (r.error) return toast(r.error, 4000, 'danger');
         vaultState = r.state;
-        const subEl = $('.v-diag-sub', body);
-        if (subEl) subEl.textContent = autoChk.checked ? '실행 시 자동 동기화 활성' : '수동 동기화 모드';
+        paintVault();
         toast(autoChk.checked ? 'CLI 실행 시 공통 자원을 자동 로드합니다' : 'CLI 실행 시 자동 로드를 껐습니다');
       };
     }
     const openBtn = $('#vOpenDir', body);
     if (openBtn) openBtn.onclick = () => api('/api/vault/open-dir', { method: 'POST' });
 
-    const gatherBtn = $('#vGatherBtn', body);
-    if (gatherBtn) gatherBtn.onclick = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const r = await api('/api/vault/gather', { method: 'POST' });
-        if (r.error) throw new Error(r.error);
-        vaultState = r.state;
-        paintVault();
-        toast(`수집 완료: 스킬 +${r.addedSkills}, MCP +${r.addedMcps}, 규칙 +${r.addedRules}`);
-      } catch (err) { toast(err.message, 5000, 'danger'); }
-      finally { if (btn.isConnected) btn.disabled = false; }
-    };
+    $('#vGatherBtn',body).onclick=()=>reviewGather().catch(()=>toast('가져올 항목을 확인하지 못했습니다.',4000,'danger'));
+    $('#vSyncAllBtn',body).onclick=()=>reviewApply();
 
-    const syncAllBtn = $('#vSyncAllBtn', body);
-    if (syncAllBtn) syncAllBtn.onclick = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const r = await api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true } });
-        if (r.error) throw new Error(r.error);
-        vaultState = r.state;
-        paintVault();
-        toast('Claude · Codex · Antigravity에 스킬 · MCP · 하네스를 동기화했습니다');
-      } catch (err) { toast(err.message, 5000, 'danger'); }
-      finally { if (btn.isConnected) btn.disabled = false; }
+    const scope=$('#vScope',body),status=$('#vStatus',body);
+    if(scope)scope.onchange=()=>{
+      filterMode=scope.value;
+      if((filterMode==='origin' && sourceFilter==='local')||(filterMode==='target'&&sourceFilter==='vault'))sourceFilter='all';
+      paintVault();
     };
-
+    if(status)status.onchange=()=>{statusFilter=status.value;paintVault();};
+    const rule=$('#vRuleCli',body);
+    if(rule)rule.onchange=()=>{harnessCli=rule.value;paintVault();};
+    const shared=$('#vSharedHarness',body);
+    if(shared)shared.oninput=()=>sharedDrafts.set(st.vaultDir,shared.value);
     const skillSearch = $('#vSkillSearch', body);
     if (skillSearch) {
       skillSearch.oninput = skillSearch.oncompositionend = (e) => {
@@ -856,7 +967,8 @@
         const r = await api('/api/vault/harness', { method: 'POST', body: { action: 'save-shared', shared, sync: vaultState?.autoLoad !== false } });
         if (r.error) return toast(r.error, 4000, 'danger');
         vaultState = r.state;
-        toast('공통 하네스 지침을 저장했습니다');
+        sharedDrafts.delete(st.vaultDir);
+        paintVault();savedFeedback('공통 하네스 지침을 저장했습니다');
       };
     }
 
@@ -866,10 +978,30 @@
     };
 
     body.onclick = async (e) => {
+      const test=e.target.closest('[data-v-check]');
+      if(test){
+        const name=test.dataset.vCheck;
+        if(!confirm(`${name} · 등록한 명령을 실행하거나 HTTP 서버에 연결해 초기 응답을 검사합니다. 진행할까요?`))return;
+        test.disabled=true;test.textContent='검사 중…';
+        try{
+          const r=await api('/api/vault/mcp/check',{method:'POST',requireOk:true,body:{name}});
+          const m=findItem('mcp',name);
+          if(m && r.check){m.check=r.check;paintVault();}
+        }catch{test.disabled=false;test.textContent='연결 검사';toast('연결을 검사하지 못했습니다.',4000,'danger');}
+        return;
+      }
+      const retry=e.target.closest('[data-v-retry]');
+      if(retry){
+        const cli=retry.dataset.vRetry;
+        return reviewApply([cli],st.lastSyncSummary[cli].onlySkills);
+      }
+      const apply=e.target.closest('[data-v-apply]');
+      if(apply)return reviewApply(undefined,[apply.dataset.vApply]);
       const cliBtn = e.target.closest('[data-v-cli]');
       if (cliBtn) { openCliInspectDrawer(cliBtn.dataset.vCli); return; }
       const tb = e.target.closest('[data-vtab]');
       if (tb) {
+        if(vaultTab!==tb.dataset.vtab)skillQuery='';
         vaultTab = tb.dataset.vtab;
         paintVault();
         return $(`[data-vtab="${vaultTab}"]`, body)?.focus({ preventScroll: true });
@@ -912,10 +1044,10 @@
         if (!item) return;
         const all = ['claude', 'codex', 'agy'];
         const cur = item.targets || [];
-        const srcCli = ['claude', 'codex', 'agy'].find((c) => (item.sources || [item.source]).includes(c)) || 'claude';
-        const cliTargets = all.every(cli => cur.includes(cli)) ? [srcCli] : all;
+        const srcCli=all.filter(c=>(item.sources||[item.source]).includes(c));
+        const cliTargets=all.every(cli=>cur.includes(cli))?srcCli:all;
         const next = cur.includes('local') ? [...cliTargets, 'local'] : cliTargets;
-        await saveItemTargets(kind, id, true, next);
+        await saveItemTargets(kind, id, item.enabled, next);
         return;
       }
 

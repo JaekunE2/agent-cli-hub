@@ -14,18 +14,35 @@ function showPreviewSetup(host,setup) {
 function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {}) {
   const compare = candidates.length > 0;
   const runs = [], videos = [];
-  let busy = false, timer;
+  let busy = false, timer, heartbeat;
+  const ping = op => {
+    for (const {id,lease} of runs) api('/api/preview',{method:'POST',keepalive:op==='detach',
+      body:{op,id,lease}}).catch(()=>{});
+  };
+  const detach = event => { if (!event.persisted) ping('detach'); };
   const drawer = openDrawer({ title: compare ? '후보 화면 비교' : '화면 실행 및 검증', width: compare ? 1190 : 890,
     focus: true, beforeClose: () => !busy, onClose: () => {
       clearTimeout(timer);
-      for (const run of runs) previewRequest({ id: run.id, op:'close' }).catch(() => {});
+      clearInterval(heartbeat);
+      window.removeEventListener('pagehide',detach);
+      for (const run of runs) previewRequest({ id: run.id, lease:run.lease, op:'close' }).catch(() => {});
       videos.forEach(url => URL.revokeObjectURL(url));
       options.onClose?.();
     },
     bodyHTML: `<section class="preview-lab">
-      <form data-start>${compare || saveSteps ? '' : '<select name="mode" aria-label="실행 방식"><option value="html">HTML</option><option value="node">Node HTTP 앱</option></select><label hidden><input type="checkbox" name="install"> npm 의존성 준비</label>'}<input name="entry" type="text" aria-label="시작 HTML 파일" value="index.html" required>
-        ${compare || saveSteps ? '' : '<label><input type="checkbox" name="record"> 녹화</label><label><input type="checkbox" name="keep"> 화면 결과 저장</label>'}
-        <button class="primary btn-sm">실행</button></form>
+      <div class="lab-target"><strong data-lab-target></strong><code data-lab-entry></code></div>
+      <form data-start novalidate>
+        <div class="lab-path">
+          ${compare || saveSteps ? '' : '<select name="mode" aria-label="실행 방식"><option value="html">HTML</option><option value="node">Node HTTP 앱</option></select>'}
+          <input name="entry" type="text" aria-label="시작 HTML 파일" value="index.html" required>
+        </div>
+        ${compare || saveSteps ? '' : `<div class="lab-options">
+          <label hidden><input type="checkbox" name="install"> npm 의존성 준비</label>
+          <label><input type="checkbox" name="record"> 녹화</label><label><input type="checkbox" name="keep"> 화면 결과 저장</label>
+        </div>`}
+        <button class="primary btn-sm">실행</button>
+        <div class="ums" data-keep-info role="status" hidden></div>
+      </form>
       <p class="ums" data-start-help>작업 폴더의 정적 HTML을 별도 포트로 엽니다. 외부 요청은 차단됩니다. 테스트 데이터만 입력하세요.</p>
       <div class="review-controls" data-tools hidden>
         <button class="btn-sm" data-size="desktop">PC</button><button class="btn-sm" data-size="mobile">모바일</button>
@@ -46,7 +63,30 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
     start.elements.entry.value=screen.entry;
     $('[data-check] input',actions).value=screen.expected;
   }
-  const refreshHistory=!compare && !saveSteps && typeof previewHistory==='function' ? previewHistory(host,scope,videos) : null;
+  const term = scope.term && state.terms?.find(t=>String(t.id)===String(scope.term));
+  const title = scope.appId ? `앱 · ${options.title || scope.appId}` :
+    scope.project ? `프로젝트 · ${scope.task || scope.project}` :
+    term?.cwd || options.title || (scope.sid && recentSession(scope.sid)?.cwd) || '현재 세션 작업 폴더';
+  $('[data-lab-target]',host).textContent = title;
+  const describe = () => {
+    $('[data-lab-entry]',host).textContent = start.elements.entry.value.trim() || '시작 파일을 입력하세요.';
+    const keep = start.elements.keep?.checked, record = start.elements.record?.checked;
+    const info = $('[data-keep-info]',host);
+    info.hidden = !keep && !record;
+    info.textContent = [
+      keep ? 'PC·모바일 결과는 이 대상의 검증 기록에 저장합니다. 재검증용 입력은 Hub 메모리에 최대 30분 보관합니다.' : '',
+      record ? '종료 후 이 화면에서 WebM 영상을 저장할 수 있습니다.' : ''
+    ].filter(Boolean).join(' ');
+  };
+  start.addEventListener('input', () => {
+    start.elements.entry.removeAttribute('aria-invalid');
+    describe();
+  });
+  describe();
+  const refreshHistory=!compare && !saveSteps && typeof previewHistory==='function'
+    ? previewHistory(host,scope,videos,row=>send('resume',{id:row.id})) : null;
+  window.addEventListener('pagehide',detach);
+  heartbeat=setInterval(()=>ping('heartbeat'),30000);
   if (compare) {
     $('details',actions).hidden=true;
     $('[data-start-help]',host).textContent='각 후보에서 같은 작업을 클릭해 기록하세요. 입력과 재생은 모든 후보에 적용됩니다.';
@@ -113,6 +153,8 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
     tools.hidden = !runs.length;
     actions.hidden = !runs.length;
     start.hidden = runs.length > 0;
+    describe();
+    $('[data-start-help]',host).hidden = start.hidden;
     views.replaceChildren(...runs.map(r => previewFigure(r, (op,args)=>send(op,args,r))));
     if (compare) $('[data-count]',actions).textContent = runs.map(r=>r.label+' · '+r.count+'개').join(' / ');
     if (!compare && runs.length) {
@@ -138,7 +180,18 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
     const errors = [];
     let recorded;
     try {
-      if (op === 'open') {
+      if (op === 'resume') {
+        if (runs.length) throw Error('현재 미리보기를 종료하고 다시 시도하세요.');
+        const data=await previewRequest({...scope,op,id:more.id});
+        runs.push({...data,label:'실행 화면'});
+        start.elements.mode.value=data.dynamic?'node':'html';
+        start.elements.mode.onchange();
+        start.elements.entry.value=data.entry;
+        start.elements.record.checked=data.record;
+        start.elements.keep.checked=data.keep;
+        $('[data-op="close"]',host).textContent=data.record?'종료 및 녹화 저장':'실행 종료';
+        refreshHistory?.();
+      } else if (op === 'open') {
         $('[data-op="close"]', host).textContent = more.record ? '종료 및 녹화 저장' : '실행 종료';
         for (const row of compare ? candidates : [{}]) {
           try {
@@ -150,7 +203,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
         if (op === 'check') results.replaceChildren();
         for (const run of only ? [only] : [...runs]) {
           try {
-            const data = await previewRequest({op,id:run.id,...more});
+            const data = await previewRequest({op,id:run.id,lease:run.lease,...more});
             if(op==='recipe') recorded=data;
             else if (op === 'close') {
               runs.splice(runs.indexOf(run),1);
@@ -164,9 +217,12 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
               }
               if (data.results.some(r=>!r.passed)) previewFailure(group,data,scope,start.elements.entry.value,run.label);
               results.append(group);
-              Object.assign(run,await previewRequest({op:'frame',id:run.id}));
+              Object.assign(run,await previewRequest({op:'frame',id:run.id,lease:run.lease}));
             } else Object.assign(run,data);
-          } catch (e) { errors.push(run.label+' · '+e.message); }
+          } catch (e) {
+            if (/미리보기가 종료되었|다른 창에서 미리보기/.test(e.message) && runs.includes(run)) runs.splice(runs.indexOf(run),1);
+            errors.push(run.label+' · '+e.message);
+          }
         }
       }
       if (!['check','frame','close','recipe'].includes(op)) results.replaceChildren();
@@ -179,6 +235,11 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
       host.setAttribute('aria-busy', 'false');
       paint();
       status.textContent = errors.join(' · ') || ({ apply:more.sheet?'CSS에 스타일을 반영했습니다.':'HTML에 스타일을 반영했습니다.', check:start.elements.keep?.checked ? 'PC 및 모바일 재생 결과를 저장했습니다.' : 'PC 및 모바일 재생을 마쳤습니다.', close:'종료했습니다.' }[op] || '');
+      if (op === 'open' && errors.length && !runs.length && /ENOENT|찾을 수 없|파일이 없|시작 파일|경로/.test(status.textContent)) {
+        status.textContent += ' ' + (more.dynamic ? '작업 폴더 안의 .js 또는 .cjs 파일을 확인하세요.' : '작업 폴더 기준 .html 경로를 확인하세요.');
+        start.elements.entry.setAttribute('aria-invalid','true');
+        start.elements.entry.focus();
+      }
       if (runs.length && !errors.length && $('[data-live]:checked', host)) timer = setTimeout(() => send('frame'), 1000);
     }
     if (recorded && !errors.length && drawer.close())saveSteps(recorded);
@@ -208,10 +269,18 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
     start.elements.entry.setAttribute('aria-label',dynamic?'Node 요청 처리 파일':'시작 HTML 파일');
     help.textContent = dynamic ? '독립 브랜치에서 HTTP 처리 함수를 내보내는 .js 또는 .cjs 파일을 선택하세요. PC와 모바일 재생 시 각각 최신 코드와 새 테스트 데이터로 앱을 시작합니다. 데이터 경로는 HUB_DATA_DIR로 전달됩니다. 앱의 파일·네트워크 접근은 격리되지 않습니다.' : hint;
     start.elements.install.parentElement.hidden = !dynamic;
+    describe();
   };
   start.onsubmit = event => {
     event.preventDefault();
     const dynamic = start.elements.mode?.value === 'node';
+    const entry = start.elements.entry;
+    if (!entry.value.trim()) {
+      status.textContent = dynamic ? 'Node 요청 처리 파일을 입력하세요.' : '시작 HTML 파일의 상대 경로를 입력하세요.';
+      entry.setAttribute('aria-invalid','true');
+      entry.focus();
+      return;
+    }
     const install = dynamic && start.elements.install.checked;
     if (dynamic && !confirm(install
       ? '공개 npm 레지스트리에서 잠금 파일의 패키지를 준비한 뒤 Node 코드를 현재 PC 권한으로 실행할까요? 설치 스크립트는 실행하지 않습니다.'

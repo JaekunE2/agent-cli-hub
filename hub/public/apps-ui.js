@@ -32,7 +32,7 @@
         : '<span class="pill warn">실행 중</span>';
     }
     if (st === 'error') return '<span class="pill bad">오류</span>';
-    if (st === 'ok') return '<span class="pill ok">완료</span>';
+    if (st === 'ok' || st === 'done' || st === 'success') return '<span class="pill ok">완료</span>';
     if (st === 'cancelled') return '<span class="pill muted">중단됨</span>';
     return '<span class="pill muted">대기</span>';
   }
@@ -40,14 +40,14 @@
   function openModal(title, bodyHtml, onMount) {
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const wrap = document.createElement('div');
-    wrap.className = 'modal-bg dlg';
+    wrap.className = 'modal-bg dlg app-modal';
     wrap.setAttribute('role', 'dialog');
     wrap.setAttribute('aria-modal', 'true');
     wrap.setAttribute('aria-label', title);
     wrap.style.cssText = 'position:fixed;inset:0;background:rgba(9,11,16,.48);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;z-index:60;padding:44px 16px 16px;';
     wrap.innerHTML = `<div class="box" style="width:min(640px,100%);max-height:calc(100dvh - 64px);overflow:auto;padding:20px 22px;background:var(--popover);color:var(--text);border:1px solid var(--line-strong);border-radius:var(--radius-xl);box-shadow:var(--shadow-high);">
       <div class="dlg-head" style="margin-bottom:6px;">
-        <h3>${esc(title)}</h3>
+        <h2>${esc(title)}</h2>
         <button type="button" class="ghost icon-btn btn-sm" data-close aria-label="닫기">${ICO.close}</button>
       </div>
       <div class="m-body">${bodyHtml}</div>
@@ -85,30 +85,93 @@
     onMount?.(wrap, close);
     const firstInput = [...wrap.querySelectorAll('input:not([type=hidden]), select, textarea, button:not([data-close])')]
       .find(el => !el.disabled && el.getClientRects().length);
-    (firstInput || wrap.querySelector('[data-close]')).focus({ preventScroll: true });
+    (wrap.querySelector('[autofocus]') || firstInput || wrap.querySelector('[data-close]')).focus({ preventScroll: true });
+  }
+
+  function appRemoval(app) {
+    if (!app) return '';
+    return `<details class="app-removal"><summary>앱 제거</summary>
+      <p>앱 등록과 실행 이력이 삭제됩니다. ${app.storeSource ? '설치된 패키지도 제거될 수 있습니다.' : '작업 폴더는 유지됩니다.'}</p>
+      <button type="button" class="btn-sm danger" id="btnDelApp">제거 범위 확인</button></details>`;
+  }
+
+  function bindAppImport(wrap, form, importOnly, done) {
+    const panel = wrap.querySelector('[data-app-import]');
+    if (!panel) return;
+    const path = wrap.querySelector('#impDir');
+    const preview = wrap.querySelector('[data-import-result]');
+    const submit = wrap.querySelector('#btnImportDir');
+    const switches = wrap.querySelectorAll('[data-app-mode]');
+    const mode = kind => {
+      for (const b of switches) b.setAttribute('aria-pressed', String(kind === b.dataset.appMode));
+      panel.hidden = kind !== 'import';
+      form.hidden = !panel.hidden;
+    };
+    for (const b of switches) b.onclick = () => mode(b.dataset.appMode);
+    mode(importOnly ? 'import' : 'manual');
+    submit.onclick = async () => {
+      const dir = path.value.trim();
+      if (!/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(dir)) {
+        preview.textContent = 'Hub PC의 절대 폴더 경로를 입력하세요.';
+        path.focus();
+        return;
+      }
+      submit.disabled = true;
+      preview.textContent = 'app.json 확인 중…';
+      try {
+        const {manifest:m} = await api('/api/apps-store/inspect', {method:'POST', body:{repo:dir}, requireOk:true});
+        if (!wrap.isConnected || path.value.trim() !== dir) return;
+        if (!m) throw Error('app.json을 읽을 수 없습니다. 폴더와 파일 형식을 확인하세요.');
+        const missing = [!m.id && '앱 ID',!m.name && '이름'].filter(Boolean);
+        if (missing.length) throw Error('app.json에서 확인할 항목 · ' + missing.join(', '));
+        const list = await fetchApps();
+        if (!wrap.isConnected || path.value.trim() !== dir) return;
+        const prior = list.find(a => a.id === String(m.id).trim().toLowerCase());
+        preview.innerHTML = `<strong>${esc(m.name)} · ${esc(m.id)}</strong>
+          <p>${esc(m.type || 'report')} · ${esc(m.version || '버전 미지정')}</p>
+          <p>${esc(m.description || '')}</p>${prior ? `<p class="warn">기존 앱 설정을 덮어씁니다 · ${esc(prior.name)}</p>` : ''}
+          <button class="primary" type="button">${prior ? '기존 앱 업데이트' : '이 앱 가져오기'}</button>`;
+        const accept = preview.querySelector('button');
+        accept.onclick = async () => {
+          if (path.value.trim() !== dir) return;
+          accept.disabled = true;
+          try {
+            const r = await api('/api/apps/import', {method:'POST', body:{dir}, requireOk:true});
+            if (wrap.isConnected) done(r.app);
+          } catch(e) { toast(e.message,5000,'danger'); accept.disabled = false; }
+        };
+      } catch(e) {
+        if (path.value.trim() === dir) preview.textContent = e.message;
+      } finally { submit.disabled = false; }
+    };
+    path.oninput = () => preview.replaceChildren();
   }
 
   function showAppFormModal(existing = null, { cwd = '', importOnly = false, fromSlash = false } = {}) {
     const isEdit = Boolean(existing);
     const firstAct = existing?.actions?.[0] || { id: 'run', label: '실행', kind: 'command', cmd: '', prompt: '' };
     const html = `
-      ${!isEdit ? `<div style="padding:10px 12px;border:1px dashed var(--line-strong);border-radius:10px;margin-bottom:14px;">
-        <div style="font-weight:600;font-size:.88rem;margin-bottom:6px;">폴더에서 app.json 가져오기 (Import)</div>
-        <div style="display:flex;gap:6px;">
-          <input id="impDir" class="btn-sm" style="flex:1;" value="${esc(cwd)}" placeholder="예: D:\\Gitsource\\...\\동향파악">
+      ${!isEdit ? `<div class="app-mode" role="group" aria-label="앱 추가 방식">
+        <button type="button" data-app-mode="manual">직접 만들기</button>
+        <button type="button" data-app-mode="import">폴더에서 가져오기</button>
+      </div><div data-app-import hidden>
+        <label for="impDir">app.json이 있는 폴더</label>
+        <div class="app-path">
+          <input id="impDir" value="${esc(cwd)}" placeholder="D:\\Apps\\my-app">
           <button type="button" class="btn-sm" id="btnPickImpDir">폴더 선택</button>
-          <button type="button" class="btn-sm" id="btnImportDir">가져오기</button>
+          <button type="button" class="btn-sm" id="btnImportDir">내용 확인</button>
         </div>
+        <div role="status" data-import-result></div>
       </div>` : ''}
-      <form id="appForm" ${importOnly ? 'hidden' : ''} style="display:${importOnly ? 'none' : 'grid'};gap:10px;font-size:.9rem;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-          <label>앱 ID <input name="id" required ${isEdit ? 'readonly' : ''} value="${esc(existing?.id || '')}" placeholder="my-app" class="btn-sm" style="width:100%;margin-top:4px;"></label>
+      <form id="appForm" ${importOnly ? 'hidden' : ''} class="app-editor">
+        <div class="app-pair">
+          <label>앱 ID <input name="id" required minlength="2" maxlength="48" pattern="[a-z0-9][a-z0-9_\\-]{1,47}" title="영문 소문자 또는 숫자로 시작하는 2~48자" ${isEdit ? 'readonly' : ''} value="${esc(existing?.id || '')}" placeholder="my-app" class="btn-sm" style="width:100%;margin-top:4px;"></label>
           <label>이름 <input name="name" required value="${esc(existing?.name || '')}" placeholder="앱 이름" class="btn-sm" style="width:100%;margin-top:4px;"></label>
         </div>
         <label>설명 <input name="description" value="${esc(existing?.description || '')}" placeholder="앱 설명" class="btn-sm" style="width:100%;margin-top:4px;"></label>
         <label>사용법 <textarea name="usage" rows="3" class="btn-sm" style="width:100%;margin-top:4px;">${esc(existing?.usage || '')}</textarea></label>
         <label>개발 의도 <textarea name="purpose" rows="2" class="btn-sm" style="width:100%;margin-top:4px;">${esc(existing?.purpose || '')}</textarea></label>
-        <div style="display:grid;grid-template-columns:140px 1fr;gap:10px;">
+        <div class="app-pair app-kind">
           <label>유형
             <select name="type" class="btn-sm" style="width:100%;margin-top:4px;">
               <option value="report" ${existing?.type === 'report' ? 'selected' : ''}>리포트(HTML/MD)</option>
@@ -117,18 +180,18 @@
             </select>
           </label>
           <label>작업 폴더 (cwd)
-            <div style="display:flex;gap:6px;margin-top:4px;">
+            <div class="app-path">
               <input name="cwd" value="${esc(existing?.cwd || cwd)}" placeholder="D:\\path\\to\\app" class="btn-sm" style="flex:1;">
               <button type="button" class="btn-sm" id="btnPickAppCwd">폴더 선택</button>
             </div>
           </label>
         </div>
         <label data-app-f="url">웹 URL <input name="entryUrl" value="${esc(existing?.entryUrl || '')}" placeholder="http://127.0.0.1:8080" class="btn-sm" style="width:100%;margin-top:4px;"></label>
-        <div data-app-f="dirs" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div data-app-f="dirs" class="app-pair">
           <label>뷰 폴더 (viewDir) <input name="viewDir" value="${esc(existing?.outputs?.viewDir || '산출물')}" class="btn-sm" style="width:100%;margin-top:4px;"></label>
           <label>데이터 폴더 (dataDir) <input name="dataDir" value="${esc(existing?.outputs?.dataDir || 'data')}" class="btn-sm" style="width:100%;margin-top:4px;"></label>
         </div>
-        <div style="display:grid;grid-template-columns:130px 1fr;gap:10px;">
+        <div class="app-pair app-kind">
           <label>기본 액션 유형
             <select name="actionKind" class="btn-sm" style="width:100%;margin-top:4px;">
               <option value="command" ${firstAct.kind === 'command' ? 'selected' : ''}>command (코드)</option>
@@ -141,7 +204,9 @@
         </div>
         <div class="row" data-app-f="local" hidden><label>서버 <select name="actionServer"></select></label><label>모델 <select name="actionModel"></select></label></div>
         <label data-app-f="prompt">에이전트 프롬프트 <textarea name="actionPrompt" rows="2" class="btn-sm" style="width:100%;margin-top:4px;">${esc(firstAct.prompt || '')}</textarea></label>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <details class="app-launch-review"><summary>실행 대상 확인 · 경로 복사</summary><div data-launch-review></div></details>
+        ${appRemoval(existing)}
+        <div class="app-save-actions">
           <button type="button" class="btn-sm" data-close>취소</button>
           <button type="submit" class="primary btn-sm">${isEdit ? '저장' : '등록'}</button>
         </div>
@@ -171,6 +236,8 @@
         const urlEl = form.querySelector('[data-app-f="url"]');
         const dirsEl = form.querySelector('[data-app-f="dirs"]');
         const promptEl = form.querySelector('[data-app-f="prompt"]');
+        form.elements.cwd.required = tp !== 'url';
+        form.elements.entryUrl.required = tp === 'url';
         if (urlEl) urlEl.hidden = tp !== 'url';
         if (dirsEl) dirsEl.hidden = tp === 'url';
         if (promptEl) promptEl.hidden = ak === 'command';
@@ -185,28 +252,52 @@
       syncAppFields();
       wrap.querySelector('#btnPickImpDir')?.addEventListener('click', () => {
         if (typeof openFolderPickerDialog === 'function') {
-          openFolderPickerDialog(wrap.querySelector('#impDir').value.trim(), (chosen) => { if (chosen) wrap.querySelector('#impDir').value = chosen; });
+          openFolderPickerDialog(wrap.querySelector('#impDir').value.trim(), (chosen) => { if (chosen) { const path = wrap.querySelector('#impDir'); path.value = chosen; path.oninput(); } });
         }
       });
       wrap.querySelector('#btnPickAppCwd')?.addEventListener('click', () => {
         const cwdIn = form.querySelector('[name=cwd]');
         if (typeof openFolderPickerDialog === 'function') {
-          openFolderPickerDialog(cwdIn.value.trim(), (chosen) => { if (chosen) cwdIn.value = chosen; });
+          openFolderPickerDialog(cwdIn.value.trim(), (chosen) => { if (chosen) {cwdIn.value = chosen; refreshTarget();} });
         }
       });
-      wrap.querySelector('#btnImportDir')?.addEventListener('click', async () => {
-        const dir = wrap.querySelector('#impDir').value.trim();
-        if (!dir) return toast('폴더 경로를 입력하세요');
-        try {
-          const r = await api('/api/apps/import', { method: 'POST', body: { dir }, requireOk: true });
-          close();
-          toast(`${r.app.name} 앱을 가져왔습니다`);
-          if (!fromSlash || state.sel.kind === 'apps') viewApps(r.app.id);
-        } catch (e) { toast(e.message, 5000, 'danger'); }
+      bindAppImport(wrap, form, importOnly, app => {
+        close();
+        toast(app.name + ' 앱을 가져왔습니다');
+        if (!fromSlash || state.sel.kind === 'apps') viewApps(app.id);
       });
+      wrap.querySelector('#btnDelApp')?.addEventListener('click', () => showDeleteModal(existing,close));
+      const refreshTarget = () => {
+        const out = form.querySelector('[data-launch-review]');
+        const target = form.elements.type.value === 'url' ? form.elements.entryUrl : form.elements.cwd;
+        const kind = form.elements.actionKind.value;
+        out.replaceChildren();
+        const field = (name, value) => {
+          if (!value) return;
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'ghost btn-sm';
+          copy.textContent = name + ' 복사';
+          copy.onclick = () => copyText(value,copy);
+          const text = document.createElement('code');
+          text.textContent = value;
+          out.append(copy,text);
+        };
+        field(target.name === 'cwd' ? '작업 폴더' : 'URL',target.value);
+        if (['command','pipeline'].includes(kind)) field('실행 명령어',form.elements.actionCmd.value);
+        if (kind === 'local') field('서버 · 모델',[server.selectedOptions[0]?.textContent,model.value].filter(Boolean).join(' · '));
+        if (!out.childNodes.length) out.textContent = '실행 대상이 지정되지 않았습니다.';
+      };
+      form.addEventListener('input',refreshTarget);
+      form.querySelector('.app-launch-review').ontoggle = refreshTarget;
+      refreshTarget();
 
       wrap.querySelector('#appForm').addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (form.dataset.saving) return;
+        form.dataset.saving = 'true';
+        const submit = form.querySelector('[type=submit]');
+        submit.disabled = true;
         const fd = new FormData(e.target);
         const cmd = String(fd.get('actionCmd') || '').trim();
         const prompt = String(fd.get('actionPrompt') || '').trim();
@@ -238,6 +329,7 @@
           toast(isEdit ? '앱 설정을 저장했습니다' : '새 앱을 등록했습니다');
           if (!fromSlash || state.sel.kind === 'apps') viewApps(r.app.id);
         } catch (er) { toast(er.message, 5000, 'danger'); }
+        finally { delete form.dataset.saving; submit.disabled = false; }
       });
     });
   }
@@ -495,15 +587,17 @@
     });
   }
 
-  function showDeleteModal(app) {
+  function showDeleteModal(app, closeSettings) {
     const html = `
       <p style="margin:0 0 12px;"><strong>${esc(app.name)}</strong> (${esc(app.id)}) 앱을 허브에서 제거합니다.</p>
-      <p style="margin:0 0 12px;color:var(--muted);font-size:.86rem;">작업 폴더(<code>${esc(app.cwd)}</code>)와 소스코드는 삭제되지 않습니다.</p>
+      <p>${app.storeSource ? '실행 기록을 삭제하고 설치된 패키지와 플러그인을 제거합니다. 제거 스크립트가 있으면 실행합니다.' :
+        '실행 기록이 삭제됩니다. 작업 폴더와 소스코드는 유지됩니다.'}</p>
+      <p><code>${esc(app.cwd || app.entryUrl)}</code></p>
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;font-size:.9rem;">
         <input type="checkbox" id="chkPurgeOutputs"> 생성된 산출물/데이터 파일(${app.counts?.views || 0}뷰, ${app.counts?.data || 0}데이터)도 함께 삭제
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
-        <button type="button" class="btn-sm" data-close>취소</button>
+        <button type="button" class="btn-sm" autofocus data-close>취소</button>
         <button type="button" class="btn-sm danger" id="btnConfirmDel">제거</button>
       </div>`;
     openModal('앱 제거 확인', html, (wrap, close) => {
@@ -512,6 +606,7 @@
         try {
           await api(`/api/apps/${encodeURIComponent(app.id)}?purgeOutputs=${purge ? 'true' : 'false'}`, { method: 'DELETE', requireOk: true });
           close();
+          closeSettings?.();
           toast('앱을 제거했습니다');
           viewApps();
         } catch (e) { toast(e.message, 5000, 'danger'); }
@@ -539,21 +634,29 @@
     const body = $('#appsBody');
     if (!body) return;
     if (!app) {
-      body.innerHTML = `<div class="empty" style="padding:32px;text-align:center;">
-        <p>등록된 앱이 없습니다.</p>
-        <button type="button" class="primary btn-sm" id="btnEmptyAdd">${ICO.plus} 첫 번째 앱 추가</button>
+      body.innerHTML = `<div class="h-empty-card apps-first">
+        <b>등록된 앱이 없습니다.</b>
+        <div><button type="button" class="primary" id="btnEmptyStore">스토어에서 찾기</button>
+          <span class="ums">등록된 카탈로그에서 앱을 골라 설치하세요.</span></div>
+        <div><button type="button" id="btnEmptyAdd">${ICO.plus} 직접 만들기</button>
+          <span class="ums">작업 폴더와 실행할 명령을 준비하세요.</span></div>
       </div>`;
-      body.querySelector('#btnEmptyAdd')?.addEventListener('click', () => showAppFormModal());
+      addDeviceButton(body);
+      $('#btnAppStore').hidden = true;
+      const add = $('#btnNewApp');
+      if (add) add.hidden = true;
+      $('#btnEmptyStore').onclick = () => $('#btnAppStore').click();
+      $('#btnEmptyAdd').onclick = () => showAppFormModal();
       return;
     }
 
     const needsAgent = app.actions?.some((action) => action.kind === 'agent') && !app.linkedSession?.actionTermId;
-    const actionsHtml = (app.actions || []).map((act) => {
+    const actionsHtml = (app.actions || []).map((act,i) => {
       const paramsHtml = (act.params || []).map((pm) =>
         `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)"><span>${esc(pm.label || pm.key)}</span><input class="btn-sm app-param" data-action="${esc(act.id)}" data-key="${esc(pm.key)}" placeholder="${esc(pm.label || pm.key)}" value="${esc(pm.default || '')}" style="width:130px;"></label>`
       ).join('');
       const blocked = needsAgent && act.kind === 'agent';
-      return `${paramsHtml}<button type="button" class="primary btn-sm app-run-btn" data-action="${esc(act.id)}" ${app.status === 'running' || blocked ? 'disabled' : ''} ${blocked ? 'aria-describedby="appAgentHelp"' : ''}>${ICO.play} ${esc(act.label)}</button>`;
+      return `${paramsHtml}<button type="button" class="${i ? '' : 'primary'} btn-sm app-run-btn" data-action="${esc(act.id)}" ${app.status === 'running' || blocked ? 'disabled' : ''} ${blocked ? 'aria-describedby="appAgentHelp"' : ''}>${ICO.play} ${esc(act.label)}</button>`;
     }).join(' ');
 
     body.innerHTML = `
@@ -575,7 +678,6 @@
             <button type="button" class="btn-sm" id="btnExportApp" title="다른 사람에게 전달할 수 있는 ZIP 패키지로 내보내기">${ICO.upload} 전달용 내보내기</button>
             <button type="button" class="btn-sm" id="btnEditApp" aria-label="앱 설정" title="앱 설정">${ICO.edit}</button>
             ${!app.storeSource && app.settings?.some(s => s.type === 'cli-account') ? '<button type="button" class="btn-sm" id="btnAppCliSettings">CLI 계정 설정</button>' : ''}
-            <button type="button" class="btn-sm danger" id="btnDelApp" aria-label="앱 제거" title="앱 제거">${ICO.trash}</button>
           </div>
         </div>
         ${needsAgent ? `<p id="appAgentHelp" style="margin:10px 0 0;color:var(--muted);">
@@ -605,7 +707,7 @@
         host.querySelector('button').onclick = () => { if (drawer.close()) body.querySelector('#btnEditApp').click(); };
         return;
       }
-      mountBehaviorVerification(host, '/api/apps/' + encodeURIComponent(app.id) + '/behavior-verification', { appId:app.id });
+      mountBehaviorVerification(host, '/api/apps/' + encodeURIComponent(app.id) + '/behavior-verification', { appId:app.id }, undefined, app.name);
     };
     body.querySelector('#btnExportApp').onclick = () => showExportModal(app);
     body.querySelector('#btnScheduleApp')?.addEventListener('click', async event => {
@@ -619,8 +721,11 @@
         const { apps = [], cli, activateOnSave } = schedule.capabilities;
         const selected = apps.find(item => item.id === app.id);
         if (!selected) throw new Error('예약할 수 있는 실행 동작이 없습니다.');
-        openScheduleForm({ projects, capabilities: cli, apps, activateOnSave, defaults: {
-          name: app.name, target: { appId: app.id, actionId: selected.actions.length === 1 ? selected.actions[0].id : undefined },
+        const last = app.latestRun;
+        const action = last?.status === 'ok' && !last.scheduled && selected.actions.find(a => a.id === last.actionId);
+        openScheduleForm({ projects, capabilities: cli, apps, schedules:schedule.items, activateOnSave, defaults: {
+          name: action ? (app.name + ' · ' + action.label).slice(0,120) : app.name,
+          target: { appId: app.id, actionId: action?.id || (selected.actions.length === 1 ? selected.actions[0].id : undefined) },
           trigger: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Seoul' },
         } });
       } catch (cause) { toast(cause.message, 5000, 'danger'); }
@@ -629,7 +734,6 @@
     body.querySelector('#btnEditApp').onclick = () => (app.storeSource && app.settings?.length
       ? showAppSettings(app, () => viewApps(app.id)) : showAppFormModal(app));
     body.querySelector('#btnAppCliSettings')?.addEventListener('click', () => showAppSettings(app, () => viewApps(app.id)));
-    body.querySelector('#btnDelApp').onclick = () => showDeleteModal(app);
     body.querySelector('#btnCancelRun')?.addEventListener('click', async event => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -716,7 +820,11 @@
     if (!files || !box.isConnected) return;
     const views = files.views || [];
     if (!views.length) {
-      box.innerHTML = '<div class="empty" style="padding:24px;">생성된 화면(HTML) 파일이 없습니다. 상단 실행 버튼으로 앱을 실행해 보세요.</div>';
+      const label = app.actions?.[0]?.label;
+      const message = app.status === 'running' ? '실행 중입니다. 결과가 준비되면 확인할 수 있습니다.' :
+        app.status === 'error' ? '마지막 실행에 실패했습니다. 실행 로그에서 원인을 확인하세요.' :
+        label ? '‘' + label + '’을 눌러 첫 결과를 만드세요.' : '생성된 화면이 없습니다. 앱 설정에서 실행 동작과 뷰 폴더를 확인하세요.';
+      box.innerHTML = '<div class="empty" role="status">' + esc(message) + '</div>';
       return;
     }
     const curFile = views.some((v) => v.name === selectedViewFile) ? selectedViewFile : views[0].name;
@@ -725,11 +833,11 @@
     const frameUrl = window.isTauriHost?.() ? `${viewUrl}&hub_ext=1` : viewUrl;
     box.innerHTML = `
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
-        <select id="selViewFile" class="btn-sm">${views.map((v) => `<option value="${esc(v.name)}" ${v.name === curFile ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
+        <select id="selViewFile" aria-label="결과 파일" class="btn-sm">${views.map((v) => `<option value="${esc(v.name)}" ${v.name === curFile ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
         <a class="btnlike btn-sm" id="btnOpenViewExt" href="${viewUrl}" target="_blank" rel="noopener">${ICO.external} 새 창에서 열기</a>
         <button type="button" class="btn-sm" id="btnAskView">${ICO.clip} 이 결과로 채팅 질문</button>
       </div>
-      <iframe src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:#fff;"></iframe>`;
+      <iframe title="${esc(curFile)}" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:#fff;"></iframe>`;
     box.querySelector('#selViewFile').onchange = (e) => { selectedViewFile = e.target.value; renderViewTab(app, box); };
     box.querySelector('#btnOpenViewExt').onclick = (e) => {
       if (window.isTauriHost?.() && window.openExternalUrl) {
@@ -758,21 +866,26 @@
     selectedDataFile = curFile;
     const detail = await api(`/api/apps/${encodeURIComponent(app.id)}/data?file=${encodeURIComponent(curFile)}`).catch((e) => ({ error: e.message }));
     if (!box.isConnected || selectedDataFile !== curFile) return;
-    const rows = data.map((d) => `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line-strong);">
-        <button type="button" class="ghost btn-sm data-pick" data-file="${esc(d.name)}" style="font-weight:${d.name === curFile ? '700' : '400'};">${esc(d.name)} <span style="color:var(--muted);">(${(d.size / 1024).toFixed(1)} KB)</span></button>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn-sm data-chat" data-file="${esc(d.name)}">${ICO.clip} 채팅 전달</button>
-          <button type="button" class="btn-sm danger data-del" data-file="${esc(d.name)}" aria-label="${esc(`파일 삭제: ${d.name}`)}">${ICO.trash}</button>
+    const cutoff = Date.now() - 30 * 86400_000;
+    const old = [...data,...(files.views || [])].filter(f => f.mtimeMs < cutoff);
+    const scope = `30일 이전의 데이터·화면 ${old.length}개 · ${fmtExportBytes(old.reduce((sum,f) => sum + (f.size || 0),0))}`;
+    const rows = data.map(d => `
+      <div class="app-file-row">
+        <button type="button" class="ghost data-pick" data-file="${esc(d.name)}" aria-pressed="${d.name === curFile}">
+          ${sessionTitleHTML(d.name)} <small>${fmtExportBytes(d.size)}</small>
+        </button>
+        <div class="row">
+          <button type="button" class="btn-sm data-chat" data-file="${esc(d.name)}" aria-label="${esc(d.name)} 채팅 전달">${ICO.clip} 채팅 전달</button>
+          <button type="button" class="btn-sm ghost danger data-del" data-file="${esc(d.name)}" aria-label="${esc(`파일 삭제: ${d.name}`)}">${ICO.trash}</button>
         </div>
       </div>`).join('');
     box.innerHTML = `
-      <div class="card" style="padding:12px 14px;margin-bottom:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <strong>데이터 파일 목록</strong>
-          <button type="button" class="btn-sm" id="btnPurge30">30일 지난 데이터·화면 정리</button>
-        </div>
+      <div class="card app-file-list">
+        <strong>데이터 파일 목록</strong>
         ${rows}
+        <details><summary>파일 관리 · 30일 정리</summary><p>${scope}</p>
+          <button type="button" class="btn-sm danger" id="btnPurge30" ${old.length ? '' : 'disabled'}>정리 범위 확인</button>
+        </details>
       </div>
       <div class="card" style="padding:12px 14px;">
         <div style="font-weight:600;margin-bottom:8px;">미리보기: ${esc(curFile)}</div>
@@ -783,7 +896,9 @@
     box.querySelectorAll('.data-del, #btnPurge30').forEach(button => {
       button.onclick = async () => {
         const file = button.dataset.file;
-        if (!confirm(file ? `${file} 파일을 삭제할까요?` : '30일이 지난 데이터(JSON)와 화면(HTML) 파일을 모두 삭제할까요?')) return;
+        if (!await confirmHubAction({ title:file?'파일 삭제':'30일 이전 파일 정리',
+          target:app.name + ' · ' + (file || scope),
+          detail:file ? '이 파일을 삭제하면 복구할 수 없습니다.' : '이 앱의 오래된 데이터와 화면 파일을 함께 삭제합니다. 복구할 수 없습니다.' })) return;
         button.disabled = true;
         try {
           const query = file ? 'file=' + encodeURIComponent(file) : 'olderThanDays=30';
@@ -803,19 +918,45 @@
       box.innerHTML = '<div class="empty" style="padding:24px;">아직 실행 이력이 없습니다.</div>';
       return;
     }
-    box.innerHTML = runs.map((run) => `
-      <div class="card" style="padding:12px 14px;margin-bottom:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-          <div><strong>${esc(run.actionLabel || run.actionId)}</strong> ${statusBadge(run.status)}</div>
-          <span style="color:var(--muted);font-size:.82rem;">${esc((run.startedAt || '').slice(0, 19).replace('T', ' '))}</span>
-          ${run.status === 'running' ? '' : `<button type="button" class="btn-sm" data-remove-run="${esc(run.runId)}">기록 삭제</button>`}
+    const policy = r.appOutputRetention;
+    const note = policy && runs.some(run => run.scheduled || run.appOutputStatus)
+      ? `<p class="structured-tool-detail">스케줄 실행마다 대표 결과 1개를 최대 ${esc(String(policy.days))}일 보관합니다.
+        파일당 ${esc(String(policy.fileMiB))} MiB, 전체 ${esc(String(policy.totalMiB))} MiB 또는 ${esc(String(policy.files))}개까지 보관하며 오래된 순으로 삭제합니다.</p>` : '';
+    const logText = run => [run.errorSummary, run.stdout, run.stderr].filter(Boolean).join('\n');
+    const duration = run => {
+      const seconds = (Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000;
+      return Number.isFinite(seconds) && seconds >= 0 ? seconds.toFixed(1) + '초' : '';
+    };
+    box.innerHTML = note + runs.map((run,i) => `
+      <article class="card app-run-log">
+        <div class="row"><strong>${esc(run.actionLabel || run.actionId || app.name)}</strong>
+          ${statusBadge(run.status,run)}
+          <small class="muted">${esc([run.startedAt && new Date(run.startedAt).toLocaleString(uiLocale()),duration(run)].filter(Boolean).join(' · '))}</small>
         </div>
-        ${run.stdout ? `<pre style="max-height:180px;overflow:auto;font-size:.78rem;background:var(--bg);padding:8px;border-radius:8px;margin:6px 0 0;">${esc(run.stdout)}</pre>` : ''}
-        ${run.stderr ? `<pre style="max-height:140px;overflow:auto;font-size:.78rem;${run.status === 'error' ? 'background:color-mix(in srgb, var(--danger) 11%, var(--bg));color:var(--danger);border:1px solid color-mix(in srgb, var(--danger) 30%, transparent);' : 'background:var(--bg);color:var(--muted);'}padding:8px;border-radius:8px;margin:6px 0 0;">${esc(run.stderr)}</pre>` : ''}
-      </div>`).join('');
+        ${run.errorSummary ? `<p class="structured-tool-detail">${esc(run.errorSummary)}</p>` : scheduleArchiveNote(run)}
+        ${run.outputView ? `<button type="button" class="btn-sm" data-run-result="${i}">결과 열기</button>` : ''}
+        <details ${run.status === 'running' ? 'open' : ''}>
+          <summary>실행 기록 및 관리</summary>
+          ${logText(run) ? `<pre class="mdpre" tabindex="0">${esc(logText(run))}</pre>
+            <button type="button" class="ghost btn-sm" data-log-copy="${i}">이 로그 복사</button>` : '<p class="muted">표시할 로그가 없습니다.</p>'}
+          ${run.status === 'running' ? '' : `<button type="button" class="btn-sm ghost danger" data-remove-run="${esc(run.runId)}" data-run-index="${i}">기록 삭제</button>`}
+        </details>
+      </article>`).join('');
+    for (const b of box.querySelectorAll('[data-log-copy]')) b.onclick = () => copyText(logText(runs[b.dataset.logCopy]),b);
+    for (const b of box.querySelectorAll('[data-run-result]')) b.onclick = async () => {
+      const files = await loadAppTab(app,box,'files');
+      if (!files || !box.isConnected) return;
+      const file = runs[b.dataset.runResult].outputView;
+      if (!files.views?.some(v=>v.name === file)) return toast('해당 실행의 결과 파일을 찾을 수 없습니다.');
+      selectedViewFile = file;
+      activeTab = 'view';
+      renderAppBody(app);
+    };
     box.querySelectorAll('[data-remove-run]').forEach((button) => {
       button.onclick = async () => {
-        if (!confirm('이 실행 기록을 삭제할까요?')) return;
+        const run = runs[button.dataset.runIndex];
+        if (!await confirmHubAction({title:'실행 기록 삭제',target:[app.name,run.actionLabel,run.startedAt].filter(Boolean).join(' · '),
+          detail:'이 실행의 기록을 삭제합니다. 저장된 결과 파일은 유지됩니다.'})) return;
         button.disabled = true;
         try {
           await api(`/api/apps/${encodeURIComponent(app.id)}/runs/${encodeURIComponent(button.dataset.removeRun)}`, { method: 'DELETE', requireOk: true });
@@ -863,6 +1004,13 @@
     }
   }
 
+  function addDeviceButton(body) {
+    if (typeof openAndroidTestDevice === 'function') {
+      body.insertAdjacentHTML('beforeend', '<button type="button" id="btnAndroidTestDevice" class="ghost" aria-haspopup="dialog">Android 테스트 기기</button>');
+      body.querySelector('#btnAndroidTestDevice').onclick = () => openAndroidTestDevice();
+    }
+  }
+
   function renderAppCards(apps, body) {
     window.HubSidebarApps?.setInstalledApps?.(apps);
     if (!apps.length) return renderAppBody(null);
@@ -870,18 +1018,18 @@
       const pinKey = window.HubSidebarApps ? window.HubSidebarApps.keyForApp(app) : `apps:${app.id}`;
       const defPin = window.HubSidebarApps ? window.HubSidebarApps.defaultPinnedForApp(app) : !!app.sidebar;
       const pinned = window.HubSidebarApps ? window.HubSidebarApps.isPinned(pinKey, defPin) : defPin;
-      const hasDedicated = !pinKey.startsWith('apps:');
+      const run = app.latestRun;
+      const when = run?.startedAt && new Date(run.startedAt).toLocaleString(uiLocale(),{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
       const icoHtml = window.HubSidebarApps ? window.HubSidebarApps.renderIconHTML(pinKey, '▦', 'app-tile-ico') : '';
       const displayName = window.HubSidebarApps ? window.HubSidebarApps.displayLabel(pinKey, app.name) : app.name;
       return `
       <article class="card app-tile">
         <button type="button" class="ghost app-tile-main" data-app-open="${index}">
-          <strong style="display:inline-flex;align-items:center;gap:7px">${icoHtml}<span>${esc(displayName)}</span></strong>
+          <strong>${icoHtml}<span>${esc(displayName)}</span>${statusBadge(app.status === 'running' ? 'running' : run?.status || app.status,run)}</strong>
+          ${run ? `<span class="app-tile-session">${esc([run.actionLabel || run.actionId,when].filter(Boolean).join(' · '))}</span>` : ''}
           ${app.description ? `<span class="app-tile-description" title="${esc(app.description)}">${esc(app.description)}</span>` : ''}
-          <span class="app-tile-session">${hasDedicated ? '전용 화면 열기' : '앱 열기'}</span>
         </button>
-        <div class="app-tile-footer" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-          ${statusBadge(app.status)}
+        <div class="app-tile-footer">
           <div class="row" style="gap:2px">
             <button type="button" class="ghost icon-btn btn-sm" data-app-icon-edit="${esc(pinKey)}" data-app-name="${esc(app.name)}" aria-label="${esc(`${displayName} ${'명칭·아이콘 설정'}`)}" title="명칭 · 아이콘 · 사진 변경" style="width:28px;height:28px;font-size:13px">🎨</button>
             <button type="button" class="ghost icon-btn btn-sm" data-app-pin="${esc(pinKey)}" data-app-pin-def="${defPin ? '1' : '0'}" aria-pressed="${pinned}" aria-label="${pinned ? '좌측 Apps 목록에서 해제' : '좌측 Apps 목록에 고정'}" title="${pinned ? '좌측 Apps 목록에 표시 중 (클릭하여 해제)' : '좌측 Apps 목록에 추가'}" style="width:28px;height:28px;font-size:15px;${pinned ? 'color:var(--star, #f5b942)' : 'color:var(--muted)'}">${pinned ? '★' : '☆'}</button>
@@ -889,6 +1037,7 @@
         </div>
       </article>`;
     }).join('')}</div>`;
+    addDeviceButton(body);
     body.querySelectorAll('[data-app-open]').forEach((button) => {
       button.onclick = () => {
         const app = apps[Number(button.dataset.appOpen)];
@@ -993,11 +1142,12 @@
     return out;
   }
   function showAppSettings(app, onSaved) {
-    openModal(`설정: ${app.name}`, `<form>${settingsFields(app.settings, app.env || {})}
+    openModal(`설정: ${app.name}`, `<form>${settingsFields(app.settings, app.env || {})}${app.storeSource ? appRemoval(app) : ''}
       <div class="row" style="justify-content:flex-end;gap:8px"><button type="button" data-close>취소</button><button class="primary">저장</button></div>
       <p role="alert"></p></form>`, (wrap, close) => {
       const form = $('form', wrap);
       bindCliAccountSettings(form);
+      form.querySelector('#btnDelApp')?.addEventListener('click',()=>showDeleteModal(app,close));
       form.onsubmit = async (e) => {
         e.preventDefault();
         try {
@@ -1009,7 +1159,14 @@
       };
     });
   }
-  window.appStoreHelpers = { settingsFields, readSettingsFields, showAppSettings, openModal, statusBadge: (s) => statusBadge(s),
+  function packageOrigin(pkg) {
+    const scripts = pkg.installs?.scripts || (pkg.hasSetup ? ['setup.ps1'] : []);
+    const setup = scripts.length ? '스크립트 · ' + scripts.join(', ') :
+      Array.isArray(pkg.installs?.scripts) ? '등록된 설치 스크립트 없음' : '추가 스크립트 정보 없음';
+    return `<div class="app-source-line"><strong>${esc(pkg.version || '버전 미지정')}</strong> · ${esc(pkg.repo || '저장소 미확인')}
+      <div>${esc(setup)}${pkg.hubPlugin || pkg.installs?.plugin ? ' · Hub 플러그인 포함' : ''}</div></div>`;
+  }
+  window.appStoreHelpers = { packageOrigin, settingsFields, readSettingsFields, showAppSettings, openModal, statusBadge: (s) => statusBadge(s),
     install: (...a) => showStorePackage(...a), sources: () => showAppStore() };
 
   function showStorePackage(entry, onInstalled, { update = false } = {}) {
@@ -1026,11 +1183,12 @@
           <br><span class="ums">SHA-256</span> <code style="font-size:.75em">${esc(pkg.digest.slice(7, 23))}…</code></p>
           <p>${esc(pkg.description)}</p>
           ${pkg.url ? `<p>${esc(pkg.url)}</p>` : ''}
-          ${pkg.actions.map(a => `<details><summary>${esc(a.label)}</summary><pre class="mdpre">${esc([a.cmd, a.prompt].filter(Boolean).join('\n'))}</pre></details>`).join('')}
+          ${(pkg.actions || []).map(a => `<details><summary>${esc(a.label)}</summary><pre class="mdpre">${esc([a.cmd, a.prompt].filter(Boolean).join('\n'))}</pre></details>`).join('')}
           ${pkg.hubPlugin ? `<p class="ums">허브 플러그인 <code>${esc(pkg.hubPlugin)}</code>을 함께 설치합니다 (허브를 다시 시작하면 켜집니다).</p>` : ''}
           ${settingsFields(pkg.settings, pkg.currentSettings || {})}
           <p class="ums">${pkg.hasSetup ? '설치를 누르면 초기 환경 구성(<code>setup.ps1</code>)이 앱 폴더 안에서 실행됩니다.' : '설치 후 사용자가 실행을 선택하면 앱 명령이 이 PC의 앱 폴더에서 실행됩니다.'}</p>
-          <p role="alert"></p><button type="button" class="primary" data-store-install>${update ? '업데이트' : '설치'}</button>`;
+          <p role="alert"></p>${packageOrigin(pkg)}
+          <div class="row"><button type="button" data-close>취소</button><button type="button" class="primary" data-store-install>${update ? '업데이트' : '설치'}</button></div>`;
         const install = $('[data-store-install]', body);
         bindCliAccountSettings(body);
         install.onclick = async () => {
@@ -1061,12 +1219,14 @@
   }
 
   function showAppStore() {
-    openModal('앱 스토어', `<div class="row" style="flex-wrap:wrap">
-      <input type="search" data-store-search aria-label="스토어 검색" placeholder="앱 또는 저장소 검색">
+    openModal('앱을 가져올 저장소', `<div class="row" style="flex-wrap:wrap">
       <button type="button" data-store-add>스토어 소스 추가</button>
       <a class="btnlike btn-sm" href="https://github.com/JaekunE2/agent-cli-hub/blob/dev_side/hub/app-catalog.json" target="_blank" rel="noopener">공용 카탈로그</a>
       </div><p class="ums" data-store-status role="status"></p>
-      <details><summary>등록한 소스</summary><div data-store-sources></div></details>
+      <p class="ums" data-store-last></p>
+      <details open><summary>등록한 소스</summary><div data-store-sources></div></details>
+      <p class="ums">소스를 추가하면 앱 목록만 갱신됩니다. 설치할 앱을 따로 선택하세요.</p>
+      <input type="search" data-store-search aria-label="스토어 검색" placeholder="앱 또는 저장소 검색">
       <div data-store-list role="region" aria-label="스토어 앱"></div>`, (dialog) => {
       const search = $('[data-store-search]', dialog);
       const list = $('[data-store-list]', dialog);
@@ -1076,25 +1236,32 @@
       let submitUrls = [];
       const paint = () => {
         const filter = search.value.trim().toLowerCase();
-        const matches = entries.filter(item => [item.name, item.repo, item.description].some(value => value.toLowerCase().includes(filter)));
-        list.innerHTML = matches.map(item => `<article class="rcard">
+        const bySource = new Map();
+        for (const entry of entries) {
+          const source = entry.registry || entry.repo || '기타';
+          if (![entry.name, entry.repo, entry.description, source].some(v => String(v || '').toLowerCase().includes(filter))) continue;
+          if (!bySource.has(source)) bySource.set(source, []);
+          bySource.get(source).push(entry);
+        }
+        list.innerHTML = [...bySource].map(([source, matches]) => '<h3>' + esc(source) + '</h3>' + matches.map(item => `<article class="rcard">
           <div class="row" style="justify-content:space-between;flex-wrap:wrap">
             <strong>${esc(item.name)}</strong>
             ${item.installed ? `<span class="badge">설치됨 · ${esc(item.installed)}</span>` : `<button type="button" data-store-key="${esc(item.key)}">설치 확인</button>`}
           </div><div class="ums">${esc(item.repo)}</div>${item.description ? `<p>${esc(item.description)}</p>` : ''}
-        </article>`).join('') || '<p class="empty">표시할 스토어 앱이 없습니다.</p>';
+        </article>`).join('')).join('') || '<p class="empty">표시할 스토어 앱이 없습니다.</p>';
       };
       const refresh = async () => {
         try {
           const result = await api('/api/apps-store', { requireOk: true });
           entries = result.entries || [];
+          $('[data-store-last]',dialog).textContent = '마지막 조회 · ' + new Date().toLocaleString(uiLocale());
           status.textContent = (result.unavailable || []).length
             ? '스토어 소스 확인 실패: ' + result.unavailable.join(', ') : '';
           submitUrls = result.submitUrls || [];
           sources.innerHTML = (result.sources || []).map(item => {
-            const source = esc(item.owner || item.repo || item.path);
+            const source = esc(item.owner || item.repo || item.path || item.url);
             return `<div class="row"><span>${source}</span><button type="button" class="ghost btn-sm" data-store-remove="${source}">제거</button></div>`;
-          }).join('');
+          }).join('') || '<p>등록한 소스가 없습니다.</p>';
           paint();
         } catch (error) { list.textContent = error.message; }
       };
@@ -1106,7 +1273,7 @@
       };
       sources.onclick = async (event) => {
         const button = event.target.closest('[data-store-remove]');
-        if (!button) return;
+        if (!button || !await confirmHubAction({ title:'스토어 소스 제거',target:button.dataset.storeRemove,detail:'앱 검색 대상에서 제외합니다. 설치된 앱은 유지됩니다.',action:'제거' })) return;
         button.disabled = true;
         try {
           await api('/api/apps-store/source', { method: 'DELETE', body: { source: button.dataset.storeRemove }, requireOk: true });
@@ -1149,7 +1316,7 @@
     stopPoll();
     const gen = viewGen;
     const requestId = ++renderId;
-    const isCurrent = () => gen === viewGen && requestId === renderId;
+    const isCurrent = () => gen === viewGen && requestId === renderId && body.isConnected;
     const changingApp = selectedAppId !== appId;
     if (changingApp) {
       reportRunId = '';
@@ -1158,18 +1325,16 @@
       activeTab = 'view';
     }
     selectedAppId = appId;
-    setBar(`<h2 style="flex:none">${ICO.grid} Apps</h2>
+    setBar(`<h2 style="flex:none">${ICO.grid} 앱</h2>
       ${appId ? '<button type="button" class="btn-sm" id="btnAppList">앱 목록</button>' : ''}
-      ${!appId && typeof openAndroidTestDevice === 'function'
-        ? '<button type="button" class="btn-sm" id="btnAndroidTestDevice" aria-haspopup="dialog">Android 테스트 기기</button>' : ''}
       <button type="button" class="btn-sm" id="btnAppStore">앱 스토어</button>
-      <button type="button" class="primary btn-sm" id="btnNewApp">${ICO.plus} 앱 추가</button>`);
+      ${appId ? '' : `<button type="button" class="primary btn-sm" id="btnNewApp">${ICO.plus} 앱 추가</button>`}`);
     $('#view').innerHTML = '<div id="appsBody" style="padding:12px 16px 40px;">불러오는 중…</div>';
     const body = $('#appsBody');
-    $('#btnNewApp').onclick = () => showAppFormModal();
+    $('#btnNewApp')?.addEventListener('click',() => showAppFormModal());
     $('#btnAppStore').onclick = () => (window.viewAppStore ? window.viewAppStore() : showAppStore());
     $('#btnAppList')?.addEventListener('click', () => viewApps());
-    $('#btnAndroidTestDevice')?.addEventListener('click', () => openAndroidTestDevice());
+
 
     try { await fetchApps(); }
     catch (error) {
@@ -1179,12 +1344,19 @@
     if (!isCurrent()) return;
 
     const app = currentApp();
-    if (!app) return renderAppCards(appsCache, body);
+    if (!app) {
+      renderAppCards(appsCache,body);
+      return;
+    }
     if (changingApp && app.status === 'running') {
       activeTab = 'runs';
       reportRunId = app.type === 'report' ? app.activeRunId : '';
     }
     showCompletedReport(app);
+    if (state.sel?.kind === 'apps' && state.sel.id === appId && state.sel.appTab === 'runs') {
+      activeTab = 'runs';
+      delete state.sel.appTab;
+    }
     await renderAppBody(app);
     if (isCurrent() && app.status === 'running') {
       pollTimer = setInterval(async () => {

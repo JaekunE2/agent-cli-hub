@@ -10,6 +10,15 @@ const assert=require('node:assert/strict');
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(app.url);
     await page.waitForFunction(()=>booted);
+    const owner=page.locator('#brandHome');
+    await owner.press('Enter');
+    assert.ok(await page.evaluate(()=>!!document.activeElement.closest('#srvStatusPop')));
+    await page.keyboard.press('Escape');
+    assert.ok(await owner.evaluate(el=>document.activeElement===el));
+    await owner.click();
+    await owner.click();
+    assert.equal(await owner.getAttribute('aria-expanded'),'false');
+    assert.equal(await page.locator('#srvStatusPop').count(),0);
     for(const status of ['online','delayed','unexpected','unknown','offline','online']){
       const result=await page.evaluate(status=>{
         state.services={usage:{ok:status==='online',state:status,hasLocalServer:true}};
@@ -22,9 +31,24 @@ const assert=require('node:assert/strict');
         };
       },status);
       assert.equal(result.start,status==='offline');
-      assert.equal(result.label.includes('OFF'),status==='offline');
+      assert.equal(result.label.includes('사용량 꺼짐'),status==='offline');
       if(status==='delayed')assert.match(result.pop,/응답 지연/);
-      if(status==='online')assert.match(result.pop,/정상 응답/);
+      if(status==='online')assert.match(result.pop,/허브 연결 정상/);
+      else assert.match(result.pop,/채팅은 이용 가능/);
+    }
+    await page.addStyleTag({content:':root{--side-w:248px} .side{transition:none}'});
+    for(const width of [1260,320]){
+      await page.setViewportSize({width,height:760});
+      for(const pty of [true,false]){
+        const r=await page.evaluate(({width,pty})=>{
+          state.services={ptyHost:{ok:pty},usage:{ok:false,state:'delayed'}};
+          paintBrandStatus();
+          const sub=document.getElementById(width>760?'brandSub':'mBrandSub');
+          return [sub.clientWidth,sub.scrollWidth,sub.innerText];
+        },{width,pty});
+        assert.ok(r[0]>0 && r[1]<=r[0]+1);
+        assert.ok(r[2].includes(pty?'사용량 응답 지연':'터미널 재연결'));
+      }
     }
     assert.deepEqual(errors,[]);
     console.log('PASS delay, rejection, recovery and restart button');

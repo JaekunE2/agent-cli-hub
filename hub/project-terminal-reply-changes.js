@@ -43,7 +43,7 @@ function terminalReplyChanges(hub) {
     const messages = (sid && hub.index?.get?.(sid)?.msgs) || [];
     const index = messages.findLastIndex(message => message.role === 'user');
     const user = messages[index];
-    const reply = user?.text && Date.parse(user.ts) >= run.at && fingerprint(unwrapChatPrompt(user.text)) === run.digest
+    const reply = user?.text && Date.parse(user.ts) >= run.at && (user.promptDigest || fingerprint(unwrapChatPrompt(user.text))) === run.digest
       && messages.slice(index + 1).findLast(message => message.role === 'assistant' && message.text?.trim()
         && !/^\s*[⚙❓]/u.test(message.text) && Date.parse(message.ts) >= Date.parse(user.ts));
     if (!reply) {

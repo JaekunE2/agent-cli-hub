@@ -45,6 +45,12 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await history.locator('[data-run-term="10"]').click();
     await page.waitForFunction(() => state.sel.kind === 'term' && String(state.sel.id) === '10');
     assert.equal(await page.locator('#side [data-key="term:10"]').count(), 0);
+    await page.locator('[data-back-card]').press('Enter');
+    await history.locator('[data-run-term="10"]:focus').waitFor({timeout:6000});
+    const names = await history.locator('button').evaluateAll(list=>list.map(el=>el.getAttribute('aria-label')));
+    assert.equal(new Set(names).size,3);
+    assert.match(names[0],/Codex.*12/i);
+    await history.locator('li small').filter({hasText:'Account 11 → Account 12'}).waitFor();
     assert.deepEqual(errors, []);
     console.log('PASS current sidebar run, three preserved histories, keyboard, mobile, and old chat navigation');
   } finally { await browser.close(); await fixture.close(); fs.rmSync(dir, { recursive: true, force: true }); }

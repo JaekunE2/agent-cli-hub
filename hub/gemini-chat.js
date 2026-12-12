@@ -89,11 +89,30 @@ function createGeminiChat(hub, generate = generateGemini) {
       if (!key) throw new Error('등록된 Gemini API 키를 확인하세요.');
       const parts = input.text ? [{ text: input.text }] : [];
       const contents = [...chat.contents, { role: 'user', parts, attachments: input.attachments, ...(origin ? { origin } : {}) }];
-      contents.push(await generate({ key, model, contents: images.toWire(contents, chat.cwd), signal }));
-      signal?.throwIfAborted();
-      Object.assign(chat, { contents, model, updatedAt: Date.now() });
-      save(chat);
-      return view(chat);
+      const wire = images.toWire(contents, chat.cwd);
+      const job = !origin && hub.chatProgress?.start({sessionId:chat.id, agent:'gemini', channel:'gemini', source:revision});
+      try {
+        job?.state?.('running');
+        const result = await generate({ key, model, contents: wire, signal,
+          ...(job && {instruction:job.instruction, onText:job.write}) });
+        signal?.throwIfAborted();
+        if (job) {
+          job.end();
+          const reply = job.clean(contentText(result));
+          if (!reply.trim()) throw Error('Gemini API에서 표시할 텍스트 응답을 받지 못했습니다.');
+          result.parts = [{text:reply}];
+        }
+        contents.push(result);
+        Object.assign(chat, { contents, model, updatedAt: Date.now() });
+        save(chat);
+        job?.state?.('done',{final:true});
+        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,'done','gemini');
+        return view(chat);
+      } catch (error) {
+        job?.state?.(signal?.aborted ? 'stopped' : 'failed');
+        if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,signal?.aborted ? 'stopped' : 'failed','gemini');
+        throw error;
+      }
     });
   }
 

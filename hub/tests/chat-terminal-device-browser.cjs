@@ -12,7 +12,7 @@ const fixture = require('./browser-fixture');
   const chat = { id: chatId, agent: 'codex', account: 'default', cwd: 'D:\\demo', status: 'done',
     title: 'Durable question', messages: [], revision: 0, partial: '',
     prompt: { id: 'codex-question-native', title: 'Which scope?', buttons: [], suggestions: [{ label: 'Only chat', value: 'Only chat' }] } };
-  let answered;
+  let answered, termStart = 120;
   let uploaded = false;
   const png = fs.readFileSync(path.join(__dirname, '..', 'public', 'icon-claude.png'));
   const app = await fixture({ list: () => [], hidden: () => new Set() }, async (url, req, res) => {
@@ -30,7 +30,7 @@ const fixture = require('./browser-fixture');
       keys.push(await body());
       return send({ ok: true });
     }
-    if (url.pathname === '/api/term/read') return send({ exited: null, lines: ['CLI input ready'] });
+    if (url.pathname === '/api/term/read') return send({ startedAt: termStart, exited: null, lines: ['CLI input ready'] });
     if (url.pathname === '/api/term/send-trace') return send({ rows: [{ at: Date.now(), steps: [{ step: 'received' }, { step: 'cli-confirmed' }] }] });
     if (url.pathname === '/api/structured-chat' && req.method === 'GET') return send(chat);
     if (url.pathname === '/api/structured-chat' && req.method === 'POST') {
@@ -78,6 +78,12 @@ const fixture = require('./browser-fixture');
     await controls.getByText('터미널에 키를 전달했습니다.').waitFor();
     assert.deepEqual(keys[0].keys, ['enter']);
     assert.equal(keys[0].id, '2');
+    assert.equal(keys[0].expectedStartedAt, termStart);
+    ++termStart;
+    await controls.getByRole('button', { name: 'Enter', exact: true }).click();
+    await controls.getByText(/연결된 터미널이 바뀌었습니다/).waitFor();
+    assert.equal(await controls.locator('[data-terminal-key]:enabled').count(), 0);
+    assert.equal(keys.length, 1);
     await controls.getByRole('button',{name:'전송 원인 추적'}).click();
     const trace = page.getByRole('dialog', { name: '전송 원인 추적' });
     await trace.getByText(/Hub 접수.*CLI 접수 확인/).waitFor();
@@ -116,7 +122,7 @@ const fixture = require('./browser-fixture');
     assert.equal(await device.getByRole('button', { name: '현재 화면 첨부' }).isVisible(), false);
     const backSent = page.waitForResponse(res => res.url().endsWith('/api/test-device') && res.request().method() === 'POST'
       && res.request().postDataJSON().key === 'back');
-    await device.getByRole('button', { name: '뒤로', exact: true }).click();
+    await device.getByRole('button', { name: '기기에서 뒤로', exact: true }).click();
     await backSent;
     assert.equal(deviceInputs.at(-1).key, 'back');
     await page.keyboard.press('Escape');

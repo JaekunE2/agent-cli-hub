@@ -53,7 +53,8 @@ function projectReplyHTML() {
   return `<section class="drw-sec pj-card-reply" data-project-reply aria-label="작업 대화">
     <h3 class="drw-lbl">작업 대화</h3>
     <div class="pj-card-reply-text" data-card-answer>최근 답변을 불러오는 중…</div>
-    <form class="pj-subchat" data-card-reply-form>
+    <div class="ums" data-card-recipient></div>
+    <form class="pj-subchat" data-card-reply-form hidden>
       <div class="pj-subchat-bar"><textarea name="text" rows="2" required maxlength="12000" aria-label="작업 답장" placeholder="추가 요청을 입력하세요"></textarea></div>
       <div class="pj-card-reply-actions">
         <button class="primary btn-sm" type="submit" value="now" disabled>지금 전달</button>
@@ -61,10 +62,11 @@ function projectReplyHTML() {
       </div>
     </form>
     <div class="ums" role="status" data-card-reply-status></div>
+    <div data-card-queued></div>
   </section>`;
 }
 
-function mountProjectReply(d, projectId, taskId) {
+function mountProjectReply(d, projectId, taskId, prepared) {
   const host = $('[data-project-reply]', d);
   const answer = $('[data-card-answer]', host);
   const form = $('[data-card-reply-form]', host);
@@ -76,6 +78,60 @@ function mountProjectReply(d, projectId, taskId) {
   const matches = r => r.projectId === projectId && r.taskId === taskId;
   let view, receipt, posting = false, loading = false, timer, error = '', revision = 0;
   const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+  const waiting = $('[data-card-queued]', host);
+  const target = $('[data-card-recipient]', host);
+  const draftKey = () => 'ach.card-reply:' + JSON.stringify([projectId, taskId, view?.termId, view?.sessionId]);
+  let lastAttempt;
+  const remember = () => {
+    if (!view) return;
+    try {
+      if (input.value || lastAttempt) sessionStorage.setItem(draftKey(), JSON.stringify({ value: input.value, lastAttempt }));
+      else sessionStorage.removeItem(draftKey());
+    } catch {}
+  };
+  input.addEventListener('input', remember);
+  function restore() {
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(draftKey())); } catch {}
+    input.value = saved?.value || '';
+    lastAttempt = saved?.lastAttempt;
+  }
+  function confirmAttempt(r) {
+    if (['accepted','queued','submitting','acknowledged'].includes(r.state) && input.value.trim() === lastAttempt.text) input.value = '';
+    if (r.state !== 'uncertain') lastAttempt = undefined;
+    remember();
+  }
+  function paintWaiting() {
+    const items = view.receipts.filter(r => r.state === 'queued');
+    const key = JSON.stringify(items.map(r => [r.requestId, r.preview]));
+    if (waiting.dataset.key !== key) {
+      waiting.dataset.key = key;
+      waiting.innerHTML = items.map((r,i) =>
+        `<div class="row"><span>${i+1}. ${esc(r.preview || '대기 중')}</span><button type="button" class="btn-sm" data-cancel-reply="${esc(r.requestId)}" aria-label="${esc('대기 답장 취소')} ${i+1}">대기 답장 취소</button></div>`).join('');
+    }
+    for (const button of waiting.querySelectorAll('button')) button.disabled = posting;
+  }
+  waiting.onclick = async event => {
+    const requestId = event.target.closest('[data-cancel-reply]')?.dataset.cancelReply;
+    if (posting || !requestId) return;
+    posting = true;
+    revision++;
+    error = '';
+    paint();
+    try {
+      const r = await api(route, { method: 'POST', requireOk: true, body: {
+        projectId, taskId, requestId, mode: 'cancel', termId: view.termId, sessionId: view.sessionId,
+      } });
+      if (!matches(r) || r.requestId !== requestId || r.state !== 'skipped') throw new Error('취소 여부를 확인하지 못했습니다.');
+      receipt = r;
+      view.receipts = view.receipts.map(item => item.requestId === requestId ? r : item);
+    } catch (failure) { error = failure.message; }
+    finally {
+      posting = false;
+      paint();
+      void sync();
+    }
+  };
   let answerRows = new Map();
   function paintAnswers() {
     const replies = (view.answers || view.messages || []).filter(message => message.role === 'assistant').reverse();
@@ -140,9 +196,12 @@ function mountProjectReply(d, projectId, taskId) {
             result.textContent = failure.message;
           }
         };
-        row.append(document.createElement('div'), details);
+        row.append(document.createElement('small'), document.createElement('div'), details);
       }
-      setText(row.firstChild, text);
+      const request = reply.requestId && view.receipts.find(r => r.requestId === reply.requestId);
+      row.firstChild.hidden = !request?.preview;
+      setText(row.firstChild, request?.preview || '');
+      setText(row.children[1], text);
       next.set(key, row);
     }
     for (const [key, row] of answerRows) if (!next.has(key)) row.remove();
@@ -154,14 +213,25 @@ function mountProjectReply(d, projectId, taskId) {
   function paint() {
     now.disabled = posting || !view?.canSend;
     after.disabled = posting || !view?.canDefer;
-    if (view) paintAnswers();
+    if (view) {
+      paintAnswers();
+      paintWaiting();
+      const preferred = !!view.canSend && !$('#subChatSend',d)?.classList.contains('primary');
+      now.classList.toggle('primary', preferred);
+      const resume = $('[data-start-task]',d);
+      if (resume && !resume.hasAttribute('data-open-task-api') && $('[data-drw-stage="doing"].on',d)) resume.classList.toggle('primary', !preferred);
+      form.hidden = !view.canSend && !view.canDefer && !input.value;
+      const dest = view.termId ? `#${view.termId}` : view.sessionId?.slice(-8);
+      setText(target, form.hidden ? '' : ['받는 사람', view.agent && projectApiName(view.agent), dest].filter(Boolean).join(' · '));
+    }
+    const answered = receipt?.requestId && view?.answers?.some(r => r.requestId === receipt.requestId);
     const label = {
-      accepted: 'Hub 접수', queued: '현재 작업 후 전달 대기', submitting: '전달 중…',
+      accepted: answered ? 'Hub 접수 · 답변 도착' : view?.termId ? 'Hub 접수 · CLI 전달' : 'Hub 접수', queued: receipt?.slotWait ? '빈자리 대기 · 자동 전달 예정' : '현재 작업 후 전달 대기', submitting: '전달 중…',
       uncertain: 'Hub 접수 · CLI 전달 상태 미확인', 'not-sent': '전달 실패', failed: '실행 실패',
       skipped: '전달 취소', acknowledged: '상태 확인됨',
     }[receipt?.state];
     const run = { busy: '실행 중', working: '실행 중', waiting: '입력 대기', failed: '실행 실패' }[view?.status];
-    const state = error || label || (view && !view.canSend ? '답장할 수 있는 실행 세션이 없습니다.' : '');
+    const state = error || (lastAttempt && '접수 확인 중 · 같은 내용은 확인 후 다시 보내세요.') || label || (view && !view.canSend ? '답장할 수 있는 실행 세션이 없습니다.' : '');
     setText(status, [...new Set([run, posting ? '접수 요청 중…' : state,
       !posting && !error && receipt?.error].filter(Boolean))].join(' · '));
   }
@@ -173,12 +243,26 @@ function mountProjectReply(d, projectId, taskId) {
     try {
       const result = await api(`${route}?${query}`, { requireOk: true });
       if (!host.isConnected || posting || revision !== readRevision || !matches(result)) return;
-      if (view && (view.termId !== result.termId || (view.sessionId && view.sessionId !== result.sessionId))) {
-        receipt = null;
-        error = '';
-      }
+      const changed = !view || view.termId !== result.termId || view.sessionId !== result.sessionId;
+      if (changed) { receipt = null; error = ''; }
       view = result;
-      const current = result.receipts.find(r => r.requestId === receipt?.requestId);
+      result.receipts ||= [];
+      if (changed) restore();
+      if (prepared) {
+        const { text, termId, sessionId } = prepared;
+        prepared = null;
+        const same = sessionId ? sessionId === view.sessionId : termId && String(termId) === view.termId;
+        if (!same || !view.canSend) error = '기록만 저장했습니다. 현재 작업자를 다시 확인하세요.';
+        else if (input.value || lastAttempt) error = '기존 답장 초안을 보존했습니다. 변경된 지시는 작업 기록에서 확인하세요.';
+        else {
+          input.value = text;
+          remember();
+          form.hidden = false;
+          input.focus();
+        }
+      }
+      const current = result.receipts.find(r => r.requestId === (lastAttempt?.requestId || receipt?.requestId));
+      if (current && lastAttempt) { confirmAttempt(current); error = ''; }
       // A pending receipt disappears when its queue entry is removed.
       const settled = receipt && !['queued', 'submitting'].includes(receipt.state);
       receipt = current || (settled ? receipt : result.receipts.at(-1));
@@ -198,16 +282,19 @@ function mountProjectReply(d, projectId, taskId) {
     const mode = event.submitter?.value || 'now';
     const text = input.value.trim();
     if (posting || !text || !(mode === 'after' ? view?.canDefer : view?.canSend)) return;
+    if (lastAttempt && !confirm('이전 답장 접수 여부를 확인할 수 없습니다. 중복 전달될 수 있습니다. 계속할까요?')) return;
+    const requestId = lastAttempt?.text === text ? lastAttempt.requestId : newTaskId();
+    lastAttempt = { requestId, text };
+    remember();
     posting = true;
     revision++;
     error = '';
     paint();
     try {
-      const requestId = newTaskId();
       const r = await api(route, { method: 'POST', body: { projectId, taskId, requestId, mode, text, termId: view.termId, sessionId: view.sessionId } });
       if (!matches(r) || r.requestId !== requestId) throw new Error('접수 상태를 확인하지 못했습니다.');
       receipt = r;
-      if (['accepted', 'queued', 'submitting'].includes(r.state) && input.value.trim() === text) input.value = '';
+      confirmAttempt(r);
     } catch (failure) {
       error = failure.message;
     } finally {

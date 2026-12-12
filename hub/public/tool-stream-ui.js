@@ -21,9 +21,15 @@ function mountSubagents(bar, params) {
     if (host.parentElement !== target) target.append(host);
   };
   let items = [], pending = false, failure = '';
-  let refreshQueued = false;
+  let refreshQueued = false, updated = '';
+  const shortcut = document.createElement('button');
+  shortcut.type = 'button';
+  shortcut.className = 'ghost btn-sm subagent-jump';
+  shortcut.hidden = true;
+  bar.querySelector('[data-session-views]')?.before(shortcut);
+  shortcut.onclick = () => button.click();
   const label = '서브에이전트';
-  const anchor = () => button.getClientRects().length ? button : ($('[data-session-views]') || button);
+  const anchor = () => button.getClientRects().length ? button : shortcut.getClientRects().length ? shortcut : ($('[data-session-views]') || button);
   function placePopover() {
     if (list.hidden) return;
     const r = anchor().getBoundingClientRect();
@@ -42,6 +48,15 @@ function mountSubagents(bar, params) {
   function paint() {
     const running = items.filter(item => item.status === 'running' && !item.daemon);
     const services = items.filter(item => item.status === 'running' && item.daemon);
+    const waiting = items.filter(item => item.status === 'waiting');
+    const past = items.filter(item => ['done','stopped','failed'].includes(item.status));
+    shortcut.hidden = !running.length || !!failure;
+    shortcut.setAttribute('aria-label', '서브에이전트 실행 ' + running.length);
+    shortcut.setAttribute('aria-expanded', String(!list.hidden));
+    if (shortcut.dataset.count !== String(running.length)) {
+      shortcut.dataset.count = String(running.length);
+      shortcut.innerHTML = '<span class="dot busy"></span>' + running.length;
+    }
     button.classList.toggle('busy', !!running.length);
     button.classList.toggle('active', !!running.length);
     button.querySelector('.dot').hidden = !running.length;
@@ -67,8 +82,13 @@ function mountSubagents(bar, params) {
       </button>`;
     }).join('')}` : '';
     const focused = document.activeElement?.dataset.tsItem;
-    list.innerHTML = failure ? `<p role="alert">${esc(failure)}</p>`
-      : group('실행 중', running) + group('백그라운드 서비스', services) || '<p>실행 중인 작업이 없습니다.</p>';
+    const name = $('#bar [data-session-title]')?.textContent || params.sessionId || params.termId;
+    const meta = '<p class="muted">' + esc(name) + (updated ? ' · 마지막 수신 ' + esc(updated) : '') + '</p>';
+    const content = group('실행 중', running) + group('대기 중', waiting) + group('백그라운드 서비스', services);
+    const open = list.querySelector('details')?.open;
+    list.innerHTML = meta + (failure ? `<p role="alert">수집 실패 · ${esc(failure)}</p>` :
+      (content || '<p>' + (updated ? '실행 중인 작업이 없습니다.' : '작업 확인 중…') + '</p>') +
+      (past.length ? `<details ${open ? 'open' : ''}><summary>이전 작업 ${past.length}개</summary>${group('종료된 작업',past)}</details>` : ''));
     if (focused) ([...list.querySelectorAll('button')].find(b => b.dataset.tsItem === focused) || list).focus();
   }
   async function refresh(afterHook = false) {
@@ -82,6 +102,7 @@ function mountSubagents(bar, params) {
       const data = await api(`/api/session/subagents?${query}`, { requireOk: true, signal: request.signal });
       if (request.signal.aborted || refreshQueued) return;
       items = Array.isArray(data) ? data : data.subagents || [];
+      updated = new Date().toLocaleTimeString(uiLocale());
       failure = '';
     } catch (error) {
       if (!request.signal.aborted && !refreshQueued) failure = error.message;
@@ -101,6 +122,7 @@ function mountSubagents(bar, params) {
   function close() {
     list.hidden = true;
     button.setAttribute('aria-expanded', 'false');
+    shortcut.setAttribute('aria-expanded', 'false');
   }
   button.onclick = () => {
     if (!list.hidden) return close();
@@ -118,7 +140,7 @@ function mountSubagents(bar, params) {
     if (item.targetSessionId) return select({ kind: 'recent', id: item.targetSessionId }, 'chat');
     viewer = openSubagentViewerModal(query, item);
   };
-  function outside(event) { if (!host.contains(event.target)) close(); }
+  function outside(event) { if (!host.contains(event.target) && !shortcut.contains(event.target)) close(); }
   document.addEventListener('pointerdown', outside);
   host.onkeydown = event => {
     if (event.key === 'Escape' && !list.hidden) { close(); anchor().focus(); }
@@ -153,6 +175,7 @@ function mountSubagents(bar, params) {
     refresh();
   }, 1500);
   unmountSubagents = () => {
+    shortcut.remove();
     document.removeEventListener('pointerdown', outside);
     clearInterval(timer);
     clearTimeout(reconnectTimer);

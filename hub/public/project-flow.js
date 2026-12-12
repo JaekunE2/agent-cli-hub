@@ -30,7 +30,7 @@ function setFlowSimplified(on) {
   try { localStorage.setItem('ach-flow-simplify', on ? '1' : '0'); } catch {}
 }
 
-// Compute effective edges (including parentId fallback when a subtask has no explicit `after`)
+// Show the actual inputs to a worker and the child results that feed its parent's review.
 // and optionally apply transitive reduction so A->B->C doesn't also draw a messy A->C line through B.
 function computeFlowEdges(tasks, simplify = true) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -38,13 +38,13 @@ function computeFlowEdges(tasks, simplify = true) {
   const parentsOf = new Map(tasks.map((t) => [t.id, new Set()])); // child -> Set(parent)
 
   for (const t of tasks) {
-    const explicit = (t.after || []).filter((id) => byId.has(id) && id !== t.id);
+    const explicit = (t.flowNeeds || t.after || []).filter((id) => byId.has(id) && id !== t.id);
     if (explicit.length) {
       for (const pid of explicit) {
         rawAdj.get(pid).add(t.id);
         parentsOf.get(t.id).add(pid);
       }
-    } else if (t.parentId && byId.has(t.parentId) && t.parentId !== t.id) {
+    } else if (!t.flowNeeds && t.parentId && byId.has(t.parentId) && t.parentId !== t.id) {
       rawAdj.get(t.parentId).add(t.id);
       parentsOf.get(t.id).add(t.parentId);
     }
@@ -70,7 +70,7 @@ function computeFlowEdges(tasks, simplify = true) {
     for (const pid of parentsOf.get(t.id)) {
       const redundant = simplify && canReachIndirect(pid, t.id);
       if (redundant) { hiddenCount++; continue; }
-      edges.push({ from: pid, to: t.id, isSub: t.parentId === pid && !(t.after || []).includes(pid) });
+      edges.push({ from: pid, to: t.id, isSub: t.rollupIds?.includes(pid) || (t.parentId === pid && !(t.after || []).includes(pid)) });
     }
   }
   return { edges, hiddenCount, parentsOf, rawAdj };
@@ -339,8 +339,18 @@ function refineAutoFlowCoords(tasks, columns, cardEls, dir = 'lr') {
 }
 
 function flowTopTasks(p) {
-  const allIds = new Set((p.tasks || []).map((t) => t.id));
-  return (p.tasks || []).filter((t) => !(t.parentId && allIds.has(t.parentId)));
+  const tasks = p.tasks || [];
+  const rollups = new Map();
+  for (const t of tasks) {
+    if (t.parentId && !t.autoExclude && (p.autopilot || t.leaderTurnId)) {
+      if (!rollups.has(t.parentId)) rollups.set(t.parentId, []);
+      rollups.get(t.parentId).push(t.id);
+    }
+  }
+  return tasks.map(t => {
+    const rollupIds = rollups.get(t.id) || [];
+    return { ...t, rollupIds, flowNeeds: [...(t.prerequisites || t.after), ...rollupIds] };
+  });
 }
 
 function projectFlowKey(p) {
@@ -350,7 +360,7 @@ function projectFlowKey(p) {
 function projectFlow(p) {
   const ico = window.UI_ICO || {};
   const topTasks = flowTopTasks(p);
-  const canConnect = topTasks.some((t) => t.after.length);
+  const canConnect = topTasks.some(t => t.flowNeeds.length);
   const missing = canConnect ? '' : '<div class="pj-empty" style="margin-bottom:12px"><p>카드 사이에 선행 작업이 아직 없습니다.</p><button id="flowGenerate">작업 흐름 생성</button></div>';
   if (!topTasks.length) return missing;
 
@@ -379,6 +389,10 @@ function projectFlow(p) {
       <div class="pj-task-head">
         <button data-edit="${esc(t.id)}" class="pj-title">${esc(t.title)}</button>
       </div>
+      ${t.parentId ? `<small class="ums">↳ ${esc(p.tasks.find(parent => parent.id === t.parentId)?.title || '')}</small>` : ''}
+      ${typeof projectWaitHTML === 'function' ? projectWaitHTML(p, t, subs) : ''}
+      ${typeof projectScopeAlert === 'function' ? projectScopeAlert(t) : ''}
+      ${!t.lastRun && t.apiExecution ? `<span class="badge">${esc(projectApiName(t.apiExecution.agent))} · ${esc(t.apiExecution.model || '기본 모델')}</span>` : ''}
       ${typeof projectReviewNoteHTML === 'function' ? projectReviewNoteHTML(t, true) : ''}
       ${t.lastRun || t.launchBlock ? `<div class="row">${projectLastRunHTML(t)}</div>` : ''}
       ${projectStageActionHTML(t, p)}
@@ -387,17 +401,19 @@ function projectFlow(p) {
 
   const controls = `<div class="pj-flow-bar">
     <div class="row" style="gap:8px;flex-wrap:wrap">
-      <details class="pj-flow-options"><summary>보기 설정</summary><div class="row">
+      <details class="pj-flow-options"><summary>보기 설정 <span data-flow-count>${simplify ? 1 : 0}</span></summary><div class="row">
         <button type="button" class="btn-sm" id="flowDirToggle" title="흐름 방향을 좌우(LR) 또는 상하(TB)로 전환합니다">${dir === 'tb' ? '흐름: 상하 ↕' : '흐름: 좌우 ↔'}</button>
         <button type="button" class="btn-sm" id="flowAutoLayout" title="겹침 없이 계층·교차 최소화 기준으로 자동 재배치">${ico.refresh || ''} 자동 정렬${hasCustomPos ? ' (초기화)' : ''}</button>
         <button type="button" class="btn-sm${simplify ? ' on' : ''}" id="flowToggleSimplify" title="중복 화살표를 숨겨 그래프 겹침을 줄입니다">간선 단순화 ${simplify ? `켜짐${hiddenCount ? ` (-${hiddenCount})` : ''}` : '꺼짐'}</button>
-        <div class="pj-flow-legend"><span><i></i>선행 의존</span><span><i class="focal"></i>활성·포커스</span><span><i class="sub"></i>하위 분기</span></div>
+        <div class="pj-flow-legend"><span><i></i>선행 의존</span><span><i class="focal"></i>활성·포커스</span><span><i class="sub"></i>상위 검토로 전달</span></div>
       </div></details>
       <button type="button" class="btn-sm danger" id="flowDeleteSelected" hidden title="선택한 카드를 일괄 삭제합니다 (Delete 키)">선택 삭제</button>
     </div>
     <div class="row" style="gap:10px;flex-wrap:wrap">
       <div class="row" style="gap:4px">
-        <button type="button" class="ghost btn-sm" id="flowZoomFit" title="전체 노드가 한눈에 보이도록 화면 맞춤">화면 맞춤</button>
+        <button type="button" class="ghost btn-sm" id="flowZoomFit" title="전체 노드가 한눈에 보이도록 화면 맞춤">전체 맞춤</button>
+        <button type="button" class="ghost btn-sm" id="flowZoomSelected">선택 작업 맞춤</button>
+      </div><div class="row">
         <button type="button" class="ghost btn-sm" id="flowZoomOut" title="축소">－</button>
         <button type="button" class="ghost btn-sm mono" id="flowZoomReset" title="100% 기본 배율">100%</button>
         <button type="button" class="ghost btn-sm" id="flowZoomIn" title="확대">＋</button>
@@ -405,7 +421,13 @@ function projectFlow(p) {
     </div>
   </div>`;
 
-  return `${missing}${controls}<div class="pj-flow dir-${dir}" id="pjFlowViewport"><div class="pj-flow-canvas" id="pjFlowCanvas"><svg class="pj-edges" aria-hidden="true"></svg>${topTasks.map(flowNode).join('')}</div></div>`;
+  return `${missing}${controls}
+    <div class="pj-flow-reader" data-flow-reader>
+      <div class="row"><select aria-label="읽을 작업">${topTasks.map((t,i) => `<option value="${esc(t.id)}">${i+1}. ${esc(t.title)}</option>`).join('')}</select>
+        <button type="button" class="btn-sm" data-flow-open>작업 상세 열기</button></div>
+      <div data-flow-links aria-live="polite"></div>
+    </div>
+    <div class="pj-flow dir-${dir}" id="pjFlowViewport"><div class="pj-flow-size"><div class="pj-flow-canvas" id="pjFlowCanvas"><svg class="pj-edges" aria-hidden="true"></svg>${topTasks.map(flowNode).join('')}</div></div></div>`;
 }
 
 function bindProjectFlow(p, gen) {
@@ -451,6 +473,11 @@ function bindProjectFlow(p, gen) {
 
   let zoom = 1;
   let hoverTaskId = null;
+  function sizeFlow() {
+    canvas.parentElement.style.width = Math.ceil(canvas.offsetWidth * zoom) + 'px';
+    canvas.parentElement.style.height = Math.ceil(canvas.offsetHeight * zoom) + 'px';
+    canvas.classList.toggle('overview', zoom < 0.7);
+  }
 
   const settlePositions = () => {
     const placed = [];
@@ -566,6 +593,7 @@ function bindProjectFlow(p, gen) {
     canvas.style.height = `${maxBottom}px`;
     svg.setAttribute('width', maxRight);
     svg.setAttribute('height', maxBottom);
+    sizeFlow();
 
     const relatedNodes = new Set();
     if (hoverTaskId) {
@@ -783,7 +811,7 @@ function bindProjectFlow(p, gen) {
       document.removeEventListener('keydown', onFlowKeyDown);
       return;
     }
-    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
+    if (viewport.contains(e.target) && (e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) {
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/i.test(e.target.tagName)) return;
       e.preventDefault();
       deleteSelectedTasks();
@@ -796,7 +824,7 @@ function bindProjectFlow(p, gen) {
     el.addEventListener('pointerenter', () => { if (!dragState && !marqueeState) { hoverTaskId = id; drawEdges(); } });
     el.addEventListener('pointerleave', () => { if (!dragState && !marqueeState && hoverTaskId === id) { hoverTaskId = null; drawEdges(); } });
     el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || dragState || marqueeState || panState) return;
+      if (e.button !== 0 || dragState || marqueeState || panState || (e.pointerType === 'touch' && zoom < 0.7)) return;
       if (e.target.closest('button:not(.pj-title), a, input, select, textarea')) return;
       if (e.shiftKey || e.ctrlKey || e.metaKey) {
         if (selectedIds.has(id)) selectedIds.delete(id);
@@ -890,7 +918,12 @@ function bindProjectFlow(p, gen) {
       viewport.classList.add('is-panning');
       return;
     }
-    if (e.button === 0 && (e.target === viewport || e.target === canvas || e.target === svg)) {
+    if (e.pointerType === 'touch') return;
+    if (e.target === canvas || e.target === svg || e.target === viewport) {
+      viewport.tabIndex = -1;
+      viewport.focus({preventScroll:true});
+    }
+    if (e.button === 0 && (e.target === viewport || e.target === canvas.parentElement || e.target === canvas || e.target === svg)) {
       const { x: wx, y: wy } = canvasPoint(e);
       if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
         selectedIds.clear();
@@ -950,7 +983,8 @@ function bindProjectFlow(p, gen) {
   // Toolbar controls: Direction toggle, Auto-layout reset, Simplify toggle, Zoom & Wheel Zoom
   const applyZoom = (nextZoom, clientX = null, clientY = null) => {
     const prevZoom = zoom;
-    zoom = Math.max(0.35, Math.min(2.0, Math.round(nextZoom * 20) / 20));
+    zoom = Math.max(0.001, Math.min(2, nextZoom));
+    sizeFlow();
     if (clientX !== null && clientY !== null && prevZoom !== zoom) {
       const rect = viewport.getBoundingClientRect();
       const vx = clientX - rect.left;
@@ -967,6 +1001,7 @@ function bindProjectFlow(p, gen) {
     }
     const zBtn = $('#flowZoomReset');
     if (zBtn) zBtn.textContent = `${Math.round(zoom * 100)}%`;
+    saveView();
   };
   viewport.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -1009,29 +1044,87 @@ function bindProjectFlow(p, gen) {
       const next = !isFlowSimplified();
       setFlowSimplified(next);
       const { hiddenCount } = computeFlowEdges(topTasks, next);
+      $('[data-flow-count]').textContent = next ? '1' : '0';
       simpBtn.classList.toggle('on', next);
       simpBtn.textContent = `간선 단순화 ${next ? `켜짐${hiddenCount ? ` (-${hiddenCount})` : ''}` : '꺼짐'}`;
       drawEdges();
     };
   }
+  const reader = $('[data-flow-reader]');
+  const chosen = reader.querySelector('select');
+  const relations = reader.querySelector('[data-flow-links]');
+  const key = () => `ach.flow.view:${projectFlowKey(p)}:${curDir}`;
+  const initial = topTasks.find(t => t.launchBlock || t.reviewPaused || t.reviewStatus === 'awaiting-input')
+    || topTasks.find(t => t.stage === 'doing') || topTasks.find(t => t.stage !== 'done') || topTasks[0];
+  const center = () => {
+    const node = cardEls.get(chosen.value);
+    if (!node) return;
+    viewport.scrollLeft = zoom * (node.offsetLeft + node.offsetWidth / 2) - viewport.clientWidth / 2;
+    viewport.scrollTop = zoom * (node.offsetTop + node.offsetHeight / 2) - viewport.clientHeight / 2;
+  };
+  function saveView() {
+    if (!viewport.isConnected) return;
+    const x = (viewport.scrollLeft + viewport.clientWidth / 2) / zoom;
+    const y = (viewport.scrollTop + viewport.clientHeight / 2) / zoom;
+    try { sessionStorage.setItem(key(), JSON.stringify({id:chosen.value, zoom, x, y})); } catch {}
+  }
+  const read = id => {
+    const task = topTasks.find(t => t.id === id) || initial;
+    chosen.value = task.id;
+    for (const [id,node] of cardEls) node.toggleAttribute('data-reading',id === task.id);
+    const links = rows => rows.length ? rows.map(t =>
+      `<button type="button" class="ghost btn-sm" data-neighbor="${esc(t.id)}">${esc(t.title)} ${stageBadgeHTML(t.stage)}</button>`).join('') : '없음';
+    relations.innerHTML = `<b>${esc(task.title)}</b> ${stageBadgeHTML(task.stage)}
+      <div>선행 · ${links(topTasks.filter(t=>task.flowNeeds.includes(t.id)))}</div>
+      <div>다음 · ${links(topTasks.filter(t=>t.flowNeeds.includes(task.id)))}</div>`;
+  };
+  const fitSelected = () => {
+    const node = cardEls.get(chosen.value);
+    applyZoom(Math.min(1,(viewport.clientWidth-24)/node.offsetWidth,(viewport.clientHeight-24)/node.offsetHeight));
+    center();
+    saveView();
+  };
+  const choose = id => { read(id); fitSelected(); };
+  chosen.onchange = () => choose(chosen.value);
+  reader.querySelector('[data-flow-open]').onclick = () =>
+    openProjectTaskDrawer(p, p.tasks.find(t=>t.id===chosen.value));
+  relations.onclick = event => {
+    const link = event.target.closest('[data-neighbor]');
+    if (!link) return;
+    choose(link.dataset.neighbor);
+    chosen.focus({preventScroll:true});
+  };
+  canvas.addEventListener('click',event=>{
+    const node=event.target.closest('.flow-node');
+    if (!node || event.defaultPrevented || event.target.closest('button:not(.pj-title)')) return;
+    event.stopPropagation();
+    read(node.dataset.task);
+    saveView();
+    if (reader.getBoundingClientRect().bottom < 0) reader.scrollIntoView({block:'nearest'});
+  });
   const zOut = $('#flowZoomOut'), zIn = $('#flowZoomIn'), zReset = $('#flowZoomReset'), zFit = $('#flowZoomFit');
   const fitToViewport = () => {
-    const vw = viewport.clientWidth || 1100;
-    const vh = viewport.clientHeight || 620;
-    const cw = parseFloat(canvas.style.width) || 720;
-    const ch = parseFloat(canvas.style.height) || 420;
-    const scaleX = (vw - 24) / cw;
-    const scaleY = (vh - 24) / ch;
-    const fitScale = Math.min(scaleX, scaleY);
-    if (fitScale < 1) applyZoom(Math.max(0.4, Math.min(1, fitScale)));
-    else applyZoom(1);
+    const ratio = Math.min(1, (viewport.clientWidth-8)/canvas.offsetWidth, (viewport.clientHeight-8)/canvas.offsetHeight);
+    applyZoom(ratio);
+    viewport.scrollTop = viewport.scrollLeft = 0;
+    saveView();
   };
-  if (zOut) zOut.onclick = () => applyZoom(zoom - 0.1);
-  if (zIn) zIn.onclick = () => applyZoom(zoom + 0.1);
-  if (zReset) zReset.onclick = () => applyZoom(1);
-  if (zFit) zFit.onclick = fitToViewport;
+  zOut.onclick = () => { applyZoom(Math.max(0.05,zoom-0.1)); center(); saveView(); };
+  zIn.onclick = () => { applyZoom(zoom+0.1); center(); saveView(); };
+  zReset.onclick = () => { applyZoom(1); center(); saveView(); };
+  zFit.onclick = fitToViewport;
+  $('#flowZoomSelected').onclick = fitSelected;
   requestAnimationFrame(() => {
+    if (!viewport.isConnected) return;
     drawEdges();
-    fitToViewport();
+    let previous;
+    try { previous = JSON.parse(sessionStorage.getItem(key())); } catch {}
+    read(previous?.id);
+    if (previous && cardEls.has(previous.id) && [previous.zoom,previous.x,previous.y].every(Number.isFinite)) {
+      applyZoom(previous.zoom);
+      viewport.scrollLeft = previous.x * zoom - viewport.clientWidth / 2;
+      viewport.scrollTop = previous.y * zoom - viewport.clientHeight / 2;
+    } else fitSelected();
+    viewport.addEventListener('scroll', saveView, {passive:true});
   });
 }

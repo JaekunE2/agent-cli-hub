@@ -129,7 +129,8 @@ function createDotsBridge({ hubDir = __dirname, hubPort = 7777, getToken, port }
     const details = await hubApi(endpoint + '?id=' + encodeURIComponent(id));
     if (details.status !== 200 || text === undefined) return details;
     return hubApi(endpoint, { method: 'POST',
-      body: { id, action: 'dot-send', text, revision: details.json.revision ?? details.json.messages.length } });
+      body: { id, action: 'dot-send', text, settingsRevision: details.json.settingsRevision,
+        revision: details.json.revision ?? details.json.messages.length } });
   }
 
   async function chatList(mode) {

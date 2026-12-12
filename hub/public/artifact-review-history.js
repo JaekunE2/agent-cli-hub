@@ -67,7 +67,7 @@ function reviewMedia(endpoint, row, version, title) {
   return `<figure><figcaption>${title}</figcaption>${media}</figure>`;
 }
 
-function openArtifactReviews(url, item, target) {
+function openArtifactReviews(url, item, target, resume) {
   const endpoint = artifactReviewApi(url);
   if (!endpoint) return;
   const dialog = document.createElement('dialog');
@@ -89,7 +89,8 @@ function openArtifactReviews(url, item, target) {
     signature = next;
     const opened = [...list.querySelectorAll('details[open]')].map(row => row.id);
     list.replaceChildren();
-    for (const row of items.filter(row => !['draft', 'discarded'].includes(row.state))) {
+    const visible = items.filter(row => !['draft','discarded'].includes(row.state));
+    for (const [index,row] of visible.entries()) {
       const details = document.createElement('details');
       details.id = `review-${row.id}`;
       details.open = opened.includes(details.id) || (!opened.length && !list.childElementCount);
@@ -98,7 +99,7 @@ function openArtifactReviews(url, item, target) {
         row.state === 'uncertain' ? '전달 여부 확인 필요' : '수정본 대기 중';
       const dest = reviewDestination(row);
       const alternatives = state.terms.filter(t => t.exited === null && t.agent);
-      details.innerHTML = `<summary>${esc(row.comment)} · ${label}</summary>
+      details.innerHTML = `<summary><strong>요청 #${visible.length-index}</strong> · ${esc(row.comment)} · ${label}</summary>
         <div class="artifact-review-pair">${reviewMedia(endpoint, row, 'before', '수정 전')}${ready ? reviewMedia(endpoint, row, 'after', '수정 후') : ''}</div>
         <div class="row">${!ready ? '<button type="button" data-review-op="capture">현재 파일을 수정본으로 선택</button>' : ''}
         ${row.state === 'ready' ? '<button type="button" data-review-op="complete">완료</button>' : ''}
@@ -145,7 +146,10 @@ function openArtifactReviews(url, item, target) {
       });
       list.append(details);
     }
-    if (!list.childElementCount) list.textContent = '보낸 영역 코멘트가 없습니다.';
+    if (!list.childElementCount) {
+      list.innerHTML = '<div class="empty">보낸 영역 코멘트가 없습니다.<br><button class="btn-sm">영역 선택하러 돌아가기</button></div>';
+      $('button',list).onclick = () => { dialog.close(); resume?.(); };
+    }
   }
   const refresh = async () => {
     if (loading) return;

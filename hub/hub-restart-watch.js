@@ -14,11 +14,25 @@ function vacant(port){
     socket.listen(port,'127.0.0.1',()=>socket.close(()=>resolve(true)));
   });
 }
+// The detached Node watcher owns the Windows handle until the server has exited.
+// A detached PowerShell process can exit before its script starts.
+function observeExit(port,pid,note){
+  if(process.platform!=='win32')return;
+  const script=path.join(__dirname,'watch-server-exit.ps1');
+  if(!fs.existsSync(script))return note('exit-observer-missing');
+  const exe=path.win32.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+  const observer=spawn(exe,['-NoProfile','-NonInteractive','-File',script,'-ServerPid',String(pid),'-Port',String(port)],
+    {windowsHide:true,stdio:'ignore'});
+  observer.on('error',e=>note('exit-observer-error '+e.code));
+  observer.on('exit',code=>{if(code!==0)note('exit-observer-code '+code)});
+  return observer;
+}
 function watch(port,pid){
   const file=path.join(__dirname,'server.log');
   function note(tag){
     try{fs.appendFileSync(file,'['+new Date().toISOString()+'] [watch] pid='+pid+' '+tag+'\n');}catch{}
   }
+  observeExit(port,pid,note);
   let last=Date.now(),late=false,planned=false;
   const timer=setInterval(()=>{
     if(Date.now()-last>90000&&!late){late=true;note('heartbeat-delayed');}
@@ -54,4 +68,4 @@ function watch(port,pid){
 }
 if(require.main===module && process.send && Number(process.argv[2])===7777)
   watch(7777,Number(process.argv[3]));
-module.exports={recent,vacant,watch};
+module.exports={recent,vacant,watch,observeExit};

@@ -139,6 +139,20 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, out);
     }
 
+    const refreshSource=p.match(/^\/api\/notebooks\/([a-zA-Z0-9][\w-]{1,127})\/sources\/([a-zA-Z0-9][\w-]{1,127})\/refresh$/);
+    if(refreshSource&&req.method==='POST'){
+      const [,id,key]=refreshSource;
+      const data=_cache.sources.get(id)?.data||await callTool('list_sources',{parent:`notebooks/${id}`});
+      const row=(data.sources||[]).find(s=>String(s.name||s.id||'').split('/').pop()===key);
+      if(!row)return sendJson(res,404,{ok:false,error:'자료를 확인한 뒤 다시 시도하세요.'});
+      if(!row.webContent?.url&&!row.originalUrl&&!row.driveContent&&!row.driveDocument&&!row.url){
+        return sendJson(res,400,{ok:false,error:'원본 파일이나 글을 다시 지정하세요.'});
+      }
+      await studio.refreshSource(id,key);
+      _cache.sources.delete(id);
+      return sendJson(res,200,{ok:true});
+    }
+
     if (srcMatch && req.method === 'POST') {
       const id = decodeURIComponent(srcMatch[1]);
       const body = await readBody(req);
@@ -276,6 +290,7 @@ const server = http.createServer(async (req, res) => {
       const question = String(body.question || '').trim();
       if (!question) return sendJson(res, 400, { ok: false, error: '질문을 입력하세요.' });
       const answer = await studio.askNotebook(id, question, { saveAsNote: !!body.saveAsNote });
+      if(body.saveAsNote)_cache.studio.delete(id);
       return sendJson(res, 200, { ok: true, answer });
     }
 

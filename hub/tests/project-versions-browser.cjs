@@ -50,6 +50,9 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       ? page.screenshot({ path: path.join(process.env.HUB_SCREENSHOT_DIR, name + '.png'), fullPage: true }) : null;
     const url = fixture.url + '/#projects:' + project.id + ':versions';
     await page.goto(url.replace('/#', '/?t=fixture#'));
+    await menu('누적 토큰 미집계');
+    await page.getByText('집계된 세션 없음', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
     await saveSnapshot.click();
     assert.equal(await page.getByLabel('버전 번호').inputValue(), '1.0.0');
     assert.equal(await page.locator('[name=version]').evaluate((el) => el === document.activeElement), true);
@@ -59,7 +62,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await saveSnapshot.click();
     await page.getByLabel('버전 메모').fill('원본 상태 보관');
     await capture('desktop-save');
-    await button('저장').click();
+    await button('보관본 저장').click();
     await button('이 버전에서 이어 작업').waitFor();
     assert.equal(new URL(page.url()).hash, '#projects:' + project.id + ':versions:1.0.0');
     fs.writeFileSync(file, 'later changes');
@@ -81,6 +84,11 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(fs.readFileSync(file, 'utf8'), 'later changes');
     await saveSnapshot.click();
     assert.equal(await page.getByLabel('버전 번호').inputValue(), '1.0.1');
+    await page.getByLabel('버전 번호').fill('1.0.0');
+    await page.getByLabel('버전 메모').fill('초안 보존 확인');
+    await button('보관본 저장').click();
+    await page.getByText('이미 사용 중인 버전 번호입니다.').waitFor();
+    assert.equal(await page.getByLabel('버전 메모').inputValue(),'초안 보존 확인');
     await capture('mobile-save');
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'detached' });
@@ -120,7 +128,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       assert.equal(await page.locator('#projectVersionPick').inputValue(), '1.0.0', tab);
       assert.equal(await page.locator('#view').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true, tab);
       if (tab === 'design' || tab === 'board' || tab === 'flow') {
-        await page.locator('#projectContent').getByText('Version task', { exact: true }).waitFor();
+        await page.locator('#projectContent').getByRole('button',{name:'Version task',exact:true}).waitFor();
         assert.equal(await page.locator('#projectContent').getByText('Base task', { exact: true }).count(), 0, tab);
       }
       if (tab === 'refs') {
@@ -147,6 +155,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     projects.remember([
       { projectId: project.id, taskId: versionTask.id, sessionId: 'first-run', agent: 'codex', tokens: { total: 123 } },
       { projectId: project.id, taskId: 'next-task', sessionId: 'second-run', agent: 'agy', tokens: { total: 45 } },
+      { projectId: other.id, version: '3.0.0', sessionId: 'reported-zero', agent: 'codex', tokens: { total: 0, reported: true } },
+      { projectId: other.id, version: '3.0.0', sessionId: 'not-reported', agent: 'agy', tokens: { total: 0 } },
     ]);
     await page.reload();
     await page.locator('#projectVersionPick').selectOption('2.0.0');
@@ -164,6 +174,10 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.locator('#projectPick').locator('option:checked').filter({ hasText: 'Other project' }).waitFor({ state: 'attached' });
     await page.locator('#projectVersionPick').selectOption('3.0.0');
     await page.waitForURL(/:board:3\.0\.0$/);
+    await menu('누적 토큰 0');
+    await page.getByText(/집계 1개 · 미집계 1개/).waitFor();
+    await page.locator('.drw-kv b').filter({ hasText: /^0$/ }).waitFor();
+    await page.keyboard.press('Escape');
     await page.locator('#projectPick').selectOption(project.id);
     await page.locator('#projectContent').getByText('Version task', { exact: true }).waitFor();
     assert.equal(await page.locator('#projectVersionPick').inputValue(), '1.0.0');
@@ -209,7 +223,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.keyboard.press('Escape');
     await completion.getByRole('button', { name: '이 스냅샷에서 이어 작업' }).click();
     await page.getByLabel('버전 번호').fill('2.0.1');
-    await button('저장').click();
+    await button('버전 생성').click();
     await button('이 버전에 작업 추가').waitFor();
     const restored = projects.list()[0].versions.find((item) => item.number === '2.0.1');
     assert.equal(fs.readFileSync(path.join(restored.workspace, 'run-output.txt'), 'utf8'), 'snapshot result');
@@ -227,7 +241,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.reload();
     await button('버전 변경 확인').click();
     const review = page.getByRole('dialog', { name: 'v4.0.0 변경 확인' });
-    await review.getByText(/Git version task/).waitFor();
+    await review.locator('summary').filter({hasText:/Git version task/}).waitFor();
+    await review.locator('.pj-check-warning').filter({hasText:/검증 확인 필요 1개.*Git version task/}).waitFor();
     await review.getByText('커밋에 포함된 변경 파일 1개').click();
     await review.getByText('notes.txt', { exact: true }).waitFor();
     assert.equal(await review.getByRole('button', { name: '이 커밋으로 확정' }).count(), 0);

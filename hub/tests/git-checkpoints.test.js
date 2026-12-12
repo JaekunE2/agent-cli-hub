@@ -139,6 +139,12 @@ test('inspectWorktrees classifies safe vs protected/referenced and pruneSafeWork
     assert.equal(info.counts.referenced, 1);
     assert.equal(info.counts.protected, 2);
 
+    const active = await gc.inspectWorktrees(repo, { activeCwds: [path.join(wtSafe, 'source')], referencedNames: [path.join(wtRef, 'sub')] });
+    assert.equal(active.counts.safe, 0);
+    assert.equal(active.counts.referenced, 1);
+    await assert.rejects(() => gc.removeWorktree(repo, wtSafe, { activeCwds: [path.join(wtSafe, 'source')], force: true }), /터미널/);
+    const none = await gc.pruneSafeWorktrees(repo, { paths: [wtDirty] });
+    assert.equal(none.removedCount, 0);
     const pruned = await gc.pruneSafeWorktrees(repo, { referencedNames: ['wt-ref'] });
     assert.equal(pruned.removedCount, 1);
     assert.equal(fs.existsSync(wtSafe), false);

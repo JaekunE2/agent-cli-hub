@@ -54,10 +54,11 @@ async function scheduleRequest(path = '', options) {
       BODY_TOO_LARGE: '스케줄 입력이 너무 큽니다.',
       SCHEDULE_LIMIT: '스케줄 등록 한도에 도달했습니다.',
     };
-    throw Object.assign(new Error(errors[result.code] || result.error), { code: result.code });
+    const folder=/^참조 폴더 (\d+) ·/.exec(result.error);
+    throw Object.assign(new Error(folder ? result.error : errors[result.code] || result.error), { code: result.code, folder:Number(folder?.[1]) });
   }
   return result;
 }
 
 const schedulePath = id => '/' + encodeURIComponent(id);
-const scheduleDate = value => value ? new Date(value).toLocaleString(document.documentElement.lang) : '—';
+const scheduleDate = (value, timeZone) => value ? new Date(value).toLocaleString(document.documentElement.lang, timeZone ? {timeZone} : undefined) : '—';

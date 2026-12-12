@@ -80,16 +80,16 @@ window.HUB_UX = (() => {
     } else if (working) {
       const shortAct = actionText ? ` · ${actionText}` : '';
       html = `<span class="dot busy" style="width:6px;height:6px"></span><span>작업 중${safeEsc(shortAct)} · 보기</span>${icoDown}`;
-      label = '작업 중 · 최신 진행 보기';
+      label = `작업 중${shortAct} · 보기`;
     } else if (deferred) {
       html = `<span>최근 변경 보기</span>${icoDown}`;
       label = '최근 변경 보기 · 맨 아래로 이동';
     } else if (hasMore) {
       html = `${icoDown}<span>최신 대화</span>`;
-      label = '최신 대화로 이동';
+      label = '최신 대화 · 맨 아래로 이동';
     } else {
       html = `${icoDown}<span>최하단</span>`;
-      label = '대화 최하단으로 이동';
+      label = '최하단 · 대화 끝으로 이동';
     }
     if (btn.dataset.chipSig !== html) {
       btn.dataset.chipSig = html;
@@ -135,7 +135,7 @@ window.HUB_UX = (() => {
 
   // ---------- #3 Tool Group Mini Result Badges + File Jump Chips ----------
   function buildToolGroupSummaryHTML(toolBuf) {
-    if (!Array.isArray(toolBuf) || !toolBuf.length) return '';
+    if (!Array.isArray(toolBuf) || !toolBuf.length) return {};
     let edits = 0, reads = 0, runs = 0, searches = 0;
     const files = [];
     const seenFiles = new Set();
@@ -164,7 +164,10 @@ window.HUB_UX = (() => {
       const tip = `${f.rawPath} 열기`;
       return `<button type="button" class="tg-file-chip" data-tool-jump-path="${safeEsc(f.rawPath)}" title="${safeEsc(tip)}">${safeEsc(f.baseName)}</button>`;
     }).join('');
-    return `${badges.length ? `<span class="tg-badges">${badges.join('')}</span>` : ''}${fileChips ? `<span class="tg-files">${fileChips}</span>` : ''}`;
+    return {
+      badges: badges.length ? `<span class="tg-badges">${badges.join('')}</span>` : '',
+      links: fileChips ? `<div class="tg-files">${fileChips}</div>` : '',
+    };
   }
 
   // ---------- #4 & #16 Turn Completion Summary Footer + Checkpoint Actions ----------
@@ -225,15 +228,29 @@ window.HUB_UX = (() => {
     if (gen === viewGen) toast(`${missing} (${file})`, 5000, 'danger');
   }
 
-  async function hydrateTurnCheckpoints(msgsHost, cwd) {
+  const turnActions = new WeakMap();
+  async function hydrateTurnCheckpoints(msgsHost, cwd, sid) {
+    const previous = turnActions.get(msgsHost);
+    turnActions.delete(msgsHost);
     if (!msgsHost || !cwd) return;
     const footers = [...msgsHost.querySelectorAll('.turn-ux-foot')];
     if (!footers.length) return;
+    // Keep the same turn's controls in place while Git refreshes in the background.
+    const lastFooter = footers.at(-1);
+    const actions = new Map();
+    for (const ft of footers) {
+      const { turnGi, turnTs, turnEdits } = ft.dataset;
+      const key = JSON.stringify([turnGi, turnTs, turnEdits, ft === lastFooter]);
+      const slot = ft.querySelector('[data-turn-ck-host]');
+      const saved = previous?.cwd === cwd && previous.sid === sid && previous.actions.get(key);
+      if (saved && saved !== slot) slot.replaceWith(saved);
+      actions.set(key, saved || slot);
+    }
+    turnActions.set(msgsHost, { cwd, sid, actions });
     const git = await getGitReviewCached(cwd);
-    if (!msgsHost.isConnected || !git?.ok) return;
+    if (!lastFooter.isConnected || !git?.ok) return;
     const checkpoints = Array.isArray(git.checkpoints) ? git.checkpoints : [];
     const dirtyCount = Array.isArray(git.files) ? git.files.length : 0;
-    const lastFooter = footers[footers.length - 1];
 
     for (const ft of footers) {
       const host = ft.querySelector('[data-turn-ck-host]');
@@ -249,13 +266,18 @@ window.HUB_UX = (() => {
       }
       const btns = [];
       if (isLast && dirtyCount > 0 && ft.dataset.turnEdits === '1') {
-        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1">± 변경점 (${dirtyCount})</button>`);
+        const label = `± 변경점 (${dirtyCount})`;
+        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1" aria-label="${label}" title="${label}"><span>${label}</span><span class="turn-compact">± ${dirtyCount}</span></button>`);
       }
       if (matchedCk?.id) {
-        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-restore-ck="${safeEsc(matchedCk.id)}" title="${safeEsc(matchedCk.label || '체크포인트 복구')}">↺ 이 시점으로 복구</button>`);
+        const label = '↺ 이 시점으로 복구';
+        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-restore-ck="${safeEsc(matchedCk.id)}" aria-label="${label}" title="${safeEsc(matchedCk.label || '체크포인트 복구')}"><span>${label}</span><span class="turn-compact">복구</span></button>`);
       }
+      const html = btns.join('');
+      if (host._checkpointHTML === html) continue;
+      host._checkpointHTML = html;
+      host.innerHTML = html;
       if (btns.length) {
-        host.innerHTML = btns.join('');
         host.querySelector('[data-ux-open-diff]')?.addEventListener('click', () => {
           if (typeof window.mountGitReviewPanel === 'function' && typeof openDrawer === 'function') {
             const drw = openDrawer({ title: `Git 변경 검토 (${base(cwd)})`, width: 760, bodyHTML: '<div id="uxGitReviewHost"></div>' });
@@ -489,7 +511,7 @@ window.HUB_UX = (() => {
     const looksResolved = /(?:오류\s*0건|0\s*errors?|모두\s*통과|전체\s*통과|수정\s*완료|해결\s*완료|검증\s*완료|정상\s*확인)/i.test(lastText);
     const hasRealError = hasDomFailure || (!looksResolved && /(?:Traceback \(most recent call last\)|AssertionError|SyntaxError:|TypeError:|ReferenceError:|Command exited with code [1-9]|ERR_ASSERTION|실패했습니다|오류가 발생했습니다|실행하지 못했습니다)/i.test(lastText));
     const git = cwd ? await getGitReviewCached(cwd) : null;
-    if (!hostEl.isConnected) return;
+    if (!hostEl.isConnected || hostEl.closest('.chat-reply-bar')?.querySelector('[data-chat-prompt]')?.value.trim()) return;
     const dirtyCount = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
 
     const curAg = String(agent || '').toLowerCase();
@@ -790,13 +812,18 @@ window.HUB_UX = (() => {
   let hintTarget, hintText, hintTimer, hintNode;
   function dismissHint() {
     clearTimeout(hintTimer);
+    if (hintTarget?.hasAttribute('aria-describedby') && hintNode) {
+      const ids=(hintTarget.getAttribute('aria-describedby') || '').split(/\s+/).filter(id=>id && id!==hintNode.id);
+      if (ids.length) hintTarget.setAttribute('aria-describedby',ids.join(' '));
+      else hintTarget.removeAttribute('aria-describedby');
+    }
     hintNode?.remove();
     if (hintTarget?.getAttribute('title') === '') hintTarget.title = hintText;
     hintTarget = null;
   }
   function bindHints() {
     function reveal(e) {
-      if (e.pointerType === 'touch' || e.buttons) return;
+      if (e.pointerType === 'touch' || e.buttons || (e.type === 'pointerover' && !matchMedia('(any-hover: hover)').matches)) return;
       const keyboard = e.type === 'focusin';
       if (keyboard && !e.target.matches(':focus-visible')) return;
       const el = e.target.closest('[title]');
@@ -813,7 +840,10 @@ window.HUB_UX = (() => {
         tip.setAttribute('role','tooltip');
         tip.textContent = hintText;
         const rect = el.getBoundingClientRect();
-        (el.closest('dialog[open]') || document.body).append(tip);
+        tip.id='hubControlHint';
+        (el.closest('dialog[open],[role="dialog"]') || document.querySelector('main') || document.body).append(tip);
+        const ids=el.getAttribute('aria-describedby') || '';
+        el.setAttribute('aria-describedby',(ids+' '+tip.id).trim());
         const x = Math.min(rect.left + (rect.width-tip.offsetWidth)/2, innerWidth-tip.offsetWidth-8);
         const y = rect.bottom + tip.offsetHeight + 16 <= innerHeight ? rect.bottom+8 : rect.top-tip.offsetHeight-8;
         tip.style.left = Math.max(8,x)+'px';
@@ -827,6 +857,7 @@ window.HUB_UX = (() => {
     });
     document.addEventListener('focusout',dismissHint);
     document.addEventListener('pointerdown',dismissHint,true);
+    document.addEventListener('click',dismissHint,true);
     document.addEventListener('scroll',dismissHint,true);
     document.addEventListener('keydown',e=>{ if (e.key==='Escape') dismissHint(); });
     window.addEventListener('resize',dismissHint);
@@ -861,10 +892,7 @@ window.HUB_UX = (() => {
       } catch { return; }
     }
     if (!el.isConnected || request !== peekRequest) return;
-    if (hintTarget === el) {
-      clearTimeout(hintTimer);
-      hintNode?.remove();
-    }
+    if (hintTarget === el) dismissHint();
     const lines = data.content.split(/\r?\n/);
     const targetLine = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
     const start = Math.max(1, targetLine - 5);

@@ -70,7 +70,9 @@ function localSearchTools(cwd, signal, directory) {
       let rootOverride;
       try { rootOverride = directory(selected); }
       catch (error) {
-        if (name !== 'search' || error.code !== 'TOOL_NOT_FOUND') throw error;
+        if (error.code !== 'TOOL_NOT_FOUND') throw error;
+        if (name === 'find') throw Object.assign(new Error('Find cwd must be an existing folder. Omit cwd for the current workspace and put the file name in query.'), { code: error.code });
+        if (name !== 'search') throw error;
         if ((args.directory === undefined || args.directory === '.') &&
             fs.statSync(checkedPath(selected).full, { throwIfNoEntry: false })?.isFile()) {
           return call({ ...args, directory: selected });
@@ -79,7 +81,7 @@ function localSearchTools(cwd, signal, directory) {
       }
       return localSearchTools(rootOverride, signal)[name][0](args);
     },
-    description + ' Pass cwd to select a workspace folder.' +
+    description + ' Omit cwd for the current workspace. Use cwd only for an existing folder.' +
       (name === 'search' ? ' To search one file, pass file_path or directory with that file path.' : ''),
     { ...shape, properties: { ...shape.properties, cwd: str } },
   ]]));

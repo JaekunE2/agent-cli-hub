@@ -36,7 +36,7 @@ async function scheduleInput(req, operation) {
   const allowed = {
     create: ['activate', ...editable], preview: ['trigger'], update: ['revision', ...editable],
     confirmEnded:['revision','runId'],
-    archive: ['revision'], pause: ['revision'], resume: ['revision'], runNow: ['revision', 'requestId'],
+    archive: ['revision'], pause: ['revision'], resume: ['revision'], runNow: ['revision', 'requestId', 'retryRunId'],
   }[operation];
   checkFields(input, allowed);
   if (Object.hasOwn(input, 'activate') && typeof input.activate !== 'boolean') {
@@ -48,6 +48,9 @@ async function scheduleInput(req, operation) {
   if(operation==='confirmEnded' && (typeof input.runId!=='string'||!UUID.test(input.runId))) throw error('INVALID_INPUT','Invalid run ID');
   if (operation === 'runNow' && (typeof input.requestId !== 'string' || !UUID.test(input.requestId))) {
     throw error('INVALID_REQUEST_ID', 'A UUID request ID is required');
+  }
+  if (Object.hasOwn(input, 'retryRunId') && (typeof input.retryRunId !== 'string' || !UUID.test(input.retryRunId))) {
+    throw error('INVALID_INPUT', 'Invalid retry run ID');
   }
   if (Object.hasOwn(input, 'trigger')) {
     checkFields(input.trigger, input.trigger?.kind === 'interval' ? ['kind', 'everyMinutes'] : input.trigger?.kind === 'event' ? ['kind','event','target'] : ['kind', 'expression', 'timeZone']);

@@ -4,6 +4,7 @@ const path = require('node:path');
 const { versionWorkspace } = require('./version-files');
 const { buildTaskHarnessPrompt } = require('./project-harness');
 const { projectApiTarget } = require('./project-providers');
+const { instructions, latestReply, inputReason, setWaiting } = require('./project-response');
 
 const working = new Set(['working', 'waiting', 'stopping']);
 
@@ -18,7 +19,7 @@ function recordAttempt(projects,projectId,taskId,run,apiState) {
 async function startProjectApiTask(hub, project, task, draft, improvement) {
   if (hub.deletingProjects?.has(project.id)) throw new Error('프로젝트 기록을 삭제 중입니다.');
   if (['review', 'merge'].includes(task.stage) || (task.stage === 'done' && !improvement)) throw new Error('현재 상태에서 작업을 시작할 수 없습니다.');
-  if (task.after.some(id => !project.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
+  if ((task.prerequisites || task.after).some(id => !project.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
   if ([...hub.terms.values()].some(term => term.exited === null && term.meta?.projectTask?.projectId === project.id && term.meta.projectTask.taskId === task.id)) {
     throw new Error('이 카드에 연결된 터미널에서 작업 중입니다.');
   }
@@ -41,7 +42,7 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
     || current.version !== task.version || current.worktreePath !== task.worktreePath || JSON.stringify(current.apiExecution) !== JSON.stringify(task.apiExecution)) {
     throw new Error('작업 설정이 변경되었습니다. 다시 시작하세요.');
   }
-  if (current.after.some(id => !latest.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
+  if ((current.prerequisites || current.after).some(id => !latest.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
   const same = previous && path.relative(previous.cwd, cwd) === '' && previous.agent === target.agent && previous.account === target.account
     && previous.serverId === target.serverId && (previous.model || '') === (target.model || '') && (previous.effort || '') === (target.effort || '');
   const created = same ? previous : chats.create({ ...target, cwd }, { title: task.title, projectModel: target.model, projectEffort: target.effort });
@@ -51,16 +52,23 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
     model:task.apiExecution.model, apiChatId: chat.id, apiRevision: chat.messages.length,
     ...(!autoDispatch ? { apiWaitingForPrompt: true } : {}),
     startedAt: Date.now(), ...(fileRun ? { fileRunId: fileRun.id } : {}) };
-  const deps = current.after.map(id => latest.tasks.find(item => item.id === id))
+  const deps = (current.prerequisites || current.after).map(id => latest.tasks.find(item => item.id === id))
     .map(item => `- ${item.title}: ${String(item.lastOutput || item.reviewNote || '완료').slice(0, 600)}`).join('\n');
   const prompt = [`[프로젝트] ${latest.name}${task.version ? ` · v${task.version}` : ''}`, `[작업] ${current.title}\n${current.detail}`,
+    require('./project-checks').instructions(current), require('./project-ownership').instructions(current, latest), instructions,
     buildTaskHarnessPrompt(latest, current, target.agent, hub.projectHarness?.get()), deps && `[선행 작업 결과]\n${deps}`,
     hub.projectRefs?.promptBlock?.(latest.id, task.version), draft._rawPrompt && `[후속 지시]\n${draft._rawPrompt}`].filter(Boolean).join('\n\n');
   projects.save({ ...latest, tasks: latest.tasks.map(item => item.id === task.id ? { ...item, stage: 'doing',
     reviewPaused: false, reviewStatus: '', reviewNote: '', ...(improvement?.newTask ? { autoExclude: false } : {}),
   } : item) }, { taskRun: { taskId: task.id, run }, ...(fileRun ? { fileRun: { ...fileRun, startedAt: run.startedAt } } : {}) });
   recordAttempt(projects,latest.id,task.id,run,autoDispatch?'started':'waiting');
-  try { if (autoDispatch) chats.send(chat, { text: prompt, revision: run.apiRevision }, 'project'); }
+  try {
+    if (autoDispatch) {
+      chats.send(chat, { text: prompt, revision: run.apiRevision }, 'project');
+      hub.projectEvents?.watch(project.id, task.id, run);
+      projects.markExecution?.({ projectId: project.id, taskId: task.id }, run.apiAttemptId, 'writing', chat.updatedAt);
+    }
+  }
   catch (error) { pauseApiTask(hub, latest.id, task.id, run, error.message); throw error; }
   hub.overviewStale?.();
   return { id: chat.id, apiChatId: chat.id };
@@ -78,18 +86,42 @@ function pauseApiTask(hub, projectId, taskId, run, error, state='failed') {
 
 function settleProjectApiTask(hub, project, task, complete) {
   const run = task.lastRun;
+  if (hub.structuredChat?.resumeAnswer?.(run.apiChatId)) return;
   const chat = hub.structuredChat?.load(run.apiChatId);
   const view = chat && hub.structuredChat.view(chat);
-  if (view && working.has(view.status)) return;
-  if (view?.pendingQuestionId) return;
-  if (run.apiWaitingForPrompt && view?.messages.length === run.apiRevision) return;
-  const reply = view?.messages.slice(run.apiRevision + 1).findLast(message => message.role === 'assistant');
-  if (view?.status !== 'done' || !reply?.text?.trim()) {
+  if (chat?.pendingProjectReply && require('./project-api-resume').resume(hub, chat)) return;
+  if (view?.pendingQuestionId || view?.status === 'waiting') {
+    if (task.reviewStatus !== 'awaiting-input') recordAttempt(hub.projects,project.id,task.id,run,'waiting');
+    setWaiting(hub, project, task, '작업 대화에서 질문에 답변해 주세요.');
+    return;
+  }
+  if (view && working.has(view.status)) {
+    hub.projectEvents?.watch(project.id, task.id, run);
+    setWaiting(hub, project, task, '');
+    if (view.status === 'working' && task.timeline?.at(-1)?.phase !== 'writing') {
+      hub.projects.markExecution?.({ projectId: project.id, taskId: task.id }, run.apiAttemptId, 'writing', view.updatedAt);
+    }
+    return;
+  }
+  if (run.apiWaitingForPrompt && view?.messages.length === run.apiRevision) {
+    setWaiting(hub, project, task, '작업 대화에서 첫 지시를 입력하세요.');
+    return;
+  }
+  const reply = latestReply(view?.messages.slice(run.apiRevision + 1));
+  if (view?.status !== 'done' || reply?.role !== 'assistant' || !reply.text?.trim()) {
     pauseApiTask(hub, project.id, task.id, run, view?.error || 'API 작업의 완료 응답을 확인할 수 없습니다. 작업 대화를 열어 확인하세요.',view?.status==='failed'?'failed':'uncertain');
     return;
   }
+  const reason = inputReason(task, reply.text);
+  if (reason) {
+    if (task.reviewStatus !== 'awaiting-input') recordAttempt(hub.projects,project.id,task.id,run,'waiting');
+    setWaiting(hub, project, task, reason);
+    return;
+  }
   recordAttempt(hub.projects,project.id,task.id,run,'done');
-  hub.projects.save({ ...project, tasks: project.tasks.map(item => item.id === task.id ? { ...item, lastOutput: reply.text.slice(0, 2000) } : item) });
+  hub.projects.save({ ...project, tasks: project.tasks.map(item => item.id === task.id ? { ...item, lastOutput: reply.text.slice(0, 2000),
+    ...(item.reviewStatus === 'awaiting-input' && { reviewStatus: '', reviewNote: '' }) } : item) });
+  hub.projects.markExecution?.({ projectId: project.id, taskId: task.id }, run.apiAttemptId, 'received', reply.ts || view.updatedAt);
   return complete(hub, project.id, task.id);
 }
 

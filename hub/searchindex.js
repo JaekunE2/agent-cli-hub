@@ -10,9 +10,23 @@ const CACHE_FILE = path.join(__dirname, '.search-cache.json.gz');
 const { counters: codexCounters } = require('./codex-token-events');
 const CACHE_VER = 11;
 const { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork } = require('./chat-work-result');
+const { progressTranscript } = require('./chat-progress-transcript');
 const { unwrapChatPrompt } = require('./project-prompt');
+const { fingerprint } = require('./project-history');
+
+function userRecord(raw) {
+  const text = unwrapChatPrompt(raw);
+  if (text.length < 24000) return { text };
+  const marker = text.match(/\[스케줄 실행 ID: [\w-]+\]\s*$/)?.[0].trim();
+  return { text: text.slice(0,24000), promptDigest: fingerprint(text), ...(marker && { scheduleMarker: marker }) };
+}
 
 const emptyTokens = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
+// Empty session counters also start at zero. Preserve explicit zero usage from a provider.
+function markReportedZero(tokens, usage) {
+  if (!tokens.total && (usage.total_tokens === 0 || (usage.input_tokens === 0 && usage.output_tokens === 0))) tokens.reported = true;
+  return tokens;
+}
 function normalizeTokens(t) {
   if (!t || typeof t !== 'object') return emptyTokens();
   const input = Math.max(0, Number(t.input) || 0);
@@ -150,7 +164,7 @@ function codexLine(e) {
     const [rawIn, cached, cacheWrite, output] = codexCounters(u, pl.info.last_usage_includes_reasoning);
     const input = Math.max(0, rawIn - cached);
     const total = Number(u.total_tokens) || (rawIn + output);
-    return { tokens: normalizeTokens({ input, output, cacheRead: cached, cacheWrite, total }) };
+    return { tokens: markReportedZero(normalizeTokens({ input, output, cacheRead: cached, cacheWrite, total }), u) };
   }
   if (e.type === 'event_msg' && pl.type === 'error' && /usage limit|rate limit|429/i.test(pl.message || '')) return { limit: { ts: e.timestamp, text: String(pl.message).slice(0, 200) } };
   if (e.type !== 'response_item') return {};
@@ -209,6 +223,7 @@ const AGY_ROOTS = ['antigravity', 'antigravity-cli', 'antigravity-ide']
   .map(name => path.join(require('os').homedir(), '.gemini', name, 'brain'));
 const isAgyFile = (f) => /[\\/]\.system_generated[\\/]logs[\\/]transcript(?:_full)?\.jsonl$/i.test(f);
 const agyIdOf = (f) => path.basename(path.resolve(path.dirname(f), '..', '..'));
+const transcriptId = file => isCodexFile(file) ? codexIdOf(file) : isAgyFile(file) ? agyIdOf(file) : path.basename(file, '.jsonl');
 function agyUserText(raw) {
   let s = String(raw || '');
   const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(s);
@@ -271,11 +286,14 @@ class SearchIndex {
       if (j.v === CACHE_VER) {
         for (const d of j.docs) {
           if (Array.isArray(d.msgs)) {
+            // Re-index only legacy transcripts which may contain clipped user input.
+            if (d.msgs.some(m => m.role === 'user' && m.text?.length === 24000 && !m.promptDigest) &&
+                d.file && fs.existsSync(d.file)) { this.dirty = true; continue; }
             for (const m of d.msgs) {
               if (m?.role === 'user' && typeof m.text === 'string' && m.text.startsWith('Read the entire UTF-8 file at "')) {
                 const unwrapped = unwrapChatPrompt(m.text);
                 if (unwrapped !== m.text) {
-                  m.text = unwrapped.slice(0, 24000);
+                  Object.assign(m, userRecord(unwrapped));
                   this.dirty = true;
                 }
               }
@@ -307,7 +325,7 @@ class SearchIndex {
     zlib.gzip(raw, (err, buf) => { if (!err) fs.writeFile(CACHE_FILE, buf, () => {}); });
   }
 
-  watchFiles() {
+  watchFiles(onTranscript) {
     const roots = [this.root, this.codexRoot, ...[].concat(this.agyRoot || [])].filter(Boolean);
     const pending = new Set();
     const watches = new Map();
@@ -316,9 +334,18 @@ class SearchIndex {
       timer = null;
       const batch = [...pending];
       pending.clear();
+      const notified = new Set();
       for (const file of batch) {
         const full = isAgyFile(file) && path.join(path.dirname(file), 'transcript_full.jsonl');
-        await this.updateFile(full && fs.existsSync(full) ? full : file).catch(() => {});
+        const target = full && fs.existsSync(full) ? full : file;
+        try {
+          await this.updateFile(target);
+          const id = transcriptId(target);
+          if (!notified.has(id) && this.docs.has(id)) {
+            notified.add(id);
+            onTranscript?.(id);
+          }
+        } catch { /* A subsequent change or reconciliation retries this file. */ }
       }
       this.save();
     };
@@ -339,6 +366,13 @@ class SearchIndex {
           watcher.on('error', () => { watcher.close(); watches.delete(root); });
         } catch { /* Reconnect on the next reconciliation. */ }
       }
+      return () => {
+        clearTimeout(timer);
+        timer = null;
+        pending.clear();
+        for (const watcher of watches.values()) watcher.close();
+        watches.clear();
+      };
     };
   }
 
@@ -398,9 +432,11 @@ class SearchIndex {
   async readFileUpdate(file, { codexAnswers = false, workResults = false } = {}) {
     const codex = isCodexFile(file);
     const agy = !codex && isAgyFile(file);
-    const id = codex ? codexIdOf(file) : agy ? agyIdOf(file) : path.basename(file, '.jsonl');
+    const id = transcriptId(file);
     let st; try { st = await fs.promises.stat(file); } catch { return; }
     let doc = this.docs.get(id);
+    // Upgrade only cached active Codex turns that used a single SMART cursor.
+    if (codex && doc?._smart && !doc._smart.ids) doc = null;
     if (codex && codexAnswers && doc && !doc.codexAnswers) doc = null;
     if (workResults && doc && !doc.workIndexed) doc = null;
     const bestMtime = (d, stMs) => {
@@ -436,9 +472,13 @@ class SearchIndex {
     await new Promise((resolve) => {
       const stream = fs.createReadStream(file, { start: doc.offset, end: end - 1 });
       let rest = Buffer.alloc(0), consumed = doc.offset;
+      const smart = progressTranscript(doc,this.onChatProgress);
       const pushMsg = (msg) => {
-        const raw = msg.role === 'user' ? unwrapChatPrompt(msg.text) : msg.text;
-        const text = String(raw || '').slice(0, 24000);
+        if (msg.role === 'user') {
+          doc.msgs.push({ ...msg, ...userRecord(String(msg.text || '')) });
+          return;
+        }
+        const text = String(msg.text || '').slice(0, 24000);
         const last = doc.msgs[doc.msgs.length - 1];
         if (last && last.role === 'assistant' && msg.role === 'assistant' && last.text === text) return;
         doc.msgs.push({ ...msg, text });
@@ -453,6 +493,7 @@ class SearchIndex {
         let e; try { e = JSON.parse(lineBuf.toString('utf8')); } catch { return; }
         const p = e.payload || {};
         if ((e.type === 'turn_context' || p.type === 'task_started') && p.turn_id && p.turn_id !== doc._codexTurn) {
+          if (doc._smart?.turn && !doc._smart.waiting) smart.finish('unverified');
           doc._codexTurn = p.turn_id;
           doc._codexAnswer = null;
           doc._codexFinal = false;
@@ -460,6 +501,11 @@ class SearchIndex {
         }
         if (doc._work && lineBuf.length <= MAX_LINE && (!p.turn_id || p.turn_id === doc._codexTurn)) {
           codexEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
+        }
+        if (doc._smart && e.type === 'event_msg' && (!p.turn_id || p.turn_id === doc._codexTurn)) {
+          if (['task_complete','turn_complete'].includes(p.type)) smart.finish('done',doc._codexAnswer != null);
+          else if (p.type === 'turn_aborted') smart.finish('stopped');
+          else if (p.type === 'error' && !p.will_retry) smart.finish('failed');
         }
         if (e.type === 'event_msg' && p.type === 'task_complete' && p.turn_id && p.turn_id === doc._codexTurn && doc._codexAnswer != null) {
           doc.msgs[doc._codexAnswer].codexTurnId = p.turn_id;
@@ -485,6 +531,11 @@ class SearchIndex {
         if (r.limit) doc.limit = r.limit;
         if (r.tokens && r.tokens.total >= (doc.tokens?.total || 0)) doc.tokens = r.tokens;
         if (!r.msg) return;
+        if (p.type === 'message') {
+          r.msg.text = r.msg.role === 'user' ? smart.user(r.msg.text) : smart.assistant(r.msg.text,e.timestamp);
+          if (!r.msg.text.trim()) return;
+        }
+        if (p.type === 'function_call' && p.name === 'request_user_input') smart.wait();
         if (r.msg.role === 'assistant' && !r.msg.text.startsWith('⚙')) doc.limit = null;
         if (r.msg.role === 'user' && !doc.firstPrompt) {
           const clean = cleanPromptTitle(unwrapChatPrompt(r.msg.text));
@@ -513,11 +564,17 @@ class SearchIndex {
         const completed = doc._work && lineBuf.length <= MAX_LINE
           && agyEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
         const r = agyLine(e);
+        if (r.msg?.role === 'user') r.msg.text = smart.user(r.msg.text);
+        if (r.msg?.role === 'assistant' && e.source === 'MODEL') {
+          r.msg.text = smart.assistant(r.msg.text);
+          if (!r.msg.text.trim()) delete r.msg;
+        }
         if (e.type === 'PLANNER_RESPONSE' && Array.isArray(e.tool_calls)) {
           const reason = e.tool_calls.find(tool => tool.name === 'finish')?.args?.reason;
-          if (typeof reason === 'string') doc._agyWorkReason = reason.slice(0, 4000);
+          if (typeof reason === 'string') doc._agyWorkReason = smart.assistant(reason).slice(0,4000);
         }
         if (completed) {
+          smart.finish('done',doc._agyWorkAnswer != null || !!doc._agyWorkReason?.trim());
           doc.completedReply=String(consumed);
           const result = finishWork(doc._work, consumed);
           if (result) {
@@ -540,7 +597,7 @@ class SearchIndex {
             cacheRead: Math.max(prev.cacheRead, r.tokStep.cacheRead),
             cacheWrite: Math.max(prev.cacheWrite, r.tokStep.cacheWrite),
           };
-          doc.tokens = recomputeTokensFromMap(doc._tokMap);
+          doc.tokens = markReportedZero(recomputeTokensFromMap(doc._tokMap), e.message?.usage || e);
         }
         if (r.settingsNote) doc.msgs.push({ role: 'assistant', text: r.settingsNote, ts: e.created_at });
         if (!r.msg) return;
@@ -593,15 +650,28 @@ class SearchIndex {
             cacheRead: Math.max(prev.cacheRead, Number(u.cache_read_input_tokens) || 0),
             cacheWrite: Math.max(prev.cacheWrite, Number(u.cache_creation_input_tokens) || 0),
           };
-          doc.tokens = recomputeTokensFromMap(doc._tokMap);
+          doc.tokens = markReportedZero(recomputeTokensFromMap(doc._tokMap), e.message?.usage || e);
         }
-        const text = textOf(e.message?.content);
+        let content = e.message?.content;
+        if (doc._smart && e.type === 'assistant' && !e.isApiErrorMessage) {
+          if (typeof content === 'string') content = smart.assistant(content);
+          else if (Array.isArray(content)) content = content.map(block => {
+            if (block.type === 'tool_use' && block.name === 'AskUserQuestion') smart.wait();
+            return block.type === 'text' ? {...block,text:smart.assistant(block.text)} : block;
+          });
+        }
+        let text = textOf(content);
+        if (e.type === 'user' && !e.isCompactSummary && !isNoise(text)) text = smart.user(text);
+        if (e.type === 'assistant' && doc._smart) {
+          if (e.isApiErrorMessage || e.error || e.apiErrorStatus) smart.finish('failed');
+          else if (e.message?.stop_reason === 'end_turn') smart.finish('done',!!text.trim());
+        }
         // usage-limit state: set by a 429 error turn, cleared by the next real reply
         if (e.type === 'assistant') {
           if (e.error === 'rate_limit' || e.apiErrorStatus === 429) doc.limit = { ts: e.timestamp, text: (text || '').slice(0, 200) };
           else if (!e.isApiErrorMessage && text) doc.limit = null;
         }
-        if (!text) return;
+        if (!text?.trim()) return;
         if (isNoise(text)) {
           const cmdNote = claudeCommandNote(text);
           if (cmdNote) doc.msgs.push({ role: 'assistant', text: cmdNote, ts: e.timestamp });
@@ -641,7 +711,7 @@ class SearchIndex {
     this.building = (async () => {
       let complete = true;
       const files = await this.listFilesAsync(() => { complete = false; });
-      const live = new Set(files.map((f) => (isCodexFile(f) ? codexIdOf(f) : isAgyFile(f) ? agyIdOf(f) : path.basename(f, '.jsonl'))));
+      const live = new Set(files.map(transcriptId));
       if (complete) for (const [id, doc] of this.docs) {
         if (!live.has(id) && !fs.existsSync(doc.file)) { this.docs.delete(id); this.dirty = true; }
       }
@@ -663,7 +733,7 @@ class SearchIndex {
       .map((d) => ({ sessionId: d.id, agent: d.agent || 'claude', cwd: d.cwd, title: d.title, firstPrompt: d.firstPrompt, mtime: d.mtime, lastUserAt: d.lastUserAt || 0, auto: !!d.auto }));
   }
 
-  search(q, { role = 'all', limitSessions = 60, perSession = 6, includeAuto = false, cwd = '', agent = '', hidden = new Set() } = {}) {
+  search(q, { role = 'all', limitSessions = 60, perSession = 6, session = '', after = -1, includeAuto = false, cwd = '', agent = '', hidden = new Set() } = {}) {
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length) return [];
     const results = [];
@@ -671,7 +741,7 @@ class SearchIndex {
     // A query that looks like a session id (or its prefix) finds that session itself.
     const idTerms = terms.filter((t) => /^[0-9a-f][0-9a-f-]{5,35}$/.test(t));
     const idHits = [];
-    if (idTerms.length) {
+    if (idTerms.length && !session) {
       for (const d of this.docs.values()) {
         if (!hidden.has(d.id) && idTerms.some((t) => d.id.startsWith(t))) {
           idHits.push({ sessionId: d.id, agent: d.agent || 'claude', auto: !!d.auto, title: d.title, firstPrompt: d.firstPrompt, cwd: d.cwd, mtime: d.mtime,
@@ -680,7 +750,7 @@ class SearchIndex {
       }
     }
     for (const d of this.docs.values()) {
-      if (hidden.has(d.id) || (d.auto && !includeAuto)) continue;
+      if ((session && d.id !== session) || hidden.has(d.id) || (d.auto && !includeAuto)) continue;
       if (agent && (d.agent || 'claude') !== agent) continue;
       if (cwdLow && !(d.cwd || '').toLowerCase().includes(cwdLow)) continue;
       const meta = `${d.title || ''} ${d.cwd || ''}`.toLowerCase();
@@ -695,7 +765,7 @@ class SearchIndex {
         if (!terms.every((t) => low.includes(t) || meta.includes(t))) continue;
         if (!terms.some((t) => low.includes(t))) continue;
         total++;
-        if (hits.length < perSession) hits.push({ i, role: m.role, ts: m.ts, snippet: snippet(m.text, low, terms) });
+        if (i > after && hits.length < perSession) hits.push({ i, role: m.role, ts: m.ts, snippet: snippet(m.text, low, terms) });
       }
       if (total) results.push({ sessionId: d.id, agent: d.agent || 'claude', auto: !!d.auto, title: d.title, firstPrompt: d.firstPrompt, cwd: d.cwd, mtime: d.mtime, total, hits });
     }

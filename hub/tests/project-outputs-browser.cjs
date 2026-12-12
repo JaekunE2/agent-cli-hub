@@ -26,10 +26,17 @@ async function checkHarness(page, fixture) {
   await page.goto(url + '/#projects:' + project.id + ':board');
   await openHarness();
   assert.equal(await model.inputValue(), 'legacy-model');
+  assert.ok(await page.locator('#hrSaveBtn').isDisabled());
   await model.fill('edited-model');
+  const pick = page.locator('[data-hr-pick-role]');
+  await pick.selectOption('test');
+  await pick.selectOption('plan');
+  assert.equal(await model.inputValue(), 'edited-model');
   await adapterTab.click();
   assert.equal(await rules.inputValue(), 'legacy rules');
+  assert.equal(await page.locator('#hrSaveBtn').innerText(), '수정한 1개 저장');
   await rules.fill('edited rules');
+  assert.equal(await page.locator('#hrSaveBtn').innerText(), '수정한 2개 저장');
   await roleTab.click();
   const before = stored();
   const success = page.getByText(/Role · 에이전트 하네스를 (저장했습니다|기본값으로 복원했습니다)/);
@@ -45,7 +52,11 @@ async function checkHarness(page, fixture) {
       assert.deepEqual(stored(), before);
     }
   } finally { fs.rmdirSync(harnessPath + '.tmp'); }
+  const saving = page.waitForRequest(r => r.url().endsWith('/api/projects/harness') && r.method() === 'POST');
   await submit('#hrSaveBtn', 200);
+  const patch = (await saving).postDataJSON();
+  assert.deepEqual(Object.keys(patch.roles), ['plan']);
+  assert.deepEqual(Object.keys(patch.adapters), ['codex']);
   await drawer.waitFor({ state: 'detached' });
   assert.equal(stored().roles.plan.model, 'edited-model');
   assert.equal(stored().adapters.codex.rules, 'edited rules');

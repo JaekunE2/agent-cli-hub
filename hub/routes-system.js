@@ -85,7 +85,10 @@ function createSystemRoutes(hub) {
       const payload = (t) => {
         const oc = config.operator || {};
         const chat = hub.operatorApiChat?.();
+        const base = Number(chat ? chat.updatedAt : t?.lastCheckAt || t?.meta?.spawnedAt);
+        const every = Number(oc.checkEveryMin ?? 180);
         return ({
+        nextCheckDue: every > 0 && base > 0 ? base + every * 60000 : null,
         enabled: oc.enabled !== false,
         agent: ['claude', 'codex', 'agy', 'local'].includes(oc.agent) ? oc.agent : 'claude',
         serverId: oc.serverId || '',
@@ -1199,7 +1202,12 @@ function createSystemRoutes(hub) {
     if (p === '/api/vault/import' && req.method === 'POST') {
       const b = await body(req);
       const r = unifiedVault.importFromCli(b);
-      if (b.sync) { unifiedVault.syncToClis(); r.cliData = unifiedVault.inspectCli(b.cli); r.state = unifiedVault.getState(); }
+      if(b.sync){
+        const selected=b.skills?.length && !b.rules?.length && !b.mcps?.length && !b.importHarness;
+        const {state,report}=unifiedVault.syncToClis({partial:true,...(selected?{onlySkills:b.skills}:{})});
+        r.cliData=unifiedVault.inspectCli(b.cli);
+        r.state=state; r.report=report;
+      }
       send(res, 200, r);
       return true;
     }
@@ -1212,20 +1220,28 @@ function createSystemRoutes(hub) {
       send(res, 200, { ok: true, dir });
       return true;
     }
+    if (p === '/api/vault/gather' && req.method === 'GET') {send(res,200,unifiedVault.gatherFromClis({preview:true}));return true;}
     if (p === '/api/vault/gather' && req.method === 'POST') { send(res, 200, { ok: true, ...unifiedVault.gatherFromClis() }); return true; }
     if (p === '/api/vault/autoload' && req.method === 'POST') { const b = await body(req); send(res, 200, { ok: true, state: unifiedVault.setAutoLoad(b.enabled) }); return true; }
     if (p === '/api/vault/sync' && req.method === 'POST') { send(res, 200, { ok: true, ...unifiedVault.syncToClis(await body(req)) }); return true; }
     if (p === '/api/vault/skill' && req.method === 'POST') {
       const b = await body(req);
       let st = b.action === 'delete' ? unifiedVault.deleteSkill(b.name) : unifiedVault.saveSkill(b);
-      if (b.sync) { unifiedVault.syncToClis(); st = unifiedVault.getState(); }
+      if (b.sync && b.action!=='delete') st=unifiedVault.syncToClis({partial:true,onlySkills:[b.name]}).state;
       send(res, 200, { ok: true, state: st });
+      return true;
+    }
+    if(p==='/api/vault/mcp/check' && req.method==='POST'){
+      const b=await body(req);
+      const check=await unifiedVault.checkSavedMcp(String(b.name||''));
+      send(res,200,{ok:true,check});
       return true;
     }
     if (p === '/api/vault/mcp' && req.method === 'POST') {
       const b = await body(req);
-      let st = b.action === 'delete' ? unifiedVault.deleteMcp(b.name) : unifiedVault.saveMcp(b);
-      if (b.sync) { unifiedVault.syncToClis(); st = unifiedVault.getState(); }
+      let st = b.action === 'delete' ? unifiedVault.deleteMcp(b.name)
+        : b.action==='targets' ? unifiedVault.updateMcpTargets(b) : unifiedVault.saveMcp(b);
+      if (b.sync) st=unifiedVault.syncToClis({partial:true}).state;
       send(res, 200, { ok: true, state: st });
       return true;
     }
@@ -1236,7 +1252,7 @@ function createSystemRoutes(hub) {
       else if (b.action === 'save-rule') st = unifiedVault.saveRule(b);
       else if (b.action === 'delete-rule') st = unifiedVault.deleteRule(b.name);
       else { send(res, 400, { error: '알 수 없는 harness action입니다.' }); return true; }
-      if (b.sync) { unifiedVault.syncToClis(); st = unifiedVault.getState(); }
+      if (b.sync) st=unifiedVault.syncToClis({partial:true}).state;
       send(res, 200, { ok: true, state: st });
       return true;
     }

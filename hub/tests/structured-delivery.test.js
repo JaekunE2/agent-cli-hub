@@ -58,6 +58,8 @@ test('a changed model and a restarted uncertain session cannot receive a delayed
   }};
   await assert.rejects(deliver(chats,servers,chats.load(id),{...send,effort:'high'}),/설정이 변경/);
   assert.equal(calls.length,0);
+  await assert.rejects(deliver(chats,{},chats.load(id),send),/설정이 변경/);
+  send.settingsRevision=chats.view(chats.load(id)).settingsRevision;
   const opened=deliver(chats,{},chats.load(id),send);
   const reopened=create();
   await assert.rejects(deliver(reopened,{},reopened.load(id),{...send,action:'queue',deliveryId:randomUUID()}),/이전 실행/);

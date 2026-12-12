@@ -43,7 +43,7 @@ function openChatHandoff({ target, sessionId, termId }) {
   dialog.setAttribute('aria-labelledby', 'handoff-title');
   dialog.innerHTML = `<form>
     <h3 id="handoff-title">${toApi ? 'API로 이어가기' : 'CLI로 이어가기'}</h3>
-    <p>같은 작업 폴더와 최근 대화를 새 세션에 이어갑니다.${toApi ? ' 이후 요청에서 선택한 서버에 대화 내용이 전달됩니다.' : ''}</p>
+    <p>같은 작업 폴더와 최근 대화를 새 세션에 이어갑니다.${toApi ? ' 선택한 서버로 대화·첨부 내용과 도구 결과를 보냅니다.' : ''}</p>
     ${toApi ? '<label>서버<select name="server" required></select></label><label>모델<select name="model" required></select></label>'
       : '<label>CLI<select name="agent" required><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="agy">Antigravity</option></select></label>'}
     <p role="status" data-handoff-status></p>
@@ -77,7 +77,7 @@ function openChatHandoff({ target, sessionId, termId }) {
   dialog.showModal();
   if (toApi) void api(localServerApi, { requireOk: true }).then(({ servers = [] }) => {
     if (!dialog.open) return;
-    server.replaceChildren(...servers.map(item => new Option(item.label || item.id, item.id)));
+    server.replaceChildren(...servers.map(item => new Option(localServerName(item), item.id)));
     server.onchange = () => {
       const item = servers.find(entry => entry.id === server.value);
       model.replaceChildren(...(item?.models || []).map(id => new Option(id, id)));
@@ -97,23 +97,29 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   dialog.id = 'local-run-settings';
   dialog.setAttribute('aria-label', '실행 설정');
   dialog.innerHTML = `<form class="run-settings-inline">
+    <p class="muted" data-run-current></p>
     <label>서버 <select name="server" required disabled></select></label>
     <label>모델 <select name="model" required disabled></select></label>
     <label>추론 성능 <select name="effort" aria-label="추론 성능" required disabled></select></label>
     <button type="button" class="ghost btn-sm" data-run-sandbox>실행 환경</button>
     <button type="button" class="ghost btn-sm" data-run-cli>CLI로 이어가기</button>
-    <button type="button" class="ghost btn-sm" data-run-close>취소</button>
-    <button type="submit" class="primary btn-sm" disabled>적용</button>
     <p data-run-lock role="status" hidden></p>
     <label><input type="checkbox" name="fullFolderAccess"> 전체 로컬 폴더 접근</label>
+    <p class="muted">켜면 현재 작업 폴더 밖의 파일도 읽고 수정할 수 있습니다. 삭제 승인 설정은 별도로 적용됩니다.</p>
     <label>추가 작업 폴더 <textarea name="workspaceDirs" rows="2" placeholder="절대 경로를 한 줄에 하나씩"></textarea></label>
-    <p data-run-history hidden>다음 요청부터 기존 대화 기록이 선택한 서버로 전송됩니다.</p>
-    <p role="status" data-run-status></p>
+    <p data-run-history></p>
+    <div class="chat-settings-actions">
+      <span role="status" data-run-status></span>
+      <button type="button" class="ghost btn-sm" data-run-close>취소</button>
+      <button type="submit" class="primary btn-sm" disabled>적용</button>
+    </div>
   </form>`;
   composer.before(dialog);
+  button.setAttribute('aria-controls', dialog.id);
   button.setAttribute('aria-expanded', 'true');
   const close = () => {
     dialog.remove();
+    button.removeAttribute('aria-controls');
     button.setAttribute('aria-expanded', 'false');
     button.focus({ preventScroll: true });
   };
@@ -121,7 +127,7 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   $('[data-run-sandbox]', dialog).onclick = event => openSandboxDialog(event.currentTarget, chat.id);
   const cli = $('[data-run-cli]', dialog);
   cli.onclick = () => openChatHandoff({ target: 'cli', sessionId: chat.id });
-  dialog.onkeydown = event => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
+  dialog.onkeydown = event => { if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && !applying) { event.preventDefault(); close(); } };
   $('[data-run-close]', dialog).focus({ preventScroll: true });
 
   const form = $('form', dialog);
@@ -140,6 +146,7 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     server.disabled = model.disabled = applying || !!reason || !ready;
     effort.disabled = submit.disabled = applying || !!reason || !configured;
     cli.disabled = fullFolderAccess.disabled = applying || !!reason;
+    $('[data-run-close]', form).disabled = applying;
     workspaceDirs.disabled = fullFolderAccess.disabled || fullFolderAccess.checked;
   };
   dialog._syncRunSettings = updateControls;
@@ -175,7 +182,7 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   const loadModels = () => {
     const entry = servers.find(item => item.id === server.value);
     fill(model, (entry?.models || []).map(id => [id, id]), server.value === currentServer ? chat.account : '');
-    $('[data-run-history]', dialog).hidden = server.value === currentServer;
+    $('[data-run-history]', dialog).textContent = entry ? localServerName(entry) + ' · 다음 요청부터 이 서버로 대화·첨부 내용과 도구 결과를 보냅니다.' : '';
     void loadEfforts();
   };
   server.onchange = loadModels;
@@ -201,14 +208,15 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   try {
     ({ servers } = await api(localServerApi, { requireOk: true }));
     if (!dialog.isConnected) return;
-    fill(server, servers.map(item => [item.id, item.label || item.id]), currentServer);
+    $('[data-run-current]', form).textContent = '현재 · ' + [servers.find(s => s.id === currentServer)?.label || currentServer, chat.account, localEffortLabels[chat.effort] || chat.effort].filter(Boolean).join(' · ');
+    fill(server, servers.map(item => [item.id, localServerName(item)]), currentServer);
     ready = !!server.value;
     updateControls();
     loadModels();
   } catch (error) { notice.textContent = error.message; }
 }
 
-async function viewStructuredChat({ id, cwd = '', agent = '', group = '' }) {
+async function viewStructuredChat({ id, cwd = '', agent = '', group = '', preferredAccount = '' }) {
   const gen = viewGen, view = $('#view');
   setBar('<h2>구조화 채팅</h2>');
   view.innerHTML = '<div class="empty" role="status">대화를 불러오는 중…</div>';
@@ -255,6 +263,8 @@ async function viewStructuredChat({ id, cwd = '', agent = '', group = '' }) {
         ${selectOptions(chats.map(chat => ({ id: chat.id, label: chat.title || '새 대화' })))}</select></label>
       <span role="status"></span></form>`;
     const form = $('form', view), status = $('[role=status]', form);
+    if (preferredAccount && accounts.some(item=>item.id===preferredAccount)) form.elements.account.value = preferredAccount;
+    else if (preferredAccount) status.textContent = '이 채팅에서 사용할 계정을 다시 선택하세요.';
     if (!accounts.length) status.textContent = '이 CLI에 등록되었거나 현재 활성인 계정을 확인하세요.';
     form.elements.history.onchange = event => {
       if (event.target.value) select({ kind: 'structured', id: event.target.value });
@@ -272,24 +282,140 @@ async function viewStructuredChat({ id, cwd = '', agent = '', group = '' }) {
   } catch (error) { if (gen === viewGen) view.textContent = error.message; }
 }
 
+function bindNewLocalSession(d, changed) {
+  const root = $('#nLocalOptions',d);
+  const server = $('[data-local-server]',root), model = $('[data-local-model]',root), effort = $('[data-local-level]',root);
+  const status = $('output',root), label = $('summary b',root);
+  const saved = localRunPreference();
+  let servers, version = 0, ready = false;
+  const fill = (control,options,preferred) => {
+    control.replaceChildren(...options.map(([key,name])=>new Option(name,key)));
+    if (options.some(([key])=>key===preferred)) control.value = preferred;
+  };
+  const summarize = () => {
+    label.textContent = [server,model,effort].map(s=>s.selectedOptions[0]?.text).filter(Boolean).join(' · ');
+    changed();
+  };
+  const levels = async () => {
+    const seq = ++version;
+    ready = false;
+    effort.replaceChildren();
+    summarize();
+    status.textContent = '추론 옵션 확인 중…';
+    try {
+      const query = new URLSearchParams({server:server.value,model:model.value});
+      const data = await api(localServerApi+'?'+query,{requireOk:true});
+      if (seq!==version || !d.isConnected) return;
+      const current = server.value===saved.serverId && model.value===saved.account;
+      fill(effort,data.efforts.map(id=>[id,localEffortLabels[id] || id]),current ? saved.effort : 'auto');
+      ready = !!effort.value;
+      status.textContent = ready ? '' : '이 모델의 추론 옵션을 확인하세요.';
+      summarize();
+    } catch (error) {
+      if (seq===version) { status.textContent = error.message; root.open = true; }
+    }
+  };
+  const models = () => {
+    const list = servers.find(item=>item.id===server.value)?.models;
+    if (!list?.length) return;
+    fill(model,list.map(id=>[id,id]),saved.serverId===server.value ? saved.account : '');
+    void levels();
+  };
+  server.onchange = models;
+  model.onchange = levels;
+  effort.onchange = summarize;
+  const load = async () => {
+    ready = false;
+    servers = [];
+    server.replaceChildren();
+    model.replaceChildren();
+    effort.replaceChildren();
+    changed();
+    $('[data-local-register]',root).hidden = true;
+    status.textContent = '서버 목록 확인 중…';
+    try {
+      const r = await api(localServerApi,{requireOk:true});
+      if (!d.isConnected) return;
+      servers = r.servers.filter(item=>item.models?.length);
+      if (!servers.length) {
+        root.open = true;
+        status.textContent = '사용할 서버와 모델을 먼저 등록하세요.';
+        $('[data-local-register]',root).hidden = false;
+        return;
+      }
+      fill(server,servers.map(item=>[item.id,localServerName(item)]),saved.serverId);
+      models();
+    } catch (e) { status.textContent = e.message; root.open = true; }
+  };
+  $('[data-local-register]',root).onclick = () => {
+    const panel = openDrawer({title:'로컬 LLM 서버',bodyHTML:'<div data-local-settings></div>',width:640,focus:true,onClose:()=>{ servers = null; load(); }});
+    mountLocalServerSettings($('[data-local-settings]',panel));
+  };
+  $('[data-local-reload]',root).onclick = () => { version++; load(); };
+  return {
+    show() { if (!servers) { servers = []; void load(); } },
+    params: () => ready ? {serverId:server.value,account:model.value,effort:effort.value} : null
+  };
+}
+
+function localServerName(item) {
+  if (!item) return '';
+  let host = '';
+  try { host = new URL(item.url).host; } catch {}
+  return [item.label || item.id, host].filter(Boolean).join(' · ');
+}
+function localApprovalSummary(host) {
+  const cmd = $('[data-local-setting=autoApproveCommands]', host);
+  const del = $('[data-local-setting=autoApproveDeletes]', host);
+  const box = $('[data-local-approval]', host);
+  if (cmd.dataset.unknown || del.dataset.unknown) { box.textContent = '승인 정책을 확인할 수 없습니다.'; return; }
+  const always = [], auto = [];
+  (cmd.checked && del.checked ? auto : always).push('명령 실행');
+  (del.checked ? auto : always).push('파일 삭제');
+  box.innerHTML = `<div><b>매번 확인</b> · ${always.join(', ') || '없음'}</div><div><b>자동 허용</b> · ${auto.join(', ') || '없음'}</div>
+    ${cmd.checked && !del.checked ? '<span>명령으로 파일을 삭제할 수 있어, 삭제 자동 승인이 꺼져 있으면 명령도 확인합니다.</span>' : ''}`;
+}
+
 async function mountLocalServerSettings(host) {
-  const paint = ({ servers, settings }) => {
-    host.innerHTML = `<ul>${servers.map(server => `<li>${esc(server.label)} · ${esc(server.url)}
-      ${server.id === 'default' ? '' : `<button type="button" class="ghost btn-sm" data-remove-server="${esc(server.id)}">제거</button>`}</li>`).join('')}</ul>
-      <p class="ums">대화 내용과 도구 결과가 선택한 서버로 전송됩니다. 신뢰하는 서버만 등록하세요. 네트워크 연결에는 HTTPS 또는 SSH 터널을 사용하세요.</p>
+  const badge = $('[data-local-count]', host.closest('.settings-group') || host);
+  const paint = ({ servers = [], settings, perf = {}, compatibility }) => {
+    if (badge) badge.textContent = servers.length ? `등록 ${servers.length}개` : '미설정';
+    host.innerHTML = `<b>대화별 서버 · 실행 설정에서 선택</b>
+      <p class="ums">선택한 서버로 대화·첨부 내용과 도구 결과를 보냅니다. 신뢰하는 서버만 등록하고 네트워크 연결에는 HTTPS 또는 SSH 터널을 사용하세요.</p>
+      <ul class="local-hosts">${servers.map(server => `<li><span><b>${esc(localServerName(server))}</b><small role="status" data-local-health>연결 미확인</small></span>
+        <button type="button" class="btn-sm" data-check-connection="${esc(server.id)}">연결 확인</button>
+        ${server.id === 'default' ? '' : `<button type="button" class="ghost btn-sm" data-remove-server="${esc(server.id)}">제거</button>`}</li>`).join('') || '<li>등록된 서버 없음</li>'}</ul>
+      <b>공통 실행 설정 · 모든 로컬 LLM 대화</b>
       <label class="row"><input type="checkbox" data-local-setting="limitRounds" ${settings?.limitRounds ? 'checked' : ''} ${typeof settings?.limitRounds !== 'boolean' ? 'disabled' : ''}> 모델 처리 라운드 제한 (24회)</label>
-      <label class="row"><input type="checkbox" data-local-setting="autoApproveCommands" ${settings?.autoApproveCommands ? 'checked' : ''} ${typeof settings?.autoApproveCommands !== 'boolean' ? 'disabled' : ''}> 로컬 LLM 명령 실행 자동 승인</label>
-      <label class="row"><input type="checkbox" data-local-setting="autoApproveDeletes" ${settings?.autoApproveDeletes ? 'checked' : ''} ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'disabled' : ''}> 로컬 LLM 삭제 자동 승인</label>
-      <p class="muted">명령은 파일을 삭제할 수 있으므로 자동 실행에는 두 자동 승인 옵션이 모두 필요합니다.</p>
+      <label class="row"><input type="checkbox" data-local-setting="autoApproveCommands" ${typeof settings?.autoApproveCommands !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveCommands ? 'checked' : ''} ${typeof settings?.autoApproveCommands !== 'boolean' ? 'disabled' : ''}> 명령 실행 자동 승인</label>
+      <label class="row"><input type="checkbox" data-local-setting="autoApproveDeletes" ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveDeletes ? 'checked' : ''} ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'disabled' : ''}> 파일 삭제 자동 승인</label>
+      <div class="settings-summary" data-local-approval aria-live="polite"></div>
       <form class="chat-me-bar">
         <label class="chat-me-field">서버 이름 <input name="label" maxlength="80" required></label>
         <label class="chat-me-field">API 주소 <input name="url" type="url" placeholder="http://127.0.0.1:11434" maxlength="512" required></label>
         <button type="submit" class="primary btn-sm">서버 추가</button>
-      </form><p class="ums" role="status"></p>`;
-    const form = $('form', host), status = $('[role=status]', host);
+      </form><p class="ums" role="status" data-local-status></p>`;
+    const form = $('form', host), status = $('[data-local-status]', host);
+    localApprovalSummary(host);
+    for (const test of host.querySelectorAll('[data-check-connection]')) {
+      test.onclick = async () => {
+        const result = $('[data-local-health]', test.closest('li'));
+        test.disabled = true;
+        result.textContent = '확인 중…';
+        try {
+          const query = new URLSearchParams({ server: test.dataset.checkConnection, models: '1' });
+          const data = await api(localServerApi + '?' + query, { requireOk:true });
+          result.textContent = data.models?.length ? `연결 확인됨 · 모델 ${data.models.length}개` : '모델 없음';
+        } catch (e) { result.textContent = e.message; }
+        finally { test.disabled = false; }
+      };
+    }
+
+    if (compatibility) mountLocalCompatibility(host, servers.filter(server => server.models?.length), perf);
     async function save(body, checkbox) {
       const controls = [...host.querySelectorAll('button, [data-local-setting]')].filter(control => !control.disabled);
       controls.forEach(control => { control.disabled = true; });
+      if (checkbox) localApprovalSummary(host);
       status.textContent = checkbox ? '설정 저장 중' : '서버 확인 중';
       try {
         const data = await api(localServerApi, { method: 'POST', body, requireOk: true });
@@ -298,13 +424,18 @@ async function mountLocalServerSettings(host) {
           status.textContent = '설정을 저장했습니다.';
         } else {
           paint(data);
-          $('[role=status]', host).textContent = '서버 목록을 저장했습니다.';
+          if (body.action === 'remove') {
+            const next = $('form', host);
+            next.elements.label.value = form.elements.label.value;
+            next.elements.url.value = form.elements.url.value;
+          }
+          $('[data-local-status]', host).textContent = '서버 목록을 저장했습니다.';
           void refreshOverview();
         }
       } catch (error) {
         if (checkbox) checkbox.checked = checkbox.defaultChecked;
         status.textContent = error.message;
-      } finally { controls.forEach(control => { control.disabled = false; }); }
+      } finally { controls.forEach(control => { control.disabled = false; }); if (checkbox) localApprovalSummary(host); }
     }
     for (const checkbox of host.querySelectorAll('[data-local-setting]')) {
       const action = { limitRounds: 'round-limit', autoApproveCommands: 'command-auto-approve',
@@ -315,10 +446,58 @@ async function mountLocalServerSettings(host) {
       event.preventDefault();
       void save({ action: 'add', label: form.elements.label.value, url: form.elements.url.value });
     };
-    host.querySelectorAll('[data-remove-server]').forEach(button => { button.onclick = () => save({ action: 'remove', id: button.dataset.removeServer }); });
+    host.querySelectorAll('[data-remove-server]').forEach(button => { button.onclick = async () => {
+      const id = button.dataset.removeServer;
+      if (await confirmHubAction({title:'서버 등록 제거',target:localServerName(servers.find(x => x.id === id)),detail:'Hub의 서버 목록에서 제거합니다. 연결된 대화가 있으면 유지됩니다.',action:'제거'})) save({action:'remove', id});
+    }; });
   };
   try { paint(await api(localServerApi, { requireOk: true })); }
-  catch (error) { host.textContent = error.message; }
+  catch (error) { if (badge) badge.textContent = '확인 필요'; host.textContent = error.message; }
+}
+
+function mountLocalCompatibility(host, servers, perf) {
+  if (!servers.length) return;
+  const box = document.createElement('div');
+  host.append(box);
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    box.textContent = '호환성 검사는 Hub가 설치된 PC에서 시작하세요.';
+    return;
+  }
+  box.innerHTML = `<div class="chat-me-bar">
+    <label class="chat-me-field">서버 <select data-check-server></select></label>
+    <label class="chat-me-field">모델 <select data-check-model></select></label>
+    <button type="button" class="ghost btn-sm" data-check-tools>호환성 검사</button>
+  </div><div class="ums">선택한 서버의 모델에 예제만 보냅니다. 실제 파일 변경이나 명령 실행은 없습니다.</div>
+  <div role="status" class="ums"></div>`;
+  const server = $('[data-check-server]', box), model = $('[data-check-model]', box);
+  const button = $('button', box), output = $('[role=status]', box);
+  server.replaceChildren(...servers.map(s => new Option(s.label, s.id)));
+  model.onchange = () => { output.textContent = ''; };
+  server.onchange = () => {
+    const { models, id } = servers[server.selectedIndex];
+    model.replaceChildren(...models.map(name => new Option(name, name)));
+    if (models.includes(perf[id]?.model)) model.value = perf[id].model;
+    model.onchange();
+  };
+  server.onchange();
+  button.onclick = async () => {
+    const body = { action: 'compatibility', id: server.value, model: model.value };
+    server.disabled = model.disabled = button.disabled = true;
+    output.textContent = '도구 호출 검사 중… 단계당 15초, 전체 최대 60초';
+    try {
+      const { steps } = await api(localServerApi, { method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(65000) });
+      const labels = { read_file: '읽기', search: '검색', write_file: '쓰기', apply_patch: '패치', run_command: '명령', verify: '결과 재확인' };
+      const states = {
+        ok: '성공', unsupported: '미지원 · 도구 호출 없음', wrongTool: '오류 · 다른 도구 선택',
+        invalidArgs: '오류 · 인수 형식', mismatch: '오류 · 예제와 불일치', format: '오류 · 응답 형식',
+        length: '오류 · 출력 한도', server: '오류 · 모델 응답 실패', connection: '오류 · 서버 연결 실패',
+        timeout: '오류 · 시간 초과', skipped: '건너뜀', http: '오류 · HTTP',
+      };
+      output.textContent = steps.map(s => labels[s.name] + ' ' + states[s.status] + (s.http ? ' ' + s.http : '')).join(' / ');
+    } catch (error) {
+      output.textContent = error.name === 'TimeoutError' ? '검사 시간 초과' : error.message;
+    } finally { server.disabled = model.disabled = button.disabled = false; }
+  };
 }
 
 function structuredFileResults(results) {
@@ -328,19 +507,45 @@ function structuredFileResults(results) {
   return `<details${failed ? ' open' : ''}><summary>${failed ? '파일 변경 성공 기록 없음' : '파일 도구 실행 결과'}</summary><ul>${rows}</ul></details>`;
 }
 
-function structuredToolRows(tools) {
+function structuredToolRows(tools, asParts = false) {
   const labels = { running: '실행 중', done: '완료', failed: '실패', stopped: '중단', reused: '이전 결과 사용' };
   const reasons = { unavailable: '등록되지 않은 도구', denied: '승인되지 않은 호출', execution: '도구 실행 오류',
     arguments: '도구 입력 형식 오류', 'not-found': '파일 또는 폴더를 찾을 수 없음', access: '경로에 접근할 수 없음' };
   const alternatives = { open_file: 'read_file', apply_patch: 'edit_file' };
-  return (tools || []).map(({ name, outcome, reason, detail: recordedDetail }) => {
+  const rows = (tools || []).map(({ name, outcome, reason, detail: recordedDetail }) => {
     const alternative = reason === 'unavailable' && Object.hasOwn(alternatives, name) ? ' · ' + alternatives[name] + ' 사용' : '';
-    const detail = (reasons[reason] || (outcome === 'failed' ? reasons.execution : '')) + alternative;
+    const recovery = {denied:'승인 상태 확인', arguments:'입력값 확인', 'not-found':'작업 폴더와 경로 확인', access:'접근 권한 확인'};
+    const detail = (reasons[reason] || (outcome === 'failed' ? reasons.execution : '')) + alternative +
+      (outcome === 'failed' && recovery[reason] ? ' · ' + recovery[reason] : '');
     const tone = outcome === 'failed' ? 'lim' : outcome === 'done' ? 'ok' : outcome === 'running' ? 'warn' : '';
     return `<li><div class="structured-tool-line"><code>${esc(name)}</code><span class="badge ${tone}">${labels[outcome] || '실행 중'}</span></div>
       ${detail ? '<span class="structured-tool-detail">' + esc(detail) + '</span>' : ''}
       ${recordedDetail ? '<details><summary>오류 상세</summary><pre class="structured-tool-detail" tabindex="0" role="region" aria-label="도구 오류 상세">' + esc(recordedDetail.replace(/\x1b\[[0-9;]*m/g, '')) + '</pre></details>' : ''}</li>`;
-  }).join('');
+  });
+  return asParts ? rows : rows.join('');
+}
+
+function liveToolParts(chat) {
+  const all = chat.tools || [];
+  if (all.length < 5 && !(chat.toolCount > 5)) return structuredToolRows(all, true);
+  const active = all.filter(t => t.outcome === 'running');
+  const failed = all.filter(t => t.outcome === 'failed');
+  const rest = all.filter(t => !['running','failed'].includes(t.outcome));
+  const stopped = rest.filter(t=>t.outcome==='stopped').length;
+  const completed = Math.max(0, (chat.toolFinished ?? rest.length + failed.length) - failed.length - stopped);
+  const parts = [`<li class="tool-tally">완료 ${completed} · 실패 ${failed.length}${stopped ? ` · 중단 ${stopped}` : ''} · 실행 중 ${active.length}</li>`,
+    ...structuredToolRows([...active, ...failed], true)];
+  if (rest.length) parts.push(`<li><details data-recent-tools><summary>최근 처리 내역 ${rest.length}건</summary>
+    <ul class="structured-tool-list">${structuredToolRows(rest)}</ul></details></li>`);
+  return parts;
+}
+
+function structuredFailure(error, index) {
+  const text = String(error).trim();
+  const lead = text.split('\n')[0].slice(0, 130);
+  return `<div class="request-failure"><p role="status">요청 실패 · ${esc(lead)}</p>
+    ${text !== lead ? `<details><summary>전체 오류 보기</summary><pre>${esc(text)}</pre></details>` : ''}
+    ${index >= 0 ? `<button type="button" class="ghost btn-sm" data-structured-retry="${index}">요청 수정 후 분기</button>` : ''}</div>`;
 }
 
 function structuredToolHistory(tools) {
@@ -362,9 +567,9 @@ function structuredToolHistory(tools) {
 function structuredMessageActions(index, message) {
   const buttons = [
     ['quote', '이 메시지 참조', ICO.reply],
-    ...(message.role === 'user' ? [['edit', '메시지 수정 후 재실행', ICO.edit]] : []),
+    ...(message.role === 'user' ? [['edit', '수정 후 새 분기에서 재실행', ICO.edit]] : []),
     ['fork', '이 지점에서 분기 만들기', ICO.branch],
-    ['copy', '이 메시지 복사', ICO.copy],
+    ['copy', message.role === 'user' ? '내 메시지 복사' : '답변 복사', ICO.copy],
   ];
   return '<span class="msg-acts">' + buttons.map(([action, label, icon]) =>
     `<button class="ghost icon-btn btn-sm" type="button" data-structured-msg="${index}" data-msg-action="${action}"
@@ -372,7 +577,7 @@ function structuredMessageActions(index, message) {
 }
 
 function structuredAssistant(agent, name, body, live = false, metaHtml = '', index) {
-  return `<div class="msg assistant${live ? ' msg-live' : ''}"${index === undefined ? '' : ` data-structured-row="${index}"`}><div class="msg-av">${agentIcon(agent)}</div>
+  return `<div class="msg assistant${live ? ' msg-live' : ''}"${index === undefined ? '' : ` data-structured-row="${index}" data-feed-reply`}><div class="msg-av">${agentIcon(agent)}</div>
     <div class="msg-col"><div class="msg-hd"><span class="w-role" title="${esc(name)}">${esc(name)}</span>
       ${live ? '<span class="chat-working-pill"><span data-structured-live role="status"></span><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}</div>
       <div class="msg-bubble"${live ? ' hidden' : ''}>${body}</div>${metaHtml}</div></div>`;
@@ -381,23 +586,22 @@ function structuredAssistant(agent, name, body, live = false, metaHtml = '', ind
 function mountStructuredChat(view, gen, chat) {
   chat.partial ||= '';
   const label = structuredLabels[chat.agent] || '에이전트', id = chat.id;
+  const parent = chat.branch;
   const chatName = () => chat.agent === 'local' ? chat.account || label : label;
-  setBar(`<h2>${esc(chat.title || label + ' 채팅')}</h2><button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
-    <button class="ghost btn-sm" type="button" data-structured-verify>동작 검증</button>
-    <button class="ghost btn-sm" type="button" data-structured-device>테스트 기기</button>
-    ${chat.agent === 'local' ? `<button class="ghost danger icon-btn btn-sm" type="button" data-delete-local-chat aria-label="대화 삭제" title="대화 삭제">${ICO.trash}</button>` : ''}`);
+  const destination = () => [chat.serverLabel || chat.serverId, chatName(), chat.cwd].filter(Boolean).join(' · ');
+  setBar(`<h2>${sessionTitleHTML(chat.title || label + ' 채팅')}</h2><button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
+    <button class="ghost btn-sm" type="button" data-structured-verify aria-haspopup="menu">개발 도구</button>`);
   $('[data-structured-list]', $('#bar')).onclick = () => select({ kind: 'structured', agent: chat.agent, cwd: chat.cwd, group: chat.group });
   const verify=$('[data-structured-verify]', $('#bar'));
-  verify.onclick=()=>openSessionVerification(id);
-  const remove = $('[data-delete-local-chat]', $('#bar'));
-  if (remove) remove.onclick = () => hideRecentRecord(id, remove, chat);
+
+  const local = chat.agent === 'local';
   view.innerHTML = `<div class="chat-split api-chat-workspace"><div class="chat-shell" data-link-cwd="${esc(chat.cwd)}">
-    <div class="chat-scroll"><div class="chat" data-structured-messages></div>
+    <div class="chat-scroll"><h2 class="sr-only">대화 내용</h2><div class="chat" data-structured-messages></div>
       <div class="chat-bottom-float" hidden><button type="button" class="scroll-bottom-btn" aria-label="대화 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
     </div>
     <div class="chat-reply-bar">
       <div class="chat-conn-bar"><span class="chat-conn-pill" title="${esc(chat.cwd)}">${agentIcon(chat.agent)}<span data-structured-model>${esc(chatName())}</span></span>
-        ${chat.agent === 'local' ? '<label>추론 성능 <select data-local-effort></select></label>' : ''}</div>
+        ${chat.agent === 'local' ? '<label><span>추론 성능</span> <select aria-label="추론 성능" data-local-effort></select></label>' : ''}</div>
       <div class="chat-me-bar" role="status" data-structured-status></div>
       <div class="chat-me-bar" data-structured-prompt hidden></div>
       <div class="chat-queue-panel" data-structured-queue aria-label="메시지 전송 대기열" hidden></div>
@@ -420,16 +624,26 @@ function mountStructuredChat(view, gen, chat) {
       <button type="button" class="pv-rail-btn" data-pv-side="refs" aria-pressed="false" aria-label="산출물">${ICO.clip}</button>
     </nav>` : ''}
     </div>`;
+  const progressView = window.ChatProgress?.mount($('.chat-shell',view),{sessionId:id});
   const host = $('[data-structured-messages]', view), status = $('[data-structured-status]', view);
+  if (parent?.parentSessionId && Number.isInteger(parent.atIndex)) {
+    const back = document.createElement('button');
+    back.className = 'ghost btn-sm chat-parent';
+    back.textContent = '← 원본 · ' + (parent.parentTitle || recentSession(parent.parentSessionId)?.title || parent.parentSessionId) + ' · #' + (parent.atIndex + 1);
+    back.title = back.textContent;
+    back.onclick = () => select({ kind: 'structured', id: parent.parentSessionId });
+    $('.chat-scroll', view).before(back);
+  }
   const prompt = $('[data-structured-prompt]', view), form = $('form', view), input = $('textarea', form);
   const send = $('.chat-send-btn', form), stop = $('[data-structured-stop]', form);
-  if(chat.cwd && typeof openPreviewLab==='function' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
-    verify.textContent='개발 도구';
-    verify.setAttribute('aria-haspopup','menu');
-    const scope={sid:id};
-    verify.onclick=()=>openMoreMenu(verify,[
-      {label:'동작 검증',onClick:()=>openSessionVerification(id)},
-      {label:'화면 실행 및 검증',onClick:()=>openPreviewLab(scope)},
+  const canRun = chat.cwd && typeof openPreviewLab === 'function' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  const scope = {sid:id};
+  verify.onclick = () => openMoreMenu(verify, [
+    {label:'저장된 검증 보기',onClick:()=>openSessionVerification(id)},
+    {label:'테스트 기기',onClick:()=>openAndroidTestDevice(file => attached.addFiles([file]))},
+    ...(canRun ? [
+      {label:'새 화면 실행 및 검증',onClick:()=>openPreviewLab(scope)},
+      {divider:true},
       {label:'여러 에이전트로 비교',onClick:()=>openProjectCandidates(null,null,scope,input.value.trim(),comparisonSent)},
       {label:'독립 브랜치에서 새 작업',onClick:async()=>{
         if(!confirm('현재 브랜치의 마지막 커밋에서 별도 작업 폴더와 세션을 만들까요? 저장소의 미커밋 변경은 포함되지 않습니다.'))return;
@@ -444,25 +658,37 @@ function mountStructuredChat(view, gen, chat) {
           toast(workspace.branch+'에서 시작했습니다.');
         } catch(e){toast([workspace?.cwd,e.message].filter(Boolean).join(' · '),6000,'danger');}
       }},
-    ]);
-  }
+    ] : []),
+    {divider:true},
+    local && {label:'이 대화 삭제',tone:'danger',icon:ICO.trash,disabled:posting || working(),onClick:()=>hideRecentRecord(id,verify,chat)},
+  ]);
   const comparisonSent=text=>{
     if(gen!==viewGen || !text || input.value.trim()!==text || quoted || attached.snapshot().length)return;
     inputHistory?.sent(text,{preserveNewerDraft:true});
-    input.value='';
+    ChatFeed.clearSent(input, host);
     render();
   };
   const suggestComparison=chat.cwd && typeof candidateSuggestion==='function' ? candidateSuggestion(form,()=>({sid:id}),comparisonSent) : null;
   const effort = $('[data-local-effort]', view);
   const queuePanel = $('[data-structured-queue]', view);
   const scroll = host.parentElement, bottom = $('.chat-bottom-float', scroll);
-  const syncBottom = () => { bottom.hidden = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 48; };
-  scroll.onscroll = syncBottom;
-  $('button', bottom).onclick = () => { scroll.scrollTop = scroll.scrollHeight; syncBottom(); };
+  const follow = ChatFeed.follow(scroll, input, bottom);
+  const parts = [];
+  const historyKey = 'api-page:' + id;
+  const savedRow = ChatFeed.position('api:' + id)?.anchor?.id;
+  let firstRow = Math.min(ChatFeed.position(historyKey) ?? Infinity,
+    savedRow == null ? Infinity : Math.max(0, Number(savedRow) - 20), Math.max(0, chat.messages.length - 120));
+  let replies = 0;
+  let dirtyFrom = Infinity;
   let queueSignature, shownTools, quoted, branching = false;
   const quoteBar = $('[data-structured-quote]', view);
   const jumpToQuote = quote => {
     const index = quote.id ? chat.messages.findIndex(message => message.id === quote.id) : quote.index;
+    if (index >= 0 && index < firstRow) {
+      dirtyFrom = firstRow = Math.max(0, index - 20);
+      ChatFeed.remember(historyKey, firstRow);
+      render();
+    }
     const row = $(`:scope > [data-structured-row="${index}"]`, host);
     if (!row) return toast('원본 메시지를 찾을 수 없습니다.');
     row.scrollIntoView({ block: 'nearest' });
@@ -470,12 +696,14 @@ function mountStructuredChat(view, gen, chat) {
     setTimeout(() => row.classList.remove('msg-jump-flash'), 1400);
   };
   const quotePreview = $('[data-structured-quote-text]', view);
+  const syncQuote = window.messageQuote.controls(quoteBar,quotePreview,input);
   const setQuote = value => {
     quoted = value ? { ...value, ...window.messageQuote.normalize(value.text) } : null;
     quoteBar.hidden = !value;
     quotePreview.textContent = quoted ?
-      `#${quoted.index + 1} 참조 · ${quoted.truncated ? '2,400자까지 전송 · ' : ''}“${quoted.text.replace(/\s+/g, ' ').slice(0, 160)}”` : '';
+      `#${quoted.index + 1} ${chat.messages[quoted.index]?.role === 'user' ? '나' : chat.messages[quoted.index]?.model || label} 참조 · ${quoted.truncated ? '2,400자까지 전송 · ' : ''}“${quoted.text.replace(/\s+/g, ' ').slice(0, 160)}”` : '';
     quotePreview.title = quoted?.text || '';
+    syncQuote();
     input.focus({ preventScroll: true });
   };
   quotePreview.onclick = () => { if (quoted) jumpToQuote(quoted); };
@@ -530,23 +758,20 @@ function mountStructuredChat(view, gen, chat) {
     finally { pendingReferences.delete(key); if (form.isConnected) render(); }
   };
   attachFileInput($('.chat-shell', view), null, chat.cwd, { onFiles: attached.addFiles, onPaths: attached.addPaths });
-  $('[data-structured-device]', $('#bar')).onclick = () => openAndroidTestDevice(file => attached.addFiles([file]));
   bindFilePick(form, null, chat.cwd, { onFiles: attached.addFiles });
   const working = () => ['working', 'waiting', 'stopping'].includes(chat.status);
-  const cursor = () => ({ after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
+  const settingsVersion = () => chat.agent === 'local' ? { settingsRevision: chat.settingsRevision || 0 } : {};
+  const cursor = () => ({ ...settingsVersion(), after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
   function applyUpdate(update) {
     const { messagesFrom, messages, completedFrom, partialFrom, partial, ...fields } = update;
     const incremental = Number.isInteger(messagesFrom);
-    const keep = incremental ? messagesFrom : messages.length < rendered ? 0 : rendered;
-    if (keep < rendered) {
-      errorNode?.remove();
-      errorNode = null;
-      rendered = keep;
-      const lastKept = keep ? $(`:scope > [data-structured-row="${keep - 1}"]`, host) : null;
-      while (host.lastChild && host.lastChild !== lastKept) host.lastChild.remove();
-      partialNode = null;
-      shownPartial = '';
+    // The cursor can advance during a selection. Only reconcile the DOM once it ends.
+    let keep = incremental ? messagesFrom : 0;
+    if (!incremental) {
+      while (keep < Math.min(chat.messages.length, messages.length) &&
+        JSON.stringify(chat.messages[keep]) === JSON.stringify(messages[keep])) keep++;
     }
+    dirtyFrom = Math.min(dirtyFrom, keep);
     if (!incremental) {
       Object.assign(chat, update, { partial: partial || '', prompt: update.prompt || null });
       return;
@@ -569,7 +794,13 @@ function mountStructuredChat(view, gen, chat) {
       do {
         const update = await structuredGet({ id, ...cursor(), wait: working() ? '1' : '0' }, signal);
         if (signal.aborted || gen !== viewGen) return;
+        const previous = chat.settingsRevision;
         if (update.changed !== false) applyUpdate(update);
+        if (chat.agent === 'local' && previous !== chat.settingsRevision) {
+          $('[data-structured-model]', view).textContent = chatName();
+          loadEffort();
+          toast('다른 화면에서 실행 설정이 변경됐습니다. 서버·모델과 폴더 접근 범위를 확인하세요.');
+        }
         render();
         if (update.changed === undefined) {
           if (working()) updateTimer = setTimeout(() => { updateTimer = null; void listen(); }, 650);
@@ -579,8 +810,8 @@ function mountStructuredChat(view, gen, chat) {
     } catch (error) {
       if (gen !== viewGen || signal.aborted) return;
       status.classList.remove('sr-only');
-      status.textContent = error.message;
-      if (partialNode) $('[data-structured-live]', partialNode).textContent = error.message;
+      status.textContent = '연결 복구 중 · ' + error.message;
+      if (partialNode && !ChatFeed.locked(host)) $('[data-structured-live]', partialNode).textContent = status.textContent;
       updateTimer = setTimeout(() => { updateTimer = null; void listen(refresh); }, 1500);
     } finally {
       if (receiver?.signal === signal) receiver = null;
@@ -613,42 +844,75 @@ function mountStructuredChat(view, gen, chat) {
     let errorText;
     try {
       const message=action==='send'||action==='queue';
-      const body={action,id,...params};
+      if (message) await progressView?.ready();
+      const body={action,id,...settingsVersion(),...params};
       const next=action==='receipt'?await delivery.recover(params)
         : message && delivery?await delivery.send(body,{draft,attachments,reference}):await structuredPost(body,cursor());
       if (message || action==='receipt') inputHistory?.sent(draft, { preserveNewerDraft: true });
       if (gen !== viewGen) return;
       applyUpdate(next);
       if (message || action==='receipt') {
-        if (input.value.trim() === draft) input.value = '';
+        if (input.value.trim() === draft) ChatFeed.clearSent(input, host);
         attached.discard(attachments);
         if (reference && quoted === reference) setQuote(null);
         void refreshOverview();
       }
-    } catch (error) { errorText = error.message; }
+    } catch (error) {
+      errorText = error.message;
+      if (error.status === 409 && chat.agent === 'local' && gen === viewGen) {
+        const latest = await structuredGet({ id }).catch(() => null);
+        if (latest && gen === viewGen) {
+          applyUpdate(latest);
+          $('[data-structured-model]', view).textContent = chatName();
+          loadEffort();
+        }
+      }
+    }
     finally {
       posting = false;
       if (gen === viewGen) { render(); if (errorText) { status.classList.remove('sr-only'); status.textContent = errorText; } void listen(); }
     }
   };
-  function render() {
+  function updateDraft() {
     suggestComparison?.(input.value);
+    const busy = working();
+    const canQueue = chat.agent === 'local' && Number.isInteger(chat.toolSeq);
+    send.disabled = posting || (busy && !canQueue) || pendingReferences.size > 0
+      || attachmentLoading || attachmentFailed || (!input.value.trim() && !attachmentReady);
+  }
+  function render() {
+    updateDraft();
+    const paused = ChatFeed.defer(host, render);
+    if (!paused) renderMessages();
+    renderControls();
+  }
+  function renderMessages() {
+    if (dirtyFrom < rendered || rendered !== chat.messages.length) {
+      replies = chat.messages.filter(m => m.role === 'assistant').length;
+    }
+    const finish = follow('api:' + id, replies);
+    const changed = dirtyFrom < rendered;
+    if (changed) {
+      firstRow = Math.min(firstRow, Math.max(0, chat.messages.length - 120));
+      rendered = Math.max(firstRow, dirtyFrom);
+    }
+    dirtyFrom = Infinity;
     const showLive = working();
     const chatError = chat.agent === 'local' && chat.status === 'failed' ? chat.error || structuredStatus.failed : '';
-    if (errorNode && (!chatError || chatError !== errorNode.textContent || rendered !== chat.messages.length)) {
+    if (errorNode && (!chatError || chatError !== errorNode._failure || rendered !== chat.messages.length)) {
       errorNode.remove();
       errorNode = null;
     }
-    if (rendered < chat.messages.length || shownPartial !== chat.partial || !!partialNode !== showLive || !host.firstChild) {
-      const scroller = host.parentElement;
-      const stick = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 80;
+    if (changed || rendered < chat.messages.length || shownPartial !== chat.partial || !!partialNode !== showLive || !host.firstChild) {
       $(':scope > .empty', host)?.remove();
-      if (rendered < chat.messages.length || !showLive) {
+      if (changed || rendered < chat.messages.length || !showLive) {
         partialNode?.remove();
         partialNode = null;
-        const previous = chat.messages.slice(0, rendered).findLast(message => structuredMessageDay(message.ts));
+        rendered = Math.max(firstRow, rendered);
+        const previous = chat.messages.slice(firstRow, rendered).findLast(message => structuredMessageDay(message.ts));
         let lastDay = structuredMessageDay(previous?.ts);
-        host.insertAdjacentHTML('beforeend', chat.messages.slice(rendered).map((message, offset) => {
+        parts.length = rendered - firstRow;
+        parts.push(...chat.messages.slice(rendered).map((message, offset) => {
           const index = rendered + offset;
           const images = (message.imagePaths || []).map(path => `<span class="badge">${esc(path.split(/[\\/]/).pop())}</span>`).join(' ');
           const reply = message.text || '';
@@ -667,14 +931,17 @@ function mountStructuredChat(view, gen, chat) {
           const quote = message.quote ? { ...message.quote, index: message.quote.index + 1 } : legacy;
           const reference = quote ? window.messageQuote.html(quote, `data-structured-reference="${index}"`) : '';
           const displayed = legacy ? { ...message, text: legacy.rest } : message;
-          const body = `<div class="msg-body${message.role === 'assistant' ? ' md' : ''}">${reference}${origin}${structuredToolHistory(message.tools)}${completion || structuredMessageText(displayed, invalidReply ? '로컬 모델이 사용자에게 표시할 답변을 반환하지 않았습니다.' : '')}${images}${message.error ? '<p role="status">' + esc(message.error) + '</p>' : ''}${structuredFileResults(message.fileResults)}</div>`;
-          const timeHtml = structuredMessageTime(message.ts);
+          const body = `<div class="msg-body${message.role === 'assistant' ? ' md' : ''}">${reference}${origin}${structuredToolHistory(message.tools)}${completion || structuredMessageText(displayed, invalidReply ? '로컬 모델이 사용자에게 표시할 답변을 반환하지 않았습니다.' : '')}${images}${message.error ? structuredFailure(message.error, local ? chat.messages.findLastIndex((m, i) => i < index && m.role === 'user') : -1) : ''}${structuredFileResults(message.fileResults)}</div>`;
+          const timeHtml = (message.role === 'assistant' && !message.error && chat.status === 'done' && index === chat.messages.length - 1 ?
+            '<span class="ok">완료</span>' : '') + structuredMessageTime(message.ts);
           const actions = chat.agent === 'local' ? structuredMessageActions(index, message) :
             `<span class="msg-acts"><button class="ghost icon-btn btn-sm" type="button" data-structured-msg="${index}" data-msg-action="quote" title="이 메시지 참조" aria-label="이 메시지 참조">${ICO.reply}</button></span>`;
           const meta = timeHtml || actions ? '<div class="msg-meta">' + actions + timeHtml + '</div>' : '';
           return daySep + (message.role === 'assistant' ? structuredAssistant(chat.agent, message.model || label, body, false, meta, index)
             : `<div class="msg user" data-structured-row="${index}"><div class="msg-bubble">${body}</div>${meta}</div>`);
-        }).join(''));
+        }));
+        const earlier = firstRow && '<button class="ghost btn-sm" type="button" data-api-older>이전 메시지 더 보기</button>';
+        ChatFeed.patch(host, [earlier, ...parts]);
         rendered = chat.messages.length;
         hydrateSessionReferenceLinks(host);
         preview?.scanChatBlocks(host);
@@ -688,22 +955,21 @@ function mountStructuredChat(view, gen, chat) {
         }
         const body = $('.msg-body', partialNode);
         $('.msg-bubble', partialNode).hidden = !chat.partial && !chat.tools?.length;
-        if (chat.partial.startsWith(shownPartial)) body.append(document.createTextNode(chat.partial.slice(shownPartial.length)));
-        else body.textContent = chat.partial;
+        if (chat.partial !== shownPartial) {
+          if (chat.partial.startsWith(shownPartial)) body.append(document.createTextNode(chat.partial.slice(shownPartial.length)));
+          else body.textContent = chat.partial;
+        }
       }
       shownPartial = chat.partial;
       if (!host.firstChild) host.innerHTML = '<div class="empty">첫 메시지를 입력하세요.</div>';
-      if (stick) scroller.scrollTop = scroller.scrollHeight;
     }
     if (chatError && !errorNode && chat.messages.at(-1)?.error !== chatError) {
-      const scroller = host.parentElement;
-      const stick = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 80;
       host.insertAdjacentHTML('beforeend', '<div class="msg assistant"><div class="msg-bubble" role="status" data-structured-error></div></div>');
       errorNode = $('[data-structured-error]', host.lastElementChild);
-      errorNode.textContent = chatError;
+      errorNode.innerHTML = structuredFailure(chatError, chat.messages.findLastIndex(m => m.role === 'user'));
       // Track the message row separately from committed messages so retries can append in order.
       errorNode = errorNode.closest('.msg');
-      if (stick) scroller.scrollTop = scroller.scrollHeight;
+      errorNode._failure = chatError;
     }
     const text = chatError ? '' : chat.error || (chat.status === 'working' && localPhaseLabels[chat.phase]) || structuredStatus[chat.status] || '';
     if (partialNode) {
@@ -714,39 +980,55 @@ function mountStructuredChat(view, gen, chat) {
       $('.typing-dots', partialNode).hidden = chat.status !== 'working' && chat.status !== 'stopping';
       const tools = $('[data-live-tools]', partialNode);
       if (shownTools !== tools || tools.dataset.seq !== String(chat.toolSeq || 0)) {
-        const stick = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 80;
         shownTools = tools;
         tools.dataset.seq = String(chat.toolSeq || 0);
-        tools.innerHTML = structuredToolRows(chat.tools);
+        const expanded = tools.querySelector('li > details[data-recent-tools]')?.open;
+        ChatFeed.patch(tools, liveToolParts(chat));
+        if (expanded) {
+          const recent = $('[data-recent-tools]', tools);
+          if (recent) recent.open = true;
+        }
         tools.hidden = !chat.tools?.length;
         $('.msg-bubble', partialNode).hidden = !chat.partial && tools.hidden;
-        if (stick) scroll.scrollTop = scroll.scrollHeight;
       }
     }
-    syncBottom();
+    finish();
+  }
+  function renderControls() {
+    const showLive = working();
+    const pill = $('[data-structured-model]', view);
+    const endpoint = destination();
+    const short = !chat.messages.length && local ? endpoint : chatName();
+    if (pill.textContent !== short) pill.textContent = short;
+    if (pill.parentElement.title !== endpoint) pill.parentElement.title = endpoint;
+    pill.parentElement.classList.toggle('chat-empty-target', local && !chat.messages.length);
+    const text = (chat.agent === 'local' && chat.status === 'failed' ? chat.error || structuredStatus.failed : '') ||
+      chat.error || (showLive && localPhaseLabels[chat.phase]) || structuredStatus[chat.status] || '';
     const items = chat.queue || [];
-    const queueKey = JSON.stringify([showLive, posting, items.map(item => item.id)]);
+    const queueKey = JSON.stringify([showLive, posting, items.map(item => [item.id, item.text])]);
     if (queueSignature !== queueKey) {
       queueSignature = queueKey;
       queuePanel.hidden = !items.length;
-      queuePanel.innerHTML = items.length ? `<p data-queue-note>${showLive ? '완료 후 자동 전송 대기' : '전송 대기'}
+      const folded = items.length > 1 && queuePanel.dataset.expanded !== 'true';
+      if (!items.length) delete queuePanel.dataset.expanded;
+      queuePanel.toggleAttribute('data-folded', folded);
+      queuePanel.innerHTML = items.length ? `<p data-queue-note>${showLive ? '완료 후 자동 전송 대기' : '전송 대기'} · ${items.length}건
+        ${items.length > 1 ? `<button type="button" class="ghost btn-sm" data-queue-fold aria-expanded="${!folded}">${folded?'모두 보기':'접기'}</button>` : ''}
         ${!showLive ? '<button type="button" class="btn-sm" data-queue-action="queue-resume">이어서 보내기</button>' : ''}</p>
         <ol class="chat-queue-list">${items.map(item => `<li><div class="chat-queue-row">
           <span class="chat-queue-text">${esc(item.text.slice(0, 180))}</span>
-          <button type="button" class="ghost btn-sm" data-queue-action="queue-remove" data-id="${esc(item.id)}">취소</button></div></li>`).join('')}</ol>` : '';
+          <button type="button" class="ghost btn-sm" data-queue-action="queue-remove" aria-label="${esc(item.text.slice(0, 36) + ' 대기 취소')}" data-id="${esc(item.id)}">취소</button></div></li>`).join('')}</ol>` : '';
       for (const button of queuePanel.querySelectorAll('button')) button.disabled = posting;
     }
-    status.classList.toggle('sr-only', showLive || !text);
+    status.classList.toggle('sr-only', showLive || !text || chat.status === 'done' || (chat.agent === 'local' && chat.status === 'failed'));
     status.classList.toggle('status-label-green', !chat.error && chat.status === 'done');
     if (status.textContent !== text) status.textContent = text;
     const queued = chat.agent === 'local' && Number.isInteger(chat.toolSeq) && (showLive || items.length);
     send.setAttribute('aria-label', queued ? '대기 메시지 추가' : '대화 전송');
     send.title = queued ? '대기 메시지 추가' : '대화 전송';
     input.placeholder = queued ? '메시지를 입력하면 대기열에 추가됩니다' : '메시지 입력';
-    send.disabled = posting || (showLive && !queued) || pendingReferences.size > 0 || attachmentLoading || attachmentFailed || (!input.value.trim() && !attachmentReady);
     stop.hidden = !working();
     stop.disabled = posting || chat.status === 'stopping';
-    if (remove) remove.disabled = posting || showLive;
     $('[data-local-run-settings]', view)?._syncRunSettings?.();
     if (effort) effort.disabled = posting || working() || effort.options.length < 2;
     if (lastPrompt === chat.prompt?.id) return;
@@ -756,12 +1038,12 @@ function mountStructuredChat(view, gen, chat) {
     if (!chat.prompt) return;
     const { id: promptId, title, buttons, suggestions, secret } = chat.prompt;
     const caption = document.createElement('span');
-    caption.textContent = title;
+    caption.textContent = chat.prompt.queued ? '답장 접수 · 빈자리 대기' : title;
     prompt.append(caption);
     const reply = value => request('answer', { promptId, value });
     for (const { label, value } of [...buttons, ...(suggestions || [])]) {
       const button = document.createElement('button');
-      button.type = 'button'; button.className = 'ghost btn-sm'; button.textContent = label;
+      button.type = 'button'; button.className = 'ghost btn-sm'; button.textContent = chat.prompt.queued ? '답장 취소' : label;
       button.onclick = () => reply(value);
       prompt.append(button);
     }
@@ -777,7 +1059,7 @@ function mountStructuredChat(view, gen, chat) {
   }
   form.onsubmit = event => {
     event.preventDefault();
-    if (send.disabled) return;
+    if (send.disabled || slash?.dispatch()) return;
     const draft = input.value.trim(), files = attached.snapshot();
     const images = chat.agent === 'local' ? files.filter(file => !file.isDir && localImageFile.test(file.path)) : [];
     const reference = quoted;
@@ -796,7 +1078,7 @@ function mountStructuredChat(view, gen, chat) {
     if (branching) return;
     branching = true;
     try {
-      const next = await structuredPost({ action: text === undefined ? 'fork' : 'fork-replay', id, index, revision: chat.revision, text });
+      const next = await structuredPost({ action: text === undefined ? 'fork' : 'fork-replay', id, index, revision: chat.revision, ...settingsVersion(), text });
       if (gen !== viewGen) return;
       void refreshRecent(true);
       void refreshOverview();
@@ -804,11 +1086,30 @@ function mountStructuredChat(view, gen, chat) {
     } finally { branching = false; }
   };
   host.onclick = event => {
+    if (event.target.closest('[data-api-older]')) {
+      const anchor = host.querySelector('[data-structured-row]');
+      const top = anchor?.getBoundingClientRect().top;
+      firstRow = Math.max(0, firstRow - 120);
+      ChatFeed.remember(historyKey, firstRow);
+      dirtyFrom = firstRow;
+      render();
+      if (anchor?.isConnected) scroll.scrollTop += anchor.getBoundingClientRect().top - top;
+      return;
+    }
     const reference = event.target.closest('[data-structured-reference]');
     if (reference) {
       const message = chat.messages[Number(reference.dataset.structuredReference)];
       const legacy = !message?.quote && window.messageQuote.parse(message?.text || '');
       if (message?.quote || legacy) jumpToQuote(message.quote || { index: legacy.index - 1 });
+      return;
+    }
+    const retry = event.target.closest('[data-structured-retry]');
+    if (retry) {
+      const index = Number(retry.dataset.structuredRetry);
+      if (index < firstRow) jumpToQuote({index});
+      const edit = $(`[data-structured-msg="${index}"][data-msg-action="edit"]`,host);
+      if (edit) edit.click();
+      else toast('원본 요청을 찾을 수 없습니다.');
       return;
     }
     const button = event.target.closest('[data-structured-msg]');
@@ -818,7 +1119,7 @@ function mountStructuredChat(view, gen, chat) {
     const text = message.text || '';
     const report = error => toast(error.message, 4000, 'danger');
     switch (button.dataset.msgAction) {
-      case 'copy': void copyText(text); break;
+      case 'copy': void copyText(text, button); break;
       case 'quote': quoteMessage(index, window.messageQuote.selection(button.closest('[data-structured-row]'))); break;
       case 'fork': void forkAt(index).catch(report); break;
       case 'edit': {
@@ -827,6 +1128,7 @@ function mountStructuredChat(view, gen, chat) {
         const editor = document.createElement('form');
         editor.className = 'msg-edit-box';
         editor.innerHTML = `<textarea aria-label="수정할 메시지" maxlength="100000" required></textarea>
+          <p class="muted">원본은 그대로 두고 수정한 메시지로 새 분기를 시작합니다.</p>
           <div class="msg-edit-foot"><button type="button" class="ghost btn-sm" data-cancel-edit>취소</button>
           <button type="submit" class="primary btn-sm">분기해서 재실행</button></div>`;
         const original = [...bubble.children];
@@ -839,9 +1141,10 @@ function mountStructuredChat(view, gen, chat) {
           editor.remove();
           for (const node of original) node.hidden = false;
           button.focus({ preventScroll: true });
+          render();
         };
         $('[data-cancel-edit]', editor).onclick = cancel;
-        editor.onkeydown = ke => { if (ke.key === 'Escape') { ke.preventDefault(); cancel(); } };
+        editor.onkeydown = ke => { if (!ke.isComposing && ke.keyCode !== 229 && ke.key === 'Escape') { ke.preventDefault(); cancel(); } };
         editor.onsubmit = async e => {
           e.preventDefault();
           if (!field.value.trim()) return;
@@ -855,15 +1158,29 @@ function mountStructuredChat(view, gen, chat) {
     }
   };
   queuePanel.onclick = event => {
+    const toggle = event.target.closest('[data-queue-fold]');
+    if (toggle) {
+      const folded = queuePanel.toggleAttribute('data-folded');
+      queuePanel.dataset.expanded = toggle.ariaExpanded = String(!folded);
+      toggle.textContent = folded ? '모두 보기' : '접기';
+      return;
+    }
     const button = event.target.closest('[data-queue-action]');
     if (button) void request(button.dataset.queueAction, { queueId: button.dataset.id });
   };
-  input.oninput = render;
-  const inputHistory = chat.agent === 'local' ? window.bindPromptHistory?.(input, id, {
-    onChange: render,
+  const slash = local && typeof bindSlashPicker === 'function' ? bindSlashPicker(input, () => ({
+    agent: chat.agent, cwd: chat.cwd, sid: id,
+    openChatAction: action => {
+      if (action === 'android') return openAndroidTestDevice(file => attached.addFiles([file]));
+      if (action === 'settings' && runButton?.getAttribute('aria-expanded') === 'false') runButton.click();
+    },
+  }), () => form.requestSubmit(), {showButton:false, hubOnly:true}) : null;
+  input.oninput = updateDraft;
+  const inputHistory = window.bindPromptHistory?.(input, id, {
+    onChange: updateDraft,
     getHistory: () => chat.messages.filter(message => message.role === 'user' && !message.origin && message.text)
       .slice(-100).reverse().map(message => message.text),
-  }) : null;
+  });
   window.bindEnterSubmit(input, () => {
     if (!send.disabled) form.requestSubmit();
   });
@@ -876,6 +1193,11 @@ function mountStructuredChat(view, gen, chat) {
   function loadEffort() {
     const seq = ++effortRequest;
     const query = new URLSearchParams({ server: chat.serverId || 'default', model: chat.account });
+    if (!chat.messages.length) void api(localServerApi, {requireOk:true}).then(({servers}) => {
+      if (seq !== effortRequest || gen !== viewGen) return;
+      chat.serverLabel = servers?.find(s => s.id === (chat.serverId || 'default'))?.label;
+      renderControls();
+    }).catch(() => {});
     const options = values => {
       effort.replaceChildren(...values.map(value => new Option(localEffortLabels[value] || value, value)));
       effort.value = values.includes(chat.effort) ? chat.effort : 'auto';
@@ -897,27 +1219,29 @@ function mountStructuredChat(view, gen, chat) {
     runButton.title = '실행 설정 (서버 / 모델 / 추론 성능)';
     runButton.setAttribute('aria-label', '실행 설정');
     runButton.setAttribute('aria-expanded', 'false');
-    runButton.setAttribute('aria-controls', 'local-run-settings');
     const runLock = () => working() ? '작업 종료 후 설정을 변경할 수 있습니다.'
       : chat.queue?.length ? '대기 메시지를 처리하거나 취소한 뒤 설정을 변경할 수 있습니다.'
       : posting ? '요청 처리 중입니다.' : '';
-    runButton.onclick = () => openRunSettings({ ...chat, effort: effort.value }, runButton, form, runLock, async settings => {
-      stopReceiving();
-      posting = true;
-      render();
-      try {
-        const next = await structuredPost({ action: 'configure', id, revision: chat.revision, ...settings });
-        if (gen !== viewGen) return;
-        applyUpdate(next);
-        localRunPreference({ serverId: chat.serverId, account: chat.account, effort: chat.effort });
-        $('[data-structured-model]', view).textContent = chatName();
-        loadEffort();
-        void refreshOverview();
-      } finally {
-        posting = false;
-        if (gen === viewGen) { render(); void listen(true); }
-      }
-    });
+    runButton.onclick = () => {
+      const version = settingsVersion();
+      return openRunSettings({ ...chat, effort: effort.value }, runButton, form, runLock, async settings => {
+        stopReceiving();
+        posting = true;
+        render();
+        try {
+          const next = await structuredPost({ action: 'configure', id, revision: chat.revision, ...version, ...settings });
+          if (gen !== viewGen) return;
+          applyUpdate(next);
+          localRunPreference({ serverId: chat.serverId, account: chat.account, effort: chat.effort });
+          $('[data-structured-model]', view).textContent = chatName();
+          loadEffort();
+          void refreshOverview();
+        } finally {
+          posting = false;
+          if (gen === viewGen) { render(); void listen(true); }
+        }
+      });
+    };
     $('.chat-conn-bar', view).append(runButton);
   }
   render();

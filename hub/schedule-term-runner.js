@@ -64,7 +64,7 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
     const doc = (sessionId && hub.index?.get(sessionId)) || (term && hub.termDocOf?.(term));
     const messages = doc?.msgs || [];
     const at = messages.findLastIndex(message => message.role === 'user' &&
-      String(unwrapChatPrompt(message.text) || '').trimEnd().split(/\r?\n/).at(-1)?.trim() === runMarker(runId));
+      (message.scheduleMarker || String(unwrapChatPrompt(message.text) || '').trimEnd().split(/\r?\n/).at(-1)?.trim()) === runMarker(runId));
     if (at < 0) return {};
     const end = messages.findIndex((message, index) => index > at && message.role === 'user');
     const response = messages.slice(at + 1, end < 0 ? undefined : end).findLast(message => message.role === 'assistant' &&
@@ -329,6 +329,10 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
       return fallback?.cleanup?.(ids, before);
     },
   };
+  return withVerification(hub, runner);
+}
+
+function withVerification(hub, runner) {
   if (!hub.verifyProjectBehavior) return runner;
 
   const recover = runner.recover;
@@ -349,14 +353,22 @@ function createScheduleTermRunner({ getBaseUrl, getToken, hub, fallback, pollMs 
       return { ...result, outcome: 'failed', reason: status === 'fail' ? 'VERIFICATION_FAILED' : 'VERIFICATION_UNCONFIRMED',
         verificationStatus: status === 'fail' ? 'fail' : 'unknown', exitCode: 1, errorSummary: message };
     };
-    const previous = result.sessionId && hub.verificationRuns?.list(result.sessionId)
-      .find(run => run.scheduleRunId === id && run.automatic);
+    const history = target.appId ? hub.verificationRuns?.forApp(target.appId, target.primaryCwd)
+      : result.sessionId ? hub.verificationRuns?.list(result.sessionId) : undefined;
+    const previous = history?.find(run => run.scheduleRunId === id && run.automatic);
     if (previous) return { state: 'finished', result: finish(previous.status, previous.evidence?.summary || '자동 검증 결과를 확인할 수 없습니다.') };
-    if (!result.sessionId || !target.primaryCwd) return { state: 'finished', result: finish('unknown', '자동 검증에 연결할 대화나 작업 폴더가 없습니다.') };
+    if ((!target.appId && !result.sessionId) || !target.primaryCwd) return { state: 'finished', result: finish('unknown', '자동 검증에 연결할 대화나 작업 폴더가 없습니다.') };
     const check = { result };
     verifying.set(id, check);
-    void hub.verifyProjectBehavior(undefined, undefined, target.primaryCwd, target.verification,
-      { sid: result.sessionId, scheduleRunId: id, automatic: true })
+    const verify = async () => {
+      if (target.appId && await require('./app-verification').appRoot(hub, target.appId) !== target.primaryCwd) {
+        throw Error('검증할 앱 작업 폴더가 변경됐습니다.');
+      }
+      const scope = target.appId ? { appId:target.appId } : { sid:result.sessionId };
+      return hub.verifyProjectBehavior(undefined, undefined, target.primaryCwd, target.verification,
+        { ...scope, scheduleRunId: id, automatic: true });
+    };
+    void verify()
       .then(run => { check.result = finish(run.status, run.evidence?.summary || '자동 검증 결과를 확인할 수 없습니다.'); },
         error => { check.result = finish('unknown', error.message); })
       .finally(() => { check.done = true; });
@@ -370,4 +382,4 @@ function promptFor(spec) {
   return [String(spec.stdinText || '').trim(), refs].filter(Boolean).join('\n\n');
 }
 
-module.exports = { createScheduleTermRunner, findScheduleTerm };
+module.exports = { createScheduleTermRunner, findScheduleTerm, withVerification };

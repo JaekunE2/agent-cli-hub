@@ -25,7 +25,9 @@ async function handle(hub, appId, req, res, send) {
     const input = execute && await readVerificationBody(req, 4096);
     const cwd = await appRoot(hub, appId);
     if (execute) {
-      const { workspace, ...run } = await hub.verifyProjectBehavior(undefined, undefined, cwd, input, { appId });
+      const previous = input.previousId && hub.verificationRuns.forApp(appId, cwd).find(row => row.id === input.previousId);
+      const { workspace, ...run } = await hub.verifyProjectBehavior(undefined, undefined, cwd, input,
+        { appId, ...(previous?.scheduleRunId && { scheduleRunId: previous.scheduleRunId }) });
       send(res, 200, { run });
     } else {
       const runs = hub.verificationRuns.forApp(appId, cwd).map(({ workspace, ...run }) => run);

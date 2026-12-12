@@ -100,6 +100,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
     }
     const responses = {
       '/api/overview': { terms, consoles: [], live: [], consolesOff: true },
+      '/api/projects/leader': { turns: [] },
       '/api/recent': { sessions: sessions.filter(s => !store.hidden().has(s.sessionId)) }, '/api/research': {}, '/api/usage': { available: false },
       '/api/calendar': { items: [] }, '/api/gpu': { gpus: [] },
       '/api/transcript': { messages: [{ role: 'user', text: 'AGY test history' }, { role: 'assistant', text: 'History displayed' }], size: 2, total: 2 },

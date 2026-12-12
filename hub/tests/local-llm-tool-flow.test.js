@@ -34,6 +34,7 @@ test('local chat advertises tools and returns verified results through the model
     ['read_file', { path: file }, /original/],
     ['open_file', { path: file, line: '1', head: null }, /original/],
     ['read_files', { paths: [file] }, /original/],
+    ['read_files', { paths: [file], max_lines: 200 }, /original/],
     ['close_file', {}, /"openHandle":\s*false/],
     ['make_dir', { path: 'added' }, /added/],
     ['write_file', { path: file, content: 'stage one\n' }, /sample\.txt/],

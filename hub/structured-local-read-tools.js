@@ -29,7 +29,7 @@ function localReadTools(root, checkedPath) {
             truncated: lines.length > max_lines || excerpt.length > 1800 };
         } catch { return { path: typeof input === 'string' ? input.slice(0, 260) : '', error: 'File is unavailable for workspace reading' }; }
       }) };
-    }, 'Read excerpts of up to five workspace text files. Each excerpt is bounded.', schema({
+    }, 'Read up to five workspace text files. Omit max_lines for 80 lines, at most 160 lines and 1800 characters per file.', schema({
       paths: { type: 'array', items: str, minItems: 1, maxItems: 5 }, max_lines: { type: 'integer', minimum: 1, maximum: 160 },
     }, ['paths'])],
   };

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { validate } = require('./project-validation');
+const events = require('./project-events');
 const handoffPhases = ['waiting', 'delivered', 'confirmed', 'received'];
 const subChatReceiptAge = 30 * 24 * 60 * 60 * 1000;
 const unfinishedSubChat = turn => ['accepted', 'running'].includes(turn?.state);
@@ -66,7 +67,19 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     return true;
   };
   return {
-    list: () => read().projects.map((project) => ({
+    // All fields in one board response use the same revision, including newly observed runs.
+    board(pairs, liveResolver) {
+      const data = read();
+      this.remember(pairs, data);
+      return this.list(data).map(project => {
+        const { id } = project;
+        const link = data.links[id];
+        return { ...project, sessionIds: link?.ids || [], sessionRuns: this.sessionRuns(id, data),
+          attempts: this.attempts(id, data), tokens: this.tokenSummary(id, liveResolver, data),
+          subChats: link?.subChats || {}, resources: Array.isArray(link?.resources) ? link.resources : [] };
+      });
+    },
+    list: (data = read()) => data.projects.map((project) => ({
       ...project,
       tasks: (project.tasks || []).map((task) => {
         if (task.stage === 'review' && task.reviewPaused === undefined && ['rejected', 'error'].includes(task.reviewStatus)) {
@@ -80,12 +93,11 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     })),
     hidden: () => new Set(read().hidden),
     records: id => read().links[id]?.ids || [],
-    attempts(id) {
-      const data = read();
+    attempts(id, data = read()) {
       return (data.links[id]?.attempts || []).filter(a => !a.sessionId || !data.hidden.includes(a.sessionId));
     },
-    sessionRuns(id) {
-      const data = read(), link = data.links[id];
+    sessionRuns(id, data = read()) {
+      const link = data.links[id];
       const hidden = new Set(data.hidden);
       const subChats = new Set(Object.values(link?.subChats || {}).flat().map(chat => chat.sessionId));
       return (link?.ids || []).filter(sid => link.tasks?.[sid] && !subChats.has(sid) && !hidden.has(sid)).map(sessionId => ({
@@ -252,9 +264,9 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       if (add(data.hidden, id)) write(data);
     },
     // Persistent multi-CLI session & token ledger: switching a task's CLI NEVER discards prior CLI tokens.
-    remember(pairs) {
+    remember(pairs, data) {
       if (!pairs.length) return;
-      const data = read();
+      data ||= read();
       let changed = false;
       for (const { projectId, sessionId, taskId, version, agent, accountId, tokens, attempt } of pairs) {
         if (!sessionId && !attempt) continue;
@@ -301,10 +313,11 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
             agent: agent || prev?.agent || link.agents?.[sessionId] || 'unknown',
             accountId: accountId || prev?.accountId || link.accounts?.[sessionId] || null,
             ...merged,
+            ...(!merged.total && (tokens.reported || prev?.reported) ? { reported: true } : {}),
             updatedAt: Date.now(),
           };
           if (!prev
-            || prev.input !== nextEntry.input || prev.output !== nextEntry.output
+            || prev.reported !== nextEntry.reported || prev.input !== nextEntry.input || prev.output !== nextEntry.output
             || prev.cacheRead !== nextEntry.cacheRead || prev.cacheWrite !== nextEntry.cacheWrite
             || prev.total !== nextEntry.total || prev.taskId !== nextEntry.taskId || prev.agent !== nextEntry.agent) {
             ledger[sessionId] = nextEntry;
@@ -317,8 +330,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     },
     // Aggregate cumulative tokens across ALL CLIs (Claude / Codex / AGY / Cursor) ever used for a Project & each Task.
     // Also computes `rollupByTask`, which rolls every descendant subtask's tokens up to its ancestor/top-level tasks!
-    tokenSummary(projectId, liveResolver = null) {
-      const data = read();
+    tokenSummary(projectId, liveResolver = null, data = read()) {
       const link = data.links[projectId];
       const project = data.projects.find((p) => p.id === projectId);
       const total = emptyTok();
@@ -326,7 +338,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       const byTask = {};
       const byVersion = {};
       const rollupByTask = {};
-      if (!link) return { total, byAgent, byTask, byVersion, rollupByTask, sessions: 0 };
+      if (!link) return { total, byAgent, byTask, byVersion, rollupByTask, sessions: 0, unmeasured: 0 };
       const tasks = project?.tasks || [];
       const versionsByTask = new Map(tasks.map((task) => [task.id, task.version || '']));
       const allSids = new Set([...(link.ids || []), ...Object.keys(link.tokenLedger || {})]);
@@ -335,15 +347,18 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         const stored = link.tokenLedger?.[sid];
         const live = typeof liveResolver === 'function' ? liveResolver(sid) : null;
         const tok = mergeMonotonicTok(stored, live);
-        if (!tok.total) continue;
+        const tid = stored?.taskId || link.tasks?.[sid] || null;
+        const version = versionsByTask.get(tid) ?? link.versions?.[sid];
+        const entry = version === undefined ? null : (byVersion[version] ||= { total: emptyTok(), byAgent: {}, sessions: 0, unmeasured: 0 });
+        if (!tok.total && !stored?.reported && !live?.reported) {
+          if (entry) entry.unmeasured++;
+          continue;
+        }
         counted++;
         const ag = stored?.agent || link.agents?.[sid] || 'unknown';
-        const tid = stored?.taskId || link.tasks?.[sid] || null;
         addTok(total, tok);
         addTok(byAgent[ag] ||= emptyTok(), tok);
-        const version = versionsByTask.get(tid) ?? link.versions?.[sid];
-        if (version !== undefined) {
-          const entry = (byVersion[version] ||= { total: emptyTok(), byAgent: {}, sessions: 0 });
+        if (entry) {
           addTok(entry.total, tok);
           addTok(entry.byAgent[ag] ||= emptyTok(), tok);
           entry.sessions++;
@@ -409,7 +424,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         };
       }
 
-      return { total, byAgent, byTask, byVersion, rollupByTask, sessions: counted };
+      return { total, byAgent, byTask, byVersion, rollupByTask, sessions: counted, unmeasured: allSids.size - counted };
     },
     remove(id, revision) {
       const data = read();
@@ -424,26 +439,41 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       write(data);
       return link.ids.length;
     },
+    markExecution({ projectId, taskId }, runId, phase, at) {
+      const data = read();
+      const project = data.projects.find(p => p.id === projectId);
+      const task = project?.tasks.find(t => t.id === taskId);
+      if (task?.stage !== 'doing' || task.reviewPaused || !runId
+        || (task.lastRun?.apiAttemptId || task.lastRun?.termId) !== runId
+        || !['delivered', 'writing', 'received', 'reply-queued', 'awaiting-input'].includes(phase)
+        || (['reply-queued', 'awaiting-input'].includes(phase) && task.reviewStatus !== 'awaiting-input')
+        || !events.append(task, phase, at)) return false;
+      project.updatedAt = Date.now();
+      project.revision++;
+      write(data);
+      return true;
+    },
     advanceHandoff({ projectId, taskId }, termId, dispatchAt, phase) {
       const data = read();
       const project = data.projects.find((p) => p.id === projectId);
       const task = project?.tasks.find((t) => t.id === taskId);
       const handoff = task?.handoff;
       const next = handoffPhases.indexOf(phase);
-      if (!project?.autopilot || !handoff || task.stage !== 'doing' || task.autoExclude || task.reviewPaused
+      if (!(project?.autopilot || task?.leaderTurnId) || !handoff || task.stage !== 'doing' || task.autoExclude || task.reviewPaused
         || task.lastRun?.termId !== termId || next < 1 || handoff.history.length !== next) return false;
       if (next === 1) {
         const done = new Set(project.tasks.filter((t) => t.stage === 'done').map((t) => t.id));
-        if (handoff.termId || dispatchAt < handoff.history[0].at || !task.after.every((id) => done.has(id))) return false;
+        if (handoff.termId || dispatchAt < handoff.history[0].at || !(task.prerequisites || task.after).every((id) => done.has(id))) return false;
       } else if (handoff.termId !== termId || handoff.history[1].at !== dispatchAt) return false;
       handoff.termId = termId;
       handoff.history.push({ phase, at: next === 1 ? dispatchAt : Date.now() });
+      events.append(task, phase === 'confirmed' ? 'writing' : phase, handoff.history.at(-1).at);
       project.revision++;
       project.updatedAt = Date.now();
       write(data);
       return true;
     },
-    save(input, { taskRun, taskLaunchBlock, reviewRun, mergeRun, fileRun, improvement, versionResults, leaderTurn } = {}) {
+    save(input, { taskRun, taskLaunchBlock, reviewRun, mergeRun, fileRun, improvement, versionResults, leaderTurn, dispatch, preview, earlyReview, nativeActivity, scopeAlert } = {}) {
       const clean = validate(input), data = read(), all = data.projects;
       const old = input.id && all.find(p => p.id === input.id);
       if (input.id && !old) throw new Error('프로젝트를 찾을 수 없습니다.');
@@ -457,12 +487,36 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       if (old && !old.agent && !input.agent) delete project.agent;
       if (old?.mcpFallbackAgent && !Object.hasOwn(input, 'mcpFallbackAgent')) project.mcpFallbackAgent = old.mcpFallbackAgent;
       if (old?.reviewSettings && !Object.hasOwn(input, 'reviewSettings')) project.reviewSettings = old.reviewSettings;
+      if (old?.execution && !Object.hasOwn(input, 'execution')) project.execution = old.execution;
+      if (old?.tasks.some(t => ['merge-integrating', 'merge-session'].includes(t.reviewStatus) && !t.reviewPaused)
+        && JSON.stringify(old.execution?.merge) !== JSON.stringify(project.execution?.merge)) {
+        throw new Error('진행 중인 통합이 끝난 후 충돌 해결 실행기를 변경하세요.');
+      }
+      if (old?.maxConcurrent && input.maxConcurrent === undefined) project.maxConcurrent = old.maxConcurrent;
+      if (old?.earlyChecks && input.earlyChecks === undefined) project.earlyChecks = true;
       const priorTasks = new Map(old?.tasks?.map((task) => [task.id, task]));
+      const inputs = new Map(input.tasks.map(task => [task.id, task]));
       const delegated = new Set(leaderTurn?.taskIds || []);
       const fileRuns = new Map(old?.fileRuns?.map((run) => [run.id, run]));
       if (fileRun) fileRuns.set(fileRun.id, fileRun);
       for (const task of project.tasks) {
         const prior = priorTasks.get(task.id);
+        if (!prior && project.execution?.card && task.stage === 'planned' && !task.agent && !task.account && !task.model
+          && inputs.get(task.id).apiExecution === undefined) {
+          Object.assign(task, require('./project-execution-settings').assign(project.execution.card));
+        }
+        const samePaths = JSON.stringify(prior?.writePaths) === JSON.stringify(task.writePaths);
+        if (prior && !samePaths && prior.stage !== 'planned' && !prior.reviewPaused) {
+          throw new Error('작업이 진행 중일 때는 담당 경로를 변경할 수 없습니다.');
+        }
+        const newStart = dispatch?.starts.get(task.id);
+        const base = newStart?.startBase || prior?.startBase;
+        if (task.stage !== 'planned' && base) task.startBase = base;
+        const forecast = preview?.get(task.id) || prior?.mergePreview;
+        if (forecast && ['merge', 'review', 'done'].includes(task.stage)) task.mergePreview = forecast;
+        const waiting = dispatch?.waits.get(task.id) || (samePaths && prior?.dispatchWait);
+        if (task.stage === 'planned' && waiting && !task.autoExclude) task.dispatchWait = waiting;
+        const sameChecks = samePaths && JSON.stringify(prior?.checks) === JSON.stringify(task.checks);
         const reviewExecution = task.id === reviewRun?.taskId ? reviewRun.run?.target : prior?.reviewExecution;
         if (reviewExecution) task.reviewExecution = reviewExecution;
         if (prior?.leaderTurnId || delegated.has(task.id)) task.leaderTurnId = prior?.leaderTurnId || leaderTurn.id;
@@ -475,8 +529,33 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
           if (run) task.mergeRun = run;
         }
         const newRun = task.id === taskRun?.taskId;
+        const warning = scopeAlert?.taskId === task.id ? scopeAlert.value : prior?.scopeAlert;
+        if (warning && !newRun && samePaths && task.stage === 'doing' && prior?.worktreePath === task.worktreePath) {
+          task.scopeAlert = warning;
+        }
+        if (task.checks && sameChecks && prior?.title === task.title && prior.detail === task.detail
+          && !['planned', 'done'].includes(task.stage)) {
+          const finished = prior.reviewRun?.verification?.items;
+          const evidence = !task.reviewRun && finished ? finished.filter(row =>
+            (row.reusable || row.reused) && row.verdict === 'APPROVE' && row.fingerprint)
+            .map(({ id, fingerprint, reason }) => ({ id, fingerprint, reason })) : prior.checkProof;
+          if (evidence?.length) task.checkProof = evidence;
+          if (project.earlyChecks && !newRun && ['doing', 'review'].includes(task.stage)) {
+            const batches = earlyReview?.taskId === task.id ? earlyReview.batches : prior.earlyReview;
+            if (batches?.length) task.earlyReview = batches;
+          }
+        }
+        if (task.checks && sameChecks && !task.reviewRun && !newRun && task.stage !== 'planned'
+          && prior?.title === task.title && prior.detail === task.detail) {
+          const proof = prior.reviewRun?.verification?.items || prior.checkResults;
+          if (proof) task.checkResults = proof.map(({ verdict, reason, reused, startedAt, finishedAt }) => ({
+            verdict, reason, ...(reused && { reused }), ...(startedAt && { startedAt, finishedAt }),
+          }));
+        }
         const lastRun = newRun ? taskRun.run : prior?.lastRun;
         if (lastRun) task.lastRun = lastRun;
+        const native = task.id === nativeActivity?.taskId ? nativeActivity.data : prior?.nativeActivity;
+        if (!newRun && native && task.stage !== 'planned') task.nativeActivity = native;
         const capture = fileRuns.get(lastRun?.fileRunId);
         if (capture && !capture.finishedAt && (capture.completingAt || task.stage === 'done')) {
           const completion = capture.completingAt ? capture : { ...capture, completingAt: Date.now(),
@@ -486,7 +565,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
           Object.assign(task, { stage: 'review', reviewStatus: completion.reviewStatus, reviewNote: completion.reviewNote });
         }
         if (task.stage === 'planned' || (task.stage === 'doing' && prior?.stage === 'planned' && !newRun)) {
-          if ((project.autopilot || task.leaderTurnId) && !task.autoExclude && task.after.length) {
+          if ((project.autopilot || task.leaderTurnId) && !task.autoExclude && (task.prerequisites || task.after).length) {
             task.handoff = prior?.stage === 'planned' && prior.handoff
               ? prior.handoff : { history: [{ phase: 'waiting', at: Date.now() }] };
           }
@@ -495,7 +574,10 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         }
         if (task.id === taskLaunchBlock?.taskId) task.launchBlock = taskLaunchBlock.block;
         else if (!newRun && prior?.launchBlock) task.launchBlock = prior.launchBlock;
+        require('./project-test-times').record(task, prior, newRun, reviewRun, mergeRun);
+        events.record(task, project, prior, newRun);
       }
+      require('./project-review-inputs').assertUnchanged(priorTasks, project.tasks);
       if (fileRuns.size) project.fileRuns = [...fileRuns.values()];
       if (improvement) {
         const link = data.links[project.id] ||= { ids: [] };

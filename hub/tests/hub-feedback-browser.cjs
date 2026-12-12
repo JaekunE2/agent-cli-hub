@@ -17,7 +17,7 @@ const fixture = require('./browser-fixture');
       for await (const chunk of req) raw += chunk;
       const { id } = JSON.parse(raw);
       writes.push(id);
-      return reply(id === '1' ? { ok: true } : { ok: false, error: '실패한 세션' });
+      return reply(id === '1' ? { ok: true } : { ok: false, error: '실패한 세션', delivery:'not-sent' });
     }
     if (url.pathname === '/api/apps') return reply({ apps: [{ id: 'demo', name: 'Demo', type: 'report', status: 'running' }] });
     if (url.pathname === '/api/apps/demo/runs') return reply({ runs: [{ status: 'running', stdout: 'test-log-' + ++logs }] });
@@ -41,7 +41,8 @@ const fixture = require('./browser-fixture');
     await page.fill('#mmComparePrompt', '실패 테스트');
     await page.click('[data-mm-toggle="1"]');
     assert.equal(await page.inputValue('#mmComparePrompt'), '실패 테스트');
-    await page.click('[data-mm-toggle="1"]');
+    assert.equal(await page.isChecked('[data-mm-toggle="2"]'),false);
+    await page.click('[data-mm-toggle="2"]');
     await page.click('[data-mm-broadcast]');
     await page.getByText(/t:2 · 실패한 세션/).waitFor();
     assert.deepEqual(writes.sort(), ['1', '2']);

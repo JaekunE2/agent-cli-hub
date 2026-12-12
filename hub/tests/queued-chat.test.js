@@ -187,6 +187,13 @@ test('card replies reuse the current run, keep scoped receipts and reject change
   assert.equal((await post('a', 'now')).state, 'accepted');
   assert.equal(term.writes.length, writes);
   assert.equal((await post('b', 'after')).state, 'queued');
+  assert.equal((await post('e', 'after', { text: 'Only remove this' })).state, 'queued');
+  assert.equal((await post('e', 'cancel', { sessionId: other.sid })).status, 409);
+  assert.equal((await post('a', 'cancel')).status, 409);
+  assert.equal((await view(tasks[0])).receipts.at(-1).preview, 'Only remove this');
+  assert.equal((await post('e', 'cancel')).state, 'skipped');
+  assert.equal((await post('e', 'cancel')).status, 409);
+  assert.ok(events.every(e => !e.preview));
   await f.tick();
   assert.equal(term.writes.length, writes);
   assert.equal((await post('c', 'now', { sessionId: other.sid })).status, 409);
@@ -195,7 +202,7 @@ test('card replies reuse the current run, keep scoped receipts and reject change
   f.clear(term);
   term.failPaste = true;
   await f.tick();
-  assert.deepEqual((await view(tasks[0])).receipts.map(r => r.state), ['accepted', 'not-sent']);
+  assert.deepEqual((await view(tasks[0])).receipts.map(r => r.state), ['accepted', 'skipped', 'not-sent']);
   assert.ok(events.length > 2);
   assert.ok(events.every(e => e.type === 'project-reply' && e.projectId === 'project' && e.taskId === tasks[0].id
     && e.termId === term.id && e.sessionId === term.sid && e.requestId.length === 32));
@@ -205,6 +212,73 @@ test('card replies reuse the current run, keep scoped receipts and reject change
   assert.deepEqual(reconnected.receipts, []);
   assert.equal((await post('d', 'now', { sessionId: undefined })).status, 409);
   assert.equal((await post('d', 'now')).status, 409);
+});
+
+test('two waiting CLI answers share one slot and cannot interrupt each other', async () => {
+  const f = fixture(), { hub, term, other } = f;
+  const tasks = [term, other].map(t => {
+    t.meta.projectTask = { projectId: 'p', taskId: t.id };
+    return { id: t.id, stage: 'doing', reviewStatus: 'awaiting-input', lastRun: { termId: t.id } };
+  });
+  let p = { id: 'p', cwd: term.cwd, maxConcurrent: 1, tasks };
+  hub.projects = { list: () => [p], save: next => { p = next; } };
+  hub.fingerprint = require('../project-history').fingerprint;
+  hub.termInfo = t => ({ status: hub.codexStatus(t) });
+  hub.termSessionId = t => 's' + t.id;
+  f.restartRoutes();
+  f.ready();
+  const post = t => f.call('/api/projects/task-reply', { projectId: 'p', taskId: t.id,
+    termId: t.id, sessionId: hub.termSessionId(t), text: 'continue', requestId: t.id.repeat(32), mode: 'now' });
+  const receipts = await Promise.all([post(term), post(other)]);
+  assert.deepEqual(receipts.map(r => r.state).sort(), ['accepted', 'queued']);
+  const next = term.writes.length ? other : term;
+  const previous = next === term ? other : term;
+  assert.equal((await post(next)).slotWait, true);
+  await f.tick();
+  assert.equal(next.writes.length, 0);
+  p.tasks.find(t => t.id === previous.id).stage = 'done';
+  await f.tick();
+  assert.ok(next.writes.length > 0);
+  assert.equal((await post(next)).state, 'accepted');
+  assert.equal(p.tasks.find(t => t.id === next.id).reviewStatus, '');
+});
+
+function waitingTerm() {
+  const f = fixture(), { hub, term } = f;
+  term.meta.projectTask = { projectId: 'p', taskId: term.id };
+  const waiting = { id: term.id, title: 'A', stage: 'doing', reviewStatus: 'awaiting-input', lastRun: { termId: term.id } };
+  const other = { id: 'b', stage: 'doing' };
+  f.current = { id: 'p', cwd: term.cwd, maxConcurrent: 1, tasks: [waiting, other] };
+  hub.projects = { list: () => [f.current], save: next => { f.current = next; } };
+  hub.fingerprint = require('../project-history').fingerprint;
+  hub.termInfo = t => ({ status: hub.codexStatus(t) });
+  hub.termSessionId = t => 's' + t.id;
+  f.restartRoutes();
+  f.ready();
+  return f;
+}
+
+test('direct chat respects the same waiting slot and deferred answers keep their original scope', async () => {
+  const f = waitingTerm();
+  const blocked = await f.send(f.term, 'run', { defer: false, queueIfBusy: false });
+  assert.equal(blocked.code, 'PROJECT_CAPACITY');
+  assert.equal((await f.send(f.term, 'queue', { defer: false })).queued, true);
+  await f.tick();
+  assert.deepEqual(f.term.writes, []);
+  f.current.tasks[1].stage = 'done';
+  f.current.tasks[0].writePaths = ['other.js'];
+  await f.tick();
+  assert.equal((await f.list(f.term)).items[0].state, 'not-sent');
+  assert.deepEqual(f.term.writes, []);
+});
+
+test('a direct answer returns to writing and clears its temporary reservation', async () => {
+  const f = waitingTerm();
+  f.current.tasks[1].stage = 'done';
+  assert.equal((await f.send(f.term, 'run', { defer: false })).ok, true);
+  assert.ok(f.term.writes.length);
+  assert.equal(f.current.tasks[0].reviewStatus, '');
+  assert.equal(f.term._projectSlot, false);
 });
 
 test('terminal card comparisons take each checkpoint at dispatch and confirmed idle', async () => {
@@ -498,4 +572,24 @@ test('Codex submits a short Korean message with a wrapped drive path and goal st
   await f.tick();
   assert.deepEqual(f.term.writes, [`\x1b[200~${text}\x1b[201~`, '\r']);
   assert.equal((await f.list(f.term)).receipt.state, 'confirmed');
+});
+test('SMART checks the switch at dispatch, never changes a queued prompt or exposes its suffix', async t=>{
+  const f=fixture();
+  f.hub.baseDir=fs.mkdtempSync(path.join(os.tmpdir(),'hub-progress-queue-'));
+  t.after(()=>fs.rmSync(f.hub.baseDir,{recursive:true,force:true}));
+  const p=f.hub.chatProgress=require('../chat-progress').createChatProgress(f.hub);
+  const target={termId:'1'};
+  f.ready();
+  await f.send(f.term,'before');
+  p.view(target,true);
+  assert.equal(p.view(target).recent.length,0);
+  await f.tick();
+  assert.match(f.term.writes.at(-2),/before \[Hub SMART /);
+  assert.equal(p.view(target).recent.length,1);
+  f.clear(f.term);
+  await f.send(f.term,'after');
+  p.view(target,false);
+  await f.tick();
+  assert.equal(f.term.writes.at(-2),'\x1b[200~after\x1b[201~');
+  assert.equal(p.view(target,true).currentId,null);
 });

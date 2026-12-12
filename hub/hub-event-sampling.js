@@ -4,7 +4,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
 
-function watchHubEvents({ events, overview, gpu, recent, notify }) {
+function watchHubEvents({ events, overview, gpu, recent, notify, push }) {
   const previous = new Map();
   const git = new Map();
   const update = (type, value) => {
@@ -15,10 +15,12 @@ function watchHubEvents({ events, overview, gpu, recent, notify }) {
   let sampling = false;
   let lastSlow = 0;
   setInterval(async () => {
-    if (sampling || (!events.hasClients() && !notify.enabled)) return;
+    if (sampling) return;
+    if (!events.hasClients() && !notify.enabled) return push?.observe();
     sampling = true;
     try {
       const snapshot = await overview();
+      push?.observe(snapshot.terms);
       update('overview', snapshot);
       const gpuState = gpu();
       update('gpu', gpuState);

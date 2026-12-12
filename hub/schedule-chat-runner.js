@@ -33,8 +33,9 @@ async function runScheduledChat(hub, entry, prompt, deadline, pollMs) {
   try {
     while (Date.now() < deadline && !entry.cancelRequested) {
       if (await Promise.race([done.then(() => true), delay(pollMs, false)])) {
-        if (chat.status !== 'done') fail(chat.error || '예약된 채팅이 완료되지 않았습니다.');
         const reply = chat.messages[revision + 1];
+        const outcome = entry.runId ? reply?.scheduleOutcome : chat.status;
+        if (outcome !== 'done') fail(chat.error || '예약된 채팅이 완료되지 않았습니다.');
         if (reply?.role !== 'assistant' || !reply.text?.trim()) fail('예약된 대화의 답변을 확인하지 못했습니다.');
         return reply.text;
       }

@@ -1,0 +1,43 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { ensureTaskWorktree, runProjectAutopilot } = require('../project-autopilot');
+
+test('only a clean, unused checkout can follow a publication that won the dispatch race', async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hub-publish-race-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'repo');
+  fs.mkdirSync(cwd);
+  const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git(cwd, 'init', '-q');
+  git(cwd, 'config', 'user.name', 'Test');
+  git(cwd, 'config', 'user.email', 'test@example.test');
+  fs.writeFileSync(path.join(cwd, '.gitignore'), 'ignored\n');
+  git(cwd, 'add', '.gitignore');
+  git(cwd, 'commit', '-qm', 'initial');
+  const base = git(cwd, 'rev-parse', 'HEAD');
+  const ids = ['clean', 'dirty', 'locked', 'used', 'ignored'];
+  const dir = {};
+  for (const id of ids) dir[id] = await ensureTaskWorktree(cwd, id, base);
+  git(cwd, 'worktree', 'lock', dir.locked);
+  fs.writeFileSync(path.join(dir.dirty, 'draft'), 'local');
+  fs.writeFileSync(path.join(dir.ignored, 'ignored'), 'local');
+  fs.writeFileSync(path.join(cwd, 'ignored'), 'published');
+  git(cwd, 'add', '-f', 'ignored');
+  git(cwd, 'commit', '-qm', 'published');
+  const head = git(cwd, 'rev-parse', 'HEAD');
+  const projects = require('../projects')(path.join(root, 'p.json'));
+  const tasks = ids.map(id => ({ id, title: id, stage: 'planned', detail: '', after: [], termId: '', writePaths: [id + '.txt'] }));
+  const p = projects.save({ name: 'p', cwd, goal: '', tasks, termIds: [], autopilot: true, maxConcurrent: 5 },
+    { taskRun: { taskId: 'used', run: { termId: 't', startedAt: Date.now() } } });
+  const hub = { projects, terms: new Map(), startProjectTaskById: async (_, id) => ({ id }) };
+  const { started } = await runProjectAutopilot(hub, p.id);
+  assert.deepEqual(started.map(x => x.taskId), ['clean']);
+  assert.equal(git(dir.clean, 'rev-parse', 'HEAD'), head);
+  for (const id of ids.slice(1)) assert.equal(git(dir[id], 'rev-parse', 'HEAD'), base);
+  assert.equal(fs.readFileSync(path.join(dir.dirty, 'draft'), 'utf8'), 'local');
+  assert.equal(fs.readFileSync(path.join(dir.ignored, 'ignored'), 'utf8'), 'local');
+});

@@ -312,6 +312,7 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       const expected = normalize(unwrapChatPrompt(text));
       return sessionMessages(sid).slice(sid === priorSid ? priorMessageCount : 0).some(turn => {
         if (turn.role !== 'user' || !(Number(new Date(turn.ts)) >= since)) return false;
+        if (turn.promptDigest) return turn.promptDigest === require('./project-history').fingerprint(unwrapChatPrompt(text));
         const recorded = goalCommand ? codexGoalContext(turn.text)?.command || turn.text : turn.text;
         return normalize(unwrapChatPrompt(recorded)) === expected;
       });
@@ -512,7 +513,9 @@ function createTermManager(hub) {
 
   function readTerm(t, n = 60, cursorOnly = false, forInput = false) {
     const b = t.vt.buffer.active, lines = [];
-    const text = (i) => b.getLine(i)?.translateToString(true) ?? '';
+    // Windows redraws can leave cells from the wider buffer past the visible edge.
+    const cols = t.cols && t.vt.cols ? Math.min(t.cols, t.vt.cols) : t.cols || t.vt.cols;
+    const text = (i) => b.getLine(i)?.translateToString(true, 0, i >= (b.baseY || 0) ? cols : undefined) ?? '';
     const startOfScreen = (forInput || cursorOnly) ? b.baseY || 0 : 0;
     let last = b.length - 1;
     while (last > startOfScreen && !text(last).trim()) last--;
@@ -524,7 +527,7 @@ function createTermManager(hub) {
 
   const inputReady = (t) => {
     const s = stripAnsi(readTerm(t, 40, false, true).join('\n'));
-    return !sessionStartupBlock(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|type your message|type a message|ask anything|^\s*[>›❯]/im.test(s);
+    return !sessionStartupBlock(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|type your message|type a message|ask anything|^\s*[>›»❯]/im.test(s);
   };
 
   function agySessionOf(t) {
@@ -725,13 +728,13 @@ function createTermManager(hub) {
       const joined = lines.join('\n');
       const doneAt = lines.findLastIndex(line => /^\s*Worked for\b/i.test(line));
       const afterDone = doneAt === -1 ? '' : lines.slice(doneAt + 1).join('\n');
-      if (/^\s*[›❯][ \t]+(?:Ask Codex to do anything|Ask anything)\b/im.test(afterDone) &&
+      if (/^\s*[›»❯][ \t]+(?:Ask Codex to do anything|Ask anything)\b/im.test(afterDone) &&
           !CODEX_BUSY.test(afterDone) && !hasNarrowCodexSpinner(lines.slice(doneAt + 1))) return 'idle';
       if (CODEX_BUSY.test(joined) || hasNarrowCodexSpinner(lines)) return 'busy';
       if (turn?.active === false) return 'idle';
       // Keep busy while output is actively streaming unless a completion/prompt line is visible
       const tail = lines.slice(-14).join('\n');
-      const hasDoneOrPrompt = /\bWorked for\b|^\s*[›❯]\s*(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message)?\s*$/im.test(tail);
+      const hasDoneOrPrompt = /\bWorked for\b|^\s*[›»❯]\s*(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message)?\s*$/im.test(tail);
       const fromResize = Boolean(t.lastResizeAt && t.lastOutputAt && Math.abs(t.lastOutputAt - t.lastResizeAt) < 1500);
       if (!hasDoneOrPrompt && !fromResize && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
       return 'idle';

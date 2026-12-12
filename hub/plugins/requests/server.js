@@ -162,7 +162,7 @@ module.exports = function requestsPlugin(api) {
         if (p === R && req.method === 'GET') {
           const want = (url.searchParams.get('status') || '').split(',').filter(Boolean);
           const items = fresh().items.filter((x) => !want.length || want.includes(x.status)).slice().reverse();
-          send(res, 200, { items, types: TYPES, statuses: STATUSES, main, github: sync ? sync.info() : null });
+          send(res, 200, { items, maxText: MAX, types: TYPES, statuses: STATUSES, main, github: sync ? sync.info() : null });
           return true;
         }
         const m = /^\/(show|prompt)\/(R\d+)$/i.exec(p.slice(R.length));

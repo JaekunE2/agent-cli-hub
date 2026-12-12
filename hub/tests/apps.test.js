@@ -197,7 +197,9 @@ test('daily app schedule runs the selected command once and keeps app and schedu
   assert.equal(history[0].stdout.trim(), 'scheduled agy-test');
   assert.deepEqual(selected, [['agy', 'agy-test']]);
   const result = fs.realpathSync(path.join(h.viewDir, 'scheduled.html'));
-  assert.equal(h.mod.scheduleOutputs([run]).get(run.id), result);
+  const archive = h.mod.scheduleOutputs([run]).get(run.id);
+  assert.notEqual(archive, result);
+  assert.deepEqual(fs.readFileSync(archive), fs.readFileSync(result));
   const { appOutput, ...legacyRun } = run;
   assert.equal(appOutput.path, result);
   assert.equal(h.mod.scheduleOutputs([legacyRun]).get(run.id), result);
@@ -218,7 +220,10 @@ test('daily app schedule runs the selected command once and keeps app and schedu
   assert.equal((await request(resultRoute, true, false)).status, 403);
   assert.match((await request(resultRoute)).payload.toString('utf8'), /Scheduled result/);
   fs.writeFileSync(result, '<h1>A subsequent run produced a different file</h1>');
-  assert.equal(h.mod.scheduleOutputs([run]).has(run.id), false);
+  assert.equal(h.mod.scheduleOutputs([legacyRun]).has(run.id), false);
+  assert.equal(h.mod.scheduleOutputs([run]).get(run.id), archive);
+  assert.match((await request(resultRoute)).payload.toString('utf8'), /Scheduled result/);
+  fs.writeFileSync(archive, 'tampered');
   assert.equal((await request(resultRoute)).status, 404);
 });
 

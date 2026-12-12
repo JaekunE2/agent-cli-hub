@@ -19,7 +19,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       assert.equal(await page.locator('.settings-group-body:visible').count(), 0);
       const aligned=await page.locator('.settings-disclosure').evaluateAll(rows=>rows.every(row=>{
         const icon=row.firstElementChild.getBoundingClientRect();
-        const label=row.querySelector('.settings-label').getBoundingClientRect();
+        const label=row.querySelector('.settings-label > span').getBoundingClientRect();
         return icon.width<=18 && icon.left-row.getBoundingClientRect().left<10 && label.left-icon.right<=14;
       }));
       assert.ok(aligned,'settings icons and titles align to the left');
@@ -49,7 +49,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       assert.equal(await page.locator('[data-local-server-settings]').isVisible(),false);
       await search.fill('단축키');
       const headings = page.locator('.settings-group:visible h2');
-      assert.deepEqual(await headings.allTextContents(), ['터미널 · 단축키']);
+      assert.deepEqual(await headings.allTextContents(), ['단축키로 열 셸']);
       assert.equal(await search.evaluate(el => getComputedStyle(el).boxShadow), 'none');
       await search.fill('웹훅');
       await page.locator('.settings-link:visible').getByText(/Webhook/).waitFor({timeout:2500});

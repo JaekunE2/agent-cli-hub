@@ -18,20 +18,21 @@ function fields(input, previous, now) {
   }
   const trigger = Object.hasOwn(input, 'trigger') ? normalizeTrigger(input.trigger, now) : previous?.trigger;
   if (!trigger) throw error('INVALID_TRIGGER', 'A trigger is required');
+  if (verification != null && (!isText(verification.path, 260) || !isText(verification.behavior, 500) ||
+      !/\.test\.[cm]?js$/i.test(verification.path) || /[:\x00-\x1f]|^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(verification.path.trim()))) {
+    throw error('INVALID_SCHEDULE', '동작 검증에는 작업 폴더 안의 상대 테스트 경로와 기대 동작이 필요합니다.');
+  }
+  const checks = verification ? { verification: { path: verification.path.trim(), behavior: verification.behavior.trim() } } : {};
   if (Object.hasOwn(target || {}, 'appId') || Object.hasOwn(target || {}, 'actionId')) {
     if (!isText(target.appId, 48) || !isText(target.actionId, 128) ||
         Object.keys(target).some(key => !['appId', 'actionId'].includes(key))) {
       throw error('INVALID_TARGET', 'Invalid app schedule target');
     }
-    return { name, prompt: '', overlap, misfire, timeoutSec, trigger, target: {
+    return { name, prompt: '', overlap, misfire, timeoutSec, trigger, ...checks, target: {
       appId: target.appId.trim(), actionId: target.actionId.trim(),
     } };
   }
   if (!isText(prompt, 16000)) throw error('INVALID_SCHEDULE', 'A prompt is required for session schedules');
-  if (verification != null && (!isText(verification.path, 260) || !isText(verification.behavior, 500) ||
-      !/\.test\.[cm]?js$/i.test(verification.path) || /[:\x00-\x1f]|^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(verification.path))) {
-    throw error('INVALID_SCHEDULE', '동작 검증에는 작업 폴더 안의 상대 테스트 경로와 기대 동작이 필요합니다.');
-  }
   const hasProject = isText(target?.projectId, 128) && isText(target?.version, 128);
   const hasCwd = isText(target?.cwd, 4096);
   const hasSession = isText(target?.sessionId, 128) || isText(target?.termId, 32);
@@ -61,7 +62,7 @@ function fields(input, previous, now) {
   }
   return {
     name, prompt, overlap, misfire, timeoutSec, trigger,
-    ...(verification ? { verification: { path: verification.path.trim(), behavior: verification.behavior.trim() } } : {}),
+    ...checks,
     target: {
       projectId: target.projectId || null, version: target.version || null, taskId: target.taskId ?? null,
       ...(target.cwd ? { cwd: target.cwd.trim() } : {}),

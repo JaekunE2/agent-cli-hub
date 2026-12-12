@@ -87,6 +87,16 @@ test('project token ledger accumulates tokens across switched CLIs without dropp
     assert.equal(scoped.byVersion['2.0.0'].total.total, 5550);
     assert.equal(scoped.byVersion['2.0.0'].byAgent.codex.total, 50);
     assert.equal(scoped.rollupByTask['task-1'].total.total, 4800);
+    store.remember([
+      { projectId: p.id, version: '1.0.0', sessionId: 'absent' },
+      { projectId: p.id, version: '2.0.0', sessionId: 'reported', tokens: { total: 0, reported: true } },
+      { projectId: p.id, version: '2.0.0', sessionId: 'initial', tokens: { total: 0 } },
+    ]);
+    const totals = store.tokenSummary(p.id);
+    assert.equal(totals.unmeasured, 2);
+    assert.equal(totals.byVersion['2.0.0'].unmeasured, 1);
+    assert.equal(totals.byVersion['2.0.0'].sessions, 3);
+    assert.equal(totals.byVersion['2.0.0'].total.total, 5550);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

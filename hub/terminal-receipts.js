@@ -53,7 +53,7 @@ function terminalReceipts(base, launch = false) {
       if (data?.ok) {
         const { ok, queued, queueId, queueState, immediate } = data;
         const result = launch ? { ok, id: data.id, startedAt: data.startedAt, existing: data.existing, recovered: data.recovered, context: data.context }
-          : { ok, queued, queueId, queueState, immediate };
+          : { ok, queued, queueId, queueState, immediate, ...(data.promptDigest && { promptDigest: data.promptDigest }) };
         writeJsonAtomic(file, { hash, result });
       } else if (data?.delivery === 'not-sent') fs.unlinkSync(file);
       return [status, data];

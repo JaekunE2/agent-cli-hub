@@ -129,7 +129,27 @@ function localServers(hub) {
     if (!names.length) throw new Error('서버에서 사용할 수 있는 모델이 없습니다.');
     return names;
   }
-  return { list, get, add, remove, efforts, models, perf, setPerf, settings, setFlag };
+  let checking = false;
+  async function compatibility(id, model, signal) {
+    const server = typeof id === 'string' && id && get(id);
+    if (!server?.models?.includes(model) || typeof model !== 'string' || !model.trim() || model.length > 200) {
+      throw new Error('서버와 모델을 확인하세요.');
+    }
+    const url = new URL(server.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+        !localHttp.test(url.hostname) || /[:-]cloud(?:$|:)/i.test(model)) {
+      throw new Error('이 PC 또는 내부망에 등록된 로컬 모델을 선택하세요.');
+    }
+    if (checking) throw new Error('호환성 검사가 이미 진행 중입니다.');
+    checking = true;
+    try {
+      const saved = perf()[id];
+      const think = modelThinking(model, saved?.model === model ? saved.effort : 'auto', server);
+      const endpoint = server.url + (server.protocol === 'openai' ? '' : '/v1') + '/chat/completions';
+      return await require('./local-llm-compatibility')(endpoint, model, think, signal);
+    } finally { checking = false; }
+  }
+  return { list, get, add, remove, efforts, models, perf, setPerf, settings, setFlag, compatibility };
 }
 
 function modelThinking(model, effort, server) {

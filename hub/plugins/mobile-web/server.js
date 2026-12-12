@@ -5,10 +5,14 @@
 //   and homelink.url (a self-hosted relay) come first in the remote / QR panel
 // - overview: whether the page should register the service worker (always; the browser refuses it off HTTPS)
 module.exports = function mobileWebPlugin(api) {
+  const push = api.instance?.main && api.config.mobileWeb !== false ? require('./push-service')(api) : null;
+  if (push) api.hub.sessionPush = push;
   const urls = [...(Array.isArray(api.config.remoteUrls) ? api.config.remoteUrls : []), ...(api.config.homelink?.url ? [api.config.homelink.url] : [])];
   return {
     enabled: api.config.mobileWeb !== false,
-    overview: () => ({ mobileWeb: { sw: '/plugins/mobile-web/sw.js', urls } }),
+    overview: () => ({ mobileWeb: { sw: '/plugins/mobile-web/sw.js', urls, push:!!push } }),
+    handleApi: push?.handleApi,
+    stop: push?.stop,
     hooks: { remoteUrls: () => (urls.length ? urls : undefined) },
     handlePage(p, url, req, res) {
       if (p !== '/share') return false;

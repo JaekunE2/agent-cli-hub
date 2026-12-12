@@ -3,7 +3,16 @@
 'use strict';
 (function registerSw() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return; // plain http (e.g. a Tailscale IP): no SW, no share target
-  navigator.serviceWorker.register('/plugins/mobile-web/sw.js', { scope: '/' }).catch((e) => console.warn('[sw]', e.message));
+  navigator.serviceWorker.register('/plugins/mobile-web/sw.js', { scope: '/', updateViaCache:'none' }).catch((e) => console.warn('[sw]', e.message));
+  navigator.serviceWorker.addEventListener('message', async e => {
+    if (e.data?.type !== 'hub-push-open' || e.source !== navigator.serviceWorker.controller) return;
+    const match = /^(term|structured|gemini|recent):([\w.-]{1,200})$/.exec(e.data.target);
+    if (!match) return;
+    const [,kind,id] = match;
+    if (kind==='term' && !terminalExists(id)) await refreshOverview();
+    if (kind==='term' && !terminalExists(id)) return toast('종료된 터미널입니다.');
+    if (state.sel.kind !== kind || String(state.sel.id) !== id || state.tab !== 'chat') select({kind,id},'chat');
+  });
   // Android Chrome refuses `new Notification()` in a page ("use ServiceWorkerRegistration.showNotification"):
   // the hub's completion notifications go through the service worker there
   const N = window.Notification;
@@ -19,47 +28,146 @@
   window.Notification = HubNotification;
 })();
 
-async function sharedItems() {
-  if (!('caches' in window)) return null;
-  const cache = await caches.open('hub-share');
-  const metaRes = await cache.match('/__share/meta');
-  if (!metaRes) return null;
-  const meta = await metaRes.json();
-  return { cache, meta };
+const shareMetaKey='/__share/meta';
+async function sharedItems(key){
+  if(!('caches' in window))return;
+  const cache=await caches.open('hub-share');
+  const keys=(await cache.keys()).map(k=>new URL(k.url).pathname)
+    .filter(k=>k===shareMetaKey||k.startsWith(shareMetaKey+'/')).sort().reverse();
+  if(!keys.length)return;
+  const active=key||keys[0], response=await cache.match(active);
+  if(response)return {cache,keys,active,meta:await response.json()};
 }
-async function clearShared(cache) { for (const k of await cache.keys()) await cache.delete(k); }
 
-async function openShareDrawer() {
-  const got = await sharedItems().catch(() => null);
-  if (!got) return toast('공유된 항목이 없습니다', 4000);
-  const { cache, meta } = got;
-  const audio = meta.files.filter((f) => /^audio\//.test(f.type) || /\.(m4a|mp3|wav|ogg|aac|amr|3gp|flac|opus)$/i.test(f.name));
-  const body = `${meta.files.length ? `<div class="empty" style="padding:0">파일 ${meta.files.length}개: ${meta.files.map((f) => esc(f.name)).join(', ')}</div>` : ''}
-    ${meta.text || meta.url ? `<pre style="white-space:pre-wrap">${esc([meta.title, meta.text, meta.url].filter(Boolean).join('\n'))}</pre>` : ''}
-    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
-      ${meta.files.length ? '<button class="primary" data-sh="upload">허브 PC에 올리기</button>' : ''}
-      ${audio.length && state.callDigest ? '<button data-sh="calls">통화 녹음으로 올리기</button>' : ''}
-      <button data-sh="drop">버리기</button>
-    </div><div id="shOut" class="empty" style="padding:6px 0"></div>`;
-  const d = openDrawer({ title: '공유받은 항목', bodyHTML: body, width: 480 });
-  d.addEventListener('click', async (e) => {
-    const a = e.target.closest('[data-sh]')?.dataset.sh; if (!a) return;
-    const out = $('#shOut', d);
-    try {
-      if (a === 'drop') { await clearShared(cache); d.close(); return; }
-      const done = [];
-      for (const f of a === 'calls' ? audio : meta.files) {
-        const blob = await (await cache.match(f.key)).blob();
-        const date = new Date(blob.lastModified || Date.now()).toLocaleDateString('sv-SE'); // local YYYY-MM-DD
-        const target = a === 'calls' ? `/api/calls/upload?date=${encodeURIComponent(date)}&name=${encodeURIComponent(f.name)}` : `/api/upload?name=${encodeURIComponent(f.name)}`;
-        const r = await fetch(target, { method: 'POST', headers: { 'x-token': TOKEN }, body: blob }).then((x) => x.json());
-        if (r.error) throw new Error(r.error);
-        done.push(r.path || r.saved || f.name);
+function sharedChatTargets(){
+  const targets=[];
+  for(const t of state.terms){
+    if(t.exited!==null||t.hibernation||t.projectTask||!t.agent||t.agent==='shell'||isEphemeralTerm(t))continue;
+    targets.push({kind:'term',id:t.id,start:t.startedAt,label:`${termLabel(t)} · t:${t.id}`});
+  }
+  for(const s of state.recent||[]){
+    const id=s.sessionId;
+    if(!/^(chat|gemini)-/.test(id))continue;
+    targets.push({kind:id.startsWith('chat-')?'structured':'gemini',id,label:`${sessionLabel(s)} · ${s.agent||'API'}`});
+  }
+  return targets;
+}
+
+async function copyIntoSharedDraft(target,text,drawer){
+  const {kind,id}=target;
+  const valid=()=>kind!=='term'||sharedChatTargets().some(t=>t.kind===kind&&t.id===id&&t.start===target.start);
+  if(!valid())return false;
+  const matches=()=>state.sel.kind===kind&&state.sel.id===id;
+  const field=()=>$('#view .chat-reply-in textarea')||$('#view [data-chat-prompt]');
+  if(!matches()||!field()?.getClientRects().length)await select({kind,id},'chat');
+  const gen=viewGen;
+  for(let i=0;i<50 && drawer.isConnected&&matches()&&gen===viewGen;i++){
+    const input=field();
+    if(input?.getClientRects().length && !input.disabled&&!input.readOnly && valid()){
+      const next=[input.value,text].filter(Boolean).join('\n\n');
+      if(input.maxLength>0 && next.length>input.maxLength)return false;
+      input.value=next;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      drawer.close();
+      input.focus();
+      return true;
+    }
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  return false;
+}
+
+async function openShareDrawer(key){
+  const got=await sharedItems(key).catch(()=>null);
+  if(!got)return toast('공유된 항목이 없습니다',4000);
+  const {cache,meta,active,keys}=got;
+  const files=meta.files||[];
+  const note=[meta.title,meta.text,meta.url].filter(Boolean).join('\n');
+  const audio=f=>/^audio\//.test(f.type)||/\.(m4a|mp3|wav|ogg|aac|amr|3gp|flac|opus)$/i.test(f.name);
+  const targets=sharedChatTargets();
+  const content=()=>[note,...files.map(f=>f.saved)].filter(Boolean).join('\n');
+  const body=`<div class="ops-stack mobile-share">
+    ${keys.length>1?`<label>받은 공유<select data-share-id>${keys.map((k,i)=>`<option value="${i}" ${k===active?'selected':''}>${i+1} · ${k===shareMetaKey?'이전 공유':esc(new Date(+k.split('/').pop().split('-')[0]).toLocaleString())}</option>`).join('')}</select></label>`:''}
+    ${note?`<pre>${esc(note)}</pre>`:''}
+    ${files.length?`<div>저장 위치 · Hub PC / uploads / 날짜별 폴더</div>
+      ${files.map((f,i)=>`<div class="ops-row"><span>${i+1}. ${esc(f.name)} · ${f.size==null?'용량 미상':f.size<1024?`${Number(f.size)} B`:fmtSize(f.size)}</span>
+        <small data-item="${i}"></small>
+        <button class="btn-sm" data-retry="${i}" hidden>다시 시도</button></div>`).join('')}
+      <div class="ops-toolbar"><button class="primary" data-sh="upload">허브 PC에 올리기</button>
+      ${state.callDigest&&files.some(audio)?'<button data-sh="calls">통화 녹음으로 올리기</button>':''}</div>`:''}
+    <div class="share-next">
+      <button data-sh="copy">내용·경로 복사</button>
+      <label>초안을 넣을 대화<select data-sh-target>
+        <option value="">세션 선택</option>${targets.map((t,i)=>`<option value="${i}">${esc(t.label)}</option>`).join('')}
+      </select></label>
+      <button data-sh="draft">대화 초안으로 넣기</button>
+    </div>
+    <small class="ums">버릴 때까지 공유 내용이 이 기기에 남습니다.</small>
+    <span id="shOut" role="status"></span>
+    <button class="ghost" data-sh="drop">이 공유 버리기</button></div>`;
+  let busy=false;
+  const d=openDrawer({title:'공유받은 항목',bodyHTML:body,width:480,focus:true,beforeClose:()=>!busy});
+  const out=$('#shOut',d),sel=$('[data-sh-target]',d);
+  const paint=()=>{
+    files.forEach((f,i)=>{
+      $(`[data-item="${i}"]`,d).textContent=f.saved?`저장 완료 · ${f.saved}`:f.error||'대기';
+      $(`[data-retry="${i}"]`,d).hidden=!f.error||!!f.saved;
+    });
+    for(const b of d.querySelectorAll('.mobile-share :is(button,select)'))b.disabled=busy;
+    for(const b of d.querySelectorAll('[data-sh=upload],[data-sh=calls]'))b.disabled=busy||!files.some(f=>!f.saved&&(b.dataset.sh==='upload'||audio(f)));
+    $('.share-next',d).hidden=!content();
+    $('[data-sh=draft]',d).disabled=busy||!sel.value;
+    sel.disabled=busy||!targets.length;
+  };
+  sel.onchange=paint;
+  const switcher=$('[data-share-id]',d);
+  if(switcher)switcher.onchange=()=>{if(d.close())void openShareDrawer(keys[+switcher.value]);};
+  d.addEventListener('click',async e=>{
+    const b=e.target.closest('[data-sh],[data-retry]');
+    if(!b||busy)return;
+    const {sh,retry}=b.dataset;
+    if(sh==='copy')return copyText(content(),b);
+    if(sh==='draft'){
+      if(!sel.value)return;
+      b.disabled=true;
+      try{if(await copyIntoSharedDraft(targets[+sel.value],content(),d))return;}catch{}
+      b.disabled=false;out.textContent='이 대화에 넣을 수 없습니다. 다른 세션을 선택하거나 내용을 복사하세요.';return;
+    }
+    if(sh==='drop'){
+      if(!confirm('이 기기에서 받은 공유를 버릴까요? Hub PC에 저장한 파일은 유지됩니다.'))return;
+      for(const f of files)await cache.delete(f.key);
+      await cache.delete(active);
+      d.close();
+      if(keys.length>1)void openShareDrawer();
+      return;
+    }
+    busy=true;paint();
+    try{
+      for(const [i,f] of files.entries()){
+        if(f.saved || (retry!=null && i!==+retry) || (sh==='calls'&&!audio(f)))continue;
+        const calls=retry!=null?f.calls:sh==='calls';
+        f.calls=calls;
+        out.textContent=`${i+1}. ${f.name} · 업로드 중…`;
+        try{
+          const stored=await cache.match(f.key);
+          if(!stored)throw Error('기기에 파일이 없습니다. 다시 공유하세요.');
+          const date=new Date(f.lastModified||meta.at||Date.now()).toLocaleDateString('sv-SE');
+          const target=calls?`/api/calls/upload?date=${encodeURIComponent(date)}&`:'/api/upload?';
+          const response=await fetch(target+'name='+encodeURIComponent(f.name),{method:'POST',headers:{'x-token':TOKEN},signal:AbortSignal.timeout(120000),body:await stored.blob()});
+          const result=await response.json();
+          if(!response.ok||result.error)throw Error(result.error||`HTTP ${response.status}`);
+          f.saved=result.path||result.saved||f.name;
+          delete f.error;
+        }catch(error){f.error=`${calls?'통화 녹음':'파일'} · ${error.message}`;}
+        paint();
+        await cache.put(active,new Response(JSON.stringify(meta),{headers:{'content-type':'application/json'}}));
+        if(f.saved)await cache.delete(f.key);
       }
-      out.innerHTML = `올렸습니다:<br>${done.map((x) => `<span class="mono">${esc(x)}</span>`).join('<br>')}`;
-      await clearShared(cache);
-    } catch (er) { out.textContent = er.message; }
+      out.textContent=`저장 완료 ${files.filter(f=>f.saved).length} · 실패 ${files.filter(f=>f.error).length}`;
+    }catch{out.textContent='공유 상태를 저장하지 못했습니다. 다시 올리기 전 저장 위치를 확인하세요.';}
+    finally{busy=false;paint();}
   });
+  paint();
 }
 
 HubPlugins.register({

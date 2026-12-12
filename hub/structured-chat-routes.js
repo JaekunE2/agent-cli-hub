@@ -4,6 +4,7 @@ const { agents } = require('./structured-providers');
 const assignGroup = require('./chat-session-group');
 const { updateSince, waitForChatUpdate } = require('./structured-chat-updates');
 const { localServers } = require('./local-llm-servers');
+const { localAccess } = require('./schedule-api-input');
 
 module.exports = function structuredChatRoutes(chats, hub) {
   const servers = localServers(hub);
@@ -12,7 +13,7 @@ module.exports = function structuredChatRoutes(chats, hub) {
     url.username = url.password = url.search = url.hash = '';
     return { ...server, url: url.href.replace(/\/+$/, '') };
   });
-  const serverSettings = () => ({ servers: publicServers(), perf: servers.perf(), settings: servers.settings() });
+  const serverSettings = () => ({ servers: publicServers(), perf: servers.perf(), settings: servers.settings(), compatibility:true });
   return async (p, url, req, res, body, send) => {
     if (p === '/api/local-llm/servers') {
       try {
@@ -23,6 +24,17 @@ module.exports = function structuredChatRoutes(chats, hub) {
         } else if (req.method === 'GET') send(res, 200, serverSettings());
         else if (req.method === 'POST') {
           const input = await body(req);
+          if (input.action === 'compatibility') {
+            if (!localAccess(req)) {
+              send(res, 403, { error: '호환성 검사는 Hub가 설치된 PC에서 시작하세요.' });
+              return true;
+            }
+            const controller = new AbortController();
+            res.once('close', () => controller.abort());
+            const steps = await servers.compatibility(input.id, input.model, controller.signal);
+            if (!res.destroyed) send(res, 200, { steps });
+            return true;
+          }
           if (input.action === 'remove') {
             if (chats.list('local').some(chat => chat.serverId === input.id)) throw new Error('이 서버에 연결된 대화가 있습니다.');
             servers.remove(input.id);
@@ -64,6 +76,9 @@ module.exports = function structuredChatRoutes(chats, hub) {
       }
       const chat = chats.load(input?.id);
       if (!chat) return reply(404, { error: '구조화 채팅을 찾을 수 없습니다.' });
+      if (['configure','fork','fork-replay','answer','queue-resume'].includes(input.action)) {
+        require('./structured-delivery').checkSettings(chat, input);
+      }
       if (input.action === 'fork' || input.action === 'fork-replay') {
         if (hub.projects?.hidden().has(chat.id)) return reply(404, { error: '대화 기록을 찾을 수 없습니다.' });
         const branch = assignGroup(hub, chats.fork(chat, input));
@@ -96,7 +111,8 @@ module.exports = function structuredChatRoutes(chats, hub) {
       }
       return reply(400, { error: '지원하지 않는 대화 작업입니다.' });
     } catch (error) {
-      return reply(400, { error: error.code ? '대화를 처리하지 못했습니다.' : error.message });
+      if (error.code === 'PROJECT_CAPACITY') return reply(409, { error: error.message });
+      return reply(error.status === 409 ? 409 : 400, { error: error.code ? '대화를 처리하지 못했습니다.' : error.message });
     }
   };
 };

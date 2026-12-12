@@ -37,6 +37,12 @@ async function runClaude(env, chat, text, control, loadSdk = () => import('@anth
       if (event.type === 'stream_event' && event.event.type === 'content_block_delta' && event.event.delta.type === 'text_delta') {
         control.delta(event.event.delta.text);
       }
+      if (event.type === 'stream_event' && event.event.type === 'content_block_stop') control.boundary?.();
+      if (control.check && event.type === 'user' && Array.isArray(event.message?.content)) {
+        for (const part of event.message.content) {
+          if (part.type === 'tool_result') control.check(part.tool_use_id, !!part.is_error);
+        }
+      }
       if (event.type === 'result') {
         if (control.stopped()) return 'stopped';
         if (event.is_error || event.subtype !== 'success') throw new Error('Claude가 작업을 완료하지 못했습니다.');

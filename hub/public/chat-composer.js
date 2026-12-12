@@ -104,15 +104,35 @@ window.HUB_DIRECT_CLI = (() => {
     if (ef === 'max') return '최대 (max)';
     return ef || '기본';
   }
-  async function streamSidechat(payload, { signal, onMeta, onDelta } = {}) {
-    let jobId = '';
+  async function streamSidechat(payload, options = {}) {
+    const { signal } = options;
+    if (!signal) return readSidechat(payload, options);
+    signal.throwIfAborted();
+    let stop;
+    const cancelled = new Promise((_, reject) => {
+      stop = () => reject(signal.reason);
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try { return await Promise.race([cancelled, readSidechat(payload, options)]); }
+    finally { signal.removeEventListener('abort', stop); }
+  }
+
+  async function readSidechat(payload, { signal, onMeta, onDelta }) {
+    let jobId = '', metaTimer;
+    const transport = new AbortController();
+    const stopFailed = () => toast('중단 요청 실패', 5000, 'danger');
     const cancelServerJob = () => {
-      if (!jobId) return;
+      // Keep the initial handshake alive briefly. The server may already be starting a job.
+      if (!jobId) {
+        metaTimer = setTimeout(() => { transport.abort(); stopFailed(); }, 10000);
+        return;
+      }
+      transport.abort();
       fetch('/api/transcript/sidechat/cancel', {
         method: 'POST',
         headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
-        body: JSON.stringify({ jobId }),
-      }).catch(() => {});
+        body: JSON.stringify({ jobId }), keepalive: true,
+      }).then(response => { if (!response.ok) stopFailed(); }, stopFailed);
     };
     if (signal) signal.addEventListener('abort', cancelServerJob, { once: true });
 
@@ -126,6 +146,7 @@ window.HUB_DIRECT_CLI = (() => {
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
         try {
           const st = await api(`/api/transcript/sidechat/status?jobId=${encodeURIComponent(jobId)}`);
+          signal?.throwIfAborted();
           if (st?.reply && st.reply.length > lastReply.length) {
             onDelta?.(st.reply.slice(lastReply.length));
             lastReply = st.reply;
@@ -143,7 +164,7 @@ window.HUB_DIRECT_CLI = (() => {
         method: 'POST',
         headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
         body: JSON.stringify({ ...payload, stream: true }),
-        signal,
+        signal: transport.signal,
       });
       const ct = resp.headers.get('content-type') || '';
       if (!ct.includes('text/event-stream')) {
@@ -174,8 +195,12 @@ window.HUB_DIRECT_CLI = (() => {
           try { parsed = JSON.parse(dataStr); } catch { continue; }
           if (ev === 'meta') {
             if (parsed.jobId) jobId = parsed.jobId;
+            if (signal?.aborted && jobId) {
+              cancelServerJob();
+              signal.throwIfAborted();
+            }
             onMeta?.(parsed);
-          } else if (ev === 'delta') onDelta?.(parsed.text || '');
+          } else if (ev === 'delta' && !signal?.aborted) onDelta?.(parsed.text || '');
           else if (ev === 'done') finalRes = parsed;
           else if (ev === 'error') throw Object.assign(new Error(parsed.error || '외부 CLI 호출 실패'), { ms: parsed.ms || 0 });
         }
@@ -190,6 +215,7 @@ window.HUB_DIRECT_CLI = (() => {
       }
       throw err;
     } finally {
+      clearTimeout(metaTimer);
       if (signal) signal.removeEventListener('abort', cancelServerJob);
     }
   }
@@ -382,7 +408,8 @@ window.HUB_DIRECT_CLI = (() => {
       const mdPart = typeof md === 'function' ? md(cleaned.trim()) : `<div class="msg-body" style="white-space:pre-wrap">${esc(cleaned.trim())}</div>`;
       return `${mediaHtml.length ? `<div class="gflow-inline-media">${mediaHtml.join('')}</div>` : ''}${mdPart}`;
     };
-    const bodyContent = entry.status === 'error'
+    const stopped = entry.cancelled || (entry.status === 'error' && entry.error === '요청이 중단되었습니다.');
+    const bodyContent = stopped ? '<span class="ums">작업 중단</span>' : entry.status === 'error'
       ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
       : entry.status === 'running'
         ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
@@ -393,7 +420,7 @@ window.HUB_DIRECT_CLI = (() => {
     const applyCls = isCompare ? 'btn-sm' : 'btn-sm primary';
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
-      : `${entry.reply ? `<button type="button" class="${applyCls}" data-direct-apply="${esc(entry.id)}" title="현재 실행 중인 세션에 바로 반영 지시를 전달합니다">${isCompare ? '바로 적용' : '세션에 바로 적용'}</button><button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 넣기</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
+      : `${entry.status === 'done' && entry.reply ? `<button type="button" class="${applyCls}" data-direct-apply="${esc(entry.id)}" title="현재 실행 중인 세션에 바로 반영 지시를 전달합니다">${isCompare ? '바로 적용' : '세션에 바로 적용'}</button><button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 넣기</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
     return `<div class="msg user msg-direct-q" data-direct-id="${esc(entry.id)}">
       <div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">@${esc(entry.agent)}</span>${Number.isSafeInteger(entry.referenceIndex) ? window.messageQuote.html({ index: entry.referenceIndex, text: entry.referenceText || '' }, `data-reference-index="${entry.referenceIndex}"`) : ''}${esc(entry.question)}</div></div>
       <div class="msg-meta">${when ? `<span>${esc(when)}</span>` : ''}</div>
@@ -424,14 +451,15 @@ window.HUB_DIRECT_CLI = (() => {
       : '';
     return `<section class="direct-comparison" data-compare-group="${esc(cmpId)}" aria-label="모델 비교">${qBubble}<div class="direct-comparison-grid">${html}</div>${footBar}</section>`;
   }
-  function renderGroups(entries) {
+  function renderGroups(entries, asParts = false) {
     const groups = new Map();
     for (const entry of entries) {
       const key = entry.compareId || entry.id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(entry);
     }
-    return [...groups.values()].map(renderGroup).join('');
+    const parts = [...groups.values()].map(renderGroup);
+    return asParts ? parts : parts.join('');
   }
 
   function extractMediaPaths(reply) {
@@ -513,30 +541,51 @@ function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat
     ${showFiles ? `<button type="button" role="tab" aria-selected="${curTab === 'files'}" data-tab="files" class="${curTab === 'files' ? 'on' : ''}" aria-label="산출물" title="이 세션의 산출물 보기 및 지정">${ICO.clip}</button>` : ''}
     <button type="button" role="tab" aria-selected="${curTab === 'floorplan'}" data-tab="floorplan" class="${curTab === 'floorplan' ? 'on' : ''}" aria-label="코드 구조" title="코드 구조(Floorplan) 및 보안·품질 점검">${ICO.layers}</button>
   </div>
-  ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle aria-label="TUI / GUI" title="TUI(터미널) ↔ GUI(채팅 창) 즉시 전환 (Alt+J)">${ICO.swap || ''}</button>` : ''}`;
+  ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle aria-label="터미널 / 채팅" title="터미널 / 채팅 전환 (Alt+J)">${ICO.swap || ''}</button>` : ''}`;
 }
 
 function sessionAccountItem(anchor, sid = '', termId = '') {
   const term = termId && state.terms?.find(t => String(t.id) === String(termId));
   if (!sid && !term?.claude && !term?.codex && !term?.agy) return null;
   return {
-    label: '계정 · CLI', icon: ICO.swap,
-    onClick: () => openMoreMenu(anchor, [
-      { label: '추천 계정으로 계속', icon: ICO.swap, onClick: () => switchRecommended(sid, termId, anchor) },
-      { label: '계정 선택', onClick: () => openSwitch(sid, termId) },
-      { label: '다른 CLI로 이어하기', onClick: () => {
-        const session = sid || term?.sessionId || '';
-        const item = window.ACH_PREVIEW?.getActiveController()?.activeArtifact?.(session);
-        return openSwitch(session, termId, { workHandoff: true, artifactPath: item?.path || '' });
-      } },
-    ]),
+    label: '계정 · CLI 전환', icon: ICO.swap,
+    onClick: () => {
+      const agent = term?.agent || (term?.codex ? 'codex' : term?.agy ? 'agy' : recentSession(sid)?.agent || 'claude');
+      const label = (kind,name) => [structuredLabels[kind] || kind,sessionAccountAlias(name || '현재 계정')].join(' · ');
+      const menu = openMoreMenu(anchor, [
+        {heading:label(agent,term?.accountLabel)},
+        {heading:'같은 대화 재개 · 추천 한도 확인 중…'},
+        { label: '추천 계정으로 계속', icon: ICO.swap, onClick: () => switchRecommended(sid, termId, anchor) },
+        { label: '계정 선택', onClick: () => openSwitch(sid, termId) },
+        {divider:true},{heading:'새 세션에 맥락 전달'},
+        { label: '다른 CLI로 이어하기', onClick: () => {
+          const session = sid || term?.sessionId || '';
+          const item = window.ACH_PREVIEW?.getActiveController()?.activeArtifact?.(session);
+          return openSwitch(session, termId, { workHandoff: true, artifactPath:item?.path || '' });
+        } },
+      ],'account-menu');
+      if (!menu) return;
+      const [current,remaining] = menu.querySelectorAll('.mm-heading');
+      const pct = v=>v==null?'—':Math.max(0,Math.round(100-v))+'%';
+      void api(`/api/switch/candidates?id=${encodeURIComponent(sid)}&term=${encodeURIComponent(termId)}`).then(r=>{
+        if (!menu.isConnected) return;
+        const kind = r.sourceAgent || agent;
+        const active = r.candidates?.find(c=>c.current && !c.sameAccount && c.agent===kind);
+        if (active) current.textContent = label(kind,active.label);
+        const best = r.candidates?.find(c=>c.best && c.usable && !c.current && c.agent===kind);
+        const effect = r.fresh ? '새 대화' : r.live ? '종료 후 재개' : '같은 대화 재개';
+        remaining.textContent = best ? `${effect} · 추천 잔여 5h ${pct(best.fiveH)} · 주 ${pct(best.weekly)}` : effect;
+      }).catch(()=>{ remaining.textContent='계정 선택에서 한도를 확인하세요.'; });
+    },
   };
 }
 
 function setSessionBar(identity, views, actions, subagents, folders) {
   setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${actions}</div></div>
-    <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.more}</button></div>`);
+    <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.layers}</button></div>`);
   const bar = $('#bar');
+  const heading = $('[data-session-title]',bar);
+  if (heading) heading.innerHTML = sessionTitleHTML(heading.textContent);
   const dotActionBtn = $('[data-session-dot]', bar);
   if (dotActionBtn) {
     dotActionBtn.onclick = () => {
@@ -684,15 +733,12 @@ function setSessionBar(identity, views, actions, subagents, folders) {
     };
     const subagentsButton = $('[data-ts-subagents]', bar) || $('#view [data-ts-subagents]');
     openMoreMenu(viewButton, [
-      action('코드', '[data-dock-toggle="code"]'),
+      !$('[data-dock-toggle="code"]',bar)?.getClientRects().length && action('코드', '[data-dock-toggle="code"]'),
       action('연결된 창', '[data-dock-toggle="windows"]'),
       action('코드 구조', '[data-tab="floorplan"]'),
-      $('#view [data-pv-side="preview"]') ? { label: '미리보기 도구', icon: ICO.eye, onClick: () => openMoreMenu(viewButton, [
-        action('미리보기', '[data-pv-side="preview"]', $('#view')),
-        action('산출물', '[data-pv-side="refs"]', $('#view')),
-        action('코드 구조', '[data-pv-side="floorplan"]', $('#view')),
-      ]) } : null,
-      action('TUI / GUI', '[data-face-toggle]'),
+      action('미리보기', '[data-pv-side="preview"]', $('#view')),
+      !$('[data-tab="files"]',bar)?.getClientRects().length && action('산출물', '[data-pv-side="refs"]', $('#view')),
+      action('터미널 / 채팅', '[data-face-toggle]'),
       subagentsButton ? { label: subagentsButton.textContent.trim(), onClick: () => subagentsButton.click() } : null,
       { divider: true },
       action('참조 폴더 설정', '[data-workspace-folder]'),
@@ -750,6 +796,11 @@ function mountChatWorkspace(body, { sid, gen, at = -1, terms = [], composerOpts 
       if (btn) pvCtl?.togglePanel?.(btn.dataset.pvSide);
     });
   }
+  const termId = composerOpts.termId;
+  const term = termId && state.terms?.find(t=>String(t.id)===String(termId));
+  if (!term?.projectTask && !term?.operator && !term?.research) window.ChatProgress?.mount(scrollEl.parentElement,{
+    ...(sid && {sessionId:sid}), ...(termId && {termId}), ...(term?.startedAt && {startedAt:term.startedAt}),
+  });
   renderChat(sid, gen, at, terms, scrollEl);
   mountChatComposer({ barHost: compEl, chatHost: scrollEl, sid, ...composerOpts });
   const tsHost = $('.tool-stream-host', body);
@@ -770,6 +821,11 @@ function syncBarDockButtons(openList) {
     const isOn = set.has(b.dataset.dockToggle);
     b.classList.toggle('on', isOn);
     b.setAttribute('aria-pressed', String(isOn));
+    b.dataset.paneName ||= b.getAttribute('aria-label');
+    const compact = matchMedia('(max-width:760px)').matches;
+    const action = isOn ? (compact || set.size === 1 ? '현재 보기' : '닫기') : (compact ? '보기' : '열기');
+    b.title = `${b.dataset.paneName} ${action}`;
+    b.setAttribute('aria-label', b.title);
   });
 }
 
@@ -779,15 +835,21 @@ function alertBar(msg) {
 }
 
 async function hideRecentRecord(id, button, chat = recentSession(id)) {
-  if (!confirm(chat?.agent === 'local' ? '이 로컬 LLM 대화를 삭제할까요? 삭제한 기록은 복구할 수 없습니다.' :
-    '이 대화 기록을 삭제할까요? 허브와 기본 CLI(Claude · Codex · Antigravity) 기록에서도 함께 삭제됩니다.')) return;
+  const local = chat?.agent === 'local';
+  const original = ['codex', 'claude', 'agy'].includes(chat?.agent) ? providerName(chat.agent) : 'CLI';
+  if (!await confirmHubAction({
+    title: local ? '로컬 LLM 대화 삭제' : '대화 기록 삭제',
+    target: [chat?.title || '제목 없는 대화', chat?.cwd, id].filter(Boolean).join(' · '),
+    detail: local ? '이 대화와 메시지 기록을 삭제합니다. 복구할 수 없습니다.' :
+      `허브 목록에서 제거하고 ${original}에 저장된 원본 삭제를 시도합니다. 삭제한 원본은 복구할 수 없습니다.`,
+  })) return;
   button.disabled = true;
   try {
     const r = await api('/api/recent/hide', { method: 'POST', body: { id } });
     if (r.error || !r.ok) throw new Error(r.error || '기록을 삭제할 수 없습니다.');
-    state.favs.delete('sid:' + id);
+    forgetRecentSession(id);
     await refreshRecent();
-    toast(r.deletedLocal ? '로컬 LLM 대화 기록을 삭제했습니다.' : '허브 및 기본 CLI 대화 기록을 삭제했습니다');
+    toast(r.deletedLocal ? '로컬 LLM 대화 기록을 삭제했습니다.' : r.deletedCli ? '허브 및 기본 CLI 대화 기록을 삭제했습니다' : '허브 목록에서 제거했습니다. CLI 원본 삭제는 확인되지 않았습니다.');
     if (state.sel.id === id && (state.sel.kind === 'recent' || state.sel.kind === 'structured')) {
       select(r.deletedLocal ? { kind: 'structured', agent: 'local', cwd: chat?.cwd || '', group: chat?.group || '' } : { kind: 'home' });
     }
@@ -807,7 +869,7 @@ function viewTranscript() {
   const cwdPath = r?.cwd || live?.cwd || '';
   const hasCwd = !!cwdPath;
   const openExternal = async (isIde) => {
-    const kind = sessionAgent === 'codex' ? 'codex' : sessionAgent === 'agy' ? 'agy' : 'claude';
+    const kind = ['codex','agy','cursor'].includes(sessionAgent) ? sessionAgent : 'claude';
     const res = await api('/api/term/external', {
       method: 'POST',
       body: { kind, resume: sid, cwd: r?.cwd || live?.cwd, skipPermissions: true, ide: isIde },
@@ -817,12 +879,14 @@ function viewTranscript() {
     setTimeout(refreshOverview, 1200);
   };
   const resumeToDockTerm = async (openWithChat = true) => {
+    const active = homeSessionTarget(sid);
+    if (active && active.kind !== 'session') return select(active, 'chat');
     const compBar = $('#transcriptCompHost', dock?.getBody('chat') || document);
     if (compBar?._launchResume) return compBar._launchResume(openWithChat);
     const body = sessionAgent === 'codex'
       ? { kind: 'codex', resume: sid, cwd: r?.cwd, recoverMissingSource: true }
-      : sessionAgent === 'agy'
-        ? { kind: 'agy', resume: sid, cwd: r?.cwd }
+      : ['agy','cursor'].includes(sessionAgent)
+        ? { kind: sessionAgent, resume: sid, cwd: r?.cwd }
         : { kind: 'claude', resume: sid, cwd: r?.cwd || live?.cwd, skipPermissions: true, fork: !!(live && isDesktopSession(live)) };
     const t = await api('/api/term/new', { method: 'POST', body });
     if (t.error) return toast(t.error, 6000, 'danger');
@@ -840,8 +904,7 @@ function viewTranscript() {
   const title = esc(sessionLabel(r, sid, live?.name));
   const backLabel = state.sel.fromSearch ? '검색 결과' : '최근 대화';
   setSessionBar(`<button id="btnBackRecent" class="ghost btn-sm session-back" aria-label="${backLabel}">${ICO.chevLeft}<span>${backLabel}</span></button>
-    <h2 title="더블클릭하여 명칭 변경" style="cursor:pointer"><span data-session-title title="${title}">${title}</span></h2>
-    <div class="session-meta">${agentBadge(r?.agent)}</div>`,
+    <h2 title="더블클릭하여 명칭 변경" style="cursor:pointer"><span data-session-title title="${title}">${title}</span><small data-history-origin>${esc(providerName(sessionAgent || 'claude'))} · ${hasLivePane ? '연결됨' : '기록 열람 중'}</small></h2>`,
     dockTopSegHTML({
       openSet: new Set(initialPanels),
       isContentTab,
@@ -851,7 +914,7 @@ function viewTranscript() {
       curTab: state.tab,
       termTitle: hasLivePane ? '연결된 터미널 패널 열기/닫기' : '이 세션을 터미널로 열어 함께 보기',
     }),
-    `${!live ? `<button class="primary btn-sm" id="btnResume" aria-label="대시보드에서 이어하기">${ICO.play} 이어하기</button>` : isDesktopSession(live) ? `<button class="primary btn-sm" id="btnResume" data-fork="1" title="데스크톱 앱 대화를 여기까지 복제한 새 세션으로 이어갑니다">${ICO.play} 복제 후 이어하기</button>` : ''}
+    `${!live && !hasLivePane ? `<button class="primary btn-sm" id="btnResume" title="대시보드에서 이어하기">${ICO.play} 이어하기</button>` : isDesktopSession(live) ? `<button class="primary btn-sm" id="btnResume" data-fork="1" title="데스크톱 앱 대화를 여기까지 복제한 새 세션으로 이어갑니다">${ICO.play} 복제 후 이어하기</button>` : ''}
     <button id="btnRecMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { sessionId: sid, cwd: r?.cwd }, folderTarget(r || live || { sessionId: sid }));
 
@@ -912,14 +975,7 @@ function viewTranscript() {
         { label: `세션 ID 복사 (${sid.slice(0, 8)})`, icon: ICO.copy, onClick: () => copyText(sid) },
         { divider: true },
         { label: '보관된 대화', icon: ICO.folder, onClick: () => openArchivedSessions() },
-        !live && !linkedTerm && !state.sel.archivedRecord ? { label: '보관함으로 이동', icon: ICO.folder, onClick: async () => {
-          try {
-            await api('/api/session/archive', { method: 'POST', requireOk: true, body: { action: 'archive', id: sid } });
-            await refreshRecent();
-            select({ kind: 'home' });
-            toast('보관함으로 옮겼습니다.');
-          } catch (e) { toast(e.message, 5000, 'danger'); }
-        } } : null,
+        !live && !linkedTerm && !state.sel.archivedRecord ? { label: '보관함으로 이동', icon: ICO.folder, onClick: () => archiveSessionRecord(sid) } : null,
         { label: '기록 삭제', icon: ICO.trash, tone: 'danger', onClick: () => hideRecentRecord(sid, more) },
       ]);
     }
@@ -1201,15 +1257,16 @@ function parseChatDirectRequest(text, currentAgent) {
   return mention ? { targets: [mention[1].toLowerCase()], question: mention[2].trim(), compare: false } : null;
 }
 
-function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null, consolePid = null, agent = 'claude', cwd = '', liveDesktop = false, compact = false }) {
+function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null, consolePid = null, consoleLink = null, agent = 'claude', cwd = '', liveDesktop = false, compact = false }) {
   if (!barHost) return;
   let activeTermId = termId ? String(termId) : null;
   let activeConsolePid = consolePid ? Number(consolePid) : null;
-  const baseAgent = (agent === 'codex' || agent === 'agy') ? agent : 'claude';
+  const baseAgent = ['codex','agy','cursor'].includes(agent) ? agent : 'claude';
   const prefKey = sid || (activeTermId ? `term:${activeTermId}` : '');
   const recoveryKey = activeTermId ? `term:${activeTermId}` : prefKey || `console:${activeConsolePid}`;
 
   const findLiveTerm = () => {
+    if (consoleLink) return null;
     if (activeTermId) {
       const byId = state.terms.find((x) => String(x.id) === activeTermId && x.exited === null);
       if (byId) return byId;
@@ -1224,17 +1281,23 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const savedCliDef = (!ltInit && typeof readSavedCliDefaults === 'function')
     ? readSavedCliDefaults(initAgent)
     : { account: '', model: '', effort: '' };
+  const expectedAccount = savedPref?.agent === initAgent ? savedPref.account : savedCliDef.account;
+  const verifyAccount = !!(sid && state.sel.kind === 'recent' && !ltInit && !activeConsolePid && initAgent !== 'local'
+    && expectedAccount && !expectedAccount.startsWith('__cli__:'));
   const initModel = ltInit ? (ltInit.model || '') : (savedPref ? (savedPref.model ?? '') : (savedCliDef.model || ''));
   const initEffort = ltInit ? (ltInit.effort || '') : (savedPref ? (savedPref.effort ?? '') : (savedCliDef.effort || ''));
 
   barHost.innerHTML = `<div class="chat-reply-bar${compact ? ' compact' : ''}">
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
-      <button type="button" class="ghost btn-sm" data-chat-tools aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
-      <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="실행 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
+      <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
+      <button type="button" class="ghost btn-sm" data-chat-tools aria-label="대화 도구" aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
+      <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="다음 전송 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
     </div>
     <div class="chat-me-bar" data-chat-me hidden>
+      <span data-chat-saved></span>
       <label class="chat-me-field chat-me-account"><span>계정 · CLI</span><select data-chat-acc title="사용할 계정 · CLI 선택" aria-label="계정 및 CLI">
+        ${verifyAccount ? `<option value="" data-agent="${esc(initAgent)}" selected disabled>저장 계정 확인 중…</option>` : ''}
         <option value="__cli__:${esc(initAgent)}" data-agent="${esc(initAgent)}">${esc(providerName(initAgent))} (기본)</option>
       </select></label>
       <label class="chat-me-field" data-local-choice hidden><span>서버</span><select data-chat-local-server aria-label="로컬 LLM 서버"></select></label>
@@ -1243,13 +1306,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <label class="chat-me-field chat-me-model"><span>모델</span><select data-chat-model-pick title="선택한 계정 CLI에 맞는 모델" aria-label="모델"></select></label>
       <input data-chat-model maxlength="120" placeholder="모델 ID 직접 입력" style="display:none" aria-label="모델 ID 직접 입력">
       <label class="chat-me-field"><span>추론 성능</span><select data-chat-effort title="선택한 계정 CLI에 맞는 추론 성능" aria-label="추론 성능"></select></label>
-      <button type="button" class="btn-sm primary" data-chat-apply hidden>변경 적용</button>
       <span data-local-choice-status role="status" hidden></span>
+      <div class="chat-settings-actions">
+        <button type="button" class="btn-sm ghost" data-chat-cancel>취소</button>
+        <button type="button" class="btn-sm primary" data-chat-apply hidden>변경 적용</button>
+      </div>
     </div>
     <div class="att-strip" data-chat-atts hidden></div>
     <div class="chat-quote-bar" data-chat-send-error hidden>
       <span role="status" data-chat-send-note></span>
       <div class="chat-send-error-actions">
+        <button type="button" class="btn-sm" data-chat-check-draft hidden>터미널 확인</button>
         <button type="button" class="btn-sm" data-chat-retry>다시 전송</button>
         <button type="button" class="ghost btn-sm" data-chat-dismiss>닫기</button>
       </div>
@@ -1264,7 +1331,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <label class="chat-me-field chat-me-model"><span>모델</span><select data-direct-model aria-label="외부 CLI 모델"></select></label>
       <label class="chat-me-field"><span>추론력</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
     </div>
-    <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
     <div class="chat-smart-bar" data-chat-paste-hint hidden></div>
     <div class="chat-queue-host" data-chat-queue-host hidden></div>
     <div role="status">
@@ -1288,6 +1354,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   </div>`;
 
   const connBarEl = $('.chat-conn-bar', barHost);
+  const jump = chatHost?.querySelector('.chat-bottom-float');
+  if (jump) connBarEl.prepend(jump);
   const connEl = $('[data-chat-conn]', barHost);
   let slash;
   const syncQueue = mountChatQueue($('[data-chat-queue-host]', barHost));
@@ -1301,11 +1369,21 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const localStatus = $('[data-local-choice-status]', barHost);
   let localServers = [], localRequest = 0;
   const repIn = $('textarea', barHost);
+  if (chatHost) {
+    let composing = false;
+    repIn.addEventListener('compositionstart', () => { composing = true; });
+    repIn.addEventListener('compositionend', () => {
+      composing = false;
+      chatHost._resumeTranscript?.();
+    });
+    chatHost._editingPrompt = () => composing || (document.activeElement === repIn && !!repIn.value);
+    repIn.addEventListener('input', () => { if (!repIn.value) chatHost._resumeTranscript?.(); });
+  }
   let commandDraft = [];
   const requestDraft = () => commandDraft.length ? `${commandDraft.map(({ label }) => label).join(' ')} ${repIn.value}` : repIn.value;
   const clearRequestDraft = () => {
     commandDraft = [];
-    repIn.value = '';
+    ChatFeed.clearSent(repIn, chatHost);
     clearTimeout(draftSaveTimer);
     repHist?.clearDraft?.();
     window.HUB_UX?.drafts?.clear?.(draftKey);
@@ -1480,9 +1558,38 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const sendNote = $('[data-chat-send-note]', barHost);
   const settingsBtn = $('[data-chat-settings]', barHost);
   const settingsBar = $('[data-chat-me]', barHost);
+  const cancelSettings = $('[data-chat-cancel]', settingsBar);
+  let earlierSettings;
+  const hideSettings = () => {
+    settingsBar.hidden = true;
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    settingsBtn.focus({preventScroll:true});
+  };
+  cancelSettings.onclick = () => {
+    const prior = earlierSettings;
+    if (!prior || applyBtn.disabled) return;
+    accSel.value = prior.accountId;
+    userEditedSettings = prior.edited;
+    void syncLocalChoice(prior);
+    if (!localSelected()) meCtl?.syncFromTerm(prior.agent, prior.model, prior.effort);
+    syncApplyBtn();
+    hideSettings();
+  };
+  settingsBar.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelSettings.click();
+  });
   settingsBtn.onclick = () => {
-    settingsBar.hidden = !settingsBar.hidden;
-    settingsBtn.setAttribute('aria-expanded', String(!settingsBar.hidden));
+    if (!settingsBar.hidden) return cancelSettings.click();
+    earlierSettings = {...getConfig(),accountId:accSel.value,edited:userEditedSettings};
+    const {model,effort} = earlierSettings;
+    $('[data-chat-saved]',settingsBar).textContent = '현재 · ' +
+      [accSel.selectedOptions[0]?.textContent,model || '기본 모델',effort].filter(Boolean).join(' · ');
+    settingsBar.hidden = false;
+    settingsBar.scrollTop = 0;
+    settingsBtn.setAttribute('aria-expanded', 'true');
   };
 
   let baselineAccId = ltInit?.account?.id || `__cli__:${initAgent}`;
@@ -1505,10 +1612,40 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     };
   };
 
+  const historyOnly = () => !!sid && state.sel.kind === 'recent' && !findLiveTerm() && !activeConsolePid;
+  const needsAccount = () => historyOnly() && !accSel.value;
+  const resumeHint = () => {
+    if (state.sel.kind !== 'recent') return;
+    const waiting = historyOnly();
+    const target = providerName(getSelectedAgent());
+    const label = needsAccount() ? '계정 선택 필요' : localSelected() && !localReady() ? '서버·모델 선택 필요' : '이어서 보내기';
+    const hint = `${target} · ${label}`;
+    if (waiting && connEl.classList.contains('chat-conn-hint')) {
+      connEl.textContent = hint;
+      connEl.title = recentSession(sid)?.ideOnly ? 'IDE 기록을 새 CLI 세션에 전달합니다.' : hint;
+    }
+    if (!repBtn.classList.contains('is-sending')) repBtn.setAttribute('aria-label', waiting ? hint : '대화 전송');
+    const resume = $('#btnResume');
+    if (resume) {
+      resume.hidden = !waiting;
+      resume.title = `${target} · 입력하지 않고 세션만 이어 열기`;
+      resume.setAttribute('aria-label', resume.textContent.trim() + ' · ' + resume.title);
+    }
+    const status = $('[data-history-origin]');
+    if (status) status.textContent = providerName(baseAgent) + (waiting ? ' · 기록 열람 중' : ' · 연결됨');
+  };
+  const checkLaunchChoice = () => {
+    if (!needsAccount() && !(historyOnly() && localSelected() && !localReady())) return '';
+    if (settingsBar.hidden) settingsBtn.click();
+    if (needsAccount()) accSel.focus();
+    return needsAccount() ? '저장한 계정을 찾을 수 없습니다. 사용할 계정을 선택하세요.' : '로컬 LLM 서버, 모델, 추론 성능을 확인하세요.';
+  };
+
   const syncApplyBtn = () => {
     if (!applyBtn || !barHost.isConnected) return;
     const cfg = getConfig();
-    if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
+    resumeHint();
+    if (prefKey && settingsBar.hidden && !needsAccount()) chatLaunchPrefs.set(prefKey, cfg);
     if (cfg.agent === 'local') {
       applyBtn.hidden = !localReady();
       applyBtn.textContent = '변경 적용';
@@ -1539,7 +1676,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
   };
 
-  const loadLocalEffort = async () => {
+  const loadLocalEffort = async (restore) => {
     const request = ++localRequest;
     localEffort.replaceChildren();
     syncApplyBtn();
@@ -1549,22 +1686,22 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const { efforts } = await api('/api/local-llm/servers?' + query, { requireOk: true });
       if (request !== localRequest || !localSelected()) return;
       localEffort.replaceChildren(...efforts.map(id => new Option(localEffortLabels[id] || id, id)));
-      const saved = localRunPreference();
+      const saved = restore?.agent === 'local' ? {serverId:restore.account, account:restore.model, effort:restore.effort} : localRunPreference();
       if (saved.serverId === localServer.value && saved.account === localModel.value && efforts.includes(saved.effort)) localEffort.value = saved.effort;
-      localStatus.textContent = '대화 내용이 선택한 서버에 전달됩니다.';
+      localStatus.textContent = localServerName(localServers.find(item => item.id === localServer.value)) + ' · 대화·첨부 내용과 도구 결과를 보냅니다.';
       syncApplyBtn();
     } catch (error) { if (request === localRequest) localStatus.textContent = error.message; }
   };
-  const loadLocalModels = () => {
+  const loadLocalModels = (restore) => {
     const models = localServers.find(item => item.id === localServer.value)?.models || [];
     localModel.replaceChildren(...models.map(id => new Option(id, id)));
-    const saved = localRunPreference();
+    const saved = restore?.agent === 'local' ? {serverId:restore.account, account:restore.model} : localRunPreference();
     if (saved.serverId === localServer.value && models.includes(saved.account)) localModel.value = saved.account;
-    void loadLocalEffort();
+    void loadLocalEffort(restore);
   };
   localServer.onchange = loadLocalModels;
   localModel.onchange = loadLocalEffort;
-  const syncLocalChoice = async () => {
+  const syncLocalChoice = async (restore) => {
     const local = localSelected();
     barHost.querySelectorAll('[data-local-choice]').forEach(field => { field.hidden = !local; });
     for (const attr of ['data-chat-model-pick', 'data-chat-effort']) {
@@ -1581,11 +1718,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const { servers = [] } = await api('/api/local-llm/servers', { requireOk: true });
       if (request !== localRequest || !localSelected()) return;
       localServers = servers.filter(server => server.models?.length);
-      localServer.replaceChildren(...localServers.map(server => new Option(server.label || server.id, server.id)));
-      const saved = localRunPreference();
+      localServer.replaceChildren(...localServers.map(server => new Option(localServerName(server), server.id)));
+      const saved = restore?.agent === 'local' ? {serverId:restore.account, account:restore.model, effort:restore.effort} : localRunPreference();
       if (localServers.some(server => server.id === saved.serverId)) localServer.value = saved.serverId;
       if (!localServers.length) localStatus.textContent = '설정에서 로컬 LLM 서버를 등록하세요.';
-      loadLocalModels();
+      loadLocalModels(restore);
     } catch (error) { if (request === localRequest) localStatus.textContent = error.message; }
   };
 
@@ -1598,7 +1735,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       initialModel: initModel,
       initialEffort: initEffort,
       useSavedDefaults: !ltInit,
-      persistDefaults: true,
+      persistDefaults: false,
       getAccount: () => accSel?.value || '',
       onChange: () => { userEditedSettings = true; syncApplyBtn(); },
     });
@@ -1610,7 +1747,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     void syncLocalChoice();
     if (nextAg === 'local') return;
     const accVal = accSel.value;
-    if (typeof saveCliDefaults === 'function') saveCliDefaults(nextAg, { account: accVal });
     const accSaved = typeof readSavedAccountPref === 'function' ? readSavedAccountPref(accVal, nextAg) : null;
     if (accSaved) meCtl?.setCli(nextAg, accSaved.model, accSaved.effort);
     else meCtl?.setCli(nextAg);
@@ -1627,7 +1763,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     try {
       const r = await api(`/api/switch/candidates?id=${encodeURIComponent(sid || '')}${activeTermId ? `&term=${encodeURIComponent(activeTermId)}` : ''}`);
       if (r?.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(r.accountPrefs);
-      if (!barHost.isConnected || !Array.isArray(r?.candidates)) return;
+      if (!barHost.isConnected) return;
+      if (!Array.isArray(r?.candidates)) {
+        if (needsAccount()) accSel.selectedOptions[0].textContent = '계정 확인 불가 · 다시 선택';
+        return;
+      }
       const edited = userEditedSettings ? getConfig() : null;
       const lt = findLiveTerm();
       const curTermAgent = lt?.agent || baseAgent;
@@ -1672,7 +1812,15 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         || (curAccFromResp && accountOption({ account: curAccFromResp.id, agent: curAccFromResp.agent || 'claude' }))
         || savedAccOpt || options.find(o => o.dataset.agent === initAgent) || options[0];
       baselineAccId = curAccFromResp?.id || [...accSel.options].find((o) => o.dataset.agent === baseAgent)?.value || baselineAccId;
-      if (chosen) chosen.selected = true;
+      const wanted = edited || savedPref || (verifyAccount && {agent:initAgent,account:expectedAccount});
+      if (!lt && historyOnly() && wanted?.account && wanted.agent !== 'local'
+        && !wanted.account.startsWith('__cli__:') && !accountOption(wanted)) {
+        const placeholder = new Option('계정 선택 필요', '');
+        placeholder.dataset.agent = wanted.agent;
+        placeholder.disabled = true;
+        accSel.prepend(placeholder);
+        placeholder.selected = true;
+      } else if (chosen) chosen.selected = true;
       const curSelectedAg = getSelectedAgent();
       if (curSelectedAg === 'local') {
         userEditedSettings = true;
@@ -1689,7 +1837,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       else meCtl?.setCli(curSelectedAg, postModel, postEffort);
       if (lt) lastSyncedTermSig = termSigOf(lt);
       syncApplyBtn();
-    } catch {}
+    } catch {
+      if (barHost.isConnected && needsAccount() && accSel.selectedOptions[0]) accSel.selectedOptions[0].textContent = '계정 확인 불가 · 다시 선택';
+    }
   };
   loadCandidates();
 
@@ -1730,6 +1880,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     } else if (directRunning) {
       connEl.innerHTML = '<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>';
       connEl.title = '직접 호출 · 실행 중';
+    } else if (consoleLink && !consoleLink.canSend()) {
+      connEl.textContent = '외부 창 · 읽기 전용';
+      connEl.title = connEl.textContent;
     } else if (activeConsolePid) {
       connEl.innerHTML = '<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 연결됨</span>';
       connEl.title = `콘솔 pid:${activeConsolePid} 연결됨`;
@@ -1818,12 +1971,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const directAccSel = $('[data-direct-acc]', barHost);
   const directModelSel = $('[data-direct-model]', barHost);
   const directEffSel = $('[data-direct-effort]', barHost);
-  let directAgentShown = '';
+  let directAgentShown = '', directVersion = 0;
   const syncDirectCliBar = async (forceRefresh = false) => {
     if (!directBar || !repIn) return;
     const m = /^@(claude|codex|agy|gflow|local)(?:\s|$)/i.exec(requestDraft().trimStart());
     if (!m) {
       if (!directBar.hidden) directBar.hidden = true;
+      if (directAgentShown) directVersion++;
       directAgentShown = '';
       return;
     }
@@ -1831,32 +1985,64 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     directBar.hidden = false;
     if (!forceRefresh && directAgentShown === ag) return;
     directAgentShown = ag;
+    const version=++directVersion;
+    const current=()=>directBar.isConnected && version===directVersion;
+    directEffSel.disabled=false;
+    directEffSel.title='';
+    directModelSel.onchange=null;
     if (directBadge) directBadge.textContent = ag === 'gflow' ? '@gflow 이미지 · 영상 생성' : `@${providerName(ag)} 직접 호출`;
     const pref = window.HUB_DIRECT_CLI.getPref(ag);
     const delCfg = window.__hubDelegationConfig || {};
     const initAcc = delCfg.accounts?.[ag] || pref.account;
     const initModel = delCfg.models?.[ag] || pref.model;
     const initEff = delCfg.efforts?.[ag] || pref.effort;
+    directAccSel.previousElementSibling.textContent = ag === 'local' ? '서버' : '호출 계정';
     directAccSel.setAttribute('aria-label', ag === 'local' ? '로컬 LLM 서버' : '외부 CLI 호출 계정');
+    directModelSel.setAttribute('aria-label', ag === 'local' ? '로컬 LLM 모델' : '외부 CLI 모델');
     if (ag === 'local') {
       directAccSel.replaceChildren();
       directModelSel.replaceChildren();
-      directEffSel.replaceChildren(new Option('자동', 'auto'));
+      directEffSel.replaceChildren(new Option('불러오는 중…',''));
+      directEffSel.disabled=true;
       try {
         const data = await api('/api/local-llm/servers', { requireOk: true });
-        if (!directBar.isConnected || directAgentShown !== ag) return;
+        if (!current()) return;
         const servers = (data.servers || []).filter(server => server.models?.length);
         directAccSel.replaceChildren(...servers.map(server => new Option(server.label || server.id, server.id)));
         if (servers.some(server => server.id === initAcc)) directAccSel.value = initAcc;
+        if (!servers.length) {
+          directBadge.textContent='서버 설정 확인';
+          return;
+        }
+        let lookup=0;
+        const selectEffort = async () => {
+          const request=++lookup;
+          const query=new URLSearchParams({server:directAccSel.value,model:directModelSel.value});
+          directEffSel.disabled=true;
+          directEffSel.replaceChildren(new Option('불러오는 중…',''));
+          let values, warning='';
+          try {
+            values=(await api('/api/local-llm/servers?'+query,{requireOk:true})).efforts;
+          } catch (e) { warning=e.message; }
+          if (!current() || request!==lookup) return;
+          if (!values?.length) values=['auto'];
+          directEffSel.title=warning;
+          directEffSel.replaceChildren(...values.map(id=>new Option(localEffortLabels[id] || id,id)));
+          if (values.includes(initEff)) directEffSel.value=initEff;
+          directEffSel.disabled=false;
+          updateSendAvailability();
+        };
+        directModelSel.onchange=selectEffort;
         const selectModel = () => {
           const server = servers.find(item => item.id === directAccSel.value);
           directModelSel.replaceChildren(...(server?.models || []).map(id => new Option(id, id)));
           if (server?.models.includes(initModel)) directModelSel.value = initModel;
+          void selectEffort();
         };
         directAccSel.onchange = selectModel;
         selectModel();
       } catch (error) {
-        if (directAgentShown === ag && directBadge) directBadge.textContent = error.message;
+        if (current() && directBadge) directBadge.textContent = error.message;
       }
       return;
     }
@@ -1865,7 +2051,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       window.HUB_DIRECT_CLI.getCandidates(),
       window.HUB_DIRECT_CLI.getCliOptions(),
     ]);
-    if (!directBar.isConnected || directAgentShown !== ag) return;
+    if (!current()) return;
     if (ag === 'gflow' && !cliOpts?.gflowEnabled && !state.agyBenefitsCli?.gflow) {
       directBar.hidden = true;
       directAgentShown = '';
@@ -1925,6 +2111,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     syncDirectCliBar(true);
     repIn.focus();
   };
+  let directServers;
   const syncMentionPicker = async () => {
     if (!repIn || document.activeElement !== repIn) return closeMention();
     const val = repIn.value;
@@ -1935,6 +2122,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const q = m[1].toLowerCase();
     const cliOpts = await window.HUB_DIRECT_CLI.getCliOptions();
     if (!repIn.isConnected || document.activeElement !== repIn) return closeMention();
+    if (repIn.value !== val) return;
     const hasGflow = Boolean(cliOpts?.gflowEnabled || state.agyBenefitsCli?.gflow);
     const cliList = [
       ...(state.features?.localLlm ? [{ grp: 'API 직접 호출', agent: 'local', title: '@local', desc: '등록된 로컬 LLM 모델 호출' }] : []),
@@ -1976,6 +2164,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }).join('');
     mentionMenu.hidden = false;
     setMentionActive(0);
+    const localRow = mentionItems.findIndex(item => item.agent === 'local');
+    if (localRow >= 0) {
+      directServers ||= api('/api/local-llm/servers',{requireOk:true}).then(r => r.servers || []).catch(() => {directServers = null; return [];});
+      const servers = (await directServers).filter(s => s.models?.length);
+      if (repIn.value !== val || mentionMenu.hidden) return;
+      const pref = window.HUB_DIRECT_CLI.getPref('local'), config = window.__hubDelegationConfig || {};
+      const server = servers.find(s => s.id === (config.accounts?.local || pref.account)) || servers[0];
+      const model = config.models?.local || pref.model;
+      const desc = mentionMenu.querySelector(`[data-m-idx="${localRow}"] > span`);
+      if (desc) desc.title = desc.textContent = server ? (server.label || server.id) + ' · ' + (server.models.includes(model) ? model : server.models[0]) : '서버 설정 확인';
+    }
   };
   mentionMenu.addEventListener('pointerdown', (e) => {
     const opt = e.target.closest('[data-m-idx]');
@@ -2019,15 +2218,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (pasteHintEl && !repIn.value.trim()) pasteHintEl.hidden = true;
   };
   let fitRaf = 0;
+  const nativeFit = CSS.supports('field-sizing', 'content');
   let fittedValue, fittedWidth;
   const fitRep = () => {
-    const width = repIn.clientWidth;
-    if (repIn.value !== fittedValue || width !== fittedWidth) {
+    const width = nativeFit ? 0 : repIn.clientWidth;
+    if (!nativeFit && (repIn.value !== fittedValue || width !== fittedWidth)) {
       fittedValue = repIn.value;
       fittedWidth = width;
       const scroll = repIn.scrollTop;
       repIn.style.height = 'auto';
-      repIn.style.height = Math.min(140, Math.max(38, repIn.scrollHeight)) + 'px';
+      repIn.style.height = repIn.scrollHeight + 'px';
       repIn.scrollTop = scroll;
     }
     updateSendAvailability();
@@ -2107,6 +2307,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }) : null;
     let result;
     try {
+      await window.ChatProgress?.ready();
       result = await api('/api/term/send', { method: 'POST', signal: AbortSignal.timeout(60000), body: { id, text, submit: true, waitForReady,
         expectedStartedAt: state.terms.find(term => String(term.id) === String(id))?.startedAt,
         resendIfMissing, clearDraft: true, nativeSlash: isCodexGoal || Boolean(nativeCommand && !isPromptSlash),
@@ -2130,6 +2331,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (optimistic) {
       optimistic.sending = false;
       if (result.submittedText) optimistic.submittedText = result.submittedText;
+      if (result.promptDigest) optimistic.promptDigest = result.promptDigest;
       chatHost._triggerPoll?.();
     }
     if (nativeCommand?.tui && barHost.isConnected) {
@@ -2142,6 +2344,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
 
   const launchWithConfig = async ({ openTerm = false, pendingText = '' } = {}) => {
+    const choiceError = checkLaunchChoice();
+    if (choiceError) throw Object.assign(new Error(choiceError), { delivery: 'not-sent' });
     const cursor = { sentAt: Date.now(), minIndex: 0 };
     const cfg = getConfig();
     if (cfg.agent === 'local') {
@@ -2164,7 +2368,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           throw Object.assign(error, { delivery: 'not-sent' });
         });
         try {
-          await structuredPost({ action: 'send', id: chat.id, revision: current.revision, text: pendingText });
+          await structuredPost({ action: 'send', id: chat.id, revision: current.revision, settingsRevision: chat.settingsRevision || 0, text: pendingText });
         } catch (error) {
           throw Object.assign(error, { delivery: error.status >= 400 && error.status < 500 ? 'not-sent' : 'unconfirmed' });
         }
@@ -2173,9 +2377,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (barHost.isConnected) await select({ kind: 'structured', id: chat.id });
       return chat;
     }
-    if (typeof saveCliDefaults === 'function') {
-      saveCliDefaults(cfg.agent, { account: cfg.account, model: cfg.model, effort: cfg.effort });
-    }
+    const rememberChoice = () => {
+      if (userEditedSettings && ['claude','codex','agy'].includes(cfg.agent) && typeof saveAccountPref === 'function') saveAccountPref({...cfg,cli:cfg.agent});
+      else if (typeof saveCliDefaults === 'function') saveCliDefaults(cfg.agent, { account: cfg.account, model: cfg.model, effort: cfg.effort });
+    };
     const lt = findLiveTerm();
     const lastTerm = state.terms.find(t => String(t.id) === activeTermId);
     const resume = sid || resolveTermSessionId(lastTerm);
@@ -2200,6 +2405,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (!res?.ok) throw Object.assign(new Error(res?.error || '설정 변경 적용에 실패했습니다'),
         { delivery: payload.followUp ? res?.delivery : 'not-sent', code: res?.code, failedTermId: res?.term?.id });
       if (res.term) {
+        rememberChoice();
         activeTermId = String(res.term.id);
         baselineAccId = cfg.account;
         userEditedSettings = false;
@@ -2247,6 +2453,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (t.error || !t.id) throw Object.assign(new Error(t.error || '터미널을 열 수 없습니다.'), {
       delivery: body.recoverFollowUp ? t.delivery : 'not-sent', code: t.code, failedTermId: t.term?.id,
     });
+    rememberChoice();
     await connectOpenedTerm(t, t.recovered);
     if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
     if (t.recovered) {
@@ -2275,16 +2482,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
 
   applyBtn.onclick = async () => {
-    applyBtn.disabled = true;
+    cancelSettings.disabled = applyBtn.disabled = true;
     const prevTxt = applyBtn.textContent;
     applyBtn.textContent = '적용 중…';
     try {
-      await launchWithConfig({ openTerm: state.sel.kind === 'term' });
+      const result = await launchWithConfig({ openTerm: state.sel.kind === 'term' });
+      if (result && barHost.isConnected) hideSettings();
     } catch (er) {
       toast(er.message, 6000, 'danger');
     } finally {
       if (applyBtn.isConnected) {
-        applyBtn.disabled = false;
+        cancelSettings.disabled = applyBtn.disabled = false;
         applyBtn.textContent = prevTxt;
         syncApplyBtn();
       }
@@ -2295,7 +2503,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const lock = getActivePipelineLock();
     const reason = attachmentsLoading || loadingSessionRefs.size ? '첨부 파일을 준비 중입니다.' : !requestDraft().trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
     repBtn.setAttribute('aria-disabled', String(Boolean(reason)));
-    repBtn.title = reason || (lock ? '완료 후 자동 전송 대기열에 추가 (Enter)' : '대화 전송 (Enter)');
+    resumeHint();
+    repBtn.title = reason || (lock ? '완료 후 자동 전송 대기열에 추가 (Enter)' : historyOnly() ? '이어서 보내기 (Enter)' : '대화 전송 (Enter)');
   }
   const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd, (ready, loading) => {
     attachmentReady = ready;
@@ -2351,8 +2560,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '') },
       id && { label: term ? '터미널 조작' : '전송 원인 추적', icon: ICO.terminal,
         onClick: () => openChatTerminalControls(term, String(id), trace, !term) },
-      navigator.mediaDevices?.getDisplayMedia && { label: '화면 영역', icon: ICO.monitor, onClick: captureScreenReview },
-      canPreview(term) && { label: '화면 실행 및 검증', icon: ICO.play,
+      navigator.mediaDevices?.getDisplayMedia && { label: '화면 영역 첨부', icon: ICO.monitor, onClick: captureScreenReview },
+      canPreview(term) && { label: '새 화면 실행 및 검증', icon: ICO.play,
         onClick: () => openPreviewLab({term:term.id, startedAt:term.startedAt}) },
       (term?.cwd || cwd) && { label: 'Git 변경 검토 · 체크포인트', icon: ICO.branch, onClick: showGitChanges },
     ].filter(Boolean);
@@ -2363,6 +2572,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const quoteBar = $('[data-chat-quote]', barHost);
   const quoteTxtEl = $('[data-chat-quote-txt]', barHost);
   let quotedMsg = null;
+  const syncQuote = window.messageQuote.controls(quoteBar, quoteTxtEl, repIn);
   const setQuotedMsg = (info) => {
     quotedMsg = info?.text ? (typeof info.truncated === 'boolean' ? info : { ...info, ...window.messageQuote.normalize(info.text) }) : null;
     if (!quoteBar || !quoteTxtEl) return;
@@ -2373,8 +2583,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       return;
     }
     const preview = String(quotedMsg.text).replace(/\s+/g, ' ').trim().slice(0, 90);
-    quoteTxtEl.textContent = `#${quotedMsg.index} 참조 · ${quotedMsg.truncated ? '2,400자까지 전송 · ' : ''}“${preview}”`;
+    quoteTxtEl.textContent = `#${quotedMsg.index} ${quotedMsg.author || ''} 참조 · ${quotedMsg.truncated ? '2,400자까지 전송 · ' : ''}“${preview}”`;
     quoteTxtEl.title = quotedMsg.text;
+    syncQuote();
     quoteBar.hidden = false;
     repIn?.focus();
   };
@@ -2405,11 +2616,26 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   bindFilePick(barHost, null, cwd, { onFiles: (fl, it) => chatAttCtl.addFiles(fl, it) });
 
   let sendingReply = false;
+  if (consoleLink) {
+    consoleLink.onChange = () => {
+      const locked = !consoleLink.canSend();
+      if (repIn.readOnly !== locked) {
+        repIn.readOnly = locked;
+        repBtn.disabled = locked || sendingReply;
+        syncConn();
+      }
+    };
+    consoleLink.onChange();
+  }
   const showSendError = () => {
     const record = chatSendRecovery.get(recoveryKey);
     sendError.hidden = !record?.error;
     sendNote.textContent = record?.error ? `${record.uncertain ? '전달 여부 확인 필요' : '전송 실패'} · ${record.error}` : '';
     $('[data-chat-retry]', barHost).disabled = Boolean(record?.sending);
+    const check = $('[data-chat-check-draft]', barHost);
+    const target = record?.failedTermId || activeTermId;
+    check.hidden = !target || !/CLI 입력창/.test(record?.error || '');
+    check.onclick = () => select({ kind: 'term', id: String(target) }, IS_MOBILE ? 'screen' : 'split');
   };
   const recovered = chatSendRecovery.get(recoveryKey);
   let restoredSend;
@@ -2461,6 +2687,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   $('[data-chat-retry]', barHost).onclick = () => sendReply(true);
   let resolvingArtifact = false;
   const sendReply = async (retry = false, areaReview = '') => {
+    if (consoleLink && !consoleLink.canSend()) {
+      const message = '외부 창을 확인할 수 없어 입력을 보류했습니다.';
+      if (areaReview) throw Object.assign(new Error(message), { delivery:'not-sent' });
+      return toast(message);
+    }
     const activeLock = getActivePipelineLock();
     if (activeLock && !retry) {
       const queuedText = (areaReview || requestDraft()).trim();
@@ -2503,6 +2734,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const rawTyped = areaReview || requestDraft().trim();
     const preDirect = areaReview ? null : parseChatDirectRequest(rawTyped, findLiveTerm()?.agent || getConfig().agent);
     if (!preDirect && !areaReview && slash?.dispatch(requestDraft, clearRequestDraft)) return;
+    const choiceError = !preDirect && checkLaunchChoice();
+    if (choiceError) {
+      if (areaReview) throw Object.assign(new Error(choiceError), { delivery: 'not-sent' });
+      return toast(choiceError, 5000, 'danger');
+    }
     if (!areaReview) slash?.close();
     const typed = rawTyped;
     const direct = preDirect;
@@ -2531,6 +2767,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         const isCodexGoal = (curTerm?.agent === 'codex') && /^\/goal(?:\s|$)/i.test(mainText.trim());
         const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, expectedStartedAt: curTerm.startedAt, text: mainText, submit: true, clearDraft: true, nativeSlash: isCodexGoal } });
         if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+        if (pending && sendRes.promptDigest) pending.promptDigest = sendRes.promptDigest;
         delivered = true;
         repHist?.sent(typed, { preserveNewerDraft: true });
         const afterRes = await api('/api/delegation/after', {
@@ -2566,6 +2803,12 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         return toast('Google Flow에 보낼 이미지를 첨부하세요. 로컬 이미지 링크만으로는 전달되지 않습니다.');
       }
       const compareId = direct.compare ? `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 9)}` : '';
+      // fitRep clears the visible controls with the submitted draft. Capture the actual selection first.
+      const chosen = directAgentShown && targets.includes(directAgentShown) && !directBar.hidden
+        ? { agent:directAgentShown, account:directAccSel.value, model:directModelSel.value, effort:directEffSel.value } : null;
+      if (targets[0] === 'local' && !direct.pipeline && !direct.compare && (!chosen?.account || !chosen.model || directEffSel.disabled)) {
+        return toast('로컬 LLM 서버와 모델을 확인한 후 다시 보내세요.');
+      }
       const selectedText = quotedMsg?.text || '';
       const referenceIndex = quotedMsg?.index;
       if (quotedMsg) setQuotedMsg(null);
@@ -2596,9 +2839,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         const cfgAcc = window.__hubDelegationConfig?.accounts?.[targetAg] || '';
         const cfgModel = window.__hubDelegationConfig?.models?.[targetAg] || '';
         const cfgEff = window.__hubDelegationConfig?.efforts?.[targetAg] || '';
-        const chosenAcc = (directAgentShown === targetAg && directAccSel?.value) ? directAccSel.value : (cfgAcc || pref.account);
-        const chosenModel = (directAgentShown === targetAg && directModelSel) ? directModelSel.value : (cfgModel || pref.model || '');
-        const chosenEff = (directAgentShown === targetAg && directEffSel) ? directEffSel.value : (cfgEff || pref.effort);
+        const current = chosen?.agent === targetAg ? chosen : null;
+        const chosenAcc = current?.account || cfgAcc || pref.account;
+        const chosenModel = current?.model ?? (cfgModel || pref.model || '');
+        const chosenEff = current?.effort ?? (cfgEff || pref.effort);
         window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
         const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
         if (beforeLock) beforeLock.callIds.push(callId);
@@ -2672,12 +2916,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             onDelta: (txt) => {
               streamed += txt;
               window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { reply: streamed });
-              const nearBottom = chatHost && (chatHost.scrollHeight - chatHost.scrollTop - chatHost.clientHeight < 120);
+              const nearBottom = chatHost && ChatFeed.atEnd(chatHost) && !chatHost._editingPrompt?.();
               const el = chatHost?.querySelector?.(`[data-direct-body="${callId}"]`);
-              if (el) el.textContent = streamed;
+              if (el && !ChatFeed.locked(el)) el.textContent = streamed;
               if (nearBottom && chatHost) chatHost.scrollTop = chatHost.scrollHeight;
             },
           });
+          ac.signal.throwIfAborted();
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
           if (targetAg === 'gflow') chatAttCtl.discard(flowImages);
@@ -2699,6 +2944,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           const errMsg = err.name === 'AbortError' ? '요청이 중단되었습니다.' : (err.message || '위임 실패');
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'error',
+            cancelled: err.name === 'AbortError',
             error: errMsg,
             ms: err?.ms || (Date.now() - startedAt),
           });
@@ -2730,6 +2976,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           try {
             const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, expectedStartedAt:curTerm.startedAt, text: handoff, submit: true, clearDraft: true } });
             if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+            if (pending && sendRes.promptDigest) pending.promptDigest = sendRes.promptDigest;
             void refreshOverview?.();
             if (direct.pipeline === 'before-after' && Array.isArray(direct.afterTargets)) {
               const afterRes = await api('/api/delegation/after', {
@@ -2784,6 +3031,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const text = nativeText || `${quotePrefix}${bodyText}`;
     sendingReply = true;
     const record = { typed, text, attachments, quote, ...chatSendCursor(chatHost), areaReview: Boolean(areaReview), sending: true };
+    rememberLongPrompt(record, chatHost);
     chatSendRecovery.set(recoveryKey, record);
     if (!areaReview) {
       clearRequestDraft();
@@ -2845,6 +3093,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (activeConsolePid) {
         if (getConfig().agent !== baseAgent) { await launchAndSend(); return; }
         const cursor = chatSendCursor(chatHost);
+        if (consoleLink && !consoleLink.canSend()) throw Object.assign(new Error('연결된 콘솔 창을 확인할 수 없습니다.'), { delivery:'not-sent' });
         const r = await api('/api/console/send', { method: 'POST', body: { pid: activeConsolePid, text, submit: true, resendIfMissing: retry, nativeSlash: !!nativeCommand } });
         if (!r.ok) throw Object.assign(new Error(r.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: r.delivery });
         syncConn();
@@ -2878,6 +3127,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (record.confirmed) return;
       record.error = er.delivery === 'unconfirmed' ? 'Enter를 보냈습니다. 대화에서 접수 여부를 확인하세요.' : er.message;
       record.uncertain = er.delivery !== 'not-sent';
+      record.failedTermId = er.failedTermId;
     } finally {
       sendingReply = false;
       record.sending = false;
@@ -2898,7 +3148,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       renderSide();
       if (repBtn.isConnected) {
         repIn.readOnly = false;
-        repBtn.disabled = false;
+        repBtn.disabled = !!consoleLink && !consoleLink.canSend();
         repBtn.classList.remove('is-sending');
         repBtn.setAttribute('aria-label', '대화 전송');
         repBtn.innerHTML = ICO.send || '✈';

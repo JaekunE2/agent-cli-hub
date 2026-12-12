@@ -111,7 +111,7 @@ async function api(path, { requireOk = false, responseAsBlob = false, ...opts } 
   if (r.status === 401) throw Object.assign(new Error('토큰이 없거나 틀립니다. 서버 콘솔/url.txt의 주소로 여세요.'), { status: 401 });
   if (requireOk && !r.ok) {
     const result = await r.json().catch(() => null);
-    throw Object.assign(new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim()), { status: r.status });
+    throw Object.assign(new Error(result?.error || `HTTP ${r.status} ${r.statusText}`.trim()), { status: r.status, delivery:result?.delivery });
   }
   if(recover && !responseAsBlob && r.ok)return r.json().catch(lookup);
   return responseAsBlob ? (r.status === 204 ? null : r.blob()) : r.json();
@@ -120,7 +120,7 @@ async function api(path, { requireOk = false, responseAsBlob = false, ...opts } 
 let booted = false;
 let bootedAt = 0;
 let activeBuildId = null;
-let loadedUiRevision = '';
+let loadedUiRevision = new URL(document.currentScript?.src || location.href).searchParams.get('v') || '';
 let uiUpdateAvailable = false;
 const initialBusyTerms = new Set();
 const termBusySince = new Map();
@@ -178,7 +178,7 @@ function computeHubHealth() {
     '연결 상태를 다시 확인하고 있습니다.';
   const ptyOk = hubOk && (srv.ptyHost ? !!srv.ptyHost.ok : true);
   const agyOk = hubOk && !!(state.agyQuota?.groups?.length || srv.agyQuota?.ok);
-  const tone = !hubOk ? 'down' : (!usageOk || !ptyOk) ? 'warn' : 'ok';
+  const tone = !hubOk ? 'down' : (!usageOk || !ptyOk || srv.verification?.warning) ? 'warn' : 'ok';
   return { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk, agyOk, tone };
 }
 function paintBrandStatus() {
@@ -193,14 +193,14 @@ function paintBrandStatus() {
     if (sub) {
       sub.innerHTML = !hubOk
         ? `<span class="srv-pip down"><i></i>${state.hubAuthRequired ? '접속 인증 필요' : '허브 연결 끊김'}</span>`
-        : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>허브 ON</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageLabel}</span>`;
+        : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>${ptyOk ? '허브 연결됨' : '터미널 재연결'}</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageOk ? '정상' : usageLabel === 'OFF' ? '꺼짐' : usageLabel}</span>`;
     }
   }
   const btn = document.getElementById('brandHome');
   if (btn) {
     btn.title = !hubOk
-      ? '허브 서버(7777)와 연결이 끊어졌습니다 (클릭해 상태 확인)'
-      : `허브 서버(7777): 실행 중 · AI 사용량 서버(4777): ${usageNote}`;
+      ? '허브 연결 끊김 · 눌러서 상태 확인'
+      : (ptyOk ? '허브 연결 정상' : '터미널 재연결 중') + ' · ' + usageNote;
   }
   const pop = document.getElementById('srvStatusPop');
   if (pop) paintServerStatusPopover(pop);
@@ -267,32 +267,31 @@ function paintServerStatusPopover(pop) {
   const activeSwap = swapAccs.find((a) => a.active);
   const agySelectHTML = swapAccs.length > 1
     ? `<select id="popAgySwap" class="btn-sm" style="flex:none;max-width:136px" aria-label="Antigravity 활성 계정 전환">${swapAccs.map((a) => `<option value="${esc(a.email)}" ${a.active ? 'selected' : ''}>${a.active ? '● ' : ''}${esc(a.name || a.email.replace(/@.*/, ''))}</option>`).join('')}</select>`
-    : `<span class="badge ${agyOk ? 'ok' : ''}">${agyOk ? 'ON' : 'READY'}</span>`;
-  pop.innerHTML = `
-    <div class="srv-pop-hd">
-      <span>서버 및 연동 상태</span>
-      <span class="badge ${hubOk && usageOk ? 'ok' : !hubOk ? 'lim' : 'warn'}">${!hubOk ? '연결 끊김' : usageOk ? '정상 가동' : usageOffline ? '일부 꺼짐' : '연결 확인'}</span>
-    </div>
+    : (agyOk ? '<span class="badge ok">연결됨</span>' : '');
+  const open = !!pop.querySelector('details[open]');
+  const summary = !hubOk ? (state.hubAuthRequired ? '채팅 전송 중단 · 접속 인증이 필요합니다.' : '채팅 전송 중단 · 허브 PC에서 start.bat 또는 ccd up을 실행하세요.')
+    : !ptyOk ? '터미널 입력 중단 · 자동 재연결 중입니다.'
+    : !usageOk ? '사용량만 확인할 수 없습니다. 채팅은 이용 가능합니다.'
+    : `허브 연결 정상 · 터미널 ${activeTerms}개 중 ${busyTerms}개 실행 중`;
+  const focus = pop.contains(document.activeElement) ? document.activeElement : null;
+  const markup = `
+    <div class="srv-pop-hd"><span>서버 및 연동 상태</span></div>
+    <div class="srv-row ${hubOk && ptyOk && usageOk ? '' : 'srv-alert'}" role="status">${esc(summary)}</div>
+    ${srv.verification?.warning ? `<div class="srv-row"><div><b>검증 이력 확인 필요</b><div class="srv-row-sub">${esc(srv.verification.warning)}</div></div></div>` : ''}
+    ${hubOk && !usageOk ? `<div class="srv-row"><span class="srv-row-sub">${esc(usageNote)}</span>
+      ${usageOffline && srv.usage?.hasLocalServer ? '<button type="button" class="primary btn-sm" id="btnStartUsageSrv">지금 켜기</button>' : `<span class="badge warn">${esc(usageLabel)}</span>`}</div>` : ''}
     <div class="srv-row">
-      <div class="srv-row-l"><span class="dot ${hubOk ? 'idle' : 'dead'}" style="${hubOk ? '' : 'border-color:var(--danger);background:var(--danger)'}"></span><div><b>허브 서버 (:7777)</b><div class="srv-row-sub">${hubOk ? `실행 중 · 터미널 ${activeTerms}개 (작업 중 ${busyTerms})` : '오프라인 — start.bat 또는 ccd up 실행'}</div></div></div>
-      <span class="badge ${hubOk ? 'ok' : 'lim'}">${hubOk ? 'ON' : 'OFF'}</span>
-    </div>
-    <div class="srv-row">
-      <div class="srv-row-l"><span class="dot ${ptyOk ? 'idle' : 'busy'}"></span><div><b>터미널 호스트 (PTY)</b><div class="srv-row-sub">${ptyOk ? `정상 연결됨${srv.ptyHost?.pid ? ` (PID ${srv.ptyHost.pid})` : ''}` : '재연결 대기 중'}</div></div></div>
-      <span class="badge ${ptyOk ? 'ok' : 'warn'}">${ptyOk ? 'ON' : 'WAIT'}</span>
-    </div>
-    <div class="srv-row">
-      <div class="srv-row-l"><span class="dot ${usageOk ? 'idle' : 'busy'}"></span><div><b>AI 사용량 서버 (:4777)</b><div class="srv-row-sub">${usageNote}</div></div></div>
-      ${usageOk
-        ? '<span class="badge ok">ON</span>'
-        : usageOffline && srv.usage?.hasLocalServer ? '<button type="button" class="primary btn-sm" id="btnStartUsageSrv">지금 켜기</button>'
-        : `<span class="badge warn">${usageLabel}</span>`}
-    </div>
-    <div class="srv-row">
-      <div class="srv-row-l"><span class="dot ${agyOk ? 'idle' : 'dead'}"></span><div><b>Antigravity 쿼터</b><div class="srv-row-sub">${esc(activeSwap?.email || state.agyQuota?.account || srv.agyQuota?.account || (state.agyRefreshing ? '조회 중…' : '대기 중'))}</div></div></div>
+      <div class="srv-row-l"><div><b>Antigravity 쿼터</b><div class="srv-row-sub">${esc(activeSwap?.email || state.agyQuota?.account || srv.agyQuota?.account || (state.agyRefreshing ? '조회 중…' : '대기 중'))}</div></div></div>
       ${agySelectHTML}
     </div>
-    ${uiUpdateAvailable ? '<div class="srv-row"><span>새 화면을 적용할 수 있습니다.</span><button type="button" class="btn-sm" data-refresh-ui>지금 새로고침</button></div>' : ''}
+    <details class="srv-detail"${open ? ' open' : ''}>
+      <summary>연결 상세</summary>
+      <div class="srv-row">허브 서버 · ${esc(location.port || location.protocol)}<span>${hubOk ? '정상' : '끊김'}</span></div>
+      <div class="srv-row">터미널 호스트${srv.ptyHost?.pid ? ` · PID ${esc(srv.ptyHost.pid)}` : ''}<span>${ptyOk ? '정상' : '재연결 대기 중'}</span></div>
+      <div class="srv-row">AI 사용량 서버 · 4777<span>${usageOk ? '정상' : usageOffline ? '꺼짐' : esc(usageLabel)}</span></div>
+    </details>
+    ${srv.hub?.uiIssue ? `<div class="srv-row" role="status"><div><b>화면 업데이트 보류</b><div class="srv-row-sub">${esc(srv.hub.uiIssue)}</div></div></div>`
+      : uiUpdateAvailable ? '<div class="srv-row"><span>새 화면을 적용할 수 있습니다.</span><button type="button" class="btn-sm" data-refresh-ui>지금 새로고침</button></div>' : ''}
     <div class="srv-pop-foot">
       <button type="button" class="btn-sm" id="btnPopHome">${ICO.home} 홈으로</button>
       <div class="row">
@@ -300,6 +299,11 @@ function paintServerStatusPopover(pop) {
         <button type="button" class="btn-sm" id="btnPopUsage">${ICO.chart} 사용량 보기</button>
       </div>
     </div>`;
+  if (pop._markup === markup || (focus?.id === 'popAgySwap' && pop.querySelector('#popAgySwap'))) return;
+  pop._markup = markup;
+  pop.innerHTML = markup;
+  if (focus?.id) pop.querySelector('#' + CSS.escape(focus.id))?.focus({ preventScroll: true });
+  else if (focus?.matches('summary')) pop.querySelector('summary')?.focus({ preventScroll: true });
   pop.querySelector('[data-refresh-ui]')?.addEventListener('click', () => location.reload());
   const startBtn = pop.querySelector('#btnStartUsageSrv');
   if (startBtn) {
@@ -343,10 +347,13 @@ function paintServerStatusPopover(pop) {
 }
 function toggleServerStatusPopover(anchor) {
   const existing = document.getElementById('srvStatusPop');
-  if (existing) { existing.remove(); return; }
+  if (existing) { existing.closePopover(); return; }
   const pop = document.createElement('div');
   pop.id = 'srvStatusPop';
   pop.className = 'srv-pop';
+  pop.setAttribute('role','dialog');
+  pop.setAttribute('aria-label','서버 및 연동 상태');
+  anchor?.setAttribute('aria-expanded','true');
   paintServerStatusPopover(pop);
   document.body.appendChild(pop);
   if (anchor) {
@@ -354,9 +361,11 @@ function toggleServerStatusPopover(anchor) {
     const minTop = document.documentElement.classList.contains('is-tauri') ? 38 : 8;
     const maxLeft = Math.max(8, window.innerWidth - 348);
     pop.style.top = `${Math.max(minTop, Math.round(r.bottom + 6))}px`;
+    pop.style.maxHeight = `calc(100dvh - ${pop.style.top} - 8px)`;
     pop.style.left = `${Math.min(maxLeft, Math.max(8, Math.round(r.left)))}px`;
   }
-  const closePop = () => {
+  const closePop = pop.closePopover = () => {
+    anchor?.setAttribute('aria-expanded','false');
     document.removeEventListener('click', onDoc, true);
     document.removeEventListener('keydown', onKey, true);
     pop.remove();
@@ -368,10 +377,9 @@ function toggleServerStatusPopover(anchor) {
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closePop(); anchor?.focus?.(); }
   };
-  setTimeout(() => {
-    document.addEventListener('click', onDoc, true);
-    document.addEventListener('keydown', onKey, true);
-  }, 0);
+  pop.querySelector('summary, button:not(:disabled), select')?.focus({preventScroll:true});
+  document.addEventListener('click', onDoc, true);
+  document.addEventListener('keydown', onKey, true);
 }
 function updateDocTitle() {
   const n = state.unreadTerms.size;
@@ -404,9 +412,28 @@ window.fmtTok = fmtTok;
 
 const termDoneMotion = new Set();
 
+function interruptedTerm(t) {
+  if (t?.directOutcome) return t.directOutcome === 'done' ? '' : t.directOutcome;
+  if (t?.turnStoppedAt || (t?.turnAborted && (!t.turnEndedAt || t.turnEndedAt >= (t.lastInputAt || 0)))) return 'stopped';
+  return '';
+}
+
 function fireTermDoneNotice(t, nextState) {
   const id = String(t.id);
   const label = termLabel(t);
+  const outcome = nextState === 'idle' && interruptedTerm(t);
+  if (outcome) {
+    state.justDoneTerms.delete(id);
+    state.unreadTerms.delete(id);
+    termDoneMotion.delete('term:' + id);
+    const active = state.sel.kind === 'term' && String(state.sel.id) === id;
+    const msg = (outcome === 'failed' ? '작업 실패' : '작업 중단') + ' · ' + label;
+    const open = () => select({kind:'term',id});
+    toast(msg,4500,outcome === 'failed' ? 'danger' : 'default',active ? null : {label:'열기',onClick:open,onBodyClick:open});
+    notifyTerminal(id,msg,active);
+    updateDocTitle();
+    return;
+  }
   const pj = projectOfTerm(t);
   const task = pj && t.projectTask?.taskId ? (pj.tasks || []).find((x) => x.id === t.projectTask.taskId) : null;
   const viewing = state.sel.kind === 'term' && String(state.sel.id) === id;
@@ -463,6 +490,10 @@ async function notifyTerminal(id, msg, viewing) {
       if (await desktopInvoke('notify_terminal', { id, body: msg, viewing })) return;
     } catch (error) { console.warn('Windows terminal notification failed', error); }
   }
+  if (!desktopInvoke && state.mobileWeb?.push && window.HubSessionPush?.enabled()) {
+    const t = state.terms.find(t => String(t.id) === String(id));
+    if (t?.agent && t.agent !== 'shell' && !t.appSession && !t.projectTask && !t.projectMerge && !t.research) return;
+  }
   if (!viewing && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
       const n = new Notification('Agent CLI Hub', { body: msg, tag: `term-${id}` });
@@ -512,6 +543,12 @@ function paintActiveTermStatus() {
     pill.className = 'term-live-pill approval';
     pill.title = meta.title;
     pill.textContent = startup || meta.label;
+    return;
+  }
+  if (meta.outcome) {
+    pill.className = 'term-live-pill ' + meta.outcome;
+    pill.title = meta.title;
+    pill.textContent = meta.label;
     return;
   }
   const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
@@ -587,6 +624,12 @@ async function refreshOverview() {
     }
     state.activeApiChats = o.activeApiChats || [];
     Object.assign(state, { live: o.live || [], consoles: o.consoles || [], terms: o.terms || [], err: o.consoleError || null, services: o.services || state.services, hubDown: false });
+    if (state.sel.kind === 'term') {
+      const selected = terms => terms.find(t => String(t.id) === String(state.sel.id));
+      const prev = selected(previousTerms), next = selected(state.terms);
+      if (wasHubDown || ['sessionId', 'status', 'turnActive', 'turnEndedAt', 'lastInputAt', 'lastOutputAt', 'exited']
+        .some(field => prev?.[field] !== next?.[field])) $('.chat-scroll')?._notifyOutput?.();
+    }
     syncTerminalAttention();
     if (o.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(o.accountPrefs);
     if (Array.isArray(o.favs)) state.favs = new Set(o.favs);
@@ -625,6 +668,16 @@ async function refreshOverview() {
           ['folder-trust', 'permission', 'confirmation', 'login', 'hooks-menu', 'conversation-lock'].includes(t.startupBlock)) {
         notifyTerminal(id, `${startup}: ${termLabel(t)}`, state.sel.kind === 'term' && String(state.sel.id) === id);
       }
+      if (cur === 'idle' && interruptedTerm(t)) {
+        if (t.turnStoppedAt && t.turnStoppedAt !== previous?.turnStoppedAt &&
+            ((state.sel.kind === 'term' && String(state.sel.id) === id) ||
+             (state.sel.kind !== 'term' && t.sessionId && currentSessionId() === t.sessionId))) {
+          $('.chat-scroll')?._triggerPoll?.();
+        }
+        state.justDoneTerms.delete(id);
+        state.unreadTerms.delete(id);
+        termDoneMotion.delete('term:' + id);
+      }
       if (!booted && cur === 'busy') initialBusyTerms.add(id);
       if (resyncQuiet) {
         clearPendingTermDone(id);
@@ -651,7 +704,7 @@ async function refreshOverview() {
             const timer = setTimeout(() => {
               termPendingDone.delete(id);
               const latest = state.terms.find((x) => String(x.id) === id);
-              if (!latest) return;
+              if (!latest || latest.startedAt !== t.startedAt) return;
               const latestState = termStateOf(latest);
               const latestStartup = terminalStartupLabel(latest);
               if (latestState === 'idle' && !latestStartup && !latest.needsInput) {
@@ -683,7 +736,7 @@ async function refreshOverview() {
   }
   updateDocTitle();
   paintActiveTermStatus();
-  renderSide();
+  renderSide(false);
   window.HUB_OPS?.syncInboxBadge?.();
   updateFolderBadges();
   window.HUB_UX?.syncNetStatus?.(state.hubDown && !state.hubAuthRequired);
@@ -691,6 +744,9 @@ async function refreshOverview() {
   if (booted && state.sel.kind === 'projects' && !$('.pj-dialog[open]')) {
     const project = state.projects.find((p) => p.id === state.sel.id);
     const revision = projectRevisions?.[project?.id];
+    if (project && projectTab === 'board' && typeof updateProjectWorkers === 'function') {
+      updateProjectWorkers(scopedProject(project, state.sel.version));
+    }
     const drawer = $('.drw-backdrop');
     const badge = drawer?.querySelector('[data-handoff-task]');
     if (badge && revision > Number(badge.dataset.handoffRevision)) {
@@ -698,7 +754,26 @@ async function refreshOverview() {
         const { projects } = await api('/api/projects');
         const latest = projects.find((p) => p.id === project.id);
         if (badge.isConnected && latest?.revision > Number(badge.dataset.handoffRevision)) {
-          badge.innerHTML = projectHandoffBadgeHTML(latest.tasks.find((t) => t.id === badge.dataset.handoffTask));
+          const task = latest.tasks.find(t => t.id === badge.dataset.handoffTask);
+          badge.innerHTML = projectHandoffBadgeHTML(task);
+          const checks = drawer.querySelector('[data-task-checks]');
+          if (checks) {
+            const keepFocus = checks.contains(document.activeElement);
+            const html = projectChecksHTML(task, checks.querySelector('details')?.open ?? true);
+            if (html !== checks.dataset.rendered) {
+              checks.innerHTML = html;
+              checks.dataset.rendered = html;
+              if (keepFocus) checks.querySelector('summary')?.focus({ preventScroll: true });
+            }
+          }
+          const timing = drawer.querySelector('[data-task-timing]');
+          if (timing && typeof projectTaskTimingHTML === 'function') {
+            const open = timing.querySelector('details')?.open;
+            const focused = timing.contains(document.activeElement);
+            timing.innerHTML = projectTaskTimingHTML(task);
+            if (open && timing.firstElementChild) timing.firstElementChild.open = true;
+            if (focused) timing.querySelector('summary')?.focus({ preventScroll: true });
+          }
           badge.dataset.handoffRevision = latest.revision;
           const snapshots = drawer.querySelector('[data-drw-file-runs]');
           if (snapshots) {
@@ -737,24 +812,53 @@ function sessionAgentPicker() {
   </select>`;
 }
 function chooseSessionAgent(id) {
-  state.recentAgent = sessionAgents.includes(id) ? id : '';
+  const agent = sessionAgents.includes(id) ? id : '';
+  if (state.recentAgent !== agent) state.recentByAgent = {};
+  state.recentAgent = agent;
   try { localStorage.setItem('ach-session-agent', state.recentAgent); } catch {}
   recentVisibleCount = recentPageSize;
   renderSide();
   void refreshRecent();
 }
 
+let recentRead = 0;
+function forgetRecentSession(id) {
+  recentRead++;
+  const keep = row => row.sessionId !== id;
+  state.recent = state.recent.filter(keep);
+  for (const [agent,rows] of Object.entries(state.recentByAgent || {})) state.recentByAgent[agent] = rows.filter(keep);
+  state.activeApiChats = state.activeApiChats?.filter(keep) || [];
+  if (state.search.sessions) state.search.sessions = state.search.sessions.filter(keep);
+  state.favs.delete('sid:' + id);
+  renderSide();
+}
 async function refreshRecent(fresh = false) {
+  const generation = ++recentRead;
   const branches = typeof groupBranches !== 'undefined' && groupBranches ? '&branches=1' : '';
-  try { state.recent = (await api(`/api/recent?n=100${branches}${fresh ? '&fresh=1' : ''}`)).sessions || []; } catch {}
   const agent = state.recentAgent;
+  const sid = !state.chatEventsOnline?.() && currentSessionId();
+  const previous = sid && state.recent.find(s => s.sessionId === sid);
+  const url = `/api/recent?n=100${branches}${fresh ? '&fresh=1' : ''}`;
+  let recent, byAgent;
+  try {
+    const result = await api(url);
+    if (Array.isArray(result?.sessions)) recent = result.sessions;
+  } catch {}
+  if (generation !== recentRead) return;
   if (agent) {
     try {
-      state.recentByAgent ||= {};
-      state.recentByAgent[agent] = (await api(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`)).sessions || [];
+      const result = await api(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`);
+      if (Array.isArray(result?.sessions)) byAgent = result.sessions;
     } catch {}
   }
-  renderSide();
+  if (generation !== recentRead || state.recentAgent !== agent) return;
+  if (recent) state.recent = recent;
+  if (recent || byAgent) state.recentByAgent = byAgent ? { [agent]: byAgent } : {};
+  if (sid && sid === currentSessionId()) {
+    const next = state.recent.find(s => s.sessionId === sid);
+    if (next && previous?.mtime !== next.mtime) $('.chat-scroll')?._notifyOutput?.();
+  }
+  renderSide(false);
   updateFolderBadges();
   refreshHomeWidgets();
 }
@@ -828,7 +932,10 @@ function renameSessionItem({ sessionId = '', termId = '', currentTitle = '' } = 
       const term = active.kind === 'term' && state.terms.find(t => String(t.id) === String(active.id));
       const label = term ? termLabel(term) : active.kind === 'recent' ? sessionLabel(recentSession(active.id), active.id) : '';
       const heading = $('#bar .session-head h2 [data-session-title]') || $('#bar .session-head h2 > span:last-of-type');
-      if (heading && label) heading.title = heading.textContent = label;
+      if (heading && label) {
+        heading.title = label;
+        heading.innerHTML = sessionTitleHTML(label);
+      }
     };
     syncTopHeading();
     renderSide();
@@ -892,6 +999,13 @@ function termStatusMeta(t, now = Date.now()) {
   const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput;
   if (st === 'busy' && !needsWait) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
+  const outcome = interruptedTerm(t);
+  if (outcome) {
+    const failed = outcome === 'failed';
+    const label = failed ? '작업 실패' : '작업 중단';
+    return {state:'idle',outcome,label,shortLabel:failed?'실패':'중단',title:label,
+      badgeClass:'warn',dot:'idle',dormant:isTermDormant(t,now)};
+  }
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 입력·출력 활동 없음' };
   return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
@@ -1185,7 +1299,9 @@ function systemTopHTML(activeTab, actionsHTML = '') {
   const gpuWait = state.gpu?.waiting?.length || 0;
   const tab = (id, icon, label, shortLabel, badge = '') =>
     `<button role="tab" data-systab="${id}" aria-selected="${activeTab === id}" tabindex="${activeTab === id ? 0 : -1}" class="${activeTab === id ? 'on' : ''}" title="${label}">${icon} <span class="sys-lbl-full">${label}</span><span class="sys-lbl-sm">${shortLabel}</span>${badge}</button>`;
-  return `<div class="sys-top">
+  const title = { appearance: '기본 설정', usage: 'AI 사용량', vault: '공통 자원' }[activeTab];
+  return `<div class="sys-top hub-system-top">
+    ${title ? `<h1 class="sr-only">${title}</h1>` : ''}
     <div class="tablist" role="tablist" data-keyboard-tabs aria-label="설정 메뉴">
       ${tab('appearance', ICO.settings, '기본 설정', '기본')}
       ${tab('usage', ICO.chart, 'AI 사용량', '사용량')}

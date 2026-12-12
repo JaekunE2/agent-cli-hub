@@ -54,7 +54,15 @@ async function openWorkspacePanel(button) {
     if (request.signal.aborted) return;
     const editable = folderReadOnly !== 'true' && folders.editable;
     paintWorkspaceDetail(detail, folders, editable);
-    if (!editable) return;
+    drawer.classList.toggle('folder-summary', !editable);
+    if (!editable) {
+      const back = document.createElement('button');
+      back.className = 'ghost';
+      back.textContent = '세션으로 돌아가기';
+      back.onclick = drawer.close;
+      detail.append(back);
+      return;
+    }
     workspaceFolderEditor($('[data-folder-editor]', drawer), folders, run, async (body) => {
       show(await workspaceRequest(endpoint, { method: 'PUT', body }));
       await workspaceChanged();

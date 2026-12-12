@@ -30,7 +30,7 @@ document.addEventListener('click', (e) => {
     e.stopPropagation();
     const blk = cb.closest('.codeblk');
     const pre = blk?.querySelector('.mermaid-src') || blk?.querySelector('.mdpre');
-    if (pre) copyText(pre.textContent);
+    if (pre) copyText(pre.textContent, cb);
   }
 }, true);
 async function runSwitchRequest(payload) {
@@ -75,7 +75,7 @@ async function switchRecommended(sid, termId = '', button = null) {
 
 async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath = '' } = {}) {
   const d = openDrawer({
-    title: workHandoff ? '다른 CLI로 이어하기' : '다른 계정 · 에이전트로 이어하기',
+    focus:true, title: workHandoff ? '다른 CLI로 이어하기' : '다른 계정 · 에이전트로 이어하기',
     bodyHTML: '<div id="swBody">AI 사용량 및 계정 확인 중…</div>',
     footerHTML: '<button data-drw-close>취소</button><button class="primary" id="swGo" disabled>이어하기</button>',
     width: 520,
@@ -89,11 +89,14 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
   const srcAgent = r.sourceAgent || 'claude';
   const agentName = (a) => (a === 'codex' ? 'Codex' : a === 'agy' ? 'Antigravity / Gemini' : 'Claude Code');
   const pct = (v) => (v === null || v === undefined ? '<span class="up">?</span>' : `${bar(v, true)}<span class="up ${level(v)}">${Math.max(0, Math.round(100 - v))}%</span>`);
+  const current = r.candidates.find(c=>c.current && c.agent===srcAgent && !c.sameAccount);
+  const best = r.candidates.find(c=>c.best && c.usable && !c.current && (!workHandoff || c.agent!==srcAgent));
+  const remaining = v=>v==null?'—':Math.max(0,Math.round(100-v))+'%';
   const rowHTML = (c) => `<label class="swrow${c.usable && !c.current ? '' : ' dis'}" data-agent="${esc(c.agent || 'claude')}">
         <input type="radio" name="acc" value="${esc(c.id)}" data-agent="${esc(c.agent || 'claude')}" ${c.best ? 'checked' : ''} ${c.usable && !c.current ? '' : 'disabled'}>
         <span class="swl" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           ${agentIcon(c.agent || 'claude')}
-          <span>${esc(c.label)}</span>
+          <span>${esc(sessionAccountAlias(c.label))}</span>
           ${c.current ? `<span class="badge">${c.sameAccount ? '현재와 같은 계정' : '현재 실행 중'}</span>` : (c.active ? '<span class="badge ok">● AGY 활성</span>' : '')}
           ${c.best ? '<span class="badge c">가장 여유</span>' : ''}
         </span>
@@ -114,6 +117,10 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     </label>
   </div><small data-cli-opt-hint class="ums" style="margin:0 0 4px"></small>`;
   body.innerHTML = `
+    <div class="account-current">
+      <b>${esc(agentName(srcAgent))} · ${esc(sessionAccountAlias(current?.label || s?.accountLabel || '현재 계정'))}</b>
+      ${best ? `<span>추천 · ${esc(sessionAccountAlias(best.label))} · 5h ${remaining(best.fiveH)} · 주 ${remaining(best.weekly)}</span>` : ''}
+    </div>
     ${s?.limit ? `<div class="err" style="padding:0 0 6px">${esc(s.limit.text)}</div>` : ''}
     ${workHandoff ? `<p>마지막 요청과 작업 폴더의 Git 변경을 전달합니다.${artifactPath ? ' 열린 산출물도 함께 전달합니다.' : ''}</p>` : '<div class="empty" style="padding:0 0 4px">숫자는 남은 한도(%) 기준입니다. 같은 플랫폼은 그대로 재개하고, 다른 플랫폼은 직전 맥락(handoff)을 자동 인계합니다.</div>'}
     <div class="swlist">
@@ -130,6 +137,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     <label class="row" id="swSkipRow"><input type="checkbox" id="swSkip" checked> YOLO 모드 자동 승인으로 실행 (Claude · Codex · Antigravity)</label>`}
     <div id="swHint" class="empty" style="padding:4px 0 0"></div>`;
   const goBtn = $('#swGo', d);
+  goBtn.closest('.drw-foot').prepend($('#swHint',d));
   if (workHandoff && !$('input[name=acc]:checked:enabled', d)) $('input[name=acc]:enabled', d).checked = true;
   if (goBtn) goBtn.disabled = !r.candidates.some((c) => c.best);
   const initSelAcc = $('input[name=acc]:checked', d);
@@ -224,7 +232,12 @@ async function refreshGpu() {
   for (const el of document.querySelectorAll('[data-gpu-job-metrics]')) {
     const id = el.dataset.gpuJobMetrics;
     const t = [...(state.gpu.active || []), ...(state.gpu.waiting || [])].find((job) => job.id === id);
-    if (t) el.innerHTML = gpuJobMetricsHTML(t, t.status === 'waiting');
+    if (t && t.status===el.dataset.queueState) el.innerHTML=gpuJobMetricsHTML(t,t.status==='waiting');
+    else {
+      const panel=el.closest('.drw-panel');
+      panel.querySelectorAll('[data-dg]').forEach(b=>b.disabled=true);
+      panel.querySelector('[data-gpu-effect]').textContent='작업 상태가 바뀌었습니다. 목록에서 다시 선택하세요.';
+    }
   }
   renderSide();
   refreshHomeWidgets();
@@ -265,87 +278,111 @@ function gpuCleanup(t) {
   }
 }
 
-function gpuJobMetricsHTML(t, isWaiting) {
-  const q = state.gpu || {};
-  const device = (q.gpus || []).find((g) => g.key === t.gpu);
-  const keys = isWaiting && t.lanes?.length ? t.lanes : [t.gpu];
-  const reservation = t.exclusive ? '전용 사용' : t.memMB > 0 ? fmtMB(t.memMB) : '미지정';
-  const usage = Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정';
-  return `<div class="drw-kv"><span>요청한 장치</span><b>${esc(gpuJobDevice(t.asked || t.gpu, q))}</b></div>
-    <div class="drw-kv"><span>${isWaiting ? '배정 후보' : '배정 GPU'}</span><b>${esc(isWaiting ? keys.map(key => gpuJobDevice(key, q)).join(' / ') : assignedGpu(t, q))}</b></div>
-    <div class="drw-kv"><span>작업 단계</span><b>${esc(gpuJobPhase(t))}</b></div>
-    <div class="drw-kv"><span>예약 VRAM</span><b>${reservation}</b></div>
-    ${isWaiting ? '' : `<div class="drw-kv"><span>작업 실측 VRAM</span><b>${usage}</b></div>
-      <div class="drw-kv"><span>GPU 전체 메모리</span><b>${device?.totalMB > 0 && Number.isFinite(device.usedMB) ? `${fmtMB(device.usedMB)} / ${fmtMB(device.totalMB)}` : '미측정'}</b></div>`}`;
+function gpuDate(value){
+  if (!value || !Number.isFinite(+new Date(value))) return '미측정';
+  return new Date(value).toLocaleString(uiLocale(),{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 }
-function openGpuHelpDrawer() {
-  const body = `
-    <div class="empty" style="padding:0">세션·에이전트에서 GPU 대기열을 통해 작업을 안전하게 예약/실행합니다.</div>
-    <pre class="mdpre">ccd gpu run --mem 20G --label exp-003 -- python train.py   # 차례가 되면 실행, 끝나면 자동 해제
-ccd gpu run --exclusive -- python big_job.py              # GPU 전체를 혼자 사용
-ccd gpu request --mem 8G --wait  →  ccd gpu release &lt;id&gt;  # 직접 잡고 놓기
-ccd gpu                                                  # 상태·대기열 (GPU별 줄)
-ccd gpu plan --mem 12G --est 2h                          # GPU별 시작·종료 예상</pre>
-    <div class="empty" style="padding:0"><b>끼워넣기(Backfill):</b> 맨 앞 작업의 예상 시작 시각 전에 끝나거나 자리를 남기는 작업만 먼저 실행합니다. 예상 시간은 행의 시계 버튼 또는 <code>--est 90m</code>으로 설정하세요.</div>`;
-  openDrawer({ title: 'GPU 대기열 CLI 사용법', bodyHTML: body, width: 540 });
+function gpuJobMetricsHTML(t,waiting){
+  const q=state.gpu||{}, device=q.gpus?.find(g=>g.key===t.gpu);
+  const keys=waiting && t.lanes?.length ? t.lanes : [t.gpu];
+  const row=(label,value,cls='')=>`<div class="drw-kv ${cls}"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+  const start=waiting ? t.expectedStart : t.startedAt || (!t.phase && t.grantedAt);
+  const end=t.expectedEnd || (waiting && start && t.estMin ? start+t.estMin*60000 : null);
+  return row('상태',waiting ? `대기 중${t.position ? ` · ${t.position}번째` : ''}` : `사용 중 · ${gpuJobPhase(t)}`)+
+    row(waiting?'예상 시작':'시작 시각',gpuDate(start))+
+    row('예상 종료',gpuDate(end)+(end && t.estSource==='learned'?' (학습됨)':''))+
+    row('요청한 장치',gpuJobDevice(t.asked||t.gpu,q))+
+    row(waiting?'배정 후보':'배정 GPU',waiting ? keys.map(k=>gpuJobDevice(k,q)).join(' / ') : assignedGpu(t,q))+
+    row('예약 VRAM',t.exclusive?'전용 사용':t.memMB>0?fmtMB(t.memMB):'미지정')+
+    (waiting?'':row('작업 실측 VRAM',Number.isFinite(t.jobVramMB)?fmtMB(t.jobVramMB):'미측정')+
+      row('GPU 전체 메모리',device?.totalMB>0 && Number.isFinite(device.usedMB) ? `${fmtMB(device.usedMB)} / ${fmtMB(device.totalMB)}`:'미측정','gpu-total'));
 }
-function openGpuJobDrawer(t, isWaiting) {
-  if (!t) return;
-  const mins = (ms) => { const m = Math.round(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`; };
-  const who = t.requester?.title || (t.requester?.pid ? `pid ${t.requester.pid}` : '알 수 없음');
-  const body = `
-    <div>
-      <div class="drw-kv"><span>상태</span><b>${isWaiting ? `대기 중 (${t.position}번째 · ${mins(t.waitedMs)})` : `사용 중 (${mins(Date.now() - t.grantedAt)})`}</b></div>
-      <div data-gpu-job-metrics="${esc(t.id)}">${gpuJobMetricsHTML(t, isWaiting)}</div>
-      <div class="drw-kv"><span>요청 세션</span><b>${esc(who)}</b></div>
-      ${t.expectedStart ? `<div class="drw-kv"><span>예상 시작</span><b>${esc(new Date(t.expectedStart).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' }))}</b></div>` : ''}
-      ${!isWaiting ? `<div class="drw-kv"><span>시작 시각</span><b>${t.startedAt || (!t.phase && t.grantedAt) ? esc(new Date(t.startedAt || t.grantedAt).toLocaleTimeString(uiLocale())) : '미측정'}</b></div>
-        <div class="drw-kv"><span>예상 종료</span><b>${t.expectedEnd ? esc(new Date(t.expectedEnd).toLocaleTimeString(uiLocale(), { hour: '2-digit', minute: '2-digit' })) : '미측정'}${t.expectedEnd && t.estSource === 'learned' ? ' (학습됨)' : ''}</b></div>` : ''}
-      ${t.adopted ? '<div class="drw-kv"><span>감지 방식</span><b>대기열 밖 프로세스 자동 등록</b></div>' : ''}
-      ${t.backfilled ? '<div class="drw-kv"><span>배정</span><b>끼워넣기(Backfill)</b></div>' : ''}
-    </div>
-    ${t.command ? `<div class="drw-sec"><div class="drw-lbl">실행 명령</div><pre class="mdpre">${esc(t.command)}</pre></div>` : ''}`;
-  const foot = `
-    <button class="danger ghost" data-dg="release">${t.adopted ? '등록 해제' : isWaiting ? '대기 취소' : '예약 해제'}</button>
+function openGpuHelpDrawer(){
+  const samples=[
+    ['작업 실행','예상 최대 VRAM과 실행 시간 · 끝나면 자동 해제','ccd gpu run --mem 20G --est 90m --label exp-003 -- python train.py'],
+    ['전용 실행','장치 전체를 사용합니다.','ccd gpu run --exclusive --est 2h -- python big_job.py'],
+    ['직접 예약','메모리는 G 또는 M, 시간은 h 또는 m','ccd gpu request --mem 8G --est 1h --wait'],
+    ['예약 해제','JOB_ID를 받은 예약 ID로 바꾸세요.','ccd gpu release JOB_ID'],
+    ['상태 확인','GPU별 대기열과 예약을 확인합니다.','ccd gpu'],
+    ['배정 예측','실행 전에 시작·종료 예상 시각을 확인합니다.','ccd gpu plan --mem 12G --est 2h']
+  ];
+  const bodyHTML=samples.map(([title,note,cmd],i)=>`<section class="gpu-example">
+    <div class="row"><b>${title}</b><button class="btn-sm" data-gpu-copy="${i}" aria-label="${esc(title)} 명령 복사">${ICO.copy} 복사</button></div>
+    <p class="ums">${note}</p><pre class="mdpre">${esc(cmd)}</pre></section>`).join('')+
+    '<p class="ums">대기열 맨 앞 작업의 시작을 늦추지 않는 짧은 작업은 먼저 실행될 수 있습니다.</p>';
+  const d=openDrawer({title:'GPU 대기열 CLI 사용법',bodyHTML,focus:true,width:540});
+  d.querySelectorAll('[data-gpu-copy]').forEach(b=>b.onclick=()=>copyText(samples[Number(b.dataset.gpuCopy)][2],b));
+}
+function estimateGpuJob(job){
+  return openEstimateDialog({title:`예상 시간 설정 · ${job.label||job.id}`,job,clockOffset:state.gpu?.clockOffset,
+    onSubmit:async v=>{
+      const body={id:job.id,...(v.includes(':')?{until:v}:{est:v})};
+      const r=await api('/api/gpu/est',{method:'POST',body,requireOk:true});
+      if(!r.ok) throw Error();
+      toast(`예상 ${r.estMin}분으로 설정`);
+      return refreshGpu();
+    }});
+}
+function openGpuJobDrawer(t,isWaiting){
+  if(!t) return;
+  const who=t.requester?.title || (t.requester?.pid ? `pid ${t.requester.pid}`:'알 수 없음');
+  const action=t.adopted?'등록 해제':isWaiting?'대기 취소':'예약 해제';
+  const effect=t.adopted?'자동 등록만 해제합니다. 프로세스는 계속 실행되고 다시 등록되지 않습니다.':
+    isWaiting?'대기열에서 빼고 배정을 취소합니다.':'GPU 예약만 해제합니다. 프로세스는 계속 실행됩니다. 다른 작업이 배정될 수 있으며 원격 결과 회수를 건너뛸 수 있습니다.';
+  const bodyHTML=`<div data-gpu-job-metrics="${esc(t.id)}" data-queue-state="${isWaiting?'waiting':'granted'}">${gpuJobMetricsHTML(t,isWaiting)}</div>
+    <div class="drw-kv"><span>요청 세션</span><b>${esc(who)}</b></div>
+    ${t.backfilled?'<div class="drw-kv"><span>배정</span><b>끼워넣기(Backfill)</b></div>':''}
+    ${t.command?`<div class="drw-sec"><div class="drw-lbl">실행 명령</div><pre class="mdpre">${esc(t.command)}</pre></div>`:''}
+    <p class="ums" data-gpu-effect role="status">${esc(effect)}</p>`;
+  const footerHTML=`<button class="danger ghost" data-dg="release">${action}</button>
     <span class="sp"></span>
-    ${isWaiting && t.position > 1 ? '<button data-dg="top">맨 앞으로</button>' : ''}
+    ${isWaiting && t.position>1?'<button data-dg="top">맨 앞으로</button>':''}
     <button class="primary" data-dg="est">${ICO.clock} 예상 시간</button>`;
-  const d = openDrawer({ title: t.label || t.id, bodyHTML: body, footerHTML: foot, width: 460 });
-  d.addEventListener('click', async (e) => {
-    const a = e.target.closest('[data-dg]')?.dataset.dg;
-    if (!a) return;
-    if (a === 'est') {
+  const d=openDrawer({title:t.label||t.id,bodyHTML,footerHTML,width:460,focus:true});
+  d.addEventListener('click',async e=>{
+    const btn=e.target.closest('[data-dg]');
+    if(!btn || btn.disabled) return;
+    const a=btn.dataset.dg;
+    if(a==='est'){d.close();return estimateGpuJob(t);}
+    if(a==='release' && !confirm(`${t.label||t.id} · ${action}\n${effect}`)) return;
+    btn.disabled=true;
+    try{
+      await api(a==='top'?'/api/gpu/priority':'/api/gpu/release',{method:'POST',requireOk:true,
+        body:{id:t.id,byUser:true,expectedStatus:isWaiting?'waiting':'granted'}});
       d.close();
-      return openEstimateDialog({
-        title: '예상 시간 설정',
-        onSubmit: async (v) => {
-          const r = await api('/api/gpu/est', { method: 'POST', body: /^\d{1,2}:\d{2}$/.test(v) ? { id: t.id, until: v } : { id: t.id, est: v } });
-          toast(r.ok ? `예상 ${r.estMin}분으로 설정` : r.error, 4000, r.ok ? 'default' : 'danger');
-          refreshGpu();
-        },
-      });
+    }catch{
+      btn.disabled=false;
+      toast('작업 상태가 바뀌었거나 요청을 처리하지 못했습니다. 대기열을 확인하세요.',4000,'danger');
     }
-    if (a === 'release' && !confirm('대기열에서 빼시겠어요? 실행 중인 프로세스는 종료되지 않습니다.')) return;
-    d.close();
-    await api(a === 'top' ? '/api/gpu/priority' : '/api/gpu/release', { method: 'POST', body: { id: t.id, byUser: true } });
-    refreshGpu();
+    await refreshGpu();
   });
+}
+
+
+function gpuHeadroom(g){
+  const host=state.gpu?.servers?.find(s=>s.id===g.host);
+  const measured=g.totalMB>0 && Number.isFinite(g.usedMB);
+  const free=measured?fmtMB(Math.max(0,g.totalMB-g.usedMB)):'미측정';
+  const why=g.error?'장치 확인 필요':host?.enabled===false?'서버 배정 중지':g.enabled===false?'장치 배정 중지':
+    g.hot?'과열 · 배정 보류':g.exclusive?'전용 사용 중':'배정 허용';
+  return `<span class="gpu-free">여유 VRAM ${esc(free)} · ${why}</span>
+    <span class="ums">측정 ${esc(gpuDate(g.checkedAt||host?.checkedAt))}${Number.isFinite(g.tempC)?` · ${g.tempC}°C`:''}</span>`;
 }
 
 function openGpuDeviceDrawer(g) {
   if (!g) return;
-  const ext = Math.max(0, g.usedMB - g.leasedMB), freeMB = Math.max(0, g.totalMB - g.usedMB);
+  const ext = Math.max(0,g.usedMB-(g.leasedMB||0));
   const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
   const seg = (mb, cls) => g.totalMB ? `<i class="${cls}" style="width:${(mb / g.totalMB) * 100}%"></i>` : '';
   const procList = (g.activeProcs?.length ? g.activeProcs : g.procs) || [];
+  const known=procList.length || (g.processesKnown ?? (Array.isArray(g.procs) && !g.error));
   const clkInfo = [g.pstate ? `${g.pstate}${/^P[358]$/i.test(g.pstate) ? ' (절전 유휴)' : ''}` : '', g.clockMHz ? `${g.clockMHz}${g.maxClockMHz ? '/' + g.maxClockMHz : ''} MHz` : ''].filter(Boolean).join(' · ');
   const body = `
-    <div class="um"><div class="umt"><span>GPU 코어 사용률</span><span class="up ${level(g.util)}">${g.util}%</span></div>${bar(g.util)}</div>
-    <div class="um"><div class="umt"><span>VRAM · ${fmtMB(g.usedMB)} / ${fmtMB(g.totalMB)} (여유 ${fmtMB(freeMB)})</span><span class="up ${level(memPct)}">${memPct}%</span></div>
-      ${g.leasedMB > 0
-        ? `<span class="ubar gstack">${seg(Math.min(g.leasedMB, g.usedMB), 'lease')}${seg(ext, 'ext')}</span>
-           <div class="ums"><span class="lg lease"></span>대기열 예약 ${fmtMB(g.leasedMB)} · <span class="lg ext"></span>기타 ${fmtMB(ext)}</div>`
-        : bar(memPct)}</div>
+    <div class="gpu-total">${gpuHeadroom(g)}</div>
+    <div class="um"><div class="umt"><span>GPU 코어 사용률</span>${Number.isFinite(g.util)?`<span class="up ${level(g.util)}">${g.util}%</span>`:'미측정'}</div>${Number.isFinite(g.util)?bar(g.util):''}</div>
+    ${g.totalMB>0 && Number.isFinite(g.usedMB) ? `<div class="um"><div class="umt"><span>VRAM · ${fmtMB(g.usedMB)} / ${fmtMB(g.totalMB)}</span><span class="up ${level(memPct)}">${memPct}%</span></div>
+      ${g.leasedMB>0?`<span class="ubar gstack">${seg(Math.min(g.leasedMB,g.usedMB),'lease')}${seg(ext,'ext')}</span>
+        <div class="ums"><span class="lg lease"></span>대기열 예약 ${fmtMB(g.leasedMB)} · <span class="lg ext"></span>기타 ${fmtMB(ext)}</div>`:bar(memPct)}</div>`:''}
     <div>
       ${Number.isFinite(g.cpuPct) ? `<div class="drw-kv"><span>서버 CPU</span><b>${g.cpuPct}% (${g.cpuCores}코어, load ${g.cpuLoad})${Number.isFinite(g.ramTotalMB) && !g.unified ? ` · RAM ${(g.ramUsedMB / 1024).toFixed(0)}/${(g.ramTotalMB / 1024).toFixed(0)} GB` : ''}</b></div>` : ''}
       ${Number.isFinite(g.tempC) ? `<div class="drw-kv"><span>온도</span><b>${g.tempC}°C${g.hot ? ' (과열 — 배정 보류)' : ''}</b></div>` : ''}
@@ -353,10 +390,10 @@ function openGpuDeviceDrawer(g) {
       ${clkInfo ? `<div class="drw-kv"><span>클럭 상태</span><b>${esc(clkInfo)}</b></div>` : ''}
     </div>
     <div class="drw-sec">
-      <div class="drw-lbl">활성 GPU 프로세스 (${procList.length})</div>
-      ${procList.length ? procList.map((p) => `<div class="drw-kv"><span>${esc(p.name)}</span><b>${p.sm ? `${p.sm}%` : p.memMB ? fmtMB(p.memMB) : '실행 중'}</b></div>`).join('') : '<div class="empty" style="padding:0">활성 프로세스 없음</div>'}
+      <div class="drw-lbl">활성 GPU 프로세스${known ? ` (${procList.length})` : ''}</div>
+      ${procList.length ? procList.map((p) => `<div class="drw-kv"><span>${esc(p.name)}</span><b>${p.sm ? `${p.sm}%` : p.memMB ? fmtMB(p.memMB) : '실행 중'}</b></div>`).join('') : `<div class="empty" style="padding:0">${known?'활성 프로세스 없음':'프로세스 조회 불가'}</div>`}
     </div>`;
-  openDrawer({ title: `${g.server ? g.server + ' · ' : ''}GPU ${g.index} · ${g.name}`, bodyHTML: body, footerHTML: '<button data-drw-close>닫기</button>', width: 460 });
+  openDrawer({ title: `${g.server ? g.server + ' · ' : ''}GPU ${g.index} · ${g.name}`, bodyHTML: body, focus:true, footerHTML: '<button data-drw-close>닫기</button>', width: 460 });
 }
 
 function viewGpu() {
@@ -384,7 +421,7 @@ function viewGpu() {
     if (hostTabBtn) {
       state.gpuHostTab = hostTabBtn.dataset.ghostTab;
       paintGpu();
-      return $(`[role="tab"][data-ghost-tab="${CSS.escape(state.gpuHostTab)}"]`)?.focus({ preventScroll: true });
+      return $(`[role="tab"][data-ghost-tab="${CSS.escape(state.gpuHostTab)}"]`)?.focus();
     }
     if (e.target.closest('[data-gpu-add-srv]')) {
       return openGpuServerDrawer();
@@ -402,7 +439,7 @@ function viewGpu() {
       probeSrv.disabled = true;
       try {
         const r = await api('/api/gpu/servers', { method: 'POST', body: { action: 'probe', id } });
-        toast(r.reachable ? `${id} 연결 및 자원 측정 완료` : `${id}: ${r.error || '연결 실패'}`, 4000, r.reachable ? 'default' : 'danger');
+        toast(r.reachable ? `${id} 연결 및 자원 측정 완료` : `${id} · 연결 실패 · SSH 주소와 인증 방식을 확인하세요.`, 4000, r.reachable ? 'default' : 'danger');
         await refreshGpu();
       } finally {
         if (probeSrv.isConnected) probeSrv.disabled = false;
@@ -431,7 +468,7 @@ function viewGpu() {
         const r = await api('/api/remote-cli/probe', { method: 'POST', body: { id, force: true } });
         state.remoteCliProbes = state.remoteCliProbes || {};
         state.remoteCliProbes[id] = r;
-        toast(r?.ok ? `${id} 원격 CLI 상태 확인 완료` : `${id}: ${r?.error || '연결 실패'}`, 4000, r?.ok ? 'default' : 'danger');
+        toast(r?.ok ? `${id} 원격 CLI 상태 확인 완료` : `${id} · 원격 CLI 연결 실패`, 4000, r?.ok ? 'default' : 'danger');
         if (typeof viewGpu === 'function') viewGpu();
       } finally {
         if (rcliProbe.isConnected) rcliProbe.disabled = false;
@@ -450,22 +487,12 @@ function viewGpu() {
         const r = await api('/api/remote-cli/install', { method: 'POST', body: { id, cli } });
         state.remoteCliProbes = state.remoteCliProbes || {};
         if (r?.probe) state.remoteCliProbes[id] = r.probe;
-        toast(r?.ok ? `${id}에 ${cli} 설치 완료` : `${cli} 설치 실패: ${r?.error || '알 수 없는 오류'}`, 5000, r?.ok ? 'default' : 'danger');
+        toast(r?.ok ? `${id}에 ${cli} 설치 완료` : `${cli} 설치 실패`, 5000, r?.ok ? 'default' : 'danger');
         if (typeof viewGpu === 'function') viewGpu();
       } finally {
         if (rcliInstall.isConnected) { rcliInstall.disabled = false; rcliInstall.textContent = origTxt; }
       }
       return;
-    }
-    const delSrv = e.target.closest('[data-gpu-del-srv]');
-    if (delSrv) {
-      e.stopPropagation();
-      const id = delSrv.dataset.gpuDelSrv;
-      if (!confirm(`원격 서버 '${id}'를 목록에서 삭제할까요?`)) return;
-      await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: { action: 'delete', id } });
-      if (state.gpuHostTab === id) state.gpuHostTab = 'overview';
-      toast(`원격 서버 '${id}'를 삭제했습니다`);
-      return refreshGpu();
     }
     const tg = e.target.closest('[data-gtoggle]');
     if (tg) {
@@ -475,9 +502,14 @@ function viewGpu() {
         ? `Turn ${tg.dataset.gtoggle} OFF? No new jobs will be assigned; running jobs will continue.`
         : `${tg.dataset.gtoggle}을(를) OFF로 바꿀까요? 새 작업을 배정하지 않습니다. 이미 실행 중인 작업은 그대로 계속됩니다.`;
       if (!on && !confirm(offMsg)) return;
-      await api('/api/gpu/toggle', { method: 'POST', body: { key: tg.dataset.gtoggle, enabled: on } });
-      toast(`${tg.dataset.gtoggle} → ${on ? 'ON (사용 가능)' : 'OFF (배정 중지)'}`);
-      return refreshGpu();
+      tg.disabled=true;
+      try {
+        await api('/api/gpu/toggle',{method:'POST',requireOk:true,body:{key:tg.dataset.gtoggle,enabled:on}});
+        toast(`${tg.dataset.gtoggle} · ${on?'작업 배정 허용':'작업 배정 중지'}`);
+        await refreshGpu();
+      } catch {
+        toast('배정 설정을 저장하지 못했습니다.',4000,'danger');
+      } finally { if(tg.isConnected)tg.disabled=false; }
     }
     const b = e.target.closest('[data-gact]');
     if (b) {
@@ -490,32 +522,23 @@ function viewGpu() {
         if (b.isConnected) b.disabled = false;
         return refreshGpu();
       }
-      if (gact === 'est') {
-        return openEstimateDialog({
-          title: '예상 시간 설정',
-          onSubmit: async (v) => {
-            const r = await api('/api/gpu/est', { method: 'POST', body: /^\d{1,2}:\d{2}$/.test(v) ? { id, until: v } : { id, est: v } });
-            toast(r.ok ? `예상 ${r.estMin}분으로 설정` : r.error, 4000, r.ok ? 'default' : 'danger');
-            refreshGpu();
-          },
-        });
-      }
-      if (gact === 'release' && !confirm('대기열에서 빼시겠어요? 실행 중인 프로세스는 종료되지 않습니다. 자동 등록된 작업은 다시 등록되지 않습니다.')) return;
-      await api(gact === 'top' ? '/api/gpu/priority' : '/api/gpu/release', { method: 'POST', body: { id, byUser: true } });
-      return refreshGpu();
+      const jobs=[...(state.gpu?.active||[]),...(state.gpu?.waiting||[])];
+      const job=jobs.find(t=>String(t.id)===id);
+      if (gact==='est' && job) return estimateGpuJob(job);
+      return;
     }
-    const jRow = e.target.closest('[data-gjob]');
+    const jRow = e.target.closest('[data-job-row]');
     if (jRow) {
       const q = state.gpu || {};
-      const id = jRow.dataset.gjob;
+      const id = jRow.dataset.jobRow;
       const act = (q.active || []).find((x) => String(x.id) === id);
       if (act) return openGpuJobDrawer(act, false);
       const wait = (q.waiting || []).find((x) => String(x.id) === id);
       if (wait) return openGpuJobDrawer(wait, true);
     }
-    const dCard = e.target.closest('[data-gdev]');
+    const dCard = e.target.closest('[data-device-row]');
     if (dCard) {
-      const g = (state.gpu?.gpus || []).find((x) => String(x.key || x.index) === dCard.dataset.gdev);
+      const g = (state.gpu?.gpus || []).find((x) => String(x.key || x.index) === dCard.dataset.deviceRow);
       if (g) openGpuDeviceDrawer(g);
     }
   };
@@ -527,8 +550,9 @@ function paintGpu() {
   if (!q) return replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap"><div class="empty">불러오는 중…</div></div></div></div>`);
   const tab = state.gpuTab || 'queue';
   const mins = (ms) => { const m = Math.round(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`; };
-  const sw = (key, on) => `<button class="sw ${on ? 'on' : ''}" data-gtoggle="${esc(key)}" data-on="${on ? 1 : 0}" title="사용 가능 여부"><i></i>${on ? 'ON' : 'OFF'}</button>`;
-
+  const sw = (key,on,host=false,blocked=false) => `<button type="button" class="sw ${on?'on':''}" role="switch" aria-checked="${!!on}"
+    aria-label="${esc(key)} · ${host?'서버 전체 배정':'작업 배정'}" data-gtoggle="${esc(key)}" data-on="${on?1:0}" ${blocked?'disabled':''}><i></i>
+    ${blocked?'서버 배정 중지':host?(on?'서버 배정 허용':'서버 배정 중지'):(on?'작업 배정 허용':'작업 배정 중지')}</button>`;
   const ram = q.ram?.totalMB ? q.ram : null;
   const ramUsed = ram ? Math.max(0, ram.totalMB - ram.freeMB) : 0;
   const ramPct = ram ? Math.round((ramUsed / ram.totalMB) * 100) : 0;
@@ -545,16 +569,16 @@ function paintGpu() {
 
   let content = '';
   if (tab === 'queue') {
-    const qRow = (t, isWaiting) => `<div class="m-row" data-gjob="${esc(t.id)}">
+    const qRow = (t, isWaiting) => `<div class="m-row gpu-job" data-job-row="${esc(t.id)}">
       <span class="dot ${isWaiting ? 'busy' : 'idle'}"></span>
       <div class="m-row-main">
-        <div class="m-row-t">${esc(t.label || t.id)}</div>
+        <button type="button" class="ghost m-row-t gpu-link" data-gjob="${esc(t.id)}">${esc(t.label||t.id)} ${ICO.chevRight}</button>
         <div class="m-row-s">${esc(gpuJobPhase(t))} · ${esc(isWaiting ? gpuJobDevice(t.gpu, q) : assignedGpu(t, q))}</div>
+        ${isWaiting && t.expectedStart ? `<div class="m-row-s">예상 시작 ${esc(gpuDate(t.expectedStart))}</div>` : t.expectedEnd ? `<div class="m-row-s">예상 종료 ${esc(gpuDate(t.expectedEnd))}</div>`:''}
         <div class="m-row-s">${t.exclusive ? '전용' : t.memMB > 0 ? `${'예약 VRAM'} ${fmtMB(t.memMB)}` : 'VRAM 예약 미지정'}${!isWaiting ? ` · ${'작업 실측 VRAM'} ${Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정'}` : ''} · ${isWaiting ? `대기 ${mins(t.waitedMs)}` : `사용 ${mins(Date.now() - t.grantedAt)}`}</div>
       </div>
       <div class="m-row-end">
         <button class="ghost icon-btn btn-sm" data-gact="est" data-id="${esc(t.id)}" aria-label="예상 시간 설정" title="예상 시간 설정">${ICO.clock}</button>
-        <button class="danger ghost btn-sm" data-gact="release" data-id="${esc(t.id)}">${t.adopted ? '등록 해제' : isWaiting ? '취소' : '해제'}</button>
       </div>
     </div>`;
     content = !active.length && !waiting.length ? `<div class="h-empty-card">
@@ -573,7 +597,7 @@ function paintGpu() {
   } else if (tab === 'devices') {
     const serverList = q.servers || [];
     const activeHost = serverList.some((s) => s.id === state.gpuHostTab) ? state.gpuHostTab : 'overview';
-    const hostTabBtn = (id, label, dotCls = '') => `<button role="tab" data-ghost-tab="${esc(id)}" aria-selected="${activeHost === id}" tabindex="${activeHost === id ? 0 : -1}" class="${activeHost === id ? 'on' : ''}">${dotCls ? `<span class="dot ${dotCls}" style="margin-right:5px"></span>` : ''}${esc(label)}</button>`;
+    const hostTabBtn = (id, label, dotCls = '') => `<button role="tab" data-ghost-tab="${esc(id)}" aria-selected="${activeHost === id}" tabindex="${activeHost === id ? 0 : -1}" class="${activeHost === id ? 'on' : ''}">${dotCls ? `<span class="dot ${dotCls}" style="margin-right:5px"></span>` : ''}<span class="gpu-host-name" title="${esc(label)}">${esc(label)}</span></button>`;
     const hostTabs = `<div class="row gpu-host-bar" style="align-items:center;gap:8px;margin:8px 0">
       <div class="tablist gpu-host-tabs" role="tablist" data-keyboard-tabs aria-label="컴퓨터별 자원 보기">
         ${hostTabBtn('overview', '전체 · 이 PC')}
@@ -588,20 +612,18 @@ function paintGpu() {
       return `<div class="gpu-list">${list.map((g) => {
         const memPct = g.totalMB ? Math.round((g.usedMB / g.totalMB) * 100) : 0;
         const dotCls = g.error ? 'dead' : g.util >= 80 ? 'busy' : 'idle';
-        const sub = g.error
-          ? `<span class="ums" style="color:var(--danger);margin:0">${esc(g.error)}</span>`
-          : `<span class="ums" style="margin:0">VRAM ${fmtMB(g.usedMB)}/${fmtMB(g.totalMB)}${Number.isFinite(g.tempC) ? ` · ${g.tempC}°C${g.hot ? ' · 과열' : ''}` : ''}</span>`;
-        const bars = g.error ? '' : `<div class="gpu-list-bars">
-          <div class="gpu-list-bar"><span class="gpu-list-lbl">코어</span>${bar(g.util, true)}<span class="up ${level(g.util)}">${g.util}%</span></div>
-          <div class="gpu-list-bar"><span class="gpu-list-lbl">VRAM</span>${bar(memPct, true)}<span class="up ${level(memPct)}">${memPct}%</span></div>
+        const blocked=serverList.some(s=>s.id===g.host && s.enabled===false);
+        const bars=g.error?'':`<div class="gpu-list-bars">
+          ${Number.isFinite(g.util)?`<div class="gpu-list-bar"><span class="gpu-list-lbl">코어</span>${bar(g.util,true)}<span class="up ${level(g.util)}">${g.util}%</span></div>`:''}
+          ${g.totalMB>0 && Number.isFinite(g.usedMB)?`<div class="gpu-list-bar"><span class="gpu-list-lbl">VRAM</span>${bar(memPct,true)}<span class="up ${level(memPct)}">${memPct}%</span></div>`:''}
         </div>`;
-        return `<div class="gpu-list-row" data-gdev="${esc(g.key || g.index)}" role="button" tabindex="0">
-          <span class="dot ${dotCls}"></span>
+        return `<div class="gpu-list-row" data-device-row="${esc(g.key||g.index)}">
           <div class="gpu-list-main">
-            <div class="gpu-list-top"><b>GPU ${g.index} · ${esc(shortModel(g.name))}</b>${sub}</div>
+            <button type="button" class="ghost gpu-link" data-gdev="${esc(g.key||g.index)}"><span class="dot ${dotCls}"></span> GPU ${g.index} · ${esc(shortModel(g.name))} ${ICO.chevRight}</button>
+            ${gpuHeadroom(g)}
             ${bars}
           </div>
-          <div class="gpu-list-end">${g.host === 'local' ? sw(g.key, g.enabled !== false) : ''}<span class="ico">${ICO.chevRight}</span></div>
+          ${sw(g.key,g.deviceEnabled??(g.enabled!==false),false,blocked)}
         </div>`;
       }).join('')}</div>`;
     };
@@ -624,7 +646,7 @@ function paintGpu() {
           <span class="ums" style="margin:0">${localGpus.length ? `GPU ${localGpus.length}개` : '로컬 GPU 없음'}</span>
         </div>
         ${(cpuCard || ramCard) ? `<div style="padding:12px 16px"><div class="ugrid-sys" style="margin:0">${cpuCard}${ramCard}</div></div>` : ''}
-        ${gpuListHTML(localGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(q.error || 'GPU를 찾지 못함 (nvidia-smi)')}</div></div>`}
+        ${gpuListHTML(localGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">GPU를 찾지 못했습니다. 드라이버 상태를 확인하세요.</div></div>`}
       </section>`;
 
       const groupsForHost = (hid) => ((state.sessionGroups?.groups) || []).filter((g) => Array.isArray(g.resources) && g.resources.some((r) => r.hostId === hid));
@@ -650,17 +672,17 @@ function paintGpu() {
         return `<section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd">
             <div style="min-width:0">
-              <h2 style="display:flex;align-items:center;gap:7px;flex-wrap:wrap"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span>${v.remoteCliEnabled !== false ? '<span class="badge c">원격 CLI</span>' : ''}</h2>
-              <div class="ums" style="margin:3px 0 0">${v.reachable == null ? '확인 중' : v.reachable ? (quickStats || '연결됨') : `연결 안 됨${v.error ? `: ${esc(v.error)}` : ''}`}</div>
+              <h2 style="display:flex;align-items:center;gap:7px;flex-wrap:wrap"><span class="dot ${v.reachable == null ? 'dead' : v.reachable ? 'idle' : 'busy'}"></span>${esc(v.name)} <span class="badge">${esc(v.ssh || v.id)}</span><span class="badge">${v.remoteCliEnabled===false?'원격 CLI 꺼짐':'원격 CLI 허용'}</span></h2>
+              <div class="ums" style="margin:3px 0 0">${v.reachable==null?'확인 중':v.reachable?'연결됨':'연결 안 됨'}${quickStats?' · '+esc(quickStats):''}</div>
               ${linkedProjBadges(v.id)}
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button type="button" class="ghost btn-sm" data-ghost-tab="${esc(v.id)}">상세</button>
               <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(v.id)}">수정</button>
-              ${sw(v.id, v.enabled)}
+              ${sw(v.id,v.enabled!==false,true)}
             </div>
           </div>
-          ${gpuListHTML(srvGpus) || `<div class="empty" style="padding:12px 16px">${v.reachable === false ? esc(v.error || '서버에 연결할 수 없습니다.') : '감지된 GPU가 없습니다.'}</div>`}
+          ${gpuListHTML(srvGpus) || `<div class="empty" style="padding:12px 16px">${v.reachable === false ? '서버에 연결할 수 없습니다.' : '감지된 GPU가 없습니다.'}</div>`}
         </section>`;
       }).join('');
 
@@ -675,12 +697,12 @@ function paintGpu() {
       const rRamUsed = Number(hs.ramUsedMB) || 0;
       const rRamPct = rRamTotal ? Math.round((rRamUsed / rRamTotal) * 100) : null;
       const rCpuCard = `<div class="ucard compact">
-        <div class="uh">${ICO.gpu}<b>${esc(srv.name || srv.id)} CPU</b><span class="up ${rCpuPct != null ? level(rCpuPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rCpuPct != null ? `${rCpuPct}%` : '측정 대기'}</span></div>
+        <div class="uh">${ICO.gpu}<b>CPU</b><span class="up ${rCpuPct != null ? level(rCpuPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rCpuPct != null ? `${rCpuPct}%` : '측정 대기'}</span></div>
         ${rCpuPct != null ? bar(rCpuPct) : ''}
         <div class="ums">${[hs.cpuCores ? `${hs.cpuCores}코어` : '', Number.isFinite(hs.cpuLoad) ? `Load ${hs.cpuLoad}` : '', Number.isFinite(hs.cpuTemp) ? `${hs.cpuTemp}°C` : ''].filter(Boolean).join(' · ') || 'SSH 연결 후 자동 측정'}</div>
       </div>`;
       const rRamCard = `<div class="ucard compact">
-        <div class="uh">${ICO.gpu}<b>${esc(srv.name || srv.id)} RAM</b><span class="up ${rRamPct != null ? level(rRamPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rRamPct != null ? `${rRamPct}%` : '측정 대기'}</span></div>
+        <div class="uh">${ICO.gpu}<b>RAM</b><span class="up ${rRamPct != null ? level(rRamPct) : ''}" style="width:auto;font-size:14px;font-weight:700">${rRamPct != null ? `${rRamPct}%` : '측정 대기'}</span></div>
         ${rRamPct != null ? bar(rRamPct) : ''}
         <div class="ums">${rRamTotal ? `${fmtMB(rRamUsed)} / ${fmtMB(rRamTotal)} (여유 ${fmtMB(Math.max(0, rRamTotal - rRamUsed))})` : '메모리 정보 대기 중'}</div>
       </div>`;
@@ -704,9 +726,9 @@ function paintGpu() {
           ? Object.entries(procs.reduce((m, pr) => { m[pr.comm] = (m[pr.comm] || 0) + 1; return m; }, {})).map(([k, n]) => `${k}(${n})`).join(', ')
           : '';
         const statusTxt = !rp
-          ? 'CLI 상태 미확인 (우측 버튼으로 확인)'
+          ? 'CLI 상태 미확인'
           : !rp.ok
-            ? `확인 실패: ${rp.error || 'SSH 오류'}`
+            ? 'CLI 확인 실패 · SSH 연결을 확인하세요.'
             : `Claude ${clis.claude ? '✓' : '미설치'} · Codex ${clis.codex ? '✓' : '미설치'} · tmux ${clis.tmux ? `✓ (${allTmux.length})` : '없음'} · Hub 세션 ${hubTmux.length}`;
         const installBtns = rp?.ok && clis.npm
           ? `${!clis.claude ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="claude">Claude 설치</button>` : ''}${!clis.codex ? `<button type="button" class="btn-sm primary" data-rcli-host="${esc(srv.id)}" data-rcli-install="codex">Codex 설치</button>` : ''}`
@@ -730,14 +752,13 @@ function paintGpu() {
         <section class="sheet" style="margin-bottom:14px">
           <div class="sheet-hd">
             <div>
-              <h2>${esc(srv.name || srv.id)} <span class="badge">${esc(srv.id)}</span></h2>
-              <div class="ums" style="margin:3px 0 0">${esc(srv.ssh || '')}${srv.port ? `:${srv.port}` : ''}${srv.workdir ? ` · ${esc(srv.workdir)}` : ''} · ${srv.reachable ? '연결됨' : `연결 안 됨${srv.error ? ` (${esc(srv.error)})` : ''}`}</div>
+              <h2 class="gpu-server-title">${esc(srv.name||srv.id)} <span class="badge">${srv.reachable==null?'확인 중':srv.reachable?'연결됨':'연결 안 됨'}</span></h2>
+              <div class="ums">${esc(srv.id)}${srv.ssh?' · '+esc(srv.ssh):''}${srv.port?`:${srv.port}`:''}${srv.workdir?` · ${esc(srv.workdir)}`:''}</div>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button type="button" class="ghost btn-sm" data-gpu-probe-srv="${esc(srv.id)}">${ICO.refresh} 지금 측정</button>
               <button type="button" class="ghost btn-sm" data-gpu-edit-srv="${esc(srv.id)}">수정</button>
-              <button type="button" class="danger ghost btn-sm" data-gpu-del-srv="${esc(srv.id)}">삭제</button>
-              ${sw(srv.id, srv.enabled)}
+              ${sw(srv.id,srv.enabled!==false,true)}
             </div>
           </div>
           ${rCliStrip}
@@ -752,23 +773,25 @@ function paintGpu() {
         </section>
         <section class="sheet">
           <div class="sheet-hd"><h2>GPU 장치 <span class="badge">${srvGpus.length}</span></h2></div>
-          ${gpuListHTML(srvGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${esc(srv.error || '이 서버에서 감지된 GPU가 없습니다.')}</div></div>`}
+          ${gpuListHTML(srvGpus) || `<div style="padding:12px 16px"><div class="err" style="margin:0">${srv.reachable===false?'서버에 연결할 수 없습니다.':'이 서버에서 감지된 GPU가 없습니다.'}</div></div>`}
         </section>`;
     }
   } else {
-    const histRows = history.map((t) => `<div class="m-row" style="cursor:default">
+    const histRows = history.map((t) => `<div class="m-row gpu-history-row" style="cursor:default">
       <span class="dot ${t.status === 'released' ? 'idle' : 'dead'}"></span>
       <div class="m-row-main">
         <div class="m-row-t">${esc(t.label || t.id)} · ${esc(gpuJobPhase(t))}</div>
-        <div class="m-row-s">${'요청한 장치'} ${esc(gpuJobDevice(t.asked || t.gpu, q))}</div>
+        <div class="m-row-s gpu-reason">${esc(t.endReason||gpuJobPhase(t))} · ${esc(gpuDate(t.endedAt))}
+          ${t.endedAt && (t.startedAt||t.grantedAt||t.createdAt) ? ` · ${t.grantedAt?'소요':'대기'} ${mins(Math.max(0,t.endedAt-(t.startedAt||t.grantedAt||t.createdAt)))}` : ''}</div>
+        ${!t.grantedAt || (t.asked && t.asked!==t.gpu) ? `<div class="m-row-s">요청한 장치 ${esc(gpuJobDevice(t.asked||t.gpu,q))}</div>`:''}
         ${t.grantedAt ? `<div class="m-row-s">${esc(assignedGpu(t, q))} · ${'예약 VRAM'} ${t.exclusive ? '전용' : t.memMB > 0 ? fmtMB(t.memMB) : '미지정'} · ${'작업 실측 VRAM'} ${Number.isFinite(t.jobVramMB) ? fmtMB(t.jobVramMB) : '미측정'}</div>` : ''}
         ${t.grantedAt ? `<div class="m-row-s">${'시작 시각'} ${t.startedAt || !t.phase ? esc(new Date(t.startedAt || t.grantedAt).toLocaleTimeString(uiLocale())) : '미측정'}</div>` : ''}
-        <div class="m-row-s">${esc(t.endReason || '')}${t.fetchStatus === 'ok' ? ` · ${'결과 회수 완료'}` : ''}${t.fetchError ? ` · ${esc(t.fetchError)}` : ''}</div>
+        <div class="m-row-s">${t.fetchStatus==='ok'?'결과 회수 완료':t.fetchError?'결과 회수 실패':''}</div>
         ${t.cleanupStatus ? `<div class="m-row-s">${esc(gpuCleanup(t))}</div>` : ''}
         ${t.canRetryFetch && !t.retryFromHub ? `<div class="m-row-s"><code>ccd gpu fetch ${esc(t.id)}</code></div>` : ''}
       </div>
       ${t.canRetryFetch && t.retryFromHub ? `<button type="button" class="btn-sm" data-gact="fetch" data-id="${esc(t.id)}">결과 회수 재시도</button>` : ''}
-      <span class="ums" style="margin:0">${esc(new Date(t.endedAt).toLocaleTimeString(uiLocale()))}</span>
+
     </div>`).join('');
     content = `<h1 class="sr-only">GPU 최근 기록</h1><section class="sheet"><div class="sheet-hd"><h2>최근 작업 기록</h2></div>${histRows || '<div class="empty" style="padding:20px 16px">최근 기록이 없습니다.</div>'}</section>`;
   }
@@ -779,8 +802,8 @@ function paintGpu() {
   replaceTabbedContent(viewEl, fullHtml);
 }
 
-function openGpuServerDrawer(existing = null) {
-  const isEdit = !!existing?.id;
+function openGpuServerDrawer(existing = null, onSaved) {
+  let isEdit = !!existing?.id;
   const pwdPlaceholder = existing?.hasPassword ? '저장됨 (변경 시에만 입력)' : '비밀번호 방식일 때 입력';
   const drw = openDrawer({
     title: isEdit ? `원격 GPU 서버 수정 · ${existing.name || existing.id}` : '원격 GPU 서버 추가 (SSH)',
@@ -788,22 +811,23 @@ function openGpuServerDrawer(existing = null) {
     focus: true,
     bodyHTML: `<div class="ops-stack">
       <p class="ums" style="margin:0">SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
-      <p class="ums">Hub PC에서 대기열 작업을 실행할 때 등록한 비밀번호나 SSH 키를 사용할 수 있습니다.</p>
+      <strong>연결 정보</strong>
       <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
         <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
       </label>
       <label style="display:flex;flex-direction:column;gap:4px"><span>SSH 접속 (user@host)</span>
         <input type="text" data-gsrv-in="ssh" placeholder="예: ubuntu@10.10.20.93" value="${esc(existing?.ssh || '')}">
       </label>
-      <div class="row" style="gap:8px">
-        <label style="flex:1;display:flex;flex-direction:column;gap:4px"><span>SSH 포트 (선택)</span>
+      <div class="row gsrv-auth">
+        <label>인증 방식<select data-gsrv-auth><option value="key">SSH 키</option><option value="password" ${existing?.hasPassword && !existing?.key?'selected':''}>비밀번호</option></select></label>
+        <label><span>SSH 포트 (선택)</span>
           <input type="number" data-gsrv-in="port" placeholder="22" value="${esc(existing?.port || '')}">
         </label>
-        <label style="flex:2;display:flex;flex-direction:column;gap:4px"><span>SSH 비밀번호 (선택)</span>
+      </div>
+      <label class="ops-stack"><span>SSH 비밀번호</span>
           <input type="password" data-gsrv-in="password" placeholder="${pwdPlaceholder}" autocomplete="new-password">
         </label>
-      </div>
-      <label style="display:flex;flex-direction:column;gap:4px"><span>SSH 키 경로 (선택 · 키 방식일 때)</span>
+      <label class="ops-stack"><span>SSH 키 경로 (기본 키는 비워 두세요)</span>
         <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
       </label>
       <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (기본 경로 · 선택)</span>
@@ -828,20 +852,55 @@ function openGpuServerDrawer(existing = null) {
           </label>
         </div>
       </details>
+      <details><summary>GPU 대기열 설정</summary>
       <label style="display:flex;flex-direction:column;gap:4px"><span>Python 실행 경로 (선택)</span>
         <input type="text" data-gsrv-in="python" placeholder="/home/user/venv/bin/python" value="${esc(existing?.python || '')}">
       </label>
       <label class="row" style="gap:8px;align-items:center;cursor:pointer">
         <input type="checkbox" data-gsrv-auto ${existing?.auto ? 'checked' : ''}>
         <span><code>--gpu auto</code> 요청 시 자동 배정 대상에 포함</span>
-      </label>
+      </label></details>
+      <output role="status" data-gsrv-status></output>
+      ${isEdit && !onSaved ? `<div class="gpu-delete"><button type="button" class="ghost danger btn-sm" data-gpu-del-srv="${esc(existing.id)}">${esc(existing.name||existing.id)} · 서버 삭제</button></div>`:''}
     </div>`,
     footerHTML: `<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-gsrv-save>저장 및 연결 테스트</button>`,
   });
+  const auth=$('[data-gsrv-auth]',drw), status=$('[data-gsrv-status]',drw);
+  const password=$('[data-gsrv-in=password]',drw), key=$('[data-gsrv-in=key]',drw);
+  auth.onchange=()=>{
+    password.closest('label').hidden = auth.value!=='password';
+    key.closest('label').hidden = auth.value!=='key';
+  };
+  auth.onchange();
+  const remove=$('[data-gpu-del-srv]',drw);
   const saveBtn = $('[data-gsrv-save]', drw);
+  const busy=on=>drw.querySelectorAll('input,select,textarea,[data-gsrv-save],[data-gpu-del-srv]').forEach(el=>el.disabled=on);
+  if (remove) remove.onclick=async()=>{
+    if (!confirm(`${existing.name||existing.id} (${existing.id}) · Hub 목록에서 이 서버를 삭제할까요?`)) return;
+    busy(true);
+    try {
+      await api('/api/gpu/servers',{method:'POST',requireOk:true,body:{action:'delete',id:existing.id}});
+      if (state.gpuHostTab===existing.id) state.gpuHostTab='overview';
+      drw.close();
+      toast(`원격 서버 '${existing.id}'를 삭제했습니다`);
+      await refreshGpu();
+    } catch {
+      status.textContent='서버를 삭제하지 못했습니다. 연결 상태를 확인하세요.';
+      busy(false);
+    }
+  };
   if (saveBtn) {
     saveBtn.onclick = async () => {
-      saveBtn.disabled = true;
+      const viaKey = auth.value==='key';
+      const ssh = $('[data-gsrv-in=ssh]',drw);
+      if (!ssh.value.trim()) { status.textContent='SSH 접속 주소를 입력하세요.'; ssh.focus(); return; }
+      if (!viaKey && !password.value && !existing?.hasPassword) {
+        status.textContent='비밀번호를 입력하거나 SSH 키를 선택하세요.';
+        password.focus(); return;
+      }
+      if (viaKey && existing?.hasPassword && !existing?.key && !confirm('인증을 SSH 키로 바꾸면 이 서버의 저장된 비밀번호가 삭제됩니다. 변경할까요?')) return;
+      busy(true);
+      status.textContent='서버 설정을 저장하고 연결을 확인합니다.';
       saveBtn.textContent = '연결 확인 중…';
       const payload = { action: 'save', ...(isEdit ? { id: existing.id } : {}) };
       drw.querySelectorAll('[data-gsrv-in]').forEach((el) => {
@@ -849,19 +908,35 @@ function openGpuServerDrawer(existing = null) {
         const v = k === 'password' ? el.value : el.value.trim();
         if (k !== 'password' || v !== '') payload[k] = v;
       });
+      if (viaKey) { delete payload.password; payload.clearPassword = !!existing?.hasPassword && !existing?.key; }
+      else delete payload.key;
       payload.auto = !!$('[data-gsrv-auto]', drw)?.checked;
       payload.remoteCliEnabled = !!$('[data-gsrv-rcli]', drw)?.checked;
       payload.syncVault = !!$('[data-gsrv-vault]', drw)?.checked;
       try {
         const r = await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: payload });
-        state.gpuHostTab = r.id;
+        if (!drw.isConnected) return refreshGpu();
+        if (!r.reachable) {
+          existing={id:r.id,name:payload.name,key:payload.key,hasPassword:!viaKey || (!!existing?.hasPassword && !payload.clearPassword)};
+          isEdit=true;
+          password.value='';
+          if (existing.hasPassword) password.placeholder='저장됨 (변경 시에만 입력)';
+          status.textContent='저장 완료 · 연결 실패 · 주소, 포트와 인증 방식을 확인하세요.';
+          saveBtn.textContent='수정 후 연결 확인';
+          busy(false);
+          if(remove)remove.textContent=`${existing.name||existing.id} · 서버 삭제`;
+          status.scrollIntoView({block:'nearest'});
+          return refreshGpu();
+        }
         drw.close();
-        toast(r.reachable ? `서버 '${r.id}' 연결 완료` : `서버 '${r.id}' 저장됨 (${r.error || '연결 확인 필요'})`, 4500, r.reachable ? 'default' : 'warn');
+        toast(`${r.id} · 저장 완료 · 연결됨`);
+        if (onSaved) return onSaved(r.id);
+        state.gpuHostTab = r.id;
         await refreshGpu();
       } catch (err) {
-        saveBtn.disabled = false;
+        busy(false);
         saveBtn.textContent = '저장 및 연결 테스트';
-        toast(err.message, 5000, 'danger');
+        status.textContent=err.status===400 ? '저장 실패 · SSH 주소와 포트를 확인하세요.' : '저장 여부 확인 필요 · 서버 목록을 확인하세요.';
       }
     };
   }
@@ -887,15 +962,26 @@ async function mountOperatorSettings(host) {
     const statusBadge = apiChat ? '<span class="badge ok">API 관제 연결됨</span>' : t
       ? `<span class="badge ok">실행 중 · t:${esc(t.id)} (${esc(t.agent || data.agent)})</span>`
       : '<span class="badge">실행 중 아님</span>';
+    const method = data.enabled ? '시작 시 켜짐' : '수동 시작';
+    const every = Number(data.checkEveryMin ?? 180);
+    const summary = method + (every ? ` · ${every}분마다` : ' · 정기 점검 끔') +
+      (every && data.nextCheckDue ? ` · 다음 ${new Date(data.nextCheckDue).toLocaleTimeString(uiLocale(), {hour:'2-digit',minute:'2-digit'})} 이후` : '');
+    const hint = host.closest('.settings-group')?.querySelector('.settings-label small');
+    if (hint) { hint.textContent = summary; hint.title = summary; }
     const badgeHost = document.getElementById('opStatusBadgeSlot');
     if (badgeHost) badgeHost.innerHTML = statusBadge;
     host.innerHTML = `<div class="op-settings-body">
-      <div class="ums" style="margin:0">PC 환경·GPU·계정 한도·디스크를 점검하고 다른 세션에 공지를 전달하는 관제 세션의 CLI와 주기를 설정합니다.</div>
+      <b>시작 조건</b><div class="ums">${esc(summary)} · 작업 중이면 점검이 늦어질 수 있습니다.</div>
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
         <span class="ums" style="margin:0">작업 폴더: <code class="mono">${esc(data.dir || '')}</code></span>
         ${t || apiChat ? `<button type="button" class="btn-sm" id="opOpenTerm">관제 ${apiChat ? '대화' : '터미널'} 열기 ↗</button><button type="button" class="btn-sm danger ghost" id="opStop">중지</button>` : ''}
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
+      <div class="op-policy-grid">
+        <label class="row"><input type="checkbox" id="opEnabled"${data.enabled ? ' checked' : ''}><span>허브 시작 시 자동 실행</span></label>
+        <label>정기 점검 주기 (분, 0=끔)<input type="number" id="opInterval" min="0" max="1440" required value="${esc(String(data.checkEveryMin ?? 180))}"></label>
+      </div>
+      <b>실행 방식과 권한</b>
+      <div class="op-policy-grid">
         <label style="display:flex;flex-direction:column;gap:5px">
           <span class="ums" style="margin:0">관제 실행 방식</span>
           <select id="opAgent">${agents.map(([id, lbl]) => `<option value="${id}"${data.agent === id ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select>
@@ -909,30 +995,43 @@ async function mountOperatorSettings(host) {
           <select id="opEffort">${effortHtml}</select>
         </label>
         <label data-op-server hidden>로컬 LLM 서버 <select id="opServer"></select></label>
-        <label style="display:flex;flex-direction:column;gap:5px">
-          <span class="ums" style="margin:0">정기 점검 주기 (분, 0=끔)</span>
-          <input type="number" id="opInterval" min="0" max="1440" value="${esc(String(data.checkEveryMin ?? 180))}">
-        </label>
+        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="opSkipPerms"${data.skipPermissions ? ' checked' : ''}><span>권한 확인 건너뛰기</span></label>
       </div>
-      <div class="row" style="gap:16px;flex-wrap:wrap">
-        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="opEnabled"${data.enabled ? ' checked' : ''}><span>허브 시작 시 관제 세션 자동 실행</span></label>
-        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="opSkipPerms"${data.skipPermissions ? ' checked' : ''}><span>권한 확인 건너뛰기(yolo)</span></label>
-        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="opNoticeDeliver"${data.noticeDeliver ? ' checked' : ''}><span>공지를 실행·대기 중인 터미널(Claude·Codex·AGY)에 자동 입력</span></label>
+      <b>공지 대상</b><div>
+        <label class="row" style="gap:6px;cursor:pointer"><input type="checkbox" id="opNoticeDeliver"${data.noticeDeliver ? ' checked' : ''}><span>터미널에 공지 자동 입력</span></label>
       </div>
       ${data.hasCustomCommand ? '<div class="ums" style="margin:0;color:var(--warn)">현재 config.json의 사용자 지정 command가 적용 중입니다. 저장하면 선택한 CLI 설정으로 전환됩니다.</div>' : ''}
+      <div class="settings-summary" id="opPreview" aria-live="polite"></div>
+      <div class="ums">설정만 저장하면 새 관제 세션을 시작하지 않습니다.</div>
       <div class="row" style="gap:8px;justify-content:flex-end">
         <button type="button" id="opSaveOnly">설정만 저장</button>
         <button type="button" class="primary" id="opSaveRestart">${t || apiChat ? '저장 후 관제 세션 재시작' : '저장 후 관제 세션 시작'}</button>
       </div>
     </div>`;
 
+    const opNotice = $('#opNoticeDeliver',host);
+    const effects = () => {
+      const parts = [$('#opAgent',host).selectedOptions[0]?.textContent, $('#opModel',host).value,
+        $('#opEnabled',host).checked ? '허브 시작 시 자동 실행' : '수동 시작'];
+      const mins = Number($('#opInterval',host).value);
+      parts.push(mins ? `점검 간격 ${mins}분` : '정기 점검 끔');
+      parts.push($('#opAgent',host).value === 'local' ? '대화·도구 결과를 선택 서버로 전송' :
+        $('#opSkipPerms',host).checked ? '권한 확인 건너뛰기' : '권한 확인 사용');
+      const msg = opNotice.checked ? '공지 시 Claude·Codex·AGY 중 작업 중이거나 최근 1시간 내 활성인 터미널에 입력합니다. 관제와 프로젝트 작업 터미널은 제외됩니다.' : '공지는 게시판에만 기록합니다.';
+      return parts.filter(Boolean).join(' · ') + '\n' + msg;
+    };
+    const preview = () => { $('#opPreview',host).textContent = effects(); };
+    host.oninput = preview;
+    host.onchange = preview;
     host.onclick = async (e) => {
       if (e.target.closest('#opOpenTerm')) {
         if (apiChat) return select({ kind: 'structured', id: apiChat.id });
         if (t) return select({ kind: 'term', id: t.id });
       }
       if (e.target.closest('#opStop')) {
-        await api('/api/operator', { method: 'POST', body: { action: 'stop' } });
+        if (!await confirmHubAction({title:'관제 중지',target:data.agent,detail:'현재 관제 세션과 이 세션의 정기 점검을 중지합니다.', action:'중지'})) return;
+        try { await api('/api/operator', { method: 'POST', body: { action: 'stop' }, requireOk:true }); }
+        catch (error) { return toast(error.message); }
         toast('관제 세션을 중지했습니다.');
         await refreshOverview();
         return mountOperatorSettings(host);
@@ -940,8 +1039,12 @@ async function mountOperatorSettings(host) {
       const saveBtn = e.target.closest('#opSaveOnly');
       const restartBtn = e.target.closest('#opSaveRestart');
       if (saveBtn || restartBtn) {
-        const btn = saveBtn || restartBtn;
-        btn.disabled = true;
+        if (!$('#opInterval',host).reportValidity()) return;
+        if (restartBtn && !await confirmHubAction({title:restartBtn.textContent, target:data.dir || '관제 세션', detail:effects(), action:t || apiChat ? '재시작' : '시작'})) return;
+        if (!restartBtn && apiChat && $('#opAgent',host).value !== data.agent &&
+            !await confirmHubAction({title:'관제 방식 변경',target:data.agent,detail:'설정을 저장하면 연결된 API 관제가 중지됩니다.',action:'저장'})) return;
+        const buttons = [$('#opSaveOnly',host),$('#opSaveRestart',host),$('#opStop',host)].filter(Boolean);
+        buttons.forEach(b=>{b.disabled=true;});
         try {
           const body = {
             action: restartBtn ? 'restart' : 'save',
@@ -961,7 +1064,7 @@ async function mountOperatorSettings(host) {
           return mountOperatorSettings(host);
         } catch (err) {
           toast(err.message || '관제 세션 설정에 실패했습니다.', 5000, 'danger');
-          if (btn.isConnected) btn.disabled = false;
+          buttons.forEach(b=>{b.disabled=false;});
         }
       }
     };
@@ -988,6 +1091,7 @@ async function mountOperatorSettings(host) {
     agSel.onchange = () => sync();
     server.onchange = () => sync();
     sync(data.model, data.effort);
+    preview();
   };
   const [data, cliOpts, localData] = await Promise.all([
     api('/api/operator'),
@@ -995,6 +1099,7 @@ async function mountOperatorSettings(host) {
     api('/api/local-llm/servers').catch(() => ({})),
   ]);
   if (!host.isConnected) return;
+  if (data.error) throw new Error(data.error);
   render(data, cliOpts, (localData.servers || []).filter(item => item.models?.length));
 }
 window.mountOperatorSettings = mountOperatorSettings;

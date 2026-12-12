@@ -9,29 +9,22 @@
     { id: 'monitor', label: '멀티 세션 관제', desc: '여러 활성 세션을 그리드로 동시에 감시합니다.', action: 'monitor' },
   ];
 
-  function applyLayoutPreset(presetId) {
+  async function applyLayoutPreset(presetId, target = state.sel) {
     const p = PRESETS.find((x) => x.id === presetId);
     if (!p) return;
-    if (p.action === 'monitor') {
-      openMultiMonitor();
-      return;
-    }
-    if (window.ACH_DOCK?.saveDockOpen) {
-      window.ACH_DOCK.saveDockOpen('term', p.panes);
-    }
-    if (state.sel?.kind === 'term' && typeof select === 'function') {
-      const targetTab = p.panes.length > 1 ? 'split' : (p.panes[0] === 'chat' ? 'chat' : 'screen');
-      select(state.sel, targetTab);
-    }
-    if (p.preview) {
-      setTimeout(() => {
-        const pvBtn = document.querySelector('[data-pv-side="preview"]');
-        if (pvBtn && !pvBtn.classList.contains('on')) pvBtn.click();
-      }, 220);
-    }
+    if (p.action === 'monitor') return openMultiMonitor();
+    if (target?.kind !== 'term') return toast('레이아웃을 적용할 터미널을 선택하세요.');
+    const tab = p.panes.length > 1 ? 'split' : (p.panes[0] === 'chat' ? 'chat' : 'screen');
+    await select(target, tab, true);
+    if (state.sel.kind !== 'term' || String(state.sel.id) !== String(target.id)) return;
+    const pv = document.querySelector('[data-pv-side="preview"]');
+    if (p.preview && !pv) return toast('이 세션은 미리보기를 제공하지 않습니다.');
+    if (pv && p.preview !== pv.classList.contains('on')) pv.click();
     toast(`레이아웃 전환됨: ${p.label}`);
   }
 
+  const openedRecoveries=new WeakSet(),dismissedRecoveries=new WeakSet();
+  let refreshInbox;
   function collectInboxEvents() {
     const events = [];
     for (const t of (state.terms || [])) {
@@ -43,7 +36,7 @@
           cat: 'reply',
           severity: 'warn',
           title: typeof termLabel === 'function' ? termLabel(t) : `t:${t.id}`,
-          reason,
+          reason, link:'터미널에서 확인',
           dismissible: false,
           onOpen: () => select({ kind: 'term', id: t.id }, 'screen'),
         });
@@ -51,7 +44,7 @@
     }
     if (typeof chatSendRecovery !== 'undefined') {
       for (const [key, rec] of chatSendRecovery) {
-        if (!rec?.error || key === 'console:null') continue;
+        if (!rec?.error || key === 'console:null' || dismissedRecoveries.has(rec)) continue;
         const term = (state.terms || []).find(t => `term:${t.id}` === key);
         const recent = !key.includes(':') && typeof recentSession === 'function' ? recentSession(key) : null;
         const consoleItem = (state.consoles || []).find(c => `console:${c.id}` === key);
@@ -61,20 +54,20 @@
           : consoleItem && typeof consoleLabel === 'function' ? consoleLabel(consoleItem)
           : key;
         events.push({
-          key: `send-error:${key}`,
+          key: `send-error:${key}:${rec.sentAt||''}`,
           cat: 'error',
           severity: 'danger',
           title: label,
           reason: rec.uncertain ? '전달 여부 확인 필요' : '메시지 전송 실패',
-          dismissible: true,
-          onDismiss: () => {
-            chatSendRecovery.delete(key);
-            if (typeof renderSide === 'function') renderSide();
-          },
-          onOpen: () => {
-            const sp = key.indexOf(':');
-            if (sp > 0) select({ kind: key.slice(0, sp), id: key.slice(sp + 1) }, 'chat');
-            else select({ kind: 'recent', id: key }, 'chat');
+          detail:[rec.sentAt?new Date(rec.sentAt).toLocaleString(uiLocale()):'',rec.error].filter(Boolean).join(' · '),
+          link:rec.uncertain?'전송 기록 확인':'대화에서 초안 확인',
+          dismissible: !rec.uncertain||openedRecoveries.has(rec),
+          onDismiss:()=>dismissedRecoveries.add(rec),
+          onOpen:async()=>{
+            const pos=key.indexOf(':');
+            const sel=pos>0 ? {kind:key.slice(0,pos),id:key.slice(pos+1)} : {kind:'recent',id:key};
+            await select(sel,'chat');
+            if(state.sel.kind===sel.kind && String(state.sel.id)===String(sel.id))openedRecoveries.add(rec);
           },
         });
       }
@@ -82,12 +75,13 @@
     for (const item of (state.attention || [])) {
       if (window.isAttentionAcked?.(item)) continue;
       events.push({
-        key: `attention:${item.kind}:${item.id}:${item.task || ''}:${item.at ?? ''}:${item.reason || ''}`,
+        key: `attention:${item.kind}:${item.id}:${item.task || ''}:${item.at ?? ''}:${item.event || item.reason || ''}`,
         cat: 'error',
         severity: 'danger',
         title: item.title || `${item.kind}:${item.id}`,
         reason: item.reason || '확인 필요',
         rawAttention: item,
+        link:'대상 열기',
         dismissible: true,
         onOpen: () => {
           window.acknowledgeAttention?.(item);
@@ -98,18 +92,25 @@
     }
     const accounts = state.usage?.accounts || [];
     for (const a of accounts) {
-      const w5 = Number(a.fiveHour?.pct ?? a.fiveHourPct ?? -1);
-      const ww = Number(a.weekly?.pct ?? a.weeklyPct ?? -1);
-      const worst = Math.max(w5, ww);
-      if (worst >= 90) {
+      if (a.ok === false) continue;
+      const worst = a.meters?.length ? usageWorstOf(a) :
+        Math.max(Number(a.fiveHour?.pct ?? a.fiveHourPct ?? -1), Number(a.weekly?.pct ?? a.weeklyPct ?? -1));
+      if (limitLow(worst)) {
+        const meters=a.meters?.length?a.meters:[{name:'5시간',usedPercent:a.fiveHour?.pct??a.fiveHourPct,resetsAt:a.fiveHour?.resetsAt},{name:'주간',usedPercent:a.weekly?.pct??a.weeklyPct,resetsAt:a.weekly?.resetsAt}];
+        const detail=meters.filter(m=>limitLow(m.usedPercent)).sort((x,y)=>y.usedPercent-x.usedPercent)
+          .map(m=>`${m.name||''} ${usageLeft(m.usedPercent)}% 남음${m.resetsAt?' · '+shortResetAt(m.resetsAt)+' 초기화':''}`).join(' / ');
         events.push({
           key: `quota:${a.id || a.email || a.label}`,
           cat: 'quota',
           severity: 'warn',
           title: a.label || a.email || a.id || 'AI 계정',
-          reason: `한도 경고 (${Math.round(worst)}% 사용)`,
-          dismissible: false,
-          onOpen: () => select({ kind: 'usage' }),
+          reason: '한도 경고',detail,link:'계정 상세',
+          dismissible:false,
+          onOpen:async()=>{
+            await select({ kind: 'usage' });
+            const live=state.usage?.accounts?.find(x=>(x.id||x.email||x.label)===(a.id||a.email||a.label));
+            if(live && state.sel.kind==='usage')openUsageDetailDrawer(live);
+          },
         });
       }
     }
@@ -123,6 +124,7 @@
     const btn = document.getElementById('btnEventInbox');
     if (!btn) return;
     const events = collectInboxEvents();
+    refreshInbox?.(events);
     const keys = new Set(events.map(event => event.key));
     const hasNew = booted && previousInboxKeys && [...keys].some(key => !previousInboxKeys.has(key));
     previousInboxKeys = booted ? keys : null;
@@ -135,9 +137,13 @@
         btn.appendChild(badge);
       }
       const label = count > 9 ? '9+' : String(count);
-      if (badge.textContent !== label) badge.textContent = label;
+      if (badge.textContent !== label) {
+        badge.textContent = label;
+        btn.setAttribute('aria-label', '통합 이벤트 인박스 · ' + label);
+      }
     } else if (badge) {
       badge.remove();
+      btn.setAttribute('aria-label', '통합 이벤트 인박스');
     }
     if (!hasNew || document.hidden || !badge?.isConnected || !btn.getClientRects().length) return;
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -154,244 +160,445 @@
     }
   }
 
-  function openEventInbox() {
-    let filter = 'all';
-    const drw = openDrawer({
-      title: '통합 이벤트 인박스',
-      width: 560,
-      bodyHTML: '<div id="hubEventInboxHost"></div>',
-    });
-    const host = drw?.querySelector?.('#hubEventInboxHost') || document.getElementById('hubEventInboxHost');
-    if (!host) return;
-
-    const render = () => {
-      if (!host.isConnected) return;
-      const all = collectInboxEvents();
-      const shown = filter === 'all' ? all : all.filter((e) => e.cat === filter);
-      const dismissible = all.filter((e) => e.dismissible);
-      host.innerHTML = `<div class="ops-stack">
+  function openEventInbox(){
+    let filter='all',signature='';
+    const drw=openDrawer({title:'통합 이벤트 인박스',width:560,focus:true,
+      bodyHTML:'<div id="hubEventInboxHost"></div>',onClose:()=>{if(refreshInbox===render)refreshInbox=null;}});
+    const host=$('#hubEventInboxHost',drw);
+    const labels={all:'전체',reply:'응답 필요',error:'실패·확인',quota:'한도 경고'};
+    function render(all=collectInboxEvents()){
+      if(!host.isConnected)return;
+      const push=!!(!desktopInvoke && state.mobileWeb?.push && window.HubSessionPush);
+      const next=JSON.stringify([push,filter,all.map(({key,title,reason,detail,dismissible})=>[key,title,reason,detail,dismissible])]);
+      if(signature===next)return;
+      signature=next;
+      const active=document.activeElement?.closest('[data-ib-key]');
+      const top=active?.getBoundingClientRect().top;
+      const rows=filter==='all'?all:all.filter(ev=>ev.cat===filter);
+      const clearable=rows.filter(ev=>ev.dismissible);
+      const tabs=Object.entries(labels).map(([id,label])=>`<button type="button" role="tab" aria-selected="${filter===id}" tabindex="${filter===id?0:-1}" class="${filter===id?'on':''}" data-ib-f="${id}">${label} <span class="seg-cnt">${id==='all'?all.length:all.filter(ev=>ev.cat===id).length}</span></button>`).join('');
+      const empty={all:'새 알림이 없습니다.',reply:'지금 답할 요청이 없습니다.',error:'확인할 전송이나 오류가 없습니다.',quota:'남은 한도 경고가 없습니다.'};
+      const other=['reply','error','quota'].find(k=>k!==filter && all.some(e=>e.cat===k));
+      const row=ev=>`<div class="ops-row" data-ib-key="${esc(ev.key)}">
+        <button type="button" class="ops-row-main" data-ib-open>
+          <strong class="ops-row-title">${esc(ev.title)}</strong>
+          <span class="badge ${ev.severity==='danger'?'lim':'warn'}">${esc(ev.reason)}</span>
+          ${ev.detail?`<span class="ums">${esc(ev.detail)}</span>`:''}
+          <span class="ops-link">${esc(ev.link||'대화에서 확인')} ${ICO.chevRight}</span>
+        </button>
+        ${ev.dismissible?'<button type="button" class="ghost btn-sm" data-ib-ack>알림 지우기</button>':''}</div>`;
+      replaceTabbedContent(host,`<div class="ops-stack">
+        <div class="seg" role="tablist" aria-label="알림 분류" data-keyboard-tabs>${tabs}</div>
+        <div class="ops-toolbar"><button type="button" class="btn-sm" data-ib-work>작업 요약</button>
+          ${push?`<button type="button" class="btn-sm" data-ib-push>${ICO.phone} 푸시 알림</button>`:''}
+          <button type="button" class="ghost btn-sm" data-ib-webhooks>${push?'웹훅 설정':'알림 설정'}</button></div>
         <div class="ops-toolbar">
-          <div class="seg" role="tablist">
-            <button type="button" role="tab" class="${filter === 'all' ? 'on' : ''}" data-ib-f="all">전체 <span class="seg-cnt">${all.length}</span></button>
-            <button type="button" role="tab" class="${filter === 'reply' ? 'on' : ''}" data-ib-f="reply">응답 필요 <span class="seg-cnt">${all.filter((e) => e.cat === 'reply').length}</span></button>
-            <button type="button" role="tab" class="${filter === 'error' ? 'on' : ''}" data-ib-f="error">실패·확인 <span class="seg-cnt">${all.filter((e) => e.cat === 'error').length}</span></button>
-            <button type="button" role="tab" class="${filter === 'quota' ? 'on' : ''}" data-ib-f="quota">한도 경고 <span class="seg-cnt">${all.filter((e) => e.cat === 'quota').length}</span></button>
-          </div>
-          <div class="row" style="gap:6px">
-            <button type="button" class="ghost btn-sm" data-ib-webhooks>웹훅 설정</button>
-            <button type="button" class="btn-sm" data-ib-ack-all ${dismissible.length ? '' : 'disabled'}>모두 확인 처리</button>
-          </div>
-        </div>
-        <div class="ops-list">
-          ${shown.length ? shown.map((ev, i) => `<div class="ops-row">
-            <button type="button" class="ops-row-main" data-ib-open="${i}">
-              <span class="badge ${ev.severity === 'danger' ? 'lim' : 'warn'}">${esc(ev.reason)}</span>
-              <strong class="ops-row-title">${esc(ev.title)}</strong>
-            </button>
-            ${ev.dismissible ? `<button type="button" class="ghost btn-sm" data-ib-ack="${i}" title="확인 완료 처리">확인</button>` : ''}
-          </div>`).join('') : '<div class="empty">표시할 이벤트가 없습니다. 모든 세션이 안정적입니다.</div>'}
-        </div>
-      </div>`;
-
-      host.onclick = (e) => {
-        if (e.target.closest('[data-ib-webhooks]')) { drw?.close?.(); return openWebhookSettings(); }
-        const fBtn = e.target.closest('[data-ib-f]');
-        if (fBtn) { filter = fBtn.dataset.ibF; return render(); }
-        if (e.target.closest('[data-ib-ack-all]')) {
-          for (const ev of dismissible) {
-            if (ev.rawAttention) window.acknowledgeAttention?.(ev.rawAttention);
-            ev.onDismiss?.();
-          }
-          if (typeof renderSide === 'function') renderSide();
-          syncInboxBadge();
-          toast(`${dismissible.length}개 항목을 확인 처리했습니다`);
-          return render();
-        }
-        const ackBtn = e.target.closest('[data-ib-ack]');
-        if (ackBtn) {
-          const ev = shown[Number(ackBtn.dataset.ibAck)];
-          if (ev?.dismissible) {
-            if (ev.rawAttention) window.acknowledgeAttention?.(ev.rawAttention);
-            ev.onDismiss?.();
-            if (typeof renderSide === 'function') renderSide();
-            syncInboxBadge();
-          }
-          return render();
-        }
-        const openBtn = e.target.closest('[data-ib-open]');
-        if (openBtn) {
-          const ev = shown[Number(openBtn.dataset.ibOpen)];
-          if (ev?.onOpen) {
-            drw.close();
-            ev.onOpen();
-            syncInboxBadge();
-          }
-        }
-      };
+          <span class="ums" role="status">확인 가능 ${clearable.length} · 조치 필요 ${rows.length-clearable.length}</span>
+          <button type="button" class="btn-sm" data-ib-ack-all ${clearable.length?'':'disabled'}>표시된 알림 ${clearable.length}개 지우기</button></div>
+        <div class="ops-list">${rows.map(row).join('')||`<div class="empty">${empty[filter]}
+          ${other?`<button type="button" data-ib-f="${other}">${labels[other]} 보기</button>`:''}</div>`}</div></div>`);
+      if(active){
+        const item=host.querySelector(`[data-ib-key="${CSS.escape(active.dataset.ibKey)}"]`);
+        const target=item?.querySelector('[data-ib-open]')||host.querySelector('[aria-selected=true]');
+        target.focus({preventScroll:true});
+        if(item)host.closest('.drw-body').scrollTop+=item.getBoundingClientRect().top-top;
+      }
+    }
+    host.onclick=async e=>{
+      if(e.target.closest('[data-ib-work]')){drw.close();return openWorkSummary();}
+      if(e.target.closest('[data-ib-push]')){drw.close();return window.HubSessionPush.open();}
+      if(e.target.closest('[data-ib-webhooks]')){drw.close();return openWebhookSettings();}
+      const f=e.target.closest('[data-ib-f]');
+      if(f){filter=f.dataset.ibF;render();return host.querySelector('[aria-selected=true]').focus();}
+      const key=e.target.closest('[data-ib-key]')?.dataset.ibKey;
+      const all=collectInboxEvents();
+      const ev=all.find(a=>a.key===key);
+      if(ev && e.target.closest('[data-ib-open]')){
+        drw.close();await ev.onOpen();syncInboxBadge();return;
+      }
+      const bulk=e.target.closest('[data-ib-ack-all]');
+      if(!bulk&&!e.target.closest('[data-ib-ack]'))return;
+      const clear=all.filter(a=>a.dismissible && (bulk ? (filter==='all'||filter===a.cat):a.key===key));
+      if(bulk&&!confirm(`알림 ${clear.length}개를 지울까요? 승인·입력 요청을 포함한 ${all.length-clear.length}개가 남습니다. 대화와 초안은 유지됩니다.`))return;
+      for(const a of clear){
+        if(a.rawAttention)window.acknowledgeAttention?.(a.rawAttention);
+        a.onDismiss?.();
+      }
+      renderSide();
+      syncInboxBadge();
+      render();
     };
+    refreshInbox=render;
     render();
   }
 
-  function openMultiMonitor() {
-    const runningTerms = () => (state.terms || []).filter((t) => t.exited === null);
-    let selectedIds = runningTerms().slice(0, 4).map((t) => String(t.id));
-    let tab = 'grid', draft = '', sending = false;
-    let pollTimer = null;
-
-    const drw = openDrawer({
-      title: '멀티 세션 관제 & 병렬 비교',
-      width: 980, focus: true,
-      bodyHTML: '<div id="hubMultiMonitorHost"></div>',
-      onClose: () => { if (pollTimer) clearInterval(pollTimer); },
-    });
-    const host = drw?.querySelector?.('#hubMultiMonitorHost') || document.getElementById('hubMultiMonitorHost');
-    if (!host) return;
-
-    const refreshScreens = async () => {
-      if (!host.isConnected || tab !== 'grid') return;
-      const cards = [...host.querySelectorAll('[data-mm-screen]')];
-      await Promise.all(cards.map(async (pre) => {
-        const tid = pre.dataset.mmScreen;
-        try {
-          const r = await api(`/api/term/read?id=${encodeURIComponent(tid)}&lines=14`, { requireOk: true });
-          if (!pre.isConnected) return;
-          const lines = Array.isArray(r?.lines) ? r.lines.join('\n').trim() : '';
-          pre.textContent = lines || '(출력 대기 중)';
-          pre.scrollTop = pre.scrollHeight;
-        } catch (error) { pre.textContent = `화면을 읽을 수 없습니다. ${error.message}`; }
-      }));
-    };
-
-    const render = () => {
-      if (!host.isConnected) { if (pollTimer) clearInterval(pollTimer); return; }
-      const terms = runningTerms();
-      selectedIds = selectedIds.filter((id) => terms.some((t) => String(t.id) === id));
-      draft = host.querySelector('#mmComparePrompt')?.value ?? draft;
-
-      const pickerHtml = `<div class="ops-chips">
-        ${terms.map((t) => {
-          const id = String(t.id);
-          const on = selectedIds.includes(id);
-          const st = typeof termStatusMeta === 'function' ? termStatusMeta(t)?.shortLabel : '';
-          return `<button type="button" class="btn-sm${on ? ' primary' : ' ghost'}" data-mm-toggle="${esc(id)}">
-            ${esc(typeof termLabel === 'function' ? termLabel(t) : `t:${id}`)}${st ? ` · ${esc(st)}` : ''}
-          </button>`;
-        }).join('') || '<div class="ums">실행 중인 터미널 세션이 없습니다.</div>'}
-      </div>`;
-
-      const selectedTerms = terms.filter((t) => selectedIds.includes(String(t.id)));
-      const gridHtml = `<div class="ops-mon-grid">
-        ${selectedTerms.map((t) => {
-          const st = typeof termStatusMeta === 'function' ? termStatusMeta(t) : { state: 'idle', shortLabel: '대기' };
-          return `<div class="ops-mon-card">
-            <div class="ops-mon-hd">
-              <div class="row" style="gap:6px;min-width:0;flex:1">
-                <span class="dot ${esc(st.dot || 'idle')}"></span>
-                <strong class="ops-row-title">${esc(typeof termLabel === 'function' ? termLabel(t) : `t:${t.id}`)}</strong>
-                <span class="badge">${esc(st.shortLabel || '대기')}</span>
-              </div>
-              <div class="row" style="gap:4px">
-                <button type="button" class="ghost btn-sm" data-mm-esc="${esc(t.id)}" title="Esc 전송">Esc</button>
-                <button type="button" class="btn-sm" data-mm-open="${esc(t.id)}">열기</button>
-              </div>
-            </div>
-            <pre class="ops-mon-pre" data-mm-screen="${esc(t.id)}">불러오는 중…</pre>
-          </div>`;
-        }).join('') || '<div class="empty">위에서 감시할 세션을 최대 4개 선택하세요.</div>'}
-      </div>`;
-
-      const compareHtml = `<div class="ops-stack">
-        <div class="ums" style="margin:0">위에서 선택한 ${selectedTerms.length}개 세션(예: Claude · Codex · AGY)에 동일한 프롬프트를 병렬 전송해 결과를 비교합니다.</div>
-        <textarea id="mmComparePrompt" aria-label="병렬 비교 프롬프트" rows="4" placeholder="선택한 모든 세션에 동시에 보낼 프롬프트를 입력하세요…"></textarea>
-        <div class="row" style="justify-content:flex-end;gap:8px">
-          <button type="button" class="primary" data-mm-broadcast ${selectedTerms.length ? '' : 'disabled'}>선택 세션 ${selectedTerms.length}곳에 동시 전송</button>
-        </div>
-        <div id="mmBroadcastStatus" class="ums" role="status"></div>
-      </div>`;
-
-      host.innerHTML = `<div class="ops-stack">
+  async function openWorkSummary() {
+    const drw = openDrawer({ title: '작업 요약과 결과', width: 620, focus: true, bodyHTML: `
+      <div class="ops-stack work-summary">
         <div class="ops-toolbar">
-          <div class="seg" role="tablist">
-            <button type="button" role="tab" class="${tab === 'grid' ? 'on' : ''}" data-mm-tab="grid">실시간 관제 그리드</button>
-            <button type="button" role="tab" class="${tab === 'compare' ? 'on' : ''}" data-mm-tab="compare">병렬 비교 전송</button>
-          </div>
-          ${tab === 'grid' ? '<button type="button" class="btn-sm" data-mm-refresh>화면 새로고침</button>' : ''}
+          <select data-days aria-label="조회 기간">
+            <option value="1">오늘</option><option value="7" selected>최근 7일</option>
+            <option value="31">최근 31일</option><option value="custom">날짜 지정</option>
+          </select>
+          <input type="date" data-day aria-label="특정 날짜" hidden>
+          <button type="button" class="btn-sm" data-reload>새로고침</button>
         </div>
-        ${pickerHtml}
-        ${tab === 'grid' ? gridHtml : compareHtml}
-      </div>`;
+        <div role="status" data-summary></div>
+        <div data-repeat hidden></div>
+        <div class="ops-toolbar">
+          <input type="search" data-query aria-label="작업 검색" placeholder="작업 검색">
+          <select data-source aria-label="작업 종류">
+            <option value="">전체</option><option value="result">결과 보관함</option>
+            <option value="error">실패·확인</option><option value="schedules">스케줄</option>
+            <option value="apps">앱</option><option value="projects">프로젝트</option>
+            <option value="sessions">최근 대화</option><option value="recent">고정 산출물</option>
+          </select>
+        </div>
+        <div class="ops-list" data-timeline></div>
+      </div>` });
+    const host = drw?.querySelector('.work-summary');
+    if (!host) return;
+    const el = key => host.querySelector('[data-' + key + ']');
+    const status = el('summary'), timeline = el('timeline');
+    const dayKey=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+    const earliest=new Date();
+    earliest.setDate(earliest.getDate()-30);
+    el('day').min=dayKey(earliest);
+    el('day').max=dayKey(new Date());
+    let data, limit = 40;
+    function paint() {
+      if (!data) return;
+      const day = el('days').value==='custom'?el('day').value:'';
+      if(el('days').value==='custom' && (!day || !el('day').validity.valid)){
+        status.textContent='최근 31일 중 날짜를 선택하세요.'; timeline.replaceChildren();return;
+      }
+      const start = day ? new Date(day + 'T00:00:00') : new Date();
+      start.setHours(0,0,0,0);
+      if (!day) start.setDate(start.getDate() + 1 - Number(el('days').value));
+      const end = new Date(start);
+      end.setDate(end.getDate() + (day ? 1 : Number(el('days').value)));
+      const range = data.rows.filter(r=>r.at>=start && r.at<end);
+      const runs=new Map();
+      for(const r of range)if(r.kind==='schedules' && r.sessionId){
+        if(!runs.has(r.sessionId))runs.set(r.sessionId,[]);
+        runs.get(r.sessionId).push(r);
+      }
+      const linked=new Map();
+      const rows=range.filter(r=>{
+        if(r.kind!=='sessions' || el('source').value==='sessions')return true;
+        const run=runs.get(r.id)?.find(s=>s.startedAt && r.at>=s.startedAt && r.at<=s.at);
+        if(run)linked.set(run,r);
+        return !run;
+      });
+      const failed = r => ['error','failed','interrupted','timed_out','timeout','uncertain'].includes(r.state)
+        || ['fail','unknown'].includes(r.check);
+      const filter = el('source').value, q = el('query').value.trim().toLowerCase();
+      const shown = rows.filter(r => (!filter || r.kind === filter || filter === 'result' && r.result
+        || filter === 'error' && failed(r)) && [r.title,r.action,r.agent,r.version,linked.get(r)?.title].some(v=>String(v||'').toLowerCase().includes(q)));
+      const stamp=d=>d.toLocaleDateString(uiLocale(),{month:'short',day:'numeric'});
+      const last=new Date(end-1);
+      const done=shown.filter(r=>['succeeded','ok','done'].includes(r.state)&&!failed(r)).length;
+      status.textContent=`${stamp(start)}${dayKey(last)===dayKey(start)?'':' – '+stamp(last)} · ${shown.length}건 · 실행 성공 ${done} · 실패·확인 ${shown.filter(failed).length} · 결과 ${shown.filter(r=>r.result).length}`
+        +(data.limited?' · 최근 500건 기준':'')+(data.legacy?' · 서버 업데이트 전에는 일정별 최근 실행만 표시합니다.':data.local?'':' · 원격에서는 스케줄 이력만 표시');
+      timeline.innerHTML = shown.slice(0,limit).map((r,i)=>workRow(r,i,failed(r),linked.get(r))).join('')
+        || '<div class="empty">해당 기간에 표시할 기록이 없습니다.</div>';
+      if (shown.length>limit) timeline.insertAdjacentHTML('beforeend','<button type="button" data-more>더 보기</button>');
+      timeline.onclick = event => {
+        if (event.target.closest('[data-more]')) { limit+=40; paint(); return; }
+        const link=event.target.closest('[data-work-session]');
+        if(link){drw.close();return select({kind:'recent',id:link.dataset.workSession},'chat');}
+        const row = event.target.closest('[data-work]');
+        if (!row) return;
+        const {kind,id,task,version} = shown[Number(row.dataset.work)];
+        drw.close();
+        if (kind==='sessions') return select({kind:'recent',id}, 'chat');
+        select({kind,id,task,version}, kind==='recent' ? 'files' : '');
+      };
+    }
+    async function load() {
+      el('reload').disabled = true;
+      status.textContent = '작업 기록을 불러오는 중…';
+      try {
+        const result = await api('/api/work-summary',{requireOk:true,signal:AbortSignal.timeout(10000)}).catch(async error => {
+          if (error.status !== 404) throw error;
+          const {items} = await scheduleRequest('',{signal:AbortSignal.timeout(10000)});
+          return {legacy:true,rows:items.filter(s=>s.lastRun).map(({id,name,lastRun:r})=>({
+            id,title:name,kind:'schedules',at:Date.parse(r.finishedAt || r.createdAt),run:r.id,
+            result:r.hasAppOutput,state:r.status,check:r.verificationStatus,
+          }))};
+        });
+        if (!host.isConnected) return;
+        if (!Array.isArray(result.rows)) throw Error();
+        if (result.local) {
+          for (const s of visibleRecentSessions()) {
+            if (s.auto || s.projectId || !s.sessionId || !s.mtime) continue;
+            result.rows.push({kind:'sessions',id:s.sessionId,agent:s.agent,title:sessionLabel(s),
+              at:s.mtime,state:'updated'});
+          }
+        }
+        result.rows.sort((a,b) => b.at-a.at);
+        data = result;
+        showRepeats(el('repeat'), data.suggestions, drw);
+        paint();
+      } catch {
+        status.textContent = '작업 기록을 불러오지 못했습니다. 서버 연결과 업데이트 상태를 확인하세요.';
+      } finally { el('reload').disabled = false; }
+    }
+    el('reload').onclick=load;
+    host.oninput = event => {
+      if(event.target===el('days')){
+        el('day').hidden=el('days').value!=='custom';
+        if(!el('day').hidden){
+          if(!el('day').value)el('day').value=dayKey(new Date());
+          el('day').focus();
+          try{el('day').showPicker?.();}catch{}
+        }
+      }
+      limit=40;
+      paint();
+    };
+    await load();
+  }
 
-      const input = host.querySelector('#mmComparePrompt');
-      if (input) input.value = draft;
-      host.onclick = async (e) => {
-        if (sending) return;
-        const tabBtn = e.target.closest('[data-mm-tab]');
-        if (tabBtn) { tab = tabBtn.dataset.mmTab; return render(); }
-        if (e.target.closest('[data-mm-refresh]')) return refreshScreens();
-        const tog = e.target.closest('[data-mm-toggle]');
-        if (tog) {
-          const id = tog.dataset.mmToggle;
-          if (selectedIds.includes(id)) selectedIds = selectedIds.filter((x) => x !== id);
-          else if (selectedIds.length < 4) selectedIds = [...selectedIds, id];
-          else toast('관제 그리드는 최대 4개까지 선택할 수 있습니다.');
-          return render();
-        }
-        const openBtn = e.target.closest('[data-mm-open]');
-        if (openBtn) {
-          drw.close();
-          return select({ kind: 'term', id: openBtn.dataset.mmOpen }, 'split');
-        }
-        const escBtn = e.target.closest('[data-mm-esc]');
-        if (escBtn) {
-          const id = escBtn.dataset.mmEsc;
-          escBtn.disabled = true;
-          try {
-            await sendTerminalAction('/api/term/send', { id, keys: ['esc'], expectedStartedAt: terms.find(t => String(t.id) === id)?.startedAt });
-            toast(`t:${id}에 Esc를 전송했습니다`);
-          } catch (error) { toast(error.message, 5000, 'danger'); }
-          finally { escBtn.disabled = false; }
-          return;
-        }
-        if (e.target.closest('[data-mm-broadcast]')) {
-          const prompt = host.querySelector('#mmComparePrompt')?.value?.trim() || '';
-          if (!prompt) return toast('전송할 프롬프트를 입력하세요.');
-          const statusEl = host.querySelector('#mmBroadcastStatus');
-          sending = true;
-          input.readOnly = true;
-          host.querySelector('[data-mm-broadcast]').disabled = true;
-          statusEl.textContent = `${selectedTerms.length}개 세션에 병렬 전송 중…`;
-          const results = await Promise.allSettled(selectedTerms.map(t =>
-            sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, text: prompt, submit: true, clearDraft: true })
-          ));
-          sending = false;
-          const failed = selectedTerms.filter((_, i) => results[i].status === 'rejected');
-          if (failed.length) {
-            selectedIds = failed.map(t => String(t.id));
-            render();
-            const errors = results.flatMap((r, i) => r.status === 'rejected' ? [`t:${selectedTerms[i].id} · ${r.reason.message}`] : []);
-            const status = host.querySelector('#mmBroadcastStatus');
-            if (status) status.textContent = '접수를 확인하지 못한 세션만 선택했습니다. 재전송 전에 대화를 확인하세요. ' + errors.join(' / ');
+  function workRow(r,i,failed,session) {
+    const stateLabel = { succeeded:'실행 성공', ok:'실행 성공', done:'응답 완료', failed:'실패', timeout:'시간 초과',
+      timed_out:'시간 초과', error:'실패', interrupted:'중단', skipped:'건너뜀', cancelled:'취소', running:'실행 중',
+      queued:'대기 중', starting:'시작 중', uncertain:'확인 필요', waiting:'입력 대기', pinned:'고정 산출물',
+      projectUpdated:'프로젝트 변경', versionCreated:'버전 생성',
+      record:'실행 기록', exited:'종료', started:'시작 요청', updated:'최근 대화', deployed:'배포 확인' }[r.state] || '확인 필요';
+    const check = {pass:'검증 통과', fail:'검증 실패', unknown:'검증 확인 필요'}[r.check];
+    const kind = { schedules:'스케줄', apps:'앱', projects:'프로젝트', recent:'산출물', sessions:'세션' }[r.kind];
+    const label = [kind, r.agent, stateLabel, check, new Date(r.at).toLocaleString(uiLocale())].filter(Boolean).join(' · ');
+    const result = r.kind==='schedules' && r.result
+      ? `<a class="btn-sm" href="/api/schedules/${encodeURIComponent(r.id)}/runs/${encodeURIComponent(r.run)}/result?t=${encodeURIComponent(TOKEN)}" target="_blank" rel="noopener noreferrer">결과 열기</a>` : '';
+    return `<div class="ops-row">
+      <button type="button" class="ops-row-main" data-work="${i}">
+        <strong>${esc([r.title,r.action].filter(Boolean).join(' · '))}</strong>
+        <span class="ums${failed?' err':''}">${esc(label)}</span>
+      </button>${session?`<button class="btn-sm" data-work-session="${esc(session.id)}">${esc(session.title)} · 대화</button>`:''}${result}</div>`;
+  }
+
+  function showRepeats(host, suggestions, drawer) {
+    host.hidden = !suggestions?.length;
+    if (host.hidden) return;
+    host.innerHTML = `<details><summary>반복 작업 예약 제안 · ${suggestions.length}</summary>
+      <p class="ums">최근 31일간 3회 이상 성공한 앱입니다. 실행 시각과 기본값을 확인한 후 저장하세요.</p>
+      ${suggestions.map((s,i)=>`<div class="ops-row"><span>${esc(s.title)} · ${esc(s.action)} (${s.count})</span>
+        <button type="button" class="btn-sm" data-suggest="${i}">예약 설정</button></div>`).join('')}</details>`;
+    host.onclick = async event => {
+      const button = event.target.closest('[data-suggest]');
+      if (!button) return;
+      const s = suggestions[Number(button.dataset.suggest)];
+      button.disabled = true;
+      try {
+        const [schedule, { projects }] = await Promise.all([scheduleRequest(),api('/api/projects',{requireOk:true})]);
+        if (!button.isConnected) return;
+        const {apps,cli,activateOnSave} = schedule.capabilities;
+        if (!apps?.some(a=>a.id===s.appId && a.actions.some(x=>x.id===s.actionId))) throw Error('예약할 수 있는 실행 동작이 없습니다.');
+        drawer.close();
+        openScheduleForm({ projects, apps, capabilities:cli, schedules:schedule.items, activateOnSave, defaults:{
+          name:(s.title + ' · ' + s.action).slice(0,120), target:{appId:s.appId, actionId:s.actionId},
+          trigger:{kind:'cron',expression:`${s.minute} ${s.hour} * * *`,timeZone:s.timeZone}
+        } });
+      } catch(e) { toast(e.message,5000,'danger'); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  let compareSelections=[],compareDraft='',broadcastBusy=false;
+  function openMultiMonitor(){
+    if(broadcastBusy)return toast('이전 병렬 전송을 확인하고 있습니다.');
+    const running=()=>state.terms.filter(t=>t.exited===null&&!t.hibernation);
+    const key=t=>`${t.id}:${t.startedAt||''}`;
+    const label=t=>termLabel(t)||`t:${t.id}`;
+    const status=t=>termStatusMeta(t);
+    const plan=t=>{
+      if(sideAttentionReason(t)||t.startupHandling)return 'hold';
+      if(status(t).state!=='busy'&&!t.queuedChatCount)return 'send';
+      return t.agent==='codex' && !compareDraft.trim().startsWith('/')?'queue':'hold';
+    };
+    const labels={hold:'전송 보류',queue:'대기열에 추가',send:'바로 입력'};
+    let previewText='';
+    let watch=running().slice(0,4).map(key), tab='grid',query='',index=0,pollTimer,sending=false,results=[];
+    const d=openDrawer({title:'멀티 세션 관제',width:980,focus:true,bodyHTML:'<div id="hubMultiMonitorHost"></div>',
+      onClose:()=>{clearInterval(pollTimer);window.removeEventListener('resize',resize);}});
+    const host=$('#hubMultiMonitorHost',d);
+    const $m=s=>host.querySelector(s);
+    let compact=host.clientWidth<640;
+    const resize=()=>{
+      if(compact===(host.clientWidth<640))return;
+      compact=!compact;
+      if(!sending && tab==='grid')render();
+    };
+    window.addEventListener('resize',resize);
+    const screens=async()=>{
+      if(!host.isConnected || document.hidden || tab!=='grid')return;
+      await Promise.all([...host.querySelectorAll('[data-mm-screen]')].map(async pre=>{
+        if(pre.reading)return;
+        const id=pre.dataset.mmScreen;
+        const term=running().find(t=>String(t.id)===id && watch.includes(key(t)));
+        if(!term){pre.parentElement.querySelector('.badge').textContent='종료';pre.textContent='종료되었거나 교체된 세션입니다.';return;}
+        const meta=status(term);
+        pre.parentElement.querySelector('.badge').textContent=sideAttentionReason(term)||meta.shortLabel;
+        pre.reading=true;
+        try{
+          const data=await api(`/api/term/read?id=${encodeURIComponent(id)}&lines=60`,{requireOk:true,signal:AbortSignal.timeout(6500)});
+          if(!pre.isConnected)return;
+          const text=(data.lines||[]).join('\n').trimEnd()||'출력 대기 중';
+          const selection=window.getSelection();
+          if(pre.textContent===text || (!selection?.isCollapsed && (pre.contains(selection.anchorNode)||pre.contains(selection.focusNode))))return;
+          if(pre.scrollHeight-pre.clientHeight-pre.scrollTop>3){
+            pre.parentElement.querySelector('[data-mm-latest]').hidden=false;
             return;
           }
-          toast(`병렬 전송 완료 (${selectedTerms.length}개 세션)`);
-          input.value = '';
-          tab = 'grid';
-          render();
-        }
-      };
-
-      if (tab === 'grid') refreshScreens();
+          pre.textContent=text;
+          pre.scrollTop=pre.scrollHeight;
+          pre.parentElement.querySelector('[data-mm-latest]').hidden=true;
+        }catch{if(pre.isConnected)pre.parentElement.querySelector('.badge').textContent='조회 실패';}
+        finally{pre.reading=false;}
+      }));
     };
-
+    const selected=()=>tab==='grid'?watch:compareSelections;
+    const picked=()=>selected().map(k=>running().find(t=>key(t)===k)).filter(Boolean);
+    const preview=()=>picked().map(t=>`<li><strong>${esc(label(t))}</strong> · ${esc(t.model||t.agent||'기본 모델')} · ${esc(sideAttentionReason(t)||status(t).shortLabel)} · ${labels[plan(t)]}</li>`).join('');
+    const updateList=()=>{
+      const list=$m('.mm-list');
+      list.innerHTML=running().filter(t=>(label(t)+' '+t.agent+' '+t.id).toLowerCase().includes(query.toLowerCase()))
+        .map(t=>`<label><input type="checkbox" data-mm-toggle="${esc(t.id)}" data-mm-key="${esc(key(t))}" ${selected().includes(key(t))?'checked':''}>
+        ${esc(label(t))} · ${esc(status(t).shortLabel)}</label>`).join('')||'<span>일치하는 세션이 없습니다.</span>';
+    };
+    function render(){
+      if(!host.isConnected)return;
+      const terms=running();
+      const stillActive=k=>terms.some(t=>key(t)===k);
+      watch=watch.filter(stillActive);
+      compareSelections=compareSelections.filter(stillActive);
+      const grid=tab==='grid', items=picked();
+      const open=$m('details')?.open||(!grid&&!items.length);
+      index=Math.min(index,Math.max(0,items.length-1));
+      const shown=compact?items.slice(index,index+1):items;
+      const count=items.filter(t=>sideAttentionReason(t)).length;
+      const card=t=>`<section class="ops-mon-card">
+        <div class="ops-mon-hd">
+          <strong>${esc(label(t))}</strong><span class="badge">${esc(status(t).shortLabel)}</span>
+          <button class="btn-sm" data-mm-open="${esc(t.id)}">열기</button>
+        </div>
+        <pre tabindex="0" class="ops-mon-pre" data-mm-screen="${esc(t.id)}">불러오는 중…</pre>
+        <div class="mm-actions"><button class="ghost btn-sm" data-mm-latest hidden>새 출력 ↓</button>
+          <button class="ghost btn-sm" data-mm-esc="${esc(t.id)}">세션에 Esc 전송</button></div></section>`;
+      const tabs=[['grid','실시간 관제'],['compare','병렬 비교']].map(([k,n])=>`<button role="tab" data-mm-tab="${k}" aria-selected="${tab===k}" tabindex="${tab===k?0:-1}" class="${tab===k?'on':''}">${n}</button>`).join('');
+      host.innerHTML=`<div class="ops-stack"><div class="ops-toolbar">
+        <div class="seg" role="tablist" aria-label="관제 보기" data-keyboard-tabs>${tabs}</div>
+        ${grid?'<button class="btn-sm" data-mm-refresh>새로고침</button>':''}</div>
+        <details ${open?'open':''}><summary>세션 선택 · ${items.length}/4${count?` · 주의 ${count}`:''}</summary>
+          <input type="search" placeholder="세션 검색" aria-label="세션 검색" value="${esc(query)}"><div class="mm-list"></div></details>
+        ${grid?`${compact&&items.length>1?`<div class="ops-toolbar"><button data-mm-step="-1">이전</button><span>${index+1} / ${items.length}</span><button data-mm-step="1">다음</button></div>`:''}
+          <div class="ops-mon-grid">${shown.map(card).join('')||'<div class="empty">관제할 세션을 선택하세요.</div>'}</div>`:
+          `<ul data-mm-preview>${preview()}</ul>
+          <textarea id="mmComparePrompt" aria-label="병렬 비교 프롬프트" rows="4" placeholder="선택한 세션에 보낼 프롬프트"></textarea>
+          <button class="primary" data-mm-broadcast ${items.length?'':'disabled'}>선택 세션 ${items.length}곳에 동시 전송</button>`}
+        <div id="mmBroadcastStatus" role="status">${results.map(r=>`<div>${esc(r)}</div>`).join('')}</div></div>`;
+      updateList();
+      const input=$m('#mmComparePrompt');
+      if(input){
+        previewText=preview();
+        input.value=compareDraft;
+        input.oninput=()=>{compareDraft=input.value;$m('[data-mm-preview]').innerHTML=previewText=preview();};
+      }
+      $m('[type=search]').oninput=e=>{query=e.target.value;updateList();};
+      if(grid)void screens();
+    }
+    host.onchange=e=>{
+      const b=e.target.closest('[data-mm-toggle]');
+      if(!b)return;
+      if(sending){b.checked=!b.checked;return;}
+      const k=b.dataset.mmKey, keys=selected();
+      if(b.checked && keys.length>=4){b.checked=false;return toast('세션은 최대 4개까지 선택할 수 있습니다.');}
+      const next=b.checked?[...keys,k]:keys.filter(x=>x!==k);
+      if(tab==='grid')watch=next;else compareSelections=next;
+      const listTop=$m('.mm-list').scrollTop;
+      render();
+      $m('.mm-list').scrollTop=listTop;
+      $m(`[data-mm-toggle="${CSS.escape(b.dataset.mmToggle)}"]`)?.focus({preventScroll:true});
+    };
+    host.onclick=async e=>{
+      const b=e.target.closest('button');
+      if(!b||sending)return;
+      const m=b.dataset;
+      if(m.mmTab){
+        tab=m.mmTab;query='';
+        if($m('details'))$m('details').open=false;
+        render();
+        return $m(`[data-mm-tab="${tab}"]`).focus();
+      }
+      if(m.mmStep){index=(index+Number(m.mmStep)+watch.length)%watch.length;return render();}
+      if('mmRefresh'in m)return screens();
+      if('mmLatest'in m){
+        const pre=b.closest('.ops-mon-card').querySelector('pre');
+        pre.scrollTop=pre.scrollHeight;b.hidden=true;return screens();
+      }
+      if(m.mmOpen||m.mmEsc){
+        const t=picked().find(t=>String(t.id)===(m.mmOpen||m.mmEsc));
+        if(!t)return render();
+        if(m.mmOpen){d.close();return select({kind:'term',id:t.id},'split');}
+        if(!confirm(`${label(t)} · 세션에 Esc를 전송할까요? 현재 작업이 중단될 수 있습니다.`))return;
+        b.disabled=true;
+        try{
+          await sendTerminalAction('/api/term/send',{id:t.id,keys:['esc'],expectedStartedAt:t.startedAt});
+          toast(`${label(t)} · Esc 전송 완료`);
+        }catch(error){toast(error.message,5000,'danger');}
+        finally{b.disabled=false;}
+        return;
+      }
+      if(!('mmBroadcast'in m))return;
+      const text=compareDraft.trim(),items=picked();
+      if(!text)return toast('전송할 프롬프트를 입력하세요.');
+      if(!items.length||items.length!==compareSelections.length||previewText!==preview()){
+        render();return toast('대상이 변경되었습니다. 목록을 다시 확인하세요.');
+      }
+      sending=broadcastBusy=true;
+      const retry=[];
+      let uncertain=false;
+      b.disabled=$m('#mmComparePrompt').readOnly=true;
+      $m('#mmBroadcastStatus').textContent='전송 중…';
+      results=await Promise.all(items.map(async t=>{
+        const prefix=`${label(t)} · t:${t.id}`;
+        const mode=plan(t);
+        if(mode==='hold'){retry.push(key(t));return `${prefix} · 보류 · 현재 응답이나 실행을 확인하세요.`;}
+        try{
+          const r=await sendTerminalAction('/api/term/send',{id:t.id,expectedStartedAt:t.startedAt,text,submit:true,
+            waitForReady:true,queueIfBusy:t.agent==='codex',defer:mode==='queue'});
+          return `${prefix} · ${r.queued?'대기열 등록':'전달 완료'}`;
+        }catch(err){
+          if(err.delivery!=='not-sent'){
+            uncertain=true;
+            return `${prefix} · 전달 미확정 · 재전송 전에 대화를 확인하세요.`;
+          }
+          retry.push(key(t));
+          return `${prefix} · ${err.message} · 전송 실패`;
+        }
+      }));
+      sending=broadcastBusy=false;
+      compareSelections=compareSelections.filter(k=>retry.includes(k));
+      if(!retry.length&&!uncertain)compareDraft='';
+      if(!host.isConnected)toast(`전송 결과 · ${results.join(' / ')}`);
+      render();
+    };
     render();
-    pollTimer = setInterval(refreshScreens, 2200);
+    pollTimer=setInterval(screens,2200);
   }
 
   function openShortcutsModal() {
+    const current = state.sel.kind === 'term';
+    const terms = sortTermsByState(state.terms.filter(t => t.exited === null));
+    const shown = [...document.querySelectorAll('#view [data-dock-pane]:not([hidden])')].map(el => el.dataset.dockPane);
+    const preview = !!document.querySelector('[data-pv-side="preview"].on');
+    const mobile = matchMedia('(max-width:760px)').matches;
+    const active = current && PRESETS.find(p => p.panes && p.preview === preview && shown.length === p.panes.length && shown.every(id => p.panes.includes(id)));
     const shortcuts = [
       ['Ctrl + K', '커맨드 팔레트 (빠른 이동 · 전체 대화 검색)'],
       ['Ctrl + P', '파일 빠른 열기'],
-      ['Ctrl + Shift + 1 ~ 4', '홈 / 일정 / 설정 / Apps 이동'],
+      ['Ctrl + Shift + 1 ~ 4', '홈 / 일정 / 설정 / 앱 이동'],
       ['Alt + 1 ~ 9 (앱: Ctrl + 1 ~ 9)', '★ 즐겨찾기 1~9번 바로 열기'],
       ['Ctrl/Alt + Shift + ↑ / ↓', '사이드바의 이전 / 다음 세션으로 이동'],
       ['Alt + J', 'TUI 터미널 ⇄ GUI 채팅 창 즉시 전환'],
@@ -409,16 +616,17 @@
       width: 520,
       bodyHTML: `<div class="ops-stack">
         <div class="pg-card">
-          <h4>워크스페이스 레이아웃 프리셋</h4>
+          <h3>워크스페이스 레이아웃 프리셋</h3>
+          ${current ? '' : terms.length ? `<label class="ops-target">적용할 터미널<select data-preset-term><option value="">터미널 선택</option>${terms.map(t => `<option value="${esc(t.id)}">${esc(termLabel(t))}</option>`).join('')}</select></label>` : '<p class="ums">터미널을 열면 코딩·리뷰·집중 모드를 적용할 수 있습니다.</p>'}
           <div class="ops-preset-grid">
-            ${PRESETS.map((p) => `<button type="button" class="ops-preset-btn" data-ops-preset="${esc(p.id)}">
-              <strong>${esc(p.label)}</strong>
-              <span class="ums">${esc(p.desc)}</span>
+            ${PRESETS.map((p) => `<button type="button" class="ops-preset-btn" data-ops-preset="${esc(p.id)}"${!current && !terms.length && !p.action ? ' disabled' : ''}${active === p ? ' aria-current="true"' : ''}>
+              <strong><i class="ops-scheme" aria-hidden="true"></i>${esc(p.label)} ${active === p ? '<span class="badge ok">현재</span>' : ''}</strong>
+              <span class="ums">${mobile && p.id === 'coding' ? '채팅에서 터미널로 전환하며 작업합니다.' : mobile && p.id === 'review' ? '채팅 위에 산출물 미리보기를 엽니다.' : esc(p.desc)}</span>
             </button>`).join('')}
           </div>
         </div>
         <div class="pg-card">
-          <h4>키보드 단축키</h4>
+          <h3>키보드 단축키</h3>
           <div class="ops-kbd-list">
             ${shortcuts.map(([k, desc]) => `<div class="ops-kbd-row"><kbd class="snav-kbd">${esc(k)}</kbd><span>${esc(desc)}</span></div>`).join('')}
           </div>
@@ -428,6 +636,14 @@
     drw?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-ops-preset]');
       if (!btn) return;
+      const target = drw.querySelector('[data-preset-term]');
+      if (target && btn.dataset.opsPreset !== 'monitor') {
+        if (!target.value) { target.focus(); return toast('레이아웃을 적용할 터미널을 선택하세요.'); }
+        const id = target.value;
+        if (!state.terms.some(t => String(t.id) === id && t.exited === null)) return toast('종료된 터미널입니다.');
+        drw.close();
+        return applyLayoutPreset(btn.dataset.opsPreset, {kind: 'term', id});
+      }
       drw.close();
       applyLayoutPreset(btn.dataset.opsPreset);
     });
@@ -453,69 +669,50 @@
     }
   });
 
-  let _chbookCfgCache = null;
-  function preloadChbookConfig() {
-    api('/api/chbook/config').then((cfg) => { _chbookCfgCache = cfg || null; }).catch(() => {});
-  }
-  setTimeout(preloadChbookConfig, 800);
-
-  async function openCHBookWeb() {
-    // Open synchronously using cached launchUrl so browser popup-blocker never blocks it
-    if (_chbookCfgCache?.launchUrl && String(_chbookCfgCache?.displayName || '').trim()) {
-      const win = window.open(_chbookCfgCache.launchUrl, '_blank', 'noopener,noreferrer');
-      preloadChbookConfig();
-      if (win) return;
+  async function openCHBookWeb({config,onSave}={}){
+    const gen=viewGen;
+    let cfg=config;
+    if(!cfg){
+      try{cfg=await api('/api/chbook/config',{requireOk:true,signal:AbortSignal.timeout(9000)});}
+      catch{return toast('CHBook 설정을 불러오지 못했습니다.',4500,'danger');}
+      if(gen!==viewGen)return;
+      if(cfg.displayName?.trim()&&cfg.launchUrl)return select({kind:'chbook'});
     }
-    try {
-      const cfg = await api('/api/chbook/config');
-      _chbookCfgCache = cfg || null;
-      const hasName = !!String(cfg?.displayName || '').trim();
-      if (cfg?.launchUrl && hasName) {
-        const win = window.open(cfg.launchUrl, '_blank', 'noopener,noreferrer');
-        if (!win) {
-          openDrawer({
-            title: 'CHBook 열기',
-            width: 380,
-            bodyHTML: `<div style="display:flex;flex-direction:column;gap:10px">
-              <p class="ums" style="margin:0">브라우저 팝업 차단으로 자동 열기가 막혔습니다. 아래 버튼을 눌러 CHBook을 열어주세요.</p>
-              <a class="btnlike primary" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer" style="justify-content:center">CHBook 새 창으로 열기 ↗</a>
-            </div>`,
-          });
+    const d=openDrawer({
+      title:'CHBook 접속 명칭 설정',width:420,focus:true,
+      bodyHTML:`<form id="chbQuickForm" class="ops-stack">
+        <p>외부 CHBook에 접속 명칭과 PC·환경 정보가 등록됩니다.</p>
+        <label>접속 명칭 (필수)<input id="chbQuickName" required maxlength="40" placeholder="예: 재근" value="${esc(cfg.displayName||'')}"></label>
+        <output></output><span role="status"></span>
+        <div class="ops-toolbar"><button type="button" data-drw-close>취소</button>
+          <button type="submit" class="primary">저장 후 바로 열기</button></div>
+      </form>`});
+    const form=$('form',d),input=$('#chbQuickName',d),save=$('[type=submit]',form),info=$('[role=status]',form);
+    input.oninput=()=>{
+      const name=input.value.trim();
+      save.disabled=!name;
+      $('output',form).textContent=name?`게시판 표시 · ${name} / ${name} (bot)`:'';
+    };
+    input.oninput();
+    input.focus();
+    form.onsubmit=async ev=>{
+      ev.preventDefault();
+      if(save.disabled)return;
+      save.disabled=input.disabled=true;
+      info.textContent='저장 중…';
+      try{
+        const saved=await api('/api/chbook/config',{method:'POST',requireOk:true,body:{displayName:input.value.trim()}});
+        if(!d.isConnected)return;
+        if(saved.syncError||!saved.launchUrl){
+          info.textContent='PC에 저장했습니다. 외부 연결을 확인한 뒤 다시 시도하세요.';
+          save.textContent='다시 시도';
+          return;
         }
-        return;
-      }
-      const d = openDrawer({
-        title: 'CHBook 접속 명칭 설정',
-        width: 420,
-        focus: true,
-        bodyHTML: `<form id="chbQuickForm" style="display:flex;flex-direction:column;gap:10px">
-          <p class="ums" style="margin:0">CHBook에서 사용할 접속 명칭을 한 번만 설정하면 자동 발급된 ID로 바로 접속됩니다. (봇 참여 시 자동으로 <code>(bot)</code> 표기)</p>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">접속 명칭 (필수)
-            <input id="chbQuickName" type="text" required placeholder="예: 재근" value="${esc(cfg?.displayName || '')}">
-          </label>
-          <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
-            <button type="button" data-drw-close>취소</button>
-            <button type="submit" class="primary">저장 후 바로 열기</button>
-          </div>
-        </form>`,
-      });
-      const form = d?.querySelector?.('#chbQuickForm') || document.getElementById('chbQuickForm');
-      if (form) {
-        form.onsubmit = async (ev) => {
-          ev.preventDefault();
-          const displayName = form.querySelector('#chbQuickName')?.value.trim() || '';
-          if (!displayName) return;
-          const saved = await api('/api/chbook/config', { method: 'POST', requireOk: true, body: { displayName } });
-          _chbookCfgCache = saved || null;
-          api('/api/vault/sync', { method: 'POST', body: { clis: ['claude', 'codex', 'agy'], refreshBundled: true } }).catch(() => {});
-          d.close();
-          if (saved?.launchUrl) window.open(saved.launchUrl, '_blank', 'noopener,noreferrer');
-          else toast('접속 명칭을 저장했습니다');
-        };
-      }
-    } catch (err) {
-      toast(err.message || 'CHBook을 열 수 없습니다', 5000, 'danger');
-    }
+        d.close();
+        if(gen===viewGen)onSave?onSave():select({kind:'chbook'});
+      }catch{info.textContent='저장 결과를 확인하지 못했습니다. 연결을 확인하세요.';}
+      finally{save.disabled=input.disabled=false;}
+    };
   }
 
   function mountDotsFloat() {
@@ -544,7 +741,7 @@
       wrap.id = 'dotsFloat';
       wrap.innerHTML = `<div class="df-panel" hidden>
         <div class="df-hd"><b>● ChatGPT Dots</b><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1">전체 화면 ↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
-        <iframe data-df-frame="1"></iframe>
+        <iframe title="Dots" data-df-frame="1"></iframe>
       </div>
       <button type="button" class="df-fab" aria-label="ChatGPT Dots 열기" title="ChatGPT Dots 빠른 대화 · 작업 전달 (드래그로 위치 변경)">Dot</button>`;
       document.body.appendChild(wrap);
@@ -644,92 +841,77 @@
   else wireOpsButtons();
 
   function openWebhookSettings() {
-    const drw = openDrawer({
-      title: '외부 알림 (Webhook) 설정',
-      width: 560,
-      focus: true,
-      bodyHTML: `<div class="ops-stack" id="hubWebhookHost"><div class="empty">불러오는 중…</div></div>`,
+    const drw=openDrawer({title:'외부 알림 (Webhook) 설정',width:560,focus:true,
+      bodyHTML:'<div class="ops-stack" id="hubWebhookHost"><div class="empty">불러오는 중…</div></div>'});
+    const host=drw?.querySelector('#hubWebhookHost') || document.getElementById('hubWebhookHost');
+    if(!host)return;
+    const names={telegram:'Telegram',dooray:'Dooray',slack:'Slack',discord:'Discord',generic:'일반 HTTPS Webhook'};
+    let cfg,busy=false;
+    const fields=()=>[...host.querySelectorAll('[data-wh-in]')];
+    const patch=()=>Object.fromEntries(fields().filter(el=>el.value.trim()!==el.defaultValue)
+      .map(el=>[el.dataset.whIn,el.value.trim()]));
+    const message=t=>{host.querySelector('[role=status]').textContent=t;};
+    const refresh=()=>{
+      const dirty=Object.keys(patch()).length>0;
+      for(const el of fields())el.disabled=busy;
+      for(const btn of host.querySelectorAll('button'))btn.disabled=busy||(btn.hasAttribute('data-wh-save')?!dirty:dirty);
+    };
+    const channel=k=>{
+      const saved=cfg.configured?.[k],check=cfg.tests?.[k];
+      const result=check ? `<small class="${check.ok?'':'wh-failure'}">${check.ok?'성공':'실패'} · ${check.status?'HTTP '+Number(check.status)+' · ':''}${esc(new Date(check.at).toLocaleString())}</small>`:'';
+      const input=(key,label)=>`<label>${label}<input type="password" autocomplete="new-password" data-wh-in="${key}" spellcheck="false"></label>`;
+      return `<details class="wh-channel" name="hook-channel" data-wh-channel="${k}">
+        <summary><strong>${esc(names[k])}</strong><span class="badge">${saved?'설정됨':'미설정'}</span>${result}</summary>
+        ${input(k,saved?'새 주소로 변경':'HTTPS 주소')}
+        ${k==='telegram'?input('telegramChatId',cfg.hasTelegramChat?'Telegram Chat ID 변경':'Telegram Chat ID'):''}
+        ${saved?`<div class="ops-toolbar">${cfg.testByChannel===true?`<button data-wh-test="${k}">테스트 발송</button>`:''}
+          <button class="ghost" data-wh-clear="${k}">연결 해제</button></div>`:''}</details>`;
+    };
+    const render=(data,key)=>{
+      cfg=data;
+      host.innerHTML=`<div class="ums">작업 완료, 승인 대기, 오류, GPU 이상을 알립니다. 저장한 채널 주소는 숨깁니다.</div>
+        <label>허브 링크 기준 URL<input type="url" data-wh-in="hubUrl" value="${esc(cfg.hubUrl||'')}" autocomplete="off" placeholder="https://hub.example.com"></label>
+        ${Object.keys(names).map(channel).join('')}
+        <div role="status" class="ums"></div>
+        <button class="primary" data-wh-save>변경 사항 저장</button>`;
+      const panel=host.querySelector(`[data-wh-channel="${key}"]`);
+      if(panel){panel.open=true;panel.querySelector('summary').focus({preventScroll:true});}
+      refresh();
+    };
+    host.oninput=()=>{
+      refresh();
+      message(Object.keys(patch()).length?'변경 사항을 저장한 뒤 테스트 또는 연결 해제를 할 수 있습니다.':'');
+    };
+    host.onclick=async e=>{
+      const btn=e.target.closest('button');
+      if(!btn||busy||btn.disabled)return;
+      const {whTest,whClear}=btn.dataset;
+      const current=host.querySelector('details[open]')?.dataset.whChannel;
+      if(whTest||whClear){
+        if(Object.keys(patch()).length)return;
+        if(whTest){
+          const link=cfg.hubUrl?`\n${cfg.hubUrl}/?open=home`:'';
+          if(!confirm(`${names[whTest]} · 저장된 채널로 다음 알림을 보낼까요?\n\nAgent CLI Hub · 웹훅 연결 테스트 알림${link}`))return;
+        }else if(!confirm(`${names[whClear]} · 웹훅 연결을 해제할까요?`))return;
+      }
+      const body=whTest?{channel:whTest}:whClear?{['clear_'+whClear]:true}:patch();
+      if(cfg.revision)body.revision=cfg.revision;
+      busy=true;
+      refresh();
+      message(whTest?'발송 중…':'저장 중…');
+      try{
+        const r=await api('/api/webhooks'+(whTest?'/test':''),{method:'POST',requireOk:true,body});
+        if(!host.isConnected)return;
+        render(whTest?{...cfg,tests:r.tests}:r.webhooks,current);
+        message(whTest?(r.ok?'테스트 알림을 발송했습니다.':'테스트 알림 발송에 실패했습니다.'):whClear?'웹훅 연결을 해제했습니다.':'웹훅 설정을 저장했습니다.');
+      }catch(err){
+        message(err.status===409?'설정이 변경되었습니다. 다시 열어 최신 설정을 확인하세요.':
+          whTest?'전송 결과를 확인할 수 없습니다. 수신 채널을 확인하세요.':'저장하지 못했습니다. 채널 주소와 필수 입력을 확인하세요.');
+      }finally{busy=false;refresh();}
+    };
+    api('/api/webhooks',{requireOk:true}).then(r=>render(r.webhooks)).catch(()=>{
+      host.innerHTML='<div class="empty">알림 설정을 불러오지 못했습니다.</div>';
     });
-    const host = drw?.querySelector?.('#hubWebhookHost') || document.getElementById('hubWebhookHost');
-    if (!host) return;
-    const render = (cfg) => {
-      const c = cfg?.configured || {};
-      const field = (key, label, placeholder) => {
-        const badge = c[key] ? '<span class="badge ok">연결됨</span>' : '<span class="badge">미설정</span>';
-        const clr = c[key] ? `<button type="button" class="ghost btn-sm" data-wh-clear="${key}">해제</button>` : '';
-        return `<div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
-          <div class="row" style="justify-content:space-between;align-items:center">
-            <strong>${esc(label)}</strong>
-            <div class="row" style="gap:6px;align-items:center">${badge}${clr}</div>
-          </div>
-          <input type="url" data-wh-in="${key}" placeholder="${esc(placeholder)}" autocomplete="off">
-        </div>`;
-      };
-      host.innerHTML = `<p class="srow-meta" style="margin:0">작업 완료 · 승인 대기 · 오류 · GPU 이상 발생 시 외부 메신저로 알림과 허브 링크를 보냅니다. 기존 저장된 URL은 보안상 다시 표시되지 않으며, 새 URL을 입력하면 덮어씁니다.</p>
-        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
-          <strong>허브 링크 기준 URL</strong>
-          <input type="url" data-wh-in="hubUrl" value="${esc(cfg?.hubUrl || location.origin)}" placeholder="https://your-tailscale-host:7777" autocomplete="off">
-        </div>
-        ${field('telegram', 'Telegram Bot API', 'https://api.telegram.org/bot<TOKEN>/sendMessage')}
-        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px">
-          <strong>Telegram Chat ID</strong>
-          <input type="text" data-wh-in="telegramChatId" value="${esc(cfg?.telegramChatId || '')}" placeholder="예: 123456789" autocomplete="off">
-        </div>
-        ${field('dooray', 'Dooray Hook', 'https://hook.dooray.com/services/...')}
-        ${field('slack', 'Slack Incoming Webhook', 'https://hooks.slack.com/services/...')}
-        ${field('discord', 'Discord Webhook', 'https://discord.com/api/webhooks/...')}
-        ${field('generic', '일반 HTTPS Webhook', 'https://example.com/webhook')}
-        <div class="row" style="gap:8px;justify-content:flex-end;margin-top:4px">
-          <button type="button" class="ghost" data-wh-test ${cfg?.enabled ? '' : 'disabled'}>테스트 발송</button>
-          <button type="button" class="primary" data-wh-save>저장</button>
-        </div>`;
-    };
-    const load = async () => {
-      try {
-        const r = await api('/api/webhooks', { requireOk: true });
-        render(r.webhooks);
-      } catch (e) {
-        host.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-      }
-    };
-    host.onclick = async (e) => {
-      const clr = e.target.closest('[data-wh-clear]');
-      if (clr) {
-        clr.disabled = true;
-        try {
-          const r = await api('/api/webhooks', { method: 'POST', requireOk: true, body: { [`clear_${clr.dataset.whClear}`]: true } });
-          toast('웹훅 연결을 해제했습니다.');
-          render(r.webhooks);
-        } catch (err) { clr.disabled = false; toast(err.message, 4000, 'danger'); }
-        return;
-      }
-      const saveBtn = e.target.closest('[data-wh-save]');
-      if (saveBtn) {
-        saveBtn.disabled = true;
-        const body = {};
-        host.querySelectorAll('[data-wh-in]').forEach((el) => {
-          const k = el.dataset.whIn;
-          if (k === 'hubUrl' || k === 'telegramChatId' || el.value.trim()) body[k] = el.value.trim();
-        });
-        try {
-          const r = await api('/api/webhooks', { method: 'POST', requireOk: true, body });
-          toast('웹훅 설정을 저장했습니다.');
-          render(r.webhooks);
-        } catch (err) { saveBtn.disabled = false; toast(err.message, 4000, 'danger'); }
-        return;
-      }
-      const testBtn = e.target.closest('[data-wh-test]');
-      if (testBtn) {
-        testBtn.disabled = true;
-        try {
-          const r = await api('/api/webhooks/test', { method: 'POST', requireOk: false });
-          if (r?.ok) toast('테스트 알림을 발송했습니다.');
-          else toast(r?.error || '테스트 알림 발송에 실패했습니다.', 4000, 'danger');
-        } catch (err) { toast(err.message, 4000, 'danger'); }
-        finally { testBtn.disabled = false; }
-      }
-    };
-    void load();
   }
 
   const ACTIVE_PIPELINE_STATUSES = new Set(['pending', 'waiting-turn', 'waiting_session', 'running']);

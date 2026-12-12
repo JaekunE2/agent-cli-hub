@@ -145,7 +145,7 @@ function mountDedicatedFrame(titleHtml, iframeSrc, appId, extraBarHtml = '') {
   if (!v) return;
   const framedSrc = withHubThemeParam(iframeSrc);
   v.innerHTML = `<div class="hub-ded-wrap">
-    <iframe data-hub-frame="1" src="${esc(framedSrc)}" class="hub-ded-frame"></iframe>
+    <iframe data-hub-frame="1" title="${esc($('#bar h2')?.textContent.trim() || appId || '앱')}" src="${esc(framedSrc)}" class="hub-ded-frame"></iframe>
   </div>`;
   const fr = v.querySelector('iframe[data-hub-frame]');
   fr?.addEventListener('load', () => {
@@ -339,10 +339,11 @@ window.HubSidebarApps = {
           <input id="sideAppNameIn" type="text" maxlength="32" placeholder="${esc(defaultLabel)}" value="${esc(curLabel)}">
         </label>
         <div style="display:flex;align-items:center;gap:10px">
-          <div id="sideAppIcoPrev" style="width:40px;height:40px;border-radius:10px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:20px;overflow:hidden;background:var(--panel2)">
+          <div class="app-icon-sample"><div id="sideAppIcoPrev" style="width:40px;height:40px;border-radius:10px;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:20px;overflow:hidden;background:var(--panel2)">
             ${/^data:image\//i.test(curIcon) ? `<img src="${esc(curIcon)}" style="width:100%;height:100%;object-fit:cover">` : esc(curIcon || '▦')}
           </div>
-          <label class="btnlike btn-sm" style="cursor:pointer">사진 파일 선택<input type="file" id="sideAppIcoFile" accept="image/*" hidden></label>
+          <strong data-name-preview></strong></div></div>
+        <div class="row"><label class="btnlike btn-sm" style="cursor:pointer">사진 파일 선택<input type="file" id="sideAppIcoFile" accept="image/*" hidden></label>
           <button type="button" class="ghost btn-sm" id="sideAppIcoReset">아이콘 초기화</button>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px">
@@ -355,15 +356,23 @@ window.HubSidebarApps = {
         </div>
       </form>`,
     });
+    const name = $('#sideAppNameIn',d);
+    name.oninput = () => {
+      const sample = $('[data-name-preview]',d);
+      sample.textContent = sample.title = name.value.trim() || defaultLabel;
+    };
+    name.oninput();
     const setPreview = (v) => {
       pendingIcon = v;
       const pv = $('#sideAppIcoPrev', d);
       if (pv) pv.innerHTML = /^data:image\//i.test(v) ? `<img src="${esc(v)}" style="width:100%;height:100%;object-fit:cover">` : esc(v || '▦');
       const txt = $('#sideAppIcoText', d);
-      if (txt && !/^data:image\//i.test(v)) txt.value = v;
+      if (txt) txt.value = /^data:image\//i.test(v) ? '' : v;
+      d.querySelectorAll('[data-sico-preset]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.sicoPreset === v)));
     };
     d.querySelectorAll('[data-sico-preset]').forEach((b) => { b.onclick = () => setPreview(b.dataset.sicoPreset); });
-    $('#sideAppIcoReset', d).onclick = () => setPreview('');
+    setPreview(curIcon);
+    $('#sideAppIcoReset', d).onclick = () => { setPreview(''); $('#sideAppIcoFile',d).value=''; };
     $('#sideAppIcoText', d).oninput = (ev) => { pendingIcon = ev.target.value.trim(); setPreview(pendingIcon); };
     $('#sideAppIcoFile', d).onchange = async (ev) => {
       const f = ev.target.files?.[0];
@@ -408,6 +417,7 @@ function ensureSidebarAppsLoaded() {
 let _justDraggedAppAt = 0;
 function addPluginNav(force = false) {
   ensureSidebarAppsLoaded();
+  if (force && state.sel?.kind === 'home' && $('#homeLists')) refreshHomeWidgets();
   const host = $('#side [data-snav-chips]') || $('#side .snav');
   if (!host) return;
   if (!force && host.dataset.renderedChips === '1') {
@@ -423,20 +433,28 @@ function addPluginNav(force = false) {
   const cls = host.classList.contains('snav-sublist') ? 'snav-subitem' : 'snav-item';
   const cur = state.sel || {};
   const visible = window.HubSidebarApps.listAllItems().filter((it) => it.pinned);
+  const showAll = localStorage.getItem('hub.side.allApps') === '1';
+  const see = $('#side [data-see-apps]');
+  if (see) {
+    see.hidden = visible.length <= 2 || host.hidden;
+    see.setAttribute('aria-expanded', String(showAll));
+    see.textContent = showAll ? '줄이기' : '모두 보기';
+    see.setAttribute('aria-label', (showAll ? '고정한 앱 줄이기' : '고정한 앱 모두 보기') + ' (' + visible.length + ')');
+  }
   const editLabel = '명칭 · 아이콘 변경';
   if (!visible.length) {
-    host.innerHTML = '<div class="srow-empty" style="padding:3px 6px;font-size:11.5px">Apps에서 ★로 고정하세요</div>';
+    host.innerHTML = '<div class="srow-empty" style="padding:3px 6px;font-size:11.5px">앱에서 ★로 고정하세요</div>';
     return;
   }
-  host.innerHTML = visible.map((it) => {
+  host.innerHTML = (showAll ? visible : visible.slice(0, 2)).map((it) => {
     const [kind, id] = it.key.split(':');
     const sel = cur.kind === kind && (!id || String(cur.id || '') === id);
     const icoHtml = window.HubSidebarApps.renderIconHTML(it.key, it.icon, 'snav-app-img');
     const shownLabel = window.HubSidebarApps.displayLabel(it.key, it.label);
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
     const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
-    const editBtn = `<span class="snav-sub-edit" role="button" tabindex="0" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="${esc(editLabel)}" aria-label="${esc(`${shownLabel} ${editLabel}`)}">✎</span>`;
-    return `<button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(shownLabel)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(shownLabel)}</span>${editBtn}${grip}</button>`;
+    const editBtn = `<button type="button" class="snav-sub-edit" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="${esc(editLabel)}" aria-label="${esc(`${shownLabel} ${editLabel}`)}">✎</button>`;
+    return `<div class="snav-app-row"><button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(shownLabel)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(shownLabel)}</span>${grip}</button>${editBtn}</div>`;
   }).join('');
 
   // Reliable pointer-based drag-and-drop reordering (works smoothly for top & bottom slots)
@@ -500,6 +518,11 @@ function addPluginNav(force = false) {
 
 $('#side')?.addEventListener('click', (e) => {
   const foldBtn = e.target.closest('[data-apps-fold]');
+  if (e.target.closest('[data-see-apps]')) {
+    e.stopImmediatePropagation();
+    localStorage.setItem('hub.side.allApps', localStorage.getItem('hub.side.allApps') === '1' ? '0' : '1');
+    return addPluginNav(true);
+  }
   if (foldBtn) {
     e.stopImmediatePropagation();
     const chips = $('#side [data-snav-chips]');
@@ -508,6 +531,7 @@ $('#side')?.addEventListener('click', (e) => {
     foldBtn.innerHTML = nextFolded ? ICO.chevRight : ICO.chevDown;
     foldBtn.setAttribute('aria-expanded', String(!nextFolded));
     if (chips) chips.hidden = nextFolded;
+    addPluginNav(true);
     return;
   }
   const editEl = e.target.closest('[data-side-app-edit]');
@@ -572,8 +596,8 @@ HubPlugins.register({
   nav: [{ key: 'chbook', icon: '📘', label: 'CHBook' }],
   views: {
     async chbook() {
-      setBar(`<div class="row" style="gap:8px;align-items:center;width:100%">
-        <h2 style="margin:0;flex:none;display:inline-flex;align-items:center;gap:6px">📘 CHBook</h2>
+      setBar(`<div class="ops-toolbar chbook-head">
+        <h2>CHBook</h2>
         <span style="flex:1"></span>
         <span id="chbExtSlot"></span>
         ${['127.0.0.1','localhost','[::1]'].includes(location.hostname) ? '<button id="chbActivity" class="btn-sm">에이전트 활동</button>' : ''}
@@ -584,26 +608,43 @@ HubPlugins.register({
       if (activity) activity.onclick = () => openCHBookActivity();
       if (activity && !activity.hidden && state.sel.id === 'inbox') openCHBookActivity();
       if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
-      try {
-        const cfg = await api('/api/chbook/config');
-        const hasName = !!String(cfg?.displayName || '').trim();
-        if (cfg?.launchUrl && hasName) {
-          const ext = $('#chbExtSlot');
-          if (ext) ext.innerHTML = `<a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;
-          if (v) {
-            const framed = withHubThemeParam(cfg.launchUrl);
-            v.innerHTML = `<div class="hub-ded-wrap"><iframe data-hub-frame="1" src="${esc(framed)}" class="hub-ded-frame"></iframe></div>`;
-            const fr = v.querySelector('iframe[data-hub-frame]');
-            fr?.addEventListener('load', () => {
-              try { fr.contentWindow?.postMessage({ type: 'hub-theme', theme: currentHubTheme() }, '*'); } catch {}
-            });
-          }
-          return;
-        }
-        window.HUB_OPS?.openCHBookWeb?.();
-      } catch (err) {
-        if (v) v.innerHTML = `<div class="err" style="padding:16px">CHBook 연결 실패: ${esc(err.message)}</div>`;
+      const gen=viewGen;
+      const retry=()=>{if(gen===viewGen)select({kind:'chbook'});};
+      const slot=$('#chbExtSlot');
+      let cfg;
+      try{
+        cfg=await api('/api/chbook/config',{requireOk:true,signal:AbortSignal.timeout(9000)});
+      }catch{
+        if(gen!==viewGen)return;
+        v.innerHTML=`<div class="empty chbook-connect">CHBook 설정을 불러오지 못했습니다.
+          <button data-retry>다시 시도</button><button data-config>설정 열기</button></div>`;
+        $('[data-retry]',v).onclick=retry;
+        $('[data-config]',v).onclick=()=>select({kind:'appearance',focusSection:'chbook'});
+        return;
       }
+      if(gen!==viewGen||!slot?.isConnected)return;
+      const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:retry});
+      if(!cfg?.launchUrl||!cfg.displayName?.trim()){
+        v.innerHTML=`<div class="empty chbook-connect">접속 명칭을 설정하면 외부 CHBook을 열 수 있습니다.
+          <button data-chbook-connect>접속 명칭 설정</button></div>`;
+        $('[data-chbook-connect]',v).onclick=setName;
+        if(!activity||state.sel.id!=='inbox')setName();
+        return;
+      }
+      slot.innerHTML=`<button class="btn-sm" data-edit>이름 변경</button>
+        <a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;
+      $('[data-edit]',slot).onclick=setName;
+      v.innerHTML=`<div class="hub-ded-wrap"><div class="chbook-connect" hidden>연결이 지연되고 있습니다.
+        <button data-retry>다시 시도</button></div>
+        <iframe title="CHBook" data-hub-frame="1" src="${esc(withHubThemeParam(cfg.launchUrl))}" class="hub-ded-frame"></iframe></div>`;
+      const frame=$('iframe',v),note=$('.chbook-connect',v);
+      $('[data-retry]',note).onclick=retry;
+      const wait=setTimeout(()=>{if(frame.isConnected)note.hidden=false;},9000);
+      frame.onload=()=>{
+        clearTimeout(wait);
+        note.hidden=true;
+        frame.contentWindow?.postMessage({type:'hub-theme',theme:currentHubTheme()},new URL(cfg.launchUrl,location.href).origin);
+      };
     },
   },
   open(param) {

@@ -3,7 +3,7 @@
 function queuedCount(screen, text) {
   const lines = screen.split('\n');
   const start = lines.findLastIndex(line => /^\s*(?:[•·]\s*)?(?:Queued follow-up inputs|Messages to be submitted (?:at end of turn|after next tool call))\b/i.test(line));
-  const end = lines.findLastIndex(line => /^\s*[›❯>](?:\s|$)/.test(line));
+  const end = lines.findLastIndex(line => /^\s*[›»❯>](?:\s|$)/.test(line));
   const messages = [];
   for (const line of start !== -1 && end > start ? lines.slice(start + 1, end) : []) {
     if (!line.trim()) continue;

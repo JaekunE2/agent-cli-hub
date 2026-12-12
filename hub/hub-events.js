@@ -2,12 +2,18 @@
 
 function createHubEvents() {
   const clients = new Set();
-  function publish(type, data) {
-    const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  function broadcast(frame) {
     for (const res of clients) {
-      if (res.writableLength > 256 * 1024) res.end();
-      else res.write(frame);
+      if (res.destroyed || res.writableEnded || res.closed) clients.delete(res);
+      else if (res.writableLength > 256 * 1024) {
+        // A single index flush can publish again before 'close' fires.
+        clients.delete(res);
+        res.end();
+      } else res.write(frame);
     }
+  }
+  function publish(type, data) {
+    broadcast(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
   }
   function connect(req, res) {
     req.setTimeout(0);
@@ -18,15 +24,13 @@ function createHubEvents() {
     });
     if (clients.size >= 32) return res.end();
     clients.add(res);
-    res.on('close', () => clients.delete(res));
-    res.write('event: ready\ndata: {}\n\n');
+    const remove = () => clients.delete(res);
+    res.on('close', remove);
+    res.on('error', remove);
+    res.on('finish', remove);
+    res.write('event: ready\ndata: {"transcript":true}\n\n');
   }
-  setInterval(() => {
-    for (const res of clients) {
-      if (res.writableLength > 256 * 1024) res.end();
-      else res.write(': ping\n\n');
-    }
-  }, 12000).unref();
+  setInterval(() => broadcast(': ping\n\n'), 12000).unref();
   return { connect, publish, hasClients: () => clients.size > 0 };
 }
 

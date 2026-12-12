@@ -36,13 +36,15 @@ async function viewGeminiChat({ id, cwd = '', group = '' }) {
 }
 
 function mountGeminiChat(view, chat, gen, accounts = []) {
+  const title = $('#bar h2');
+  if (title) title.innerHTML = sessionTitleHTML(chat.title || 'Gemini API');
   view.innerHTML = `<div class="chat-shell api-chat-workspace">
-    <div class="chat-scroll"><div class="chat" data-gemini-messages></div></div>
+    <div class="chat-scroll"><h2 class="sr-only">대화 내용</h2><div class="chat" data-gemini-messages></div></div>
     <div class="chat-reply-bar">
       <div class="chat-conn-bar">
         <span class="chat-conn-pill" title="${esc(chat.cwd)}"><span>Gemini API${chat.cwd ? ` · ${esc(chat.cwd)}` : ''}</span></span>
         ${chat.cli ? '<button class="ghost btn-sm" data-gemini-open-cli>이어받은 CLI 열기</button>'
-          : '<button class="ghost btn-sm" data-gemini-settings aria-expanded="false" aria-controls="gemini-cli-settings">실행 설정</button>'}
+          : '<button class="ghost btn-sm" data-gemini-settings aria-expanded="false" aria-controls="gemini-cli-settings">CLI 전환 설정</button>'}
         ${chat.id ? '<button class="ghost btn-sm" type="button" data-gemini-verify>동작 검증</button>' : ''}
       </div>
       <div class="chat-me-bar" role="status" data-gemini-status hidden><span data-gemini-status-text></span><span class="typing-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span></div>
@@ -50,11 +52,11 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
         ${chat.id ? '' : `<label class="chat-me-field">Gemini API 키 <select data-gemini-account>
           ${accounts.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}
         </select></label>`}
-        <label class="chat-me-field">모델 <select data-gemini-model><option value="${esc(chat.model)}">${esc(chat.model)}</option></select></label>
+        <label class="chat-me-field">현재 API 모델 <select data-gemini-model><option value="${esc(chat.model)}">${esc(chat.model)}</option></select></label>
       </div>
       <div class="chat-me-bar" id="gemini-cli-settings" hidden>
         <label class="chat-me-field">계정 · CLI <select data-chat-acc disabled><option>CLI 불러오는 중…</option></select></label>
-        <label class="chat-me-field">모델 <select data-chat-model-pick></select></label>
+        <label class="chat-me-field">전환할 CLI 모델 <select data-chat-model-pick></select></label>
         <label class="chat-me-field">추론 성능 <select data-chat-effort></select></label>
         <button class="primary btn-sm" disabled>CLI로 이어가기</button>
       </div>
@@ -67,6 +69,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     </div>
   </div>`;
   $('[data-gemini-verify]', view)?.addEventListener('click', () => openSessionVerification(chat.id));
+  const progressView = !chat.cli && window.ChatProgress?.mount($('.chat-shell',view),chat.id ? {sessionId:chat.id} : {draft:true});
   const host = $('[data-gemini-messages]', view);
   const status = $('[data-gemini-status]', view);
   const show = (message, pending = false) => {
@@ -74,18 +77,30 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     $('.typing-dots', status).hidden = !pending;
     status.hidden = !message;
   };
+  const follow = ChatFeed.follow(host.parentElement, view.querySelector('textarea'));
+  const session = chat.id || JSON.stringify([chat.cwd, chat.group]);
+  const saved = ChatFeed.position('gemini:' + session);
+  let firstRow = Math.min(saved?.anchor ? Number(saved.anchor.id) : Infinity, Math.max(0, chat.messages.length - 120));
   const paint = (draft = null) => {
+    if (ChatFeed.defer(host, () => paint(draft))) return;
+    const finish = follow('gemini:' + session, chat.messages.filter(m => m.role === 'assistant').length);
     const turns = draft ? [...chat.messages, draft] : chat.messages;
-    host.innerHTML = turns.map(message => `<div class="msg ${message.origin ? 'assistant' : message.role}${message === draft ? ' msg-pending' : ''}">
+    const rows = turns.slice(firstRow).map((message, index) => `<div data-feed-row="${firstRow + index}"${message.role === 'assistant' ? ' data-feed-reply' : ''} class="msg ${message.origin ? 'assistant' : message.role}${message === draft ? ' msg-pending' : ''}">
       <div class="msg-bubble"><div class="msg-body">${message.origin ? '<strong>' + (message.origin === 'dot' ? 'Dot 작업' : '스케줄 작업') + '</strong>' : ''}${md(message.text)}
         ${(message.attachments || []).map(item => {
           const url = esc(geminiImageUrl(item.path, chat.id));
           return `<a class="gemini-chat-image" href="${url}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${url}" alt="${esc(item.name)}"></a>`;
         }).join('')}
-      </div></div></div>`).join('')
-      || '<div class="empty">Gemini API에 첫 메시지를 보내세요.</div>';
+      </div></div></div>`);
+    if (firstRow) rows.unshift('<button type="button" class="ghost btn-sm" data-gemini-older>이전 메시지 더 보기</button>');
+    ChatFeed.patch(host, rows.length ? rows : ['<div class="empty">Gemini API에 첫 메시지를 보내세요.</div>']);
+    const older = $('[data-gemini-older]', host);
+    if (older) older.onclick = () => {
+      firstRow = Math.max(0, firstRow - 120);
+      paint(draft);
+    };
     hydrateSessionReferenceLinks(host);
-    host.parentElement.scrollTop = host.parentElement.scrollHeight;
+    finish();
   };
   paint();
   if (chat.cli) {
@@ -114,6 +129,10 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     send.disabled = pending || attachmentLoading || attachmentFailed || !getAccount() || !hasDraft();
     syncSwitchLabel();
   };
+  const history = window.bindPromptHistory?.(input, session, {
+    onChange: syncSend,
+    getHistory: () => chat.messages.filter(m => m.role === 'user').slice(-100).reverse().map(m => m.text),
+  });
   const strip = $('[data-gemini-attachments]', view);
   const attached = createAttachmentStrip(strip, chat.cwd, (ready, loading, failed) => {
     attachmentReady = ready;
@@ -163,6 +182,12 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     if (draft) paint(draft);
     show(message, true);
     try {
+      await progressView?.ready?.();
+      if (!chat.id && progressView?.enabled?.()) {
+        const created = await geminiChatPost({action:'create',account:getAccount(),model:body.model,cwd:chat.cwd,group:chat.group});
+        await progressView.bind(created.id);
+        chat=created;
+      }
       const result = await geminiChatPost(chat.id ? { ...body, id: chat.id, revision: chat.messages.length }
         : { ...body, action: 'start', account: getAccount(), cwd: chat.cwd, group: chat.group });
       if (gen === viewGen) { show(''); done(result); }
@@ -172,28 +197,27 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       if (gen === viewGen) setBusy(false);
     }
   };
+  const slash = typeof bindSlashPicker === 'function' && bindSlashPicker(input,
+    () => ({agent:'gemini',cwd:chat.cwd}), () => form.requestSubmit(), {showButton:false,hubOnly:true});
   form.onsubmit = event => {
     event.preventDefault();
+    if (slash && slash.dispatch()) return;
     const text = input.value.trim();
     if (!hasDraft() || !getAccount()) return;
     const files = attached.snapshot();
     const first = !state.sel.id;
     run({ action: 'send', text, model: model.value, attachments: files.map(item => item.path) }, 'Gemini API 응답을 기다리는 중…', result => {
       chat = result;
-      input.value = '';
+      history?.sent(text, { preserveNewerDraft: true });
+      ChatFeed.clearSent(input, host);
       attached.discard(files);
       if (first) { void refreshOverview(); return select({ kind: 'gemini', id: chat.id }); }
       paint();
-      input.focus();
+      if (!ChatFeed.locked(host)) input.focus({ preventScroll: true });
     }, { role: 'user', text, attachments: files });
   };
   input.addEventListener('input', syncSend);
-  input.onkeydown = event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      form.requestSubmit();
-    }
-  };
+  window.bindEnterSubmit(input, () => { if (!send.disabled) form.requestSubmit(); });
   syncSwitchLabel = mountGeminiSettings(toggle, settings, hasDraft, choices => {
     if (!chat.messages.length) return show('먼저 Gemini API로 대화하세요.');
     run({ action: 'handoff', ...choices, followUp: input.value.trim(), attachments: attached.snapshot().map(item => item.path) }, 'CLI를 열고 대화 맥락을 전달하는 중…', result => {
@@ -203,5 +227,5 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     });
   }, show);
   syncSend();
-  input.focus();
+  input.focus({ preventScroll: true });
 }

@@ -37,10 +37,14 @@ function dictionary() {
 const PIECE = /[^<>\n]*[가-힣][^<>\n]*/g;
 // whole tags, plus a tag cut by a ${...} expression: its end at the start of a run, its start at the end
 const TAG = /<[^<>]*>|^[^<>]*>|<[^<>]*$/g;
+// An interpolation can split a quoted label directly before its localized suffix.
+const ATTR_TAIL = /^(?=[ \t가-힣])[^"<>\n]*[가-힣][^"<>\n]*(?="(?:\s|>))/;
 const CLI_PLACEHOLDER = /^<(?=[^<>\n]*[가-힣])[^<>"'=\n]+>$/;
 function* pieces(text) {
   for (const tag of text.match(TAG) || []) {
     if (CLI_PLACEHOLDER.test(tag)) yield tag;
+    const tail = tag.match(ATTR_TAIL);
+    if (tail) yield tail[0].trim();
     for (const m of tag.matchAll(/=\s*"([^"]*[가-힣][^"]*)"/g)) yield m[1].trim();
   }
   const outside = text.replace(TAG, '\n').replace(/\\n/g, '\n');
@@ -70,7 +74,8 @@ function translateText(text, quote = '') {
   const tags = [];
   let out = text.replace(TAG, (tag) => {
     tags.push(CLI_PLACEHOLDER.test(tag) ? one(tag, false)
-      : tag.replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b));
+      : tag.replace(ATTR_TAIL, m => one(m, true))
+        .replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b));
     return `\u0001${tags.length - 1}\u0002`;
   });
   out = out.split(/(\u0001\d+\u0002)/).map((seg) => (/^\u0001\d+\u0002$/.test(seg) ? seg

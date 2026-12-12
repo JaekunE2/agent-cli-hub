@@ -2,7 +2,9 @@
 
 const { error, itemFor } = require('./schedule-fields');
 const { scheduleInput, localAccess } = require('./schedule-api-input');
-const { runView, scheduleView, newestFirst, historyPage } = require('./schedule-api-view');
+const { runView, scheduleView, newestFirst, historyPage, appOutputView } = require('./schedule-api-view');
+const { intact } = require('./schedule-app-archive');
+const { retention } = require('./schedule-app-storage');
 
 const operations = {
   list: { GET: 'list', POST: 'create' },
@@ -32,8 +34,12 @@ function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs
         if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); throw error('METHOD_NOT_ALLOWED', 'Method not allowed'); }
         const run = getEngine()?.snapshot().runs.find(r => r.scheduleId === output[1] && r.id === output[2]);
         const file = run && scheduleOutputs([run]).get(run.id);
-        if (!file) { send(res, 404, { error: 'Scheduled result no longer available' }); return true; }
+        if (!file || (typeof run.appOutput?.archive === 'object' && !intact(file, run.appOutput))) {
+          send(res, 404, { error: 'Scheduled result no longer available' });
+          return true;
+        }
         res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         await require('./artifacts').serve(req, res, file);
         return true;
       }
@@ -62,7 +68,7 @@ function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs
           throw error('SCHEDULE_UNAVAILABLE', 'Schedule runner is unavailable');
         }
         if (operation === 'runNow') {
-          const { run, seq, replayed } = await engine.runNow(id, revision, input.requestId);
+          const { run, seq, replayed } = await engine.runNow(id, revision, input.requestId, input.retryRunId);
           send(res, replayed ? 200 : 201, { run: runView(run, local), seq });
         } else sendItem(send, res, 200, await engine.resume(id, revision), local);
       } else {
@@ -81,6 +87,12 @@ function createScheduleRoutes(getEngine, capabilities, logError, scheduleOutputs
   };
 }
 
+function addOutputs(rows, runs, scheduleOutputs) {
+  const ids = new Set(rows.map(row => row.id));
+  const outputs = scheduleOutputs(runs.filter(row => ids.has(row.id)));
+  for (const row of rows) Object.assign(row, appOutputView(outputs, row.id));
+}
+
 function sendRead(send, res, operation, data, id, query, local, capabilities, scheduleOutputs) {
   const { schedules, runs, seq } = data;
   if (operation === 'list') {
@@ -89,20 +101,17 @@ function sendRead(send, res, operation, data, id, query, local, capabilities, sc
     const items = schedules.filter(item => item.state !== 'archived').map(item => ({
       ...scheduleView(item, local), lastRun: runView(last.get(item.id), local),
     }));
+    if (local) addOutputs(items.map(item => item.lastRun).filter(Boolean), [...last.values()], scheduleOutputs);
     const cli = local ? capabilities.cli : capabilities.cli.map(({ id, label, available, reason, accountIds, referenceMode }) =>
       ({ id, label, available, reason, accountIds, referenceMode }));
-    send(res, 200, { items, seq, capabilities: { ...capabilities, cli, ...(!local && { apps: undefined }) } });
+    send(res, 200, { items, seq, capabilities: { ...capabilities, cli, ...(local ? { appOutputRetention: retention } : { apps: undefined }) } });
   } else {
     const item = itemFor(data, id);
     if (operation === 'get') sendItem(send, res, 200, { item, seq }, local);
     else {
       const history = runs.filter(run => run.scheduleId === id);
       const page = historyPage(query, history, local);
-      if (local) {
-        const ids = new Set(page.items.map(row => row.id));
-        const outputs = scheduleOutputs(history.filter(row => ids.has(row.id)));
-        for (const row of page.items) if (outputs.has(row.id)) row.hasAppOutput = true;
-      }
+      if (local) addOutputs(page.items, history, scheduleOutputs);
       send(res, 200, { ...page, seq });
     }
   }

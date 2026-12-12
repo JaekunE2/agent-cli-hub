@@ -1,6 +1,18 @@
 'use strict';
 
 const { error, UUID } = require('./schedule-fields');
+const { publicCause } = require('./schedule-app-failure');
+
+function appOutputView(outputs, id) {
+  const detail = outputs.details?.get(id);
+  return {
+    ...(outputs.has(id) && { hasAppOutput: true }),
+    ...(detail?.status && { appOutputStatus: detail.status }),
+    ...(detail?.errorSummary && { errorSummary: detail.errorSummary }),
+    ...(detail?.expiresAt && { appOutputExpiresAt: detail.expiresAt }),
+    ...(detail?.skipped && { appOutputSkipped: detail.skipped }),
+  };
+}
 
 function runView(run, local) {
   if (!run) return null;
@@ -23,6 +35,11 @@ function runView(run, local) {
   return { id, scheduleId, scheduleRevision, trigger, slotAt, createdAt, startedAt, finishedAt,
     durationMs, status, reason, exitCode, sessionId, missedFromAt, missedThroughAt, targetSnapshot: target,
     ...(run.verificationStatus && { verificationStatus: run.verificationStatus }),
+    ...(!local && publicCause(run) && { failureHint:publicCause(run) }),
+    ...(run.status === 'queued' && run.recheckAt && { recheckAt:run.recheckAt }),
+    ...(local && run.parentRunId && { parentScheduleId:run.parentScheduleId, parentRunId:run.parentRunId }),
+    ...(local && run.retryOf && { retryOf:run.retryOf }),
+    ...(local && run.retryable && { retryable:true }),
     ...(local && { outputSummary: run.outputSummary, errorSummary: run.errorSummary }) };
 }
 
@@ -67,4 +84,4 @@ function historyPage(query, rows, local) {
   return { items: page.map(run => runView(run, local)), nextCursor: hasMore ? cursorFor(page.at(-1)) : null };
 }
 
-module.exports = { runView, scheduleView, newestFirst, historyPage };
+module.exports = { runView, scheduleView, newestFirst, historyPage, appOutputView };

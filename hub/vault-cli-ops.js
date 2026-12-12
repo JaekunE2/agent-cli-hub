@@ -141,7 +141,8 @@ function createVaultCliOps(ctx) {
     ...(cli === 'agy' ? [path.join(homeDir, '.gemini', 'skills')] : []),
   ];
 
-  const gatherFromClis = () => {
+  const gatherFromClis = ({preview=false}={}) => {
+    const plan=[],planned=new Set();
     const l = ensureVaultDirs();
     const p = cliPaths();
     const manifest = readManifest();
@@ -167,6 +168,14 @@ function createVaultCliOps(ctx) {
         if (!fs.existsSync(path.join(src, 'SKILL.md'))) continue;
         const dstDir = path.join(l.skillsDir, ent.name);
         if (pointsInside(src, dstDir)) continue;
+        if (preview) {
+          const linked=isSymlinkOrJunction(src);
+          const exists=fs.existsSync(dstDir)||planned.has(dstDir);
+          const action=srcLabel==='hub'?(exists?'keep':'copy'):exists?(linked?'unlink':'backup'):linked?'follow':'move';
+          plan.push({name:ent.name,src,cli:srcLabel,kind:'skill',action});
+          planned.add(dstDir);
+          continue;
+        }
         if (srcLabel === 'hub') {
           if (!fs.existsSync(dstDir)) {
             copyDirRecursive(src, dstDir);
@@ -183,6 +192,7 @@ function createVaultCliOps(ctx) {
 
     const mergeMcp = (name, cfg, srcCli) => {
       if (!name || mcps[name]) return;
+      if(preview)plan.push({name,src:p[srcCli].mcpFile,cli:srcCli,kind:'mcp',action:'copy'});
       mcps[name] = normalizeImportedMcp(name, cfg, srcCli);
       addedMcps++;
     };
@@ -201,6 +211,10 @@ function createVaultCliOps(ctx) {
         if (!ent.isFile() || ent.name === 'hub-vault-harness.md' || !/\.(md|rules|txt)$/i.test(ent.name)) continue;
         const dstName = `${srcCli}-${ent.name}`;
         const dstFile = path.join(l.rulesDir, dstName);
+        if (preview){
+          if(!fs.existsSync(dstFile))plan.push({name:ent.name,src:path.join(rdir,ent.name),cli:srcCli,kind:'rule',action:'copy'});
+          continue;
+        }
         if (!fs.existsSync(dstFile)) {
           fs.copyFileSync(path.join(rdir, ent.name), dstFile);
           addedRules++;
@@ -211,6 +225,7 @@ function createVaultCliOps(ctx) {
       }
     }
 
+    if(preview)return {ok:true,plan};
     manifest.lastGatherAt = Date.now();
     writeMcps(mcps);
     writeManifest(manifest);
@@ -261,7 +276,7 @@ function createVaultCliOps(ctx) {
     if (next !== current) fs.writeFileSync(file, next + '\n', 'utf8');
   }
 
-  const syncToClis = ({ clis = ALL_CLIS, bundled = false, refreshBundled = bundled } = {}, launch = {}) => {
+  const syncToClis = ({ clis = ALL_CLIS, bundled = false, refreshBundled = bundled, onlySkills, partial=false } = {}, launch = {}) => {
     const l = ensureVaultDirs();
     const p = cliPaths();
     const manifest = readManifest();
@@ -276,15 +291,16 @@ function createVaultCliOps(ctx) {
     const rules = listRules();
     const sharedText = fs.readFileSync(l.sharedHarnessFile, 'utf8').trim();
 
-    for (const cli of targets) {
+    if (onlySkills && (!Array.isArray(onlySkills) || onlySkills.some(n=>!skills.some(sk=>sk.name===n)))) throw Error('적용할 스킬을 확인하세요.');
+    const applyCli=cli=>{
       const cliCfg = { ...p[cli], ...launch.paths };
       const summary = { skillsLinked: 0, skillsRemoved: 0, mcpsWritten: 0, harnessUpdated: false };
 
       for (const sk of skills) {
+        if (onlySkills && !onlySkills.includes(sk.name)) continue;
         if (bundled && !sk.sources.includes('hub')) continue;
         const active = launch.skills ? launch.skills.includes(sk.name) : sk.enabled && sk.targets.includes(cli);
         for (const sdir of cliCfg.skillDirs) {
-          fs.mkdirSync(sdir, { recursive: true });
           const dst = path.join(sdir, sk.name);
           if (active) {
             if (linkSkillDir(sk.path, dst, path.join(l.backupDir, cli)) === 'linked') summary.skillsLinked++;
@@ -296,6 +312,7 @@ function createVaultCliOps(ctx) {
         if (active) launch.applied?.push(`skill:${sk.name}`);
       }
 
+      if (onlySkills) return summary;
       const activeMcps = activeMcpsFor(cli, mcps, launch.activate);
 
       if (!bundled && (cli === 'claude' || cli === 'agy')) {
@@ -341,11 +358,18 @@ function createVaultCliOps(ctx) {
           }
         }
       }
-      report.clis[cli] = summary;
+      return summary;
+    };
+    for (const cli of targets){
+      try { report.clis[cli]=applyCli(cli); }
+      catch(error){
+        if(!partial || launch.applied) throw error;
+        report.clis[cli]={failed:true,code:['EACCES','EPERM','EBUSY','ENOENT','EEXIST'].includes(error.code)?error.code:'SYNC_FAILED',
+          ...(onlySkills?{onlySkills}:{})};
+      }
     }
-
     manifest.lastSyncAt = Date.now();
-    manifest.lastSyncSummary = report.clis;
+    manifest.lastSyncSummary = {...manifest.lastSyncSummary,...report.clis};
     writeManifest(manifest);
     return { ok: true, report, ...(launch.applied ? {} : { state: getState() }) };
   };
@@ -382,6 +406,7 @@ function createVaultCliOps(ctx) {
           hasSkillMd,
           preview: mdContent.slice(0, 2400),
           dir: skillPath,
+          linkedSource:isSymlinkOrJunction(skillPath),
           parentDir: sdir,
           inVault: fs.existsSync(vaultDst),
           isLinkedToVault: isLinked,

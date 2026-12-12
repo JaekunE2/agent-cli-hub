@@ -321,7 +321,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     const c = cache.get(storeKey);
     const dOffset = d ? d.offset : local?.messages.length || 0;
     const hasSoffice = !!findSoffice();
-    if (c && c.size === dOffset && Date.now() - c.at < 8_000 && c.pinnedN === e.pinned.length && c.hiddenN === e.hidden.length && c.hasSoffice === hasSoffice) return c.items;
+    if (!opts.fresh && c && c.size === dOffset && Date.now() - c.at < 8_000 && c.pinnedN === e.pinned.length && c.hiddenN === e.hidden.length && c.hasSoffice === hasSoffice) {
+      if (opts.missing) opts.missing.push(...c.missing);
+      return c.items;
+    }
 
     const seen = new Map();
     if (d?.msgs) {
@@ -356,13 +359,19 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     }
     for (const x of e.pinned) seen.set(x.path.toLowerCase(), { path: x.path, source: 'pinned', title: x.title, msg: null, addedAt: x.addedAt });
     const hidden = new Set(e.hidden.map((h) => h.toLowerCase()));
-    const items = [];
+    const items = [], missing = [];
     for (const [k, it] of seen) {
       if (hidden.has(k)) continue;
       if (/[\\/]\.(?:claude|codex)[\\/]/i.test(it.path)) continue;
       if (/[\\/]data[\\/]project-prompts[\\/]/i.test(it.path)) continue;
-      let st; try { st = fs.statSync(it.path); } catch { continue; }
-      if (!st.isFile()) continue;
+      const stamp = it.msg != null ? (d?.msgs?.[it.msg] || local?.messages?.[it.msg])?.ts : null;
+      const linkedAt = it.addedAt || (typeof stamp === 'number' ? stamp : Date.parse(stamp)) || undefined;
+      let st;
+      try { st = fs.statSync(it.path); } catch {}
+      if (!st?.isFile()) {
+        if (it.source === 'pinned' || (it.msg != null && missing.length < 100)) missing.push({ ...it, name: path.basename(it.path), linkedAt });
+        continue;
+      }
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();
       // "main" = human-facing results (media/docs/html/office/3d/deliverables); code/logs/data live under "all files"
       const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
@@ -370,10 +379,11 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
         || BINARY_DELIVERABLE_EXT.test(ext)
         || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
       const previewIssue = previewIssueOf(kind, ext);
-      items.push({ ...it, name: path.basename(it.path), ext, kind, main, size: st.size, mtime: st.mtimeMs, ...(previewIssue ? { previewIssue } : {}) });
+      items.push({ ...it, name: path.basename(it.path), ext, kind, main, linkedAt, createdAt: st.birthtimeMs || undefined, size: st.size, mtime: st.mtimeMs, ...(previewIssue ? { previewIssue } : {}) });
     }
     items.sort((a, b) => (b.source === 'pinned') - (a.source === 'pinned') || b.mtime - a.mtime);
-    cache.set(storeKey, { at: Date.now(), size: dOffset, items: items.slice(0, 300), pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
+    if (opts.missing) opts.missing.push(...missing);
+    cache.set(storeKey, { at: Date.now(), size: dOffset, missing, items: items.slice(0, 300), pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
     return items.slice(0, 300);
   }
 
@@ -382,14 +392,22 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     if (p === '/api/artifacts') {
       const sid = url.searchParams.get('session') || '';
       const termId = url.searchParams.get('term') || '';
-      return send(200, { session: sid, items: await list(sid, { termId }) });
+      const details = url.searchParams.get('details') === '1';
+      const missing = details ? [] : null;
+      const items = await list(sid, { termId, missing, fresh: details && url.searchParams.get('fresh') === '1' });
+      return send(200, { session: sid, items, ...(details ? { missing } : {}) });
     }
-    if (p === '/api/artifacts/add' && req.method === 'POST') {
+    if ((p === '/api/artifacts/add' || p === '/api/artifacts/check') && req.method === 'POST') {
       const b = await body();
+      if ((!b.session && !b.term) || typeof b.path !== 'string' || !b.path.trim()) return send(400, { error: 'session and path required' });
+      const file = path.normalize(b.path.trim().replace(/^"|"$/g, '').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`));
+      if (p === '/api/artifacts/check' && !path.isAbsolute(file)) return send(400, { error: '파일의 절대 경로를 입력하세요.' });
+      if (/[\\/]\.(?:claude|codex)[\\/]|[\\/]data[\\/]project-prompts[\\/]/i.test(file)) return send(400, { error: '산출물로 사용할 수 없는 경로입니다.' });
+      let stat;
+      try { stat = await fs.promises.stat(file); } catch {}
+      if (!stat?.isFile()) return send(400, { error: '파일을 찾을 수 없음: ' + file });
+      if (p === '/api/artifacts/check') return send(200, { ok: true, name: path.basename(file), path: file, size: stat.size });
       const key = artifactKey(b.session, b.term);
-      if (!key || !b.path) return send(400, { error: 'session and path required' });
-      const file = path.normalize(String(b.path).replace(/^"|"$/g, '').replace(/^\/([a-z])\//i, (x, d) => `${d.toUpperCase()}:\\`));
-      try { if (!fs.statSync(file).isFile()) throw new Error('not a file'); } catch { return send(400, { error: `파일을 찾을 수 없음: ${file}` }); }
       const e = entry(key);
       e.pinned = e.pinned.filter((x) => x.path.toLowerCase() !== file.toLowerCase());
       e.pinned.unshift({ path: file, title: b.title || null, addedAt: Date.now() });
@@ -456,7 +474,13 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     return file;
   }
 
-  return { list, handle, pinFile };
+  // The summary never scans user folders or sends absolute file paths.
+  function pinned() {
+    return Object.entries(store).flatMap(([id, item]) => id.startsWith('term:') ? [] :
+      (item.pinned || []).filter(p => p.path && !item.hidden?.some(h => h.toLowerCase() === p.path.toLowerCase()))
+        .map(p => ({ id, title:path.basename(p.path), at:p.addedAt })));
+  }
+  return { list, handle, pinFile, pinned };
 };
 module.exports.serve = serve;
 module.exports.kindOf = kindOf;

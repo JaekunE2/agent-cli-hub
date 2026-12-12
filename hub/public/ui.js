@@ -142,7 +142,7 @@
   }
   window.closeMoreMenu = closeMoreMenu;
 
-  function openMoreMenu(anchorEl, items) {
+  function openMoreMenu(anchorEl, items, extraClass) {
     const sameAnchor = activeMenu && activeMenu.anchor === anchorEl;
     closeMoreMenu();
     if (sameAnchor || !anchorEl || !items?.length) return null;
@@ -159,8 +159,17 @@
 
     const menu = document.createElement('div');
     menu.className = 'more-menu';
+    if (typeof extraClass === 'string' && extraClass) menu.classList.add(extraClass);
     menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', anchorEl.getAttribute('aria-label') || anchorEl.title || anchorEl.textContent.trim() || '더 보기');
     for (const it of clean) {
+      if (it.heading) {
+        const caption = document.createElement('div');
+        caption.className = 'mm-heading';
+        caption.textContent = it.heading;
+        menu.append(caption);
+        continue;
+      }
       if (it.divider) {
         const div = document.createElement('div');
         div.className = 'mm-div';
@@ -171,6 +180,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `mm-item${it.tone === 'danger' ? ' danger' : ''}`;
+      if (it.step) btn.classList.add('mm-step');
       const toggle = typeof it.checked === 'boolean';
       btn.setAttribute('role', toggle ? 'menuitemcheckbox' : 'menuitem');
       if (toggle) btn.setAttribute('aria-checked', String(it.checked));
@@ -186,7 +196,7 @@
       };
       menu.appendChild(btn);
     }
-    document.body.appendChild(menu);
+    (document.querySelector('main') || document.body).appendChild(menu);
 
     const rect = anchorEl.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
@@ -257,7 +267,7 @@
     if (active && root.contains(active)) {
       if (active.id) restoreSel = `#${CSS.escape(active.id)}`;
       else {
-        const attr = active.getAttributeNames().find((name) => /^data-(?:systab|gtab|ghost-tab|gdev|gtoggle|gpu-edit-srv|gpu-probe-srv|gjob)$/.test(name));
+        const attr = active.getAttributeNames().find((name) => /^data-(?:systab|ufilt|usage-open|usage-retry|agy-limit|gtab|ghost-tab|gdev|gtoggle|gpu-edit-srv|gpu-probe-srv|gjob)$/.test(name));
         if (attr) restoreSel = `[${attr}="${CSS.escape(active.getAttribute(attr) || '')}"]`;
       }
     }
@@ -303,8 +313,29 @@
     tabs.forEach(tab => { tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1; });
   });
 
+  // Preserve a distinguishing suffix when similar session names are truncated.
+  window.sessionTitleHTML = value => {
+    const name = String(value || ''), chars = Array.from(name);
+    const tail = chars.length > 11 ? chars.splice(-5).join('') : '';
+    return `<span class="session-title-parts" title="${esc(name)}"><span>${esc(chars.join(''))}</span>${tail ? `<span>${esc(tail)}</span>` : ''}</span>`;
+  };
+
+  window.confirmHubAction = ({ title, target, detail, action = '삭제' }) => new Promise(resolve => {
+    const d = document.createElement('dialog');
+    d.className = 'pj-dialog est-dialog hub-confirm';
+    d.setAttribute('aria-label', title);
+    d.innerHTML = `<form method="dialog">
+      <div class="dlg-head"><h3>${esc(title)}</h3></div>
+      <strong>${esc(target)}</strong><p>${esc(detail)}</p>
+      <div class="row"><button type="submit" value="cancel" autofocus>취소</button>
+      <button type="submit" class="danger" value="ok">${esc(action)}</button></div></form>`;
+    d.onclose = () => { d.remove(); resolve(d.returnValue === 'ok'); };
+    document.body.append(d);
+    d.showModal();
+  });
+
   // ---------- Lightweight Estimate Dialog (replaces window.prompt) ----------
-  function openEstimateDialog({ title = '예상 시간 설정', initialValue = '', onSubmit }) {
+  function openEstimateDialog({ title = '예상 시간 설정', initialValue = '', job={}, clockOffset, onSubmit }) {
     const d = document.createElement('dialog');
     d.className = 'pj-dialog est-dialog';
     d.setAttribute('aria-label', title);
@@ -317,15 +348,38 @@
         <button type="button" class="btn-sm" data-preset="2h">2시간</button>
         <button type="button" class="btn-sm" data-preset="4h">4시간</button>
       </div>
-      <label>직접 입력 (예: 90m, 1h30m 또는 종료 시각 01:30)<input name="val" placeholder="예: 90m 또는 01:30" value="${escTxt(initialValue)}" required></label>
+      <label>직접 입력 (예: 90m, 1h30m 또는 종료 시각 01:30)<input name="val" placeholder="예: 90m 또는 01:30" value="${escTxt(initialValue)}" aria-describedby="gpuEstimate" required></label>
+      <output id="gpuEstimate" role="status" class="ums"></output>
       <div class="dlg-foot"><button type="button" data-cancel>취소</button><button class="primary" type="submit">적용</button></div>
     </form>`;
     document.body.appendChild(d);
     const inp = d.querySelector('input[name=val]');
     const submitBtn = d.querySelector('button[type=submit]');
     d.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => d.close()));
+    const hint = d.querySelector('#gpuEstimate');
+    let saving=false;
+    const preview=()=>{
+      const v=inp.value.trim();
+      const now=Date.now();
+      const offset=clockOffset??new Date().getTimezoneOffset();
+      const min=v.includes(':') ? gpuTime.until(v,job.grantedAt,now,offset) : gpuTime.duration(v);
+      submitBtn.disabled=!min || saving;
+      inp.setAttribute('aria-invalid',String(!!v && !min));
+      if (!min) {
+        hint.textContent=v?'90m, 1h30m 또는 00:00~23:59로 입력하세요.':'배정 시점부터의 전체 시간 또는 Hub 기준 종료 시각을 입력하세요.';
+        return;
+      }
+      const ms=min*60000;
+      const end=job.grantedAt ? gpuTime.finish(job.grantedAt,ms,now) : (job.expectedStart || now)+ms;
+      const day=new Date(end-offset*60000).toLocaleString(uiLocale(),{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'UTC',hourCycle:'h23'});
+      hint.textContent=`${job.grantedAt||job.expectedStart?'예상 종료':'지금 배정 시 종료'} · ${day} (Hub) · ${min}분`+
+        (job.grantedAt && job.grantedAt+ms<now+300000?' · 실행 중에는 최소 5분의 여유를 둡니다.':'');
+    };
+    inp.oninput=preview;
+    preview();
     d.querySelectorAll('[data-preset]').forEach((b) => (b.onclick = () => {
       inp.value = b.dataset.preset;
+      preview();
       inp.focus();
       inp.select();
     }));
@@ -333,13 +387,16 @@
     d.querySelector('form').onsubmit = async (e) => {
       e.preventDefault();
       const v = inp.value.trim();
+      preview();
       if (!v || submitBtn.disabled) return;
-      submitBtn.disabled = true;
+      saving=submitBtn.disabled=inp.disabled=true;
       try {
         const res = await onSubmit?.(v);
         if (res !== false) d.close();
+      } catch {
+        hint.textContent='예상 시간을 저장하지 못했습니다. 작업 상태를 확인하세요.';
       } finally {
-        if (d.isConnected) submitBtn.disabled = false;
+        saving=inp.disabled=submitBtn.disabled=false;
       }
     };
     d.showModal();
@@ -519,7 +576,33 @@
       if (event.key === 'Escape') clear();
     });
   }
-  window.messageQuote = { normalize: messageQuoteText, block: messageQuoteBlock, parse: parseMessageQuote, html: messageQuoteHTML, selection: selectedMessageText, bind: bindMessageSelection };
+  function quoteControls(bar, jump, input) {
+    if (!bar || !jump) return () => {};
+    const expand = document.createElement('button');
+    expand.type = 'button';
+    expand.className = 'ghost btn-sm';
+    jump.after(expand);
+    const show = open => {
+      bar.classList.toggle('quote-expanded', open);
+      expand.textContent = open ? '접기' : '펼치기';
+      expand.setAttribute('aria-expanded',String(open));
+      expand.setAttribute('aria-label',open ? '참조 접기' : '참조 펼치기');
+    };
+    expand.onclick = () => {
+      const open = !bar.classList.contains('quote-expanded');
+      show(open);
+      jump.textContent = open ? jump.title : jump.dataset.preview;
+      jump.setAttribute('aria-label','원문으로 이동 · ' + jump.textContent);
+    };
+    jump.addEventListener('click', () => input.focus({preventScroll:true}));
+    return () => {
+      jump.dataset.preview = jump.textContent;
+      jump.setAttribute('aria-label', '원문으로 이동 · ' + jump.textContent);
+      expand.hidden = !jump.title;
+      show(false);
+    };
+  }
+  window.messageQuote = { controls:quoteControls, normalize: messageQuoteText, block: messageQuoteBlock, parse: parseMessageQuote, html: messageQuoteHTML, selection: selectedMessageText, bind: bindMessageSelection };
 
   // Prompt boxes remember, per session, the unsent draft and what was sent: ↑ on the first line
   // recalls earlier prompts (newest first, then the shared history of all sessions), ↓ on the last

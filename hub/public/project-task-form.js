@@ -28,19 +28,45 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
     ? projectTaskKinds
     : [['plan', '설계·기획'], ['dev', '개발·구현'], ['test', '테스트·검증'], ['ops', '배포·문서']];
   const kindField = `<label>작업 종류<select name="kind">${kindsList.map(([id, label]) => `<option value="${esc(id)}" ${curKind === id ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
-  const parentField = `<label>상위 작업 (하위 서브태스크)<select name="parentId"><option value="">최상위 작업</option>${parentChoices.map((t) => `<option value="${esc(t.id)}" ${curParentId === t.id ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}</select></label>`;
-  const titleLabel = curParentId ? (task ? '하위 서브태스크 수정' : '새 하위 서브태스크') : (task ? '작업 수정' : '새 작업');
+  const parentField = `<label>상위 작업<select name="parentId"><option value="">최상위 작업</option>${parentChoices.map((t) => `<option value="${esc(t.id)}" ${curParentId === t.id ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}</select></label>`;
+  const titleLabel = focusAgent ? '담당자 설정' : curParentId ? (task ? '하위 작업 수정' : '하위 작업 추가') : (task ? '작업 수정' : '새 작업');
+  const canReply = task?.stage === 'doing' && !task.reviewPaused && (task.lastRun?.termId || task.lastRun?.apiChatId);
+  const current = task && (task.apiExecution || effectiveTaskConfig(p, task));
+  let settingsChanged = false;
   const canUseApi = typeof bindProjectApiFields === 'function' && (state.features?.projectApiTasks || task?.apiExecution);
-  const apiMode = task?.apiExecution?.agent || 'cli';
+  const preset = !task && p.execution?.card;
+  const apiSettings = task?.apiExecution || (preset && projectApiMode(preset.agent) ? preset : null);
+  const cliSettings = task || (!apiSettings && preset);
+  const apiMode = apiSettings?.agent || 'cli';
 
   const dialog = projectDialog(titleLabel,
-    `<label>작업 제목<input name="title" maxlength="240" value="${esc(task?.title || '')}" required></label>
-    <div class="pj-me-grid">${kindField}${parentField}</div>
+    `<p class="pj-parent-note ums" data-parent-info hidden></p>
+    ${focusAgent ? `<details class="pj-task-fields"><summary>${esc(task.title)} · 작업 내용 보기</summary>` : ''}
+    <label>작업 제목<input name="title" maxlength="240" value="${esc(task?.title || '')}" required></label>
     <label>작업 지시·완료 기준<textarea name="detail" rows="4" maxlength="6000">${esc(task?.detail || '')}</textarea></label>
+    <div class="pj-me-grid">${kindField}${parentField}</div>
+    ${!task || task.stage === 'planned' || (task.reviewPaused && task.stage !== 'merge') ? `<details${task?.writePaths ? ' open' : ''}><summary>담당 파일·폴더</summary>
+      <label>상대 경로 한 줄에 하나 · 최대 24개<textarea name="writePaths" rows="3" maxlength="5800" placeholder="src/search.js&#10;tests/search.test.js">${esc((task?.writePaths || []).join('\n'))}</textarea></label>
+      <label class="row"><input type="checkbox" name="readOnlyTask"${task?.writePaths?.length === 0 ? ' checked' : ''}>읽기 전용</label>
+      <small>겹치는 경로는 앞선 작업이 반영된 후 시작합니다. 경로를 비우면 담당 범위를 지정하지 않습니다.</small></details>` : ''}
+    ${!task || task.stage === 'planned' ? `<details${task?.checks ? ' open' : ''}><summary>세부 검증 항목 <span class="ums" aria-live="polite" data-check-count></span></summary>
+      <label>한 줄에 한 항목 · 최대 12개<textarea name="checks" rows="4" aria-describedby="taskCheckInfo" placeholder="검색어를 비우면 전체 결과가 다시 나타난다">${esc((task?.checks || []).join('\n'))}</textarea></label>
+      <ol class="pj-task-preview" data-check-preview></ol>
+      <small id="taskCheckInfo">한 파일만 읽어 확인할 수 있으면 맨 앞에 [src/search.js]처럼 담당 파일을 적으세요. 실행 검사는 경로 없이 적으세요.</small></details>` : ''}
+    ${focusAgent ? '</details>' : ''}
+    ${task ? `<div class="ums" data-task-diff></div>
+      <details data-task-original hidden><summary>기존 지시와 검증 항목</summary><pre>${esc([task.detail,...(task.checks||[])].filter(Boolean).join('\n') || '등록된 내용 없음')}</pre></details>` : ''}
+    ${current ? `<small class="ums">현재 설정 · ${esc([projectApiName(current.agent),current.serverId,task.accountLabel || (current.account && '지정 계정'),current.model,current.effort].filter(Boolean).join(' · '))}</small>` : ''}
+    <details class="pj-task-fields" data-task-options${focusAgent ? ' open' : ''}>
+    <summary>${task ? '다음 실행' : '실행 설정'} · <span data-task-summary></span> · 변경</summary>
     ${canUseApi ? `<label>실행 방식<select name="executionMode">${[['cli', 'CLI 터미널'], ['claude-api', 'Claude API'], ['local', '로컬 LLM']].map(([id, label]) => `<option value="${id}"${apiMode === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
-    <div class="pj-leader-options" data-task-cli-options>${projectAgentField('작업 CLI', task?.agent || '', p.agent || '')}${projectAccountField}${projectModelEffortFields}</div>
+    <div class="pj-leader-options" data-task-cli-options>${projectAgentField('작업 CLI', cliSettings?.agent || '', p.agent || '')}${projectAccountField}${projectModelEffortFields}</div>
     ${canUseApi ? projectApiFields : ''}
-    <fieldset class="pj-choices"><legend>선행 작업</legend>${p.tasks.filter(t => t.id !== task?.id).map(t => `<label><input type="checkbox" name="after" value="${esc(t.id)}" ${task?.after.includes(t.id) ? 'checked' : ''}><span>${t.parentId ? '↳ ' : ''}${esc(t.title)}</span></label>`).join('') || '<p>선택할 다른 작업이 없습니다.</p>'}</fieldset>`,
+    </details>
+    <details class="pj-task-fields"${task?.after?.length ? ' open' : ''}><summary>선행 작업 선택</summary>
+    <fieldset class="pj-choices"><legend>선행 작업</legend>${p.tasks.filter(t => t.id !== task?.id).map(t => `<label><input type="checkbox" name="after" value="${esc(t.id)}" ${task?.after.includes(t.id) ? 'checked' : ''}><span>${t.parentId ? '↳ ' : ''}${esc(t.title)}</span></label>`).join('') || '<p>선택할 다른 작업이 없습니다.</p>'}</fieldset></details>
+    ${canReply ? `<label class="pj-send-edit"><input type="checkbox" name="prepareReply">현재 작업자에게 전달할 답장 준비</label>
+    <small>기본은 기록만 변경합니다. 선택하면 변경된 지시를 답장에서 확인한 뒤 직접 전송합니다.</small>` : ''}`,
     (f, button) => {
       if (button?.value === 'delete') {
         const subCnt = taskDescendants(p.tasks, task.id).size - 1;
@@ -51,8 +77,13 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
         return saveProject({ ...p, tasks: removeTaskCascade(p, task.id) });
       }
       const selected = f.get('account');
+      const checks = f.has('checks') ? f.get('checks').split(/\r?\n/).map(line => line.trim()).filter(Boolean) : task?.checks;
+      const files = f.has('writePaths') ? f.get('writePaths').split(/\r?\n/).map(s => s.trim()).filter(Boolean) : null;
+      if (files?.length && f.has('readOnlyTask')) throw new Error('읽기 전용 작업은 담당 파일·폴더를 비워 주세요.');
       const next = {
         ...task,
+        writePaths: files === null ? task?.writePaths : f.has('readOnlyTask') ? [] : files.length ? files : undefined,
+        checks: checks?.length ? checks : undefined,
         version: task?.version || version,
         id: task?.id || newTaskId(),
         stage: task?.stage || 'planned',
@@ -65,14 +96,101 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
         effort: String(f.get('effort') || ''),
         ...(canUseApi ? { apiExecution: projectApiMode(f.get('executionMode')) ? projectApiFormValue(f, f.get('executionMode')) : null } : {}),
         parentId: String(f.get('parentId') || ''),
-        termId: '',
+        termId: task?.termId || '',
         after: [...f.getAll('after'), ...(task?.after || []).filter((id) => !p.tasks.some((item) => item.id === id))],
       };
-      return saveProject({ ...p, tasks: task ? p.tasks.map(t => t.id === task.id ? next : t) : [...p.tasks, next] });
-    }, task ? '<button class="danger ghost" value="delete" formnovalidate>작업 삭제</button>' : '');
-  bindProjectAccounts(dialog, task?.account ?? undefined, p, task?.model || '', task?.effort || '');
-  if (canUseApi) bindProjectApiFields(dialog, dialog.querySelector('[name=executionMode]'), dialog.querySelector('[data-task-cli-options]'), task?.apiExecution);
+      if (task && !settingsChanged) {
+        for (const key of ['agent','account','model','effort','apiExecution']) next[key] = task[key];
+      }
+      return saveProject({ ...p, tasks: task ? p.tasks.map(t => t.id === task.id ? next : t) : [...p.tasks, next] }, undefined, undefined, saved => {
+        if (!canReply || !f.has('prepareReply')) return;
+        dialog.addEventListener('close', () => {
+          const owner = scopedProject(saved,version);
+          const updated = owner.tasks.find(t => t.id === next.id);
+          if (!updated || state.sel.id !== p.id || updated.stage !== 'doing'
+              || updated.lastRun?.termId !== task.lastRun.termId || updated.lastRun?.apiChatId !== task.lastRun.apiChatId) {
+            return toast('기록만 저장했습니다. 현재 작업자를 다시 확인하세요.');
+          }
+          openProjectTaskDrawer(owner, updated, false, null, null, next.detail);
+        },{once:true});
+      });
+    }, task ? '<button type="button" data-dialog-action class="danger ghost" value="delete">작업 삭제</button>' : '');
+  bindProjectDependencies(dialog, p, task);
+  bindProjectAccounts(dialog, cliSettings?.account ?? undefined, p, cliSettings?.model || '', cliSettings?.effort || '');
+  const options = dialog.querySelector('[data-task-options]');
+  options.addEventListener('input', () => { settingsChanged = true; });
+  options.addEventListener('change', () => { settingsChanged = true; });
+  if (canUseApi) bindProjectApiFields(dialog, dialog.querySelector('[name=executionMode]'), dialog.querySelector('[data-task-cli-options]'), apiSettings,
+    () => !!task?.apiExecution && !settingsChanged);
+  bindProjectSummary(dialog, p, dialog.querySelector('[data-task-summary]'), task || {});
+  bindTaskChecklist(dialog);
+  bindTaskEdit(dialog, p, task);
   if (focusAgent) dialog.querySelector(canUseApi ? '[name=executionMode]' : '[name=agent]').focus();
+}
+
+function bindTaskChecklist(dialog) {
+  const field = dialog.querySelector('[name=checks]');
+  if (!field) return;
+  const summary = dialog.querySelector('[data-check-count]');
+  const preview = dialog.querySelector('[data-check-preview]');
+  function refresh() {
+    const seen = new Map();
+    const list = [];
+    let firstError = '', valid = 0;
+    for (const [index, line] of field.value.split('\n').entries()) {
+      const value = line.trim();
+      if (!value) continue;
+      const error = list.length >= 12 ? '최대 12개' : value.length > 240 ? '240자 초과'
+        : seen.has(value) ? `${seen.get(value)}행과 중복` : '';
+      if (error) firstError ||= `${index + 1}행 · ${error}`;
+      else valid++;
+      if (!seen.has(value)) seen.set(value, index + 1);
+      list.push(`<li>${error ? `<strong>${index + 1}행 · ${esc(error)}</strong> ` : ''}${esc(value.slice(0,240))}</li>`);
+      if (list.length > 12) break;
+    }
+    summary.textContent = `유효한 항목 ${valid}/12` + (firstError ? ' · ' + firstError : '');
+    field.setCustomValidity(firstError);
+    preview.innerHTML = list.join('');
+  }
+  field.addEventListener('input', refresh);
+  refresh();
+}
+
+function bindTaskEdit(dialog, p, task) {
+  const form = dialog.querySelector('form');
+  const parentInfo = form.querySelector('[data-parent-info]');
+  const compare = form.querySelector('[data-task-diff]');
+  const handoff = form.querySelector('[name=prepareReply]');
+  const submit = form.querySelector('.dlg-foot .primary');
+  function update() {
+    const parent = p.tasks.find(t => t.id === form.elements.parentId.value);
+    parentInfo.hidden = !parent;
+    if (parent) {
+      const hint = parent.stage === 'done' || parent.autoExclude || parent.reviewPaused
+        ? '상위 작업 상태를 확인한 뒤 자동으로 시작할 수 있습니다.' : '자동 진행 시 하위 작업을 먼저 처리합니다.';
+      parentInfo.textContent = ['상위 작업',parent.title,parent.detail?.slice(0,90),hint].filter(Boolean).join(' · ');
+    }
+    if (!compare) return;
+    const changed = form.elements.detail.value !== (task.detail || '');
+    const checks = form.elements.checks?.value.split('\n').map(v=>v.trim()).filter(Boolean) || task.checks;
+    const criteria = JSON.stringify(checks || []) === JSON.stringify(task.checks || []) ? '세부 검증 유지' : '세부 검증 변경';
+    const title = form.elements.title.value.trim() === task.title ? '제목 유지' : '제목 변경';
+    compare.textContent = [title, changed ? '작업 지시 변경' : '작업 지시 유지', criteria].join(' · ');
+    const original = form.querySelector('[data-task-original]');
+    original.hidden = !changed && criteria === '세부 검증 유지';
+    if (!handoff) return;
+    handoff.disabled = !changed || !form.elements.detail.value.trim();
+    if (handoff.disabled) handoff.checked = false;
+    submit.textContent = handoff.checked ? '저장 후 답장 확인' : '저장';
+  }
+  dialog.addEventListener('invalid', event => {
+    for (let node = event.target; node && node !== dialog; node = node.parentElement) {
+      if (node.tagName === 'DETAILS') node.open = true;
+    }
+  },true);
+  form.addEventListener('input',update);
+  form.addEventListener('change',update);
+  update();
 }
 
 function projectImprovementHTML(p, task) {
@@ -212,4 +330,40 @@ function mountProjectImprovement(host, p, task) {
       syncButtons();
     }
   });
+}
+
+function bindProjectRequestMode(panel, direct, manual) {
+  const main = panel.querySelector('form');
+  const text = direct.querySelector('textarea');
+  const prompt = main.elements.prompt;
+  const section = text.closest('details');
+  const apply = () => {
+    main.hidden = manual;
+    direct.hidden = !manual;
+    panel.toggleAttribute('data-manual', manual);
+    panel.querySelector('[data-leader-settings]').disabled = manual;
+  };
+  apply();
+  return () => {
+    const [from, to] = manual ? [text, prompt] : [prompt, text];
+    if (from.readOnly || (!manual && main.querySelector('[type=submit]').disabled)) {
+      toast('전달 결과를 확인한 뒤 요청 방식을 변경하세요.');
+      return manual;
+    }
+    if (from.value && to.value && from.value !== to.value) {
+      toast('다른 초안이 있어 두 입력을 각각 보존했습니다.');
+    } else if (from.value) {
+      if (to.value !== from.value) {
+        to.value = from.value;
+        to.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+      from.value = '';
+      from.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    manual = !manual;
+    apply();
+    if (manual) section.open = true;
+    to.focus();
+    return manual;
+  };
 }

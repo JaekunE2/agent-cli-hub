@@ -225,13 +225,14 @@ function scanFloorplan(rootDir, opts = {}) {
   const giRules = loadGitignorePatterns(resolvedRoot);
   const rawFiles = [];
   const stack = [{ abs: resolvedRoot, rel: '', depth: 0 }];
+  const scope = { maxFiles, excludedFiles:0, skippedDirs:0, readErrors:0, partialFiles:0 };
   let hasEnvFile = false;
   let envIgnored = false;
 
   while (stack.length && rawFiles.length < maxFiles) {
     const cur = stack.pop();
     let ents;
-    try { ents = fs.readdirSync(cur.abs, { withFileTypes: true }); } catch { continue; }
+    try { ents = fs.readdirSync(cur.abs, { withFileTypes: true }); } catch { scope.readErrors++; continue; }
     for (const e of ents) {
       const rel = cur.rel ? `${cur.rel}/${e.name}` : e.name;
       if (e.name === '.env' || e.name === '.env.local') {
@@ -239,17 +240,20 @@ function scanFloorplan(rootDir, opts = {}) {
         if (giRules.some((r) => /^\.?env/i.test(r) || r === '.env*')) envIgnored = true;
       }
       if (e.isDirectory()) {
-        if (DEFAULT_IGNORE_DIRS.has(e.name) || DEFAULT_IGNORE_DIRS.has(e.name.toLowerCase())) continue;
-        if (e.name.startsWith('.') && e.name !== '.github') continue;
-        if (isIgnoredByGitignore(rel, true, giRules)) continue;
-        if (cur.depth < 6) stack.push({ abs: path.join(cur.abs, e.name), rel, depth: cur.depth + 1 });
-      } else if (e.isFile()) {
-        if (isIgnoredByGitignore(rel, false, giRules)) continue;
-        const ext = path.extname(e.name).toLowerCase();
-        if (CODE_EXTS.has(ext) || e.name === 'package.json') {
-          rawFiles.push({ abs: path.join(cur.abs, e.name), rel: rel.replace(/\\/g, '/'), name: e.name, ext });
-          if (rawFiles.length >= maxFiles) break;
+        if (cur.depth >= 6 || DEFAULT_IGNORE_DIRS.has(e.name) || DEFAULT_IGNORE_DIRS.has(e.name.toLowerCase()) ||
+            (e.name.startsWith('.') && e.name !== '.github') || isIgnoredByGitignore(rel, true, giRules)) {
+          scope.skippedDirs++;
+          continue;
         }
+        stack.push({ abs: path.join(cur.abs, e.name), rel, depth: cur.depth + 1 });
+      } else if (e.isFile()) {
+        const ext = path.extname(e.name).toLowerCase();
+        if (isIgnoredByGitignore(rel, false, giRules) || !(CODE_EXTS.has(ext) || e.name === 'package.json')) {
+          scope.excludedFiles++;
+          continue;
+        }
+        rawFiles.push({ abs: path.join(cur.abs, e.name), rel: rel.replace(/\\/g, '/'), name: e.name, ext });
+        if (rawFiles.length >= maxFiles) break;
       }
     }
   }
@@ -271,10 +275,11 @@ function scanFloorplan(rootDir, opts = {}) {
       size = st.size;
       const fd = fs.openSync(f.abs, 'r');
       const buf = Buffer.alloc(Math.min(size, 524288));
-      fs.readSync(fd, buf, 0, buf.length, 0);
-      fs.closeSync(fd);
+      try { fs.readSync(fd, buf, 0, buf.length, 0); }
+      finally { fs.closeSync(fd); }
+      if (size > buf.length) scope.partialFiles++;
       content = buf.toString('utf8');
-    } catch { continue; }
+    } catch { scope.readErrors++; continue; }
 
     const lines = content ? content.split(/\r?\n/).length : 0;
     totalLines += lines;
@@ -474,6 +479,7 @@ function scanFloorplan(rootDir, opts = {}) {
     exists: true,
     rootDir: resolvedRoot,
     scannedAt: Date.now(),
+    scope: { ...scope, limitReached:rawFiles.length >= maxFiles },
     nodes: opts.fullGraph ? nodes : nodes.slice(0, 120),
     edges: opts.fullGraph ? edges : edges.slice(0, 300),
     parts,

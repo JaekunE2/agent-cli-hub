@@ -9,6 +9,7 @@
  "피클이 아직 주소를 열어 보지 않았습니다": "Pickle has not opened the address yet",
  "🥒 피클": "🥒 Pickle",
  "수신 꺼짐": "Not listening",
+ "피클 대화 목록을 불러오지 못했습니다. 잠시 후 다시 시도하세요.": "Could not load Pickle conversations. Try again in a moment.",
  "처리할 것": "To do",
  "끝난 것": "Finished",
  "전체": "All",

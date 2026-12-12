@@ -9,7 +9,14 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
   const client = connect(launch, async ({ id, method, params }, reply) => {
     if (receiving && params?.threadId === threadId) {
       if (method === 'item/agentMessage/delta') control.delta(params.delta);
-      if (method === 'item/completed' && params.item?.type === 'agentMessage') control.questions?.(params.item);
+      if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+        control.boundary?.();
+        control.questions?.(params.item);
+      }
+      if (method === 'item/completed' && params.item?.type === 'commandExecution') {
+        const item = params.item;
+        control.check?.(item.command, item.status === 'failed' || Number(item.exitCode) > 0);
+      }
       if (method === 'turn/completed') {
         for (const item of params.turn?.items || []) if (item.type === 'agentMessage') control.questions?.(item);
         complete(params.turn);

@@ -283,18 +283,18 @@ function createGitCheckpoints({ dataDir } = {}) {
 
   async function inspectWorktreesUncached(cwd, { activeCwds = [], referencedNames = [] } = {}) {
     const root = await resolveRepoRoot(cwd);
-    const raw = await gitExec(root, ['worktree', 'list', '--porcelain']);
+    const raw = await gitExec(root, ['worktree', 'list', '--porcelain', '-z']);
     const activeSet = new Set(activeCwds.filter(Boolean).map((p) => path.resolve(p).toLowerCase()));
     const refSet = new Set(referencedNames.filter(Boolean).map((s) => String(s).toLowerCase()));
 
     const entries = [];
     let cur = null;
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) {
+    for (const line of raw.split('\0')) {
+      if (!line) {
         if (cur) { entries.push(cur); cur = null; }
         continue;
       }
-      if (line.startsWith('worktree ')) cur = { path: path.resolve(line.slice(9).trim()), branch: '', head: '', prunable: false, locked: false };
+      if (line.startsWith('worktree ')) cur = { path: path.resolve(line.slice(9)), branch: '', head: '', prunable: false, locked: false };
       else if (cur && line.startsWith('HEAD ')) cur.head = line.slice(5).trim();
       else if (cur && line.startsWith('branch ')) cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
       else if (cur && line.startsWith('prunable')) cur.prunable = true;
@@ -307,31 +307,35 @@ function createGitCheckpoints({ dataDir } = {}) {
       const wtLower = wt.path.toLowerCase();
       const isMain = wtLower === mainRootLower;
       const exists = fs.existsSync(wt.path);
-      const hasActiveTerm = activeSet.has(wtLower);
+      const contains = value => value === wtLower || value.startsWith(wtLower + path.sep);
+      const hasActiveTerm = [...activeSet].some(contains);
       const baseName = path.basename(wt.path).toLowerCase();
-      const inProjects = refSet.has(baseName) || refSet.has(wtLower);
+      const inProjects = refSet.has(baseName) || [...refSet].some(contains);
 
+      let unknown = false;
       let dirtyCount = 0;
       let aheadCount = 0;
       if (!isMain && exists && !wt.prunable) {
         const [st, ah] = await Promise.all([
-          gitExec(wt.path, ['status', '--porcelain=v1'], { timeout: 5000 }).catch(() => ''),
-          wt.head ? gitExec(root, ['rev-list', '--count', `HEAD..${wt.head}`], { timeout: 5000 }).catch(() => '0') : Promise.resolve('0'),
+          gitExec(wt.path, ['status', '--porcelain=v1', '--untracked-files=normal'], { timeout: 5000 }).catch(() => null),
+          wt.head ? gitExec(root, ['rev-list', '--count', `HEAD..${wt.head}`], { timeout: 5000 }).catch(() => null) : null,
         ]);
         dirtyCount = st ? st.split(/\r?\n/).filter(Boolean).length : 0;
-        aheadCount = Number(ah.trim()) || 0;
+        unknown = st === null || !/^\d+$/.test(ah?.trim());
+        aheadCount = Number(ah?.trim()) || 0;
       }
 
       let safety = 'main';
       const reasons = [];
       if (!isMain) {
+        if (unknown) reasons.push('작업 폴더 상태 확인 실패');
         if (hasActiveTerm) reasons.push('실행 중인 터미널');
         if (wt.locked) reasons.push('잠김');
         if (dirtyCount > 0) reasons.push(`미커밋 ${dirtyCount}건`);
         if (aheadCount > 0) reasons.push(`미병합 커밋 ${aheadCount}개`);
         if (reasons.length > 0) {
           safety = 'protected';
-        } else if (!exists || wt.prunable) {
+        } else if ((!exists || wt.prunable) && !inProjects) {
           safety = 'safe';
           reasons.push('경로 없음 (정리 가능)');
         } else if (inProjects) {
@@ -353,6 +357,7 @@ function createGitCheckpoints({ dataDir } = {}) {
         prunable: wt.prunable,
         locked: wt.locked,
         hasActiveTerm,
+        unknown,
         inProjects,
         dirtyCount,
         aheadCount,
@@ -383,41 +388,32 @@ function createGitCheckpoints({ dataDir } = {}) {
     if (!wt) throw new Error('해당 워크트리를 찾을 수 없습니다.');
     if (wt.isMain) throw new Error('메인 저장소 워크트리는 삭제할 수 없습니다.');
     if (wt.hasActiveTerm) throw new Error('실행 중인 터미널이 사용 중인 워크트리는 삭제할 수 없습니다.');
+    if (wt.unknown || wt.locked) throw new Error(wt.reasons.join(', '));
     if (wt.safety === 'protected' && !force) {
       throw new Error(`보호된 워크트리입니다 (${wt.reasons.join(', ')}). 강제 삭제가 필요합니다.`);
     }
 
-    if (!wt.exists || wt.prunable) {
-      await gitExec(info.root, ['worktree', 'prune']);
-    } else {
-      await gitExec(info.root, ['worktree', 'remove', ...(force ? ['--force'] : []), wt.path], { timeout: 20000 });
-    }
+    await gitExec(info.root, ['worktree', 'remove', ...(force ? ['--force'] : []), wt.path], { timeout: 20000 });
+    worktreeCache.clear();
     return { ok: true, removed: wt.path, branch: wt.branch };
   }
 
-  async function pruneSafeWorktrees(cwd, { activeCwds = [], referencedNames = [] } = {}) {
+  async function pruneSafeWorktrees(cwd, { activeCwds = [], referencedNames = [], paths } = {}) {
     worktreeCache.clear();
     const info = await inspectWorktrees(cwd, { activeCwds, referencedNames });
-    const targets = info.worktrees.filter((x) => x.safety === 'safe');
+    const allowed = paths === undefined ? null : new Set(Array.isArray(paths) ? paths : []);
+    const targets = info.worktrees.filter(x => x.safety === 'safe' && (!allowed || allowed.has(x.path)));
     const removed = [];
     const failed = [];
-    let needsPrune = false;
     for (const wt of targets) {
       try {
-        if (!wt.exists || wt.prunable) {
-          needsPrune = true;
-          removed.push(wt.path);
-        } else {
-          await gitExec(info.root, ['worktree', 'remove', wt.path], { timeout: 20000 });
-          removed.push(wt.path);
-        }
+        await gitExec(info.root, ['worktree', 'remove', wt.path], { timeout: 20000 });
+        removed.push(wt.path);
       } catch (e) {
         failed.push({ path: wt.path, error: e.message });
       }
     }
-    if (needsPrune || removed.length) {
-      await gitExec(info.root, ['worktree', 'prune']).catch(() => {});
-    }
+    worktreeCache.clear();
     return {
       ok: true,
       root: info.root,

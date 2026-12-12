@@ -72,7 +72,7 @@ test('CLI ledger charges completed and aborted turns without double-counting bra
     await until(async () => (await readTokens({ account: 'b' }, file)).groups[0]);
     await fs.appendFile(original, lines(context('interrupted', 'high'),
       use(4, resetB, 160, 115, 20, 8), end('interrupted', 'turn_aborted')));
-    await wait(180);
+    await until(async () => (await readTurnTokens(['interrupted'], file)).interrupted?.length);
     const rows = (await readTokens({ week: true, now: start + 100 }, file)).groups;
     assert.deepEqual(rows.map(g => [g.account, g.effort, g.total_tokens, g.cached_input_tokens,
       g.uncached_input_tokens, g.reasoning_output_tokens]),

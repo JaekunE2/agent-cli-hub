@@ -37,6 +37,11 @@ const assert = require('node:assert/strict');
     await page.click('[data-start] button');
     await page.click('[data-views] img');
     await page.getByText('기록한 동작 1개').waitFor();
+    await page.reload();
+    await page.evaluate(()=>openPreviewLab({sid:'test'},[],null,null,{history:true}));
+    await page.getByRole('button',{name:/이어서 열기/}).click();
+    await page.getByText('기록한 동작 1개').waitFor();
+    await page.getByText('에이전트 실행 및 최근 검증 기록').click();
     await page.fill('[data-check] input','42');
     // Hold the frame refresh after results are displayed to reproduce a fast close.
     let release;

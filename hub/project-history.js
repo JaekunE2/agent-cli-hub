@@ -21,7 +21,7 @@ function projectSession(term, agent, docs, agySessionId) {
   const matches = [...docs].filter(d => {
     if (d.agent !== 'codex' || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd) return false;
     const first = d.msgs.find(m => m.role === 'user');
-    return first && Date.parse(first.ts) >= spawnedAt - 1000 && fingerprint(first.text) === projectPrompt;
+    return first && Date.parse(first.ts) >= spawnedAt - 1000 && (first.promptDigest || fingerprint(first.text)) === projectPrompt;
   });
   return matches.length === 1 ? sessionId(matches[0].id) : null;
 }
@@ -35,7 +35,8 @@ function projectDeliveryResult(hub, term, { includeReply = false } = {}) {
   const user = messages[lastUser];
   const time = value => typeof value === 'number' ? value : Date.parse(value);
   if (!user?.text || !(time(user.ts) >= at) ||
-      (fingerprint(user.text) !== digest && fingerprint(unwrapChatPrompt(user.text)) !== digest)) return null;
+      (user.promptDigest ? user.promptDigest !== digest :
+        fingerprint(user.text) !== digest && fingerprint(unwrapChatPrompt(user.text)) !== digest)) return null;
   const reply = messages.slice(lastUser + 1).findLast(m => m.role === 'assistant'
     && String(m.text || '').trim() && !/^[⚙❓]/u.test(m.text) && time(m.ts) >= time(user.ts));
   return reply ? { at, ...(includeReply && { text: reply.text }) } : null;
@@ -43,4 +44,15 @@ function projectDeliveryResult(hub, term, { includeReply = false } = {}) {
 
 const deliveryError = note => /^(?:전송 중 터미널 입력 상태가 바뀌었습니다\.|CLI 입력창을 확인하지 못했습니다\.|CLI 입력창에서 전송한 내용을 확인하지 못했습니다\.|작업 지시를 제출했지만 CLI가 실행을 시작했다는 신호가 없습니다\.|CLI가 확인을 요청하고 있습니다\. 터미널에서 요청 내용을 확인하세요\.)/.test(note || '');
 
-module.exports = { fingerprint, projectSession, sessionId, projectDeliveryResult, deliveryError };
+// Only a matching delivered prompt, indexed reply and explicit end-of-turn
+// can bypass the quiet-period fallback. An interrupted turn is never a result.
+function codexDeliveryEnd(hub, t, cli, status, at) {
+  if (cli !== 'codex' || status !== 'idle' || !at || t._pendingPrompt || t.restoring) return;
+  const info = hub.termInfo?.(t);
+  if (!info?.turnEndedAt || info.turnActive !== false || info.turnEndedAt < Math.max(at, info.lastInputAt || 0)) return;
+  if (info.turnAborted) return 'aborted';
+  if (!info.needsInput && !info.inputDraft && !info.queuedChatCount && !info.startupBlock
+    && projectDeliveryResult(hub, t)?.at === at) return 'complete';
+}
+
+module.exports = { fingerprint, projectSession, sessionId, projectDeliveryResult, deliveryError, codexDeliveryEnd };

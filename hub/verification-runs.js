@@ -5,15 +5,36 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 function createVerificationRuns(file) {
-  let records = [];
-  try { records = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (err) { if (err.code !== 'ENOENT') throw err; }
+  let records = [], warning, readOnly = false;
+  try {
+    const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(rows)) throw new SyntaxError();
+    records = rows.filter(row => typeof row?.id === 'string' && typeof row.path === 'string'
+      && typeof row.status === 'string' && (row.kind !== 'behavior' || typeof row.criteria?.behavior === 'string'));
+    if (records.length !== rows.length) throw new SyntaxError();
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      try {
+        if (!(err instanceof SyntaxError) || !fs.lstatSync(file).isFile()) throw err;
+        const archive = file + '.damaged-' + randomUUID();
+        fs.renameSync(file, archive);
+        if (records.length) require('./vault-formats').writeJsonAtomic(file, records);
+        warning = '검증 이력에 손상이 있어 원본을 data 폴더에 별도로 보관했습니다.';
+        console.warn('[verification]', warning, path.basename(archive));
+      } catch {
+        readOnly = true;
+        warning = '검증 이력을 열 수 없어 저장을 중단했습니다. 파일과 접근 권한을 확인하세요.';
+        console.warn('[verification]', warning);
+      }
+    }
+  }
   records = records.map(run => run.status === 'running' ? { ...run, status: 'unknown' } : run);
   const list = sid => records.filter(run => run.sid === sid);
   const forApp = (id, root) => records.filter(run => run.appId === id && run.workspace === root);
   const forTask = (project, task, candidateId) => records.filter(run =>
     run.project === project && run.task === task && run.candidateId === candidateId);
   function add(input) {
+    if (readOnly) throw Object.assign(new Error(warning), { status: 503 });
     const previous = records.find(run => run.id === input.previousId);
     if (input.previousId && (!previous || previous.appId !== input.appId || previous.sid !== input.sid || previous.project !== input.project
       || previous.task !== input.task || previous.scheduleRunId !== input.scheduleRunId ||
@@ -42,7 +63,7 @@ function createVerificationRuns(file) {
       return run.status === 'fail';
     });
   }
-  return { list, forTask, forApp, add, attention };
+  return { list, forTask, forApp, add, attention, warning };
 }
 
 const pixel = n => Number.isInteger(n) && n >= 0 && n <= 4294967295;

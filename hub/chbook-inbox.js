@@ -5,6 +5,28 @@ const { agents } = require('./chbook-issues');
 const safe = text => privateText.test(text) ? '[민감한 내용 생략]' : String(text || '').replace(/[\x00-\x1f]/g,' ').slice(0,600);
 
 function collect(data, posts, hubId) {
+  // Only display peers already observed on this board. No extra network request.
+  const peers=new Map();
+  for(const post of posts){
+    for(const person of [post.author,...(post.replies||[])]){
+      const id=person?.hubId;
+      if(id===hubId || !/^chb-[a-z0-9-]{4,32}$/i.test(id)||peers.has(id)||peers.size>=100)continue;
+      const label=safe(person.displayName).trim().slice(0,40);
+      if(label)peers.set(id,{id,label});
+    }
+  }
+  data.peers=[...peers.values()];
+  const statuses = new Map(posts.map(p => [p.id,p.status]));
+  for (const row of [...data.issues,...data.inbox]) {
+    const status = statuses.get(row.postId);
+    if (status === 'resolved') {
+      row.resolved = true;
+      row.unread = false;
+    } else if (status === 'open' && row.resolved) {
+      delete row.resolved;
+      row.unread = !row.recoveredAt && row.type !== 'reply';
+    }
+  }
   for (const post of posts) {
     const mine = post.author?.hubId === hubId || data.issues.some(row => row.postId === post.id);
     const request = Array.isArray(post.tags) && post.tags.includes('hub-request') && post.tags.includes(hubId);
@@ -25,6 +47,7 @@ function collect(data, posts, hubId) {
       const id = createHash('sha256').update([hubId, post.id, info.type, info.id].join(':')).digest('hex').slice(0,32);
       if (data.received.includes(id)) continue;
       data.received.push(id);
+      if (post.status === 'resolved') continue;
       data.inbox.unshift({ id, postId:post.id, type:info.type, title:safe(post.title), body:safe(info.body),
         author:safe(info.displayName), agent:safe(info.agent), at:Date.parse(info.createdAt) || 0, unread:true });
     }
@@ -35,7 +58,7 @@ function collect(data, posts, hubId) {
 }
 
 async function register(hub, row, projectId) {
-  if (row.card) return;
+  if (row.card || row.resolved) return;
   const project = hub.projects.list().find(p => p.id === projectId);
   if (!project) throw Error('후속 작업 프로젝트를 확인하세요.');
   const prompt = row.kind ? ['[Hub 오류] ' + row.label + ' · ' + row.reason,

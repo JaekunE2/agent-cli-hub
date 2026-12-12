@@ -11,10 +11,10 @@ function folderTarget(item, term = false, readOnly = false) {
   count: context?.referenceCount, trust: context?.trustState };
 }
 
-function folderBadgeContent({ primaryCwd, count, trust }) {
+function folderBadgeContent({ primaryCwd, count, trust, suffix }) {
   const refBadge = count > 0 ? `<span class="badge c">+${count}</span>` : '';
   const warnBadge = trust === 'untrusted' ? '<span class="badge warn" title="미신뢰 폴더">!</span>' : '';
-  return `${ICO.folder || ''}<span class="folder-short">${esc(primaryCwd ? base(primaryCwd) : '참조 폴더')}</span>${refBadge}${warnBadge}`;
+  return `${ICO.folder || ''}<span class="folder-short">${esc(primaryCwd ? suffix || base(primaryCwd) : '참조 폴더')}</span>${refBadge}${warnBadge}`;
 }
 
 const folderBadgeTitle = (target) => ['참조 폴더 설정', target.primaryCwd, target.count > 0 ? `참조 ${target.count}개` : '', target.trust ? folderStateLabel(target.trust) : '']
@@ -39,6 +39,7 @@ function updateFolderBadges() {
     const tip = folderBadgeTitle(target);
     if (button.title === tip) continue;
     button.title = tip;
+    if (button.closest('#homeLists') && button.dataset.folderPrimary === target.primaryCwd) target.suffix = button.querySelector('.folder-short')?.textContent;
     button.dataset.folderPrimary = target.primaryCwd || '';
     button.setAttribute('aria-label', tip);
     button.innerHTML = folderBadgeContent(target);

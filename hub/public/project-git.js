@@ -1,3 +1,106 @@
+function projectReleaseHTML(p, { checks, confirmedAt, local, warning }) {
+  const version = p.scope.version;
+  const commit = !version.snapshotId && version.completedCommit;
+  const total = p.tasks.length;
+  const done = p.tasks.filter(task => task.stage === 'done').length;
+  const labels = { pass: '통과', fail: '실패', running: '실행 중', unknown: '미확인' };
+  const counts = Object.entries(labels).map(([status, label]) => {
+    const n = checks.filter(check => check.status === status).length;
+    return n ? `<span><span>${label}</span> ${n}</span>` : '';
+  }).filter(Boolean);
+  const unopened = version.snapshotId && !version.workspace;
+  const cardAction = unopened ? 'workspace' : !total ? 'add' : done < total ? 'task' : '';
+  const next = cardAction || (checks.some(item => item.status !== 'pass') ? 'verify' : !commit ? 'finalize' : !confirmedAt ? 'record' : '');
+  const action = (name, label) => `<button type="button" class="btn-sm${name === next ? ' primary' : ''}" data-release="${name}">${label}</button>`;
+  const row = (label, value, button = '') => `<div class="drw-sec"><div class="drw-lbl">${label}</div>
+    <div class="row"><span>${value}</span>${button}</div></div>`;
+  const cards = cardAction && action(cardAction, unopened ? '이 버전에서 이어 작업' : !total ? '작업 추가' : '미완료 카드 열기');
+  const final = commit ? `<code title="${esc(commit)}">${esc(commit.slice(0, 12))}</code>`
+    : version.snapshotId ? '파일 스냅샷 · Git 확정 대상 아님' : !version.baseCommit ? '시작 커밋 없음' : '미확정';
+  const deploy = confirmedAt ? `<span>사용자 확인</span> · ${esc(new Date(confirmedAt).toLocaleString(uiLocale()))}` : '미확인';
+  const unresolved = checks.filter(check => check.status !== 'pass').sort((a,b)=>Number(b.status==='fail')-Number(a.status==='fail'));
+  const warnings = unresolved.length ? `<div class="pj-check-warning"><b>검증 확인 필요 ${unresolved.length}개</b>
+    ${unresolved.map(check=>`<button type="button" class="ghost btn-sm" data-release="verify" data-release-task="${esc(check.id)}">${labels[check.status] || '미확인'} · ${esc(p.tasks.find(t=>t.id===check.id)?.title || check.id)}</button>`).join('')}</div>` : '';
+  return warnings + row('카드 완료', total ? `${done}/${total}` : '카드 없음', cards)
+    + row('동작 검증', counts.join(' · ') || '미확인', total ? action('verify', '검증 열기') : '')
+    + `<p class="ums">${commit ? '확정 커밋과 일치하는 카드별 테스트 결과입니다.' : '카드별 최근 실행 이후의 테스트 기록입니다.'}</p>`
+    + row('버전 확정', final, !version.snapshotId && version.baseCommit && total && done === total && !commit
+      ? action('finalize', '변경 확인 후 확정') : '')
+    + row('배포 확인', deploy + '<small class="ums"> · 수동 기록만 남깁니다. 배포를 실행하지 않습니다.</small>', commit && local && !warning ? action('record', confirmedAt ? '배포 확인 취소' : '배포 확인 기록') : '')
+    + `<p class="ums">${!commit ? '확정 커밋이 있어야 기록할 수 있습니다.' : !local ? '배포 확인은 Hub가 설치된 PC에서 기록하세요.'
+      : '이 커밋의 배포를 직접 확인한 경우에만 기록하세요.'}</p>`;
+}
+
+async function openProjectRelease(p) {
+  const { number } = p.scope;
+  const url = '/api/projects/version-release?' + new URLSearchParams({ projectId: p.id, version: number });
+  const drawer = openDrawer({ title: `v${number} 출시 상태`, focus: true,
+    bodyHTML: '<section class="drw-sec"></section><p role="status">출시 상태 확인 중…</p>' });
+  const area = $('section', drawer);
+  const status = $('[role="status"]', drawer);
+  let result;
+  async function load(body) {
+    result = await api(url, { requireOk: true, ...(body && { method: 'POST', body }) });
+    if (!drawer.isConnected) return;
+    if (result.revision !== p.revision) {
+      await refreshProjects();
+      if (!drawer.isConnected) return;
+      const latest = state.projects.find(item => item.id === p.id);
+      if (latest?.revision !== result.revision) throw new Error('프로젝트가 변경되었습니다. 새로고침 후 다시 시도하세요.');
+      p = scopedProject(latest, number);
+    }
+    area.innerHTML = projectReleaseHTML(p, result);
+    status.textContent = result.warning || '';
+  }
+  try { await load(); }
+  catch (error) {
+    status.textContent = error.status === 404 && error.message === 'not found'
+      ? '출시 상태를 보려면 Hub 서버 업데이트가 필요합니다.' : error.message;
+    return;
+  }
+  area.onclick = async event => {
+    const button = event.target.closest('[data-release]');
+    if (!button || button.disabled) return;
+    const action = button.dataset.release;
+    if (action === 'record') {
+      button.disabled = true;
+      status.textContent = '저장 중…';
+      try {
+        await load({ revision: p.revision, commit: p.scope.version.completedCommit,
+          expectedAt: result.confirmedAt, confirmed: !result.confirmedAt });
+        $('[data-release="record"]', area)?.focus();
+      } catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+      return;
+    }
+    drawer.close();
+    const history = action === 'finalize' || action === 'workspace';
+    if (history || state.sel.version !== number) {
+      await openProject(p.id, 'versions', number);
+      if (state.sel.id !== p.id || state.sel.version !== number || projectTab !== 'versions') return;
+    }
+    if (history) {
+      const target = $(action === 'workspace' ? '#projectRestoreVersion' : '#projectContent [data-finalize-version]');
+      target?.focus();
+      target?.click();
+      return;
+    }
+    if (action === 'add') return taskForm(p, null, false, '', number);
+    const check = result.checks.find(item => item.id === button.dataset.releaseTask) || result.checks.find(item => item.status === 'fail') || result.checks.find(item => item.status === 'unknown')
+      || result.checks.find(item => item.status === 'running') || result.checks[0];
+    const task = p.tasks.find(item => action === 'verify' ? item.id === check?.id : item.stage !== 'done');
+    openProjectTaskDrawer(p, task);
+    if (action === 'verify') {
+      const host = [...document.querySelectorAll('[data-task-verification]')].at(-1);
+      if (host) {
+        host.tabIndex = -1;
+        host.focus();
+        host.scrollIntoView({ block: 'start' });
+      }
+    }
+  };
+}
+
 // ---------- Read-only Project Git Metro Map & Diff Inspector ----------
 function gitDiffLineClass(line) {
   if (line.startsWith('+') && !line.startsWith('+++')) return 'pg-dl-add';
@@ -58,7 +161,10 @@ async function projectGitView(p, gen) {
   const host = $('#projectContent');
   if (!host) return;
   if (typeof window.mountGitReviewPanel === 'function') {
-    return window.mountGitReviewPanel(host, { projectId: p.id, cwd: p.cwd, compact: false });
+    const version = p.scope?.version;
+    const working = (p.tasks || []).filter(task => task.stage === 'doing');
+    const memo = [version ? 'v' + version.number : '기본 작업', working.length === 1 ? working[0].title : p.name].join(' · ');
+    return window.mountGitReviewPanel(host, { projectId: p.id, cwd: version?.workspace || p.cwd, compact: false, memo });
   }
   host.innerHTML = '<div class="empty">Git 상태를 불러오는 중…</div>';
   try {

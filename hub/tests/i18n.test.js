@@ -79,6 +79,8 @@ test('i18n unit & UI translations produce clean English spacing and key labels',
   assert.equal(i18n.translateText('줄'), ' lines');
   assert.equal(i18n.translateText('점'), ' pts');
   assert.equal(i18n.translateText('개 파일'), ' files');
+  const counter = 'const html = \x60<button aria-label="$' + '{label} · $' + '{count}개">OK</button>\x60;';
+  assert.equal(i18n.translateJs(counter), counter.replace('개', ''));
   assert.equal(i18n.translateText('자)'), ' chars)');
   assert.equal(i18n.translateText('분 전'), 'm ago');
   assert.equal(i18n.translateJs("const help = 'ccd notebook ask <노트북ID> <질문> --save-note';"),

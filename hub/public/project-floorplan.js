@@ -73,6 +73,22 @@
     </svg>`;
   }
 
+  function healthStatus(fp) {
+    if (fp.health?.error) return '점검 실패';
+    if (!Array.isArray(fp.health?.issues) || !Number.isFinite(fp.health?.score)) return '점검 미실행';
+    if (fp.scope?.readErrors) return '일부 경로 점검 실패';
+    return fp.health.issues.length ? `발견 ${fp.health.issues.length}건` : '점검 완료 · 발견 0건';
+  }
+  function scanScope(fp) {
+    const s = fp.scope;
+    if (!s) return '제외 내역 미제공';
+    const labels = [`제외 파일 ${s.excludedFiles}개`, `제외 폴더 ${s.skippedDirs}개`];
+    if (s.partialFiles) labels.push(`앞부분만 확인 ${s.partialFiles}개`);
+    if (s.readErrors) labels.push(`읽기 실패 ${s.readErrors}건`);
+    if (s.limitReached) labels.push(`분석 상한 ${s.maxFiles}개 도달`);
+    return labels.join(' · ');
+  }
+
   function buildArchitectureMarkdown(fp, p, cwd) {
     const name = p?.name || (cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() : '프로젝트');
     const nodes = fp.nodes || [];
@@ -97,7 +113,7 @@
       `- **분석 대상 경로**: \`${fp.rootDir || cwd}\``,
       `- **분석 일시**: ${new Date(fp.scannedAt || Date.now()).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR')}`,
       `- **코드 규모**: ${fp.stats.files}개 파일 · ${fp.stats.lines.toLocaleString()}줄 · API 엔드포인트 ${fp.stats.endpoints}개 (프론트 매칭 ${fp.stats.matchedCalls}건)`,
-      `- **코드 건강도**: **${fp.health?.score ?? 100}점** (위험 ${fp.health?.criticalCount || 0} · 주의 ${fp.health?.warnCount || 0} · 정보 ${fp.health?.infoCount || 0})`,
+      `- **코드 건강도**: **${healthStatus(fp)}${Number.isFinite(fp.health?.score) && !fp.health.error ? ` · ${fp.health.score}점` : ''}** (위험 ${fp.health?.criticalCount || 0} · 주의 ${fp.health?.warnCount || 0} · 정보 ${fp.health?.infoCount || 0})`,
       fp.externalServices?.length ? `- **감지된 외부/DB 연동**: ${fp.externalServices.join(', ')}` : '',
       '',
       '## 1. 시스템 계층 구조도',
@@ -115,7 +131,7 @@
       '## 4. 보안 · 구조 점검 결과 (Health Check)',
       issues.length
         ? issues.map((it, i) => `${i + 1}. **[${it.severity.toUpperCase()}] ${it.title}** (\`${it.file}:${it.line}\`)\n   - 설명: ${it.detail}\n   - 권장 조치: ${it.fixPrompt}`).join('\n')
-        : '- 감지된 주요 보안 또는 구조적 위험이 없습니다.',
+        : '- ' + healthStatus(fp) + ' · ' + scanScope(fp),
       '',
     ].filter((x) => x !== undefined).join('\n');
   }
@@ -226,12 +242,16 @@
     };
   }
 
-  const _floorplanCache = new Map(); // url -> { at, fp }
+  const _floorplanCache = new Map();
+  const pendingScan = new WeakMap();
   const FLOORPLAN_TTL_MS = 120_000;
 
   async function renderFloorplanInto({ host, p = null, cwd = '', gen, previewCwd = '', termCtx = null, force = false }) {
     const ico = window.UI_ICO || {};
     if (!host) return;
+    const scan = Symbol();
+    pendingScan.set(host, scan);
+    const current = () => gen === viewGen && host.isConnected && pendingScan.get(host) === scan;
     const version = p?.scope?.version;
     const allowSave = !version || !!version.workspace;
     const diagramSession = termCtx?.sessionId || currentSessionId() || '';
@@ -239,37 +259,51 @@
     const canShareDiagram = !previewCwd && (p?.id || diagramSession || diagramTerm);
     let activeCwd = version ? version.workspace || '' : previewCwd || cwd || p?.cwd || '';
 
-    let fp;
+    let fp, cachedAt = 0;
     if (!activeCwd && !p?.id) {
-      fp = { exists: false, nodes: [] };
+      host.innerHTML = '<div class="pj-empty"><h3>기준 폴더가 없습니다</h3><p>소스가 있는 폴더를 선택하면 코드 구조를 분석합니다.</p><button type="button" class="primary" id="fmPickDir">분석할 폴더 선택</button></div>';
+      $('#fmPickDir',host).onclick=()=>openFolderPickerDialog('',chosen=>{
+        if (chosen && host.isConnected && gen === viewGen) renderFloorplanInto({host,p,cwd,gen,previewCwd:chosen,termCtx});
+      });
+      return;
     } else {
       const url = version ? `/api/projects/floorplan?id=${encodeURIComponent(p.id)}&version=${encodeURIComponent(version.number)}` : (previewCwd || !p?.id)
         ? `/api/projects/floorplan?cwd=${encodeURIComponent(activeCwd)}`
         : `/api/projects/floorplan?id=${encodeURIComponent(p.id)}`;
-      const cached = !force ? _floorplanCache.get(url) : null;
+      const cacheKey = JSON.stringify([url, activeCwd, version?.snapshotId, version?.completedCommit, version?.baseCommit]);
+      const cached = !force ? _floorplanCache.get(cacheKey) : null;
       if (cached && (Date.now() - cached.at < FLOORPLAN_TTL_MS)) {
+        cachedAt = cached.at;
         fp = cached.fp;
-        if (version) activeCwd = fp.rootDir || activeCwd;
+        activeCwd = fp.rootDir || activeCwd;
       } else {
         host.innerHTML = '<div class="empty" style="padding:24px 8px">코드 구조와 핵심 모듈을 분석하는 중…</div>';
         try {
-          const r = await api(url);
-          if (gen !== viewGen) return;
+          const r = await api(url + '&full=1');
+          if (!current()) return;
           if (r.error || !r.floorplan) throw new Error(r.error || '코드 구조를 불러올 수 없습니다.');
           fp = r.floorplan;
-          _floorplanCache.set(url, { at: Date.now(), fp });
-          if (version) activeCwd = fp.rootDir || activeCwd;
+          _floorplanCache.set(cacheKey, { at: Date.now(), fp });
+          if (_floorplanCache.size > 16) _floorplanCache.delete(_floorplanCache.keys().next().value);
+          activeCwd = fp.rootDir || activeCwd;
         } catch (e) {
-          if (gen !== viewGen) return;
-          host.innerHTML = `<div class="pj-empty"><p role="alert">${esc(e.message)}</p><button type="button" id="fmRetry">다시 스캔</button></div>`;
+          if (!current()) return;
+          host.innerHTML = `<div class="pj-empty"><h3>${/권한|액세스|access denied|EACCES|EPERM/i.test(e.message) ? "폴더 접근 권한이 없습니다" : "점검 실패"}</h3><p role="alert">${esc(e.message)}</p><button type="button" id="fmRetry">다시 스캔</button></div>`;
           $('#fmRetry', host).onclick = () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true });
           return;
         }
       }
     }
 
+    const viewed = cachedAt || Date.now();
+    const root = fp.rootDir || activeCwd || p?.name || '';
+    const scope = previewCwd ? '선택한 폴더' : version ? 'v' + version.number : p ? '기본 작업' : '세션 폴더';
+    const scanTime = (fp.scannedAt ? '' : '조회 ') + new Date(fp.scannedAt || viewed).toLocaleString(uiLocale());
+    const context = `<div class="fm-context"><b>${esc(scope)} · ${esc(base(root) || root)}</b>
+      <span>${cachedAt ? '이전 분석' : force ? '재분석' : '현재 폴더 분석'} · ${esc(scanTime)}</span>
+      <code class="fm-scan-root">${esc(root)}</code>`;
     if (!fp.exists || !fp.nodes?.length) {
-      host.innerHTML = buildBlueprintFallback(p, activeCwd);
+      host.innerHTML = `<div class="fm-wrap">${context}</div></div>` + buildBlueprintFallback(p, activeCwd);
       $('#fmRescan', host)?.addEventListener('click', () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true }));
       $('#fmPickDir', host)?.addEventListener('click', () => {
         if (typeof openFolderPickerDialog === 'function') {
@@ -288,7 +322,9 @@
     const nodes = fp.nodes;
     const edges = fp.edges || [];
     const issues = fp.health?.issues || [];
-    const score = fp.health?.score ?? 100;
+    const score = fp.health?.score;
+    const checked = Number.isFinite(score) && Array.isArray(fp.health?.issues) && !fp.health.error;
+    let recentFile, centerNode = false, resize;
     const scoreCls = score >= 85 ? 'ok' : score >= 65 ? 'warn' : 'lim';
     const topHub = nodes[0];
     const coreNodes = nodes.filter((n) => n.importance === 'core');
@@ -477,24 +513,40 @@
       svg.innerHTML = paths.join('');
     };
 
+    const showCreated = () => {
+      const out = $('.fm-last-file',host);
+      if (!recentFile || !out) return;
+      out.innerHTML = `<code>${esc(recentFile.path)}</code><button type="button" class="btn-sm" data-fm-last-open>열기</button><button type="button" class="btn-sm" data-fm-last-copy>경로 복사</button>`;
+      $('[data-fm-last-copy]',out).onclick = e => copyText(recentFile.path, e.currentTarget);
+      $('[data-fm-last-open]',out).onclick = () => recentFile.id ? openArtifact(diagramSession, recentFile, floorplanDiagramUrl(recentFile.id))
+        : window.HUB_CODE?.open({cwd:activeCwd, file:recentFile.path});
+    };
+    const focusNode = (nodeId) => {
+      mapQuery = '';
+      mapSelectedId = nodeId;
+      centerNode = true;
+      paint();
+    };
+
     const paint = () => {
       if (!host.isConnected || gen !== viewGen) return;
-      const segBtn = (id, label, cnt = '') => `<button type="button" data-fm-sub="${id}" class="${subTab === id ? 'on' : ''}">${label}${cnt !== '' ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+      resize?.disconnect();
+      const segBtn = (id, label, cnt = '') => `<button type="button" data-fm-sub="${id}" role="tab" aria-selected="${subTab === id}" tabindex="${subTab === id ? 0 : -1}" class="${subTab === id ? 'on' : ''}">${label}${cnt !== '' ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
 
-      const toolbar = `<div class="pj-flow-bar">
+      const toolbar = `${context}<span>${fp.stats.files}개 파일 · 연결 ${fp.stats.edges ?? edges.length}건</span></div><div class="pj-flow-bar">
         <div class="row" style="gap:8px;flex-wrap:wrap">
-          <div class="seg" role="tablist" aria-label="코드 구조 보기 방식">
-            ${segBtn('overview', '핵심 요약 · 모듈 목록')}
-            ${segBtn('diagram', '시스템 계층도')}
-            ${segBtn('health', '보안 · 구조 점검', issues.length)}
+          <div class="seg" role="tablist" data-keyboard-tabs aria-label="코드 구조 보기 방식">
+            ${segBtn('overview', '개요')}
+            ${segBtn('diagram', '모듈 지도')}
+            ${segBtn('health', '점검', checked ? issues.length : '')}
           </div>
-          <span class="badge c">실제 코드 분석</span>
+
           ${previewCwd ? `<span class="badge c mono" title="${esc(previewCwd)}">${esc(base(previewCwd))}</span><button type="button" class="ghost btn-sm" id="fmBackProjDir">원래 폴더로</button>` : ''}
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button type="button" class="btn-sm" id="fmPreviewMd" title="아키텍처 & 품질 보고서 전문 미리보기 · 산출물 저장">${ico.file || ''} 보고서 보기</button>
-          ${canShareDiagram ? '<button type="button" class="btn-sm" id="fmShareDiagram">공유용 다이어그램 만들기</button>' : ''}
-          <details class="fm-exports"><summary>보고서 내보내기</summary><div class="row">
+          ${canShareDiagram ? '<details class="fm-exports fm-share"><summary>공유용 다이어그램</summary><p class="ums fm-local-save">공유용 HTML · SVG와 참조한 소스는 Hub의 data/floorplan-diagrams에 저장됩니다. 외부로 전송하지 않습니다.</p><button type="button" class="btn-sm" id="fmShareDiagram">공유용 다이어그램 만들기</button></details>' : ''}
+          <details class="fm-exports"><summary>보고서 내보내기</summary><div class="ums">${allowSave ? 'Markdown · 작업 폴더에 FLOORPLAN.md로 저장하거나 기기에 다운로드합니다.' : 'Markdown · 기기에 다운로드합니다.'}</div><div class="row">
             ${allowSave ? `<button type="button" class="btn-sm" id="fmSaveArtifact" title="FLOORPLAN.md" ${savingReport ? 'disabled' : ''}>${ico.plus || ''} ${saveLabel}</button>` : ''}
             <button type="button" class="btn-sm" id="fmCopyMd" title="실무자 공유용 마크다운 아키텍처 보고서 복사">${ico.copy || ''} 복사</button>
             <button type="button" class="btn-sm" id="fmDownloadMd" title="아키텍처 보고서 .md 파일로 다운로드">${ico.external || ''} .md</button>
@@ -502,6 +554,8 @@
           ${!version ? `<button type="button" class="btn-sm" id="fmPickDir" title="다른 프로젝트 폴더 스캔">${ico.folder || ''} 폴더 선택</button>` : ''}
           <button type="button" class="ghost icon-btn btn-sm" id="fmRescan" title="다시 스캔" aria-label="다시 스캔">${ico.refresh || ''}</button>
         </div>
+
+        <div class="fm-last-file" role="status"></div>
       </div>`;
 
       let body = '';
@@ -519,16 +573,16 @@
           </div>
         </div>`;
         const keyHTML = `<div class="h-stats fm-stat-pair">
-          <div class="h-stat" data-fm-open-node="${esc(topHub?.id || '')}">
+          <button type="button" class="h-stat fm-interactive" data-fm-open-node="${esc(topHub?.id || '')}">
             <div class="h-stat-lbl"><span>최핵심 허브 (1위)</span><span class="badge c">상세 보기</span></div>
             <div class="h-stat-val" style="font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(topHub?.name || '—')}</div>
             <div class="h-stat-sub">${topHub ? `참조 ${topHub.importedBy.length}곳 · API ${topHub.endpoints.length}개 · ${topHub.lines}줄` : ''}</div>
-          </div>
-          <div class="h-stat" data-fm-go-sub="health">
-            <div class="h-stat-lbl"><span>코드 건강도</span><span class="badge ${scoreCls}">${issues.length ? `이슈 ${issues.length}건` : '양호'}</span></div>
-            <div class="h-stat-val">${score}점</div>
-            <div class="h-stat-sub">${issues[0] ? esc(issues[0].title) : '발견된 보안·구조 위험 없음'}</div>
-          </div>
+          </button>
+          <button type="button" class="h-stat fm-interactive" data-fm-go-sub="health">
+            <div class="h-stat-lbl"><span>코드 점검</span><span class="badge ${checked ? scoreCls : ''}">${healthStatus(fp)}</span></div>
+            ${checked ? `<div class="h-stat-val">${score}점</div>` : ''}
+            <div class="h-stat-sub">${issues[0] ? esc(issues[0].title) : esc(scanScope(fp))}</div>
+          </button>
         </div>`;
 
         // Clean 4~5-Column Subsystem Architecture Cards (Astryx layout: zero spaghetti lines!)
@@ -562,7 +616,7 @@
           return true;
         });
 
-        const fBtn = (id, lbl) => `<button type="button" data-fm-filt="${id}" class="${filterLayer === id ? 'on' : ''}">${lbl}</button>`;
+        const fBtn = (id, lbl) => `<button type="button" data-fm-filt="${id}" aria-pressed="${filterLayer === id}" class="${filterLayer === id ? 'on' : ''}">${lbl}</button>`;
         const rowsHTML = filtered.slice(0, 40).map((n) => {
           const lm = layerMetaOf(n.layer);
           const metaParts = [
@@ -587,11 +641,16 @@
 
         body = `${keyHTML}
           <div class="fm-arch-strip">
-            <div class="row" style="justify-content:space-between;gap:8px">
+            <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
               <b style="font-size:12.5px;color:var(--diag-ink)">계층 간 요청 · 데이터 흐름 구조도</b>
               <button type="button" class="ghost btn-sm" data-fm-go-sub="diagram">모듈 의존성 계층 맵 열기 →</button>
             </div>
             ${buildMacroLayerDiagramSVG(fp)}
+            <ol class="fm-layer-list">${LAYER_COLS.map(col=>{
+              const layer=nodes.filter(n=>layerOf(n.layer)===col.id);
+              if (!layer.length) return '';
+              return `<li><strong>${esc(col.title)}</strong> · ${layer.length}개 <button type="button" class="linkbtn" data-fm-open-node="${esc(layer[0].id)}">${esc(layer[0].name)}</button></li>`;
+            }).join('')}</ol>
           </div>
           <section class="list-sec">
             <div class="list-sec-hd"><h2>계층별 핵심 구성 요약 (클릭 시 파일 상세)</h2><span class="ums" style="margin:0">${fp.externalServices?.length ? `외부 연동: ${esc(fp.externalServices.join(' · '))}` : 'UI → API → 코어 → 데이터 흐름'}</span></div>
@@ -602,7 +661,7 @@
             <div class="sheet-hd" style="flex-wrap:wrap">
               <h2>중요도 순 핵심 파일 목록 <span class="badge">${filtered.length}</span></h2>
               <div class="row" style="gap:8px;flex-wrap:wrap">
-                <div class="seg" role="tablist">
+                <div class="seg" role="group" aria-label="모듈 필터">
                   ${fBtn('all', '전체')}
                   ${fBtn('core', `핵심 허브 (${coreNodes.length})`)}
                   ${fBtn('api', 'API 라우트')}
@@ -617,8 +676,8 @@
         const qMap = mapQuery.trim().toLowerCase();
         const selNode = mapSelectedId ? nodes.find((n) => n.id === mapSelectedId) : null;
         const selRel = selNode ? edgesForNode(selNode.id) : null;
-        const colsToShow = mapScope === 'all' ? LAYER_COLS : LAYER_COLS.slice(0, 4);
-        const maxPerCol = mapScope === 'all' ? 12 : 4;
+        const colsToShow = mapScope === 'all' || qMap || selNode ? LAYER_COLS : LAYER_COLS.slice(0, 4);
+        const maxPerCol = mapScope === 'all' ? nodes.length : 4;
 
         const colsHTML = colsToShow.map((col) => {
           const allInLayer = nodes.filter((n) => layerOf(n.layer) === col.id);
@@ -627,9 +686,9 @@
           const seen = new Set();
           const addNode = (n) => { if (n && !seen.has(n.id)) { seen.add(n.id); picked.push(n); } };
           if (qMap) {
-            allInLayer.filter((n) => `${n.relPath} ${n.summary}`.toLowerCase().includes(qMap)).slice(0, 8).forEach(addNode);
+            allInLayer.filter((n) => `${n.relPath} ${n.summary}`.toLowerCase().includes(qMap)).forEach(addNode);
           } else {
-            allInLayer.slice(0, maxPerCol).forEach(addNode);
+            if (col.id !== 'test' || mapScope === 'all') allInLayer.slice(0, maxPerCol).forEach(addNode);
             if (selNode) {
               if (layerOf(selNode.layer) === col.id) addNode(selNode);
               allInLayer.filter((n) => selRel.inc.has(n.id) || selRel.out.has(n.id)).slice(0, 4).forEach(addNode);
@@ -658,7 +717,7 @@
                     : n.calls.length
                       ? `요청 ${n.calls.length}건`
                       : `${n.lines}줄`;
-                return `<button type="button" class="fm-map-node${isTopFocal ? ' is-focal' : ''}" data-fm-map-node="${esc(n.id)}">
+                return `<button type="button" class="fm-map-node${isTopFocal ? ' is-focal' : ''}" data-fm-map-node="${esc(n.id)}" aria-pressed="${mapSelectedId === n.id}">
                   <div class="fm-map-node-top">
                     <b class="mono" title="${esc(n.relPath)}">${esc(n.name)}</b>
                     <span class="fm-node-tag${isTopFocal ? ' focal' : ''}">${esc(tagTxt)}</span>
@@ -675,16 +734,18 @@
         }).filter(Boolean).join('');
 
         const totalShown = (colsHTML.match(/data-fm-map-node="/g) || []).length;
+        const related = ids => nodes.filter(n => ids.has(n.id)).map(n=>`<button type="button" class="linkbtn" data-fm-relative="${esc(n.id)}">${esc(n.relPath)}</button>`).join(' · ') || '없음';
         const mapStatusHTML = selNode
           ? `<div class="fm-map-status on">
-              <span><b class="mono">${esc(selNode.relPath)}</b> · 들어오는 연결 <b>${selRel.inc.size}</b>개 · 나가는 연결 <b>${selRel.out.size}</b>개 (초록=호출/참조원, 주황=의존 대상)</span>
+              <span><b class="mono">${esc(selNode.relPath)}</b> · 들어오는 연결 <b>${selRel.inc.size}</b>개 · 나가는 연결 <b>${selRel.out.size}</b>개 </span>
+              <details class="fm-relations"><summary>연결된 모듈</summary><div><b>참조하는 곳</b> ${related(selRel.inc)}</div><div><b>의존하는 대상</b> ${related(selRel.out)}</div></details>
               <span class="row" style="gap:6px">
                 <button type="button" class="primary btn-sm" data-fm-open-node="${esc(selNode.id)}">상세 패널 열기 →</button>
                 <button type="button" class="btn-sm" id="fmMapClearSel">선택 해제</button>
               </span>
             </div>`
           : `<div class="fm-map-status">
-              <span>모듈 카드를 클릭하면 <b>연결 흐름(Blast Radius)</b>만 선명하게 집중 표시합니다. 빈 캔버스를 드래그해 이동할 수 있습니다.</span>
+              <span>모듈을 선택하면 참조 관계를 확인할 수 있습니다.</span>
               <span class="ums" style="margin:0">표시 중: ${totalShown} / ${nodes.length}개 파일</span>
             </div>`;
 
@@ -693,9 +754,9 @@
             <h2>시스템 아키텍처 계층 맵</h2>
             <div class="fm-map-bar">
               <button type="button" class="ghost btn-sm" data-fm-go-sub="overview" data-fm-jump>모듈 목록 보기</button>
-              <div class="seg" role="tablist">
-                <button type="button" data-fm-map-scope="core" class="${mapScope === 'core' ? 'on' : ''}">핵심 허브 맵</button>
-                <button type="button" data-fm-map-scope="all" class="${mapScope === 'all' ? 'on' : ''}">확장 모듈 보기</button>
+              <div class="seg" role="group" aria-label="지도 범위">
+                <button type="button" data-fm-map-scope="core" aria-pressed="${mapScope === 'core'}" class="${mapScope === 'core' ? 'on' : ''}">핵심 ${mapScope === 'core' && !qMap ? totalShown + '/' + nodes.length : ''}</button>
+                <button type="button" data-fm-map-scope="all" aria-pressed="${mapScope === 'all'}" class="${mapScope === 'all' ? 'on' : ''}">전체 ${nodes.length}</button>
               </div>
               <input id="fmMapSearchIn" class="btn-sm" type="search" value="${esc(mapQuery)}" placeholder="맵에서 모듈 찾기…" style="width:165px">
               <div class="btn-grp" aria-label="맵 확대 축소">
@@ -711,7 +772,7 @@
             <div class="fm-map-vp" id="fmMapVp">
               <div class="fm-map-stage" style="zoom:${mapZoom}">
                 <svg class="fm-map-edges" aria-hidden="true"></svg>
-                <div class="fm-map-cols">${colsHTML}</div>
+                <div class="fm-map-cols">${colsHTML || '<div class="empty">검색과 일치하는 모듈이 없습니다.</div>'}</div>
               </div>
             </div>
             <div class="fm-map-legend">
@@ -720,7 +781,7 @@
                 <span><i class="fm-leg-line api"></i>HTTP API 호출</span>
                 <span><i class="fm-leg-line focal"></i>포커스 의존 경로</span>
               </div>
-              <span>최핵심 허브(#1)만 강조하며 클릭 시 상·하위 의존성만 선별 표시됩니다</span>
+              <span>${totalShown} / ${nodes.length}</span>
             </div>
           </div>
         </section>`;
@@ -742,12 +803,12 @@
               <button type="button" class="primary btn-sm" data-fm-fix="${idx}">${fixBtnLabel}</button>
             </div>
           </div>`;
-        }).join('') || '<div class="empty" style="padding:24px 16px">감지된 보안·구조 이슈가 없습니다.</div>';
+        }).join('') || `<div class="empty" style="padding:22px 16px">${healthStatus(fp)}${fp.health?.error ? ' · ' + esc(fp.health.error) : ''}</div>`;
 
         body = `<section class="sheet fm-health">
           <div class="sheet-hd">
-            <h2>${ico.flask || ''} 코드 보안 · 구조 점검 <span class="badge ${scoreCls}">${score}점</span></h2>
-            <span class="ums" style="margin:0">시크릿 노출 · 인증 누락 · 비대 모듈 자동 진단</span>
+            <h2>${ico.flask || ''} 코드 보안 · 구조 점검 ${checked ? `<span class="badge ${scoreCls}">${score}점</span>` : ''}</h2>
+            <div class="ums">${fp.stats.files}개 파일 · ${esc(scanTime)} · ${esc(scanScope(fp))}</div>
           </div>
           <div>${issueHTML}</div>
         </section>`;
@@ -757,6 +818,7 @@
       const scrollLeft = oldViewport?.scrollLeft || 0;
       const scrollTop = oldViewport?.scrollTop || 0;
       host.innerHTML = `<div class="fm-wrap">${!p ? '<h1 class="sr-only">코드 구조</h1>' : ''}${toolbar}${body}</div>`;
+      showCreated();
 
       const srch = $('#fmSearchIn', host);
       if (srch) {
@@ -778,6 +840,7 @@
         let composing = false;
         const applyMapSrch = () => {
           mapQuery = mapSrch.value;
+          if (mapQuery.trim()) mapSelectedId = '';
           const pos = mapSrch.selectionStart;
           paint();
           const nextIn = $('#fmMapSearchIn', host);
@@ -791,7 +854,19 @@
       const vp = $('#fmMapVp', host);
       if (vp) {
         vp.scrollTo(scrollLeft, scrollTop);
-        requestAnimationFrame(() => drawMapEdges(mapSelectedId));
+        const redraw = () => {
+          if (!vp.isConnected) { resize?.disconnect(); return; }
+          drawMapEdges(mapSelectedId);
+          if (!centerNode || !mapSelectedId) return;
+          const node = [...vp.querySelectorAll('[data-fm-map-node]')].find(el=>el.dataset.fmMapNode===mapSelectedId);
+          if (!node) return;
+          const a=vp.getBoundingClientRect(), b=node.getBoundingClientRect();
+          vp.scrollBy({top:b.top-a.top+(b.height-a.height)/2, left:b.left-a.left+(b.width-a.width)/2});
+          node.focus({preventScroll:true});
+          centerNode = false;
+        };
+        resize = new ResizeObserver(redraw);
+        resize.observe(vp);
         vp.onmousedown = (ev) => {
           if (ev.button !== 0 || ev.target.closest('button, input')) return;
           vp.classList.add('is-panning');
@@ -823,7 +898,7 @@
 
     host.onclick = async (e) => {
       const subBtn = e.target.closest('[data-fm-sub]');
-      if (subBtn) { subTab = subBtn.dataset.fmSub; paint(); return; }
+      if (subBtn) { subTab = subBtn.dataset.fmSub; paint(); $('[data-fm-sub][aria-selected=true]', host)?.focus({preventScroll:true}); return; }
       const goSub = e.target.closest('[data-fm-go-sub]');
       if (goSub) {
         subTab = goSub.dataset.fmGoSub;
@@ -832,9 +907,11 @@
         return;
       }
       const fBtn = e.target.closest('[data-fm-filt]');
-      if (fBtn) { filterLayer = fBtn.dataset.fmFilt; paint(); return; }
+      if (fBtn) { filterLayer = fBtn.dataset.fmFilt; paint(); $('[data-fm-filt][aria-pressed=true]', host)?.focus({preventScroll:true}); return; }
       const scopeBtn = e.target.closest('[data-fm-map-scope]');
-      if (scopeBtn) { mapScope = scopeBtn.dataset.fmMapScope; paint(); return; }
+      if (scopeBtn) { mapScope = scopeBtn.dataset.fmMapScope; mapQuery = ''; centerNode = !!mapSelectedId; paint(); $('[data-fm-map-scope][aria-pressed=true]', host)?.focus({preventScroll:true}); return; }
+      const relative = e.target.closest('[data-fm-relative]');
+      if (relative) return focusNode(relative.dataset.fmRelative);
       if (e.target.closest('#fmMapClearSel')) { mapSelectedId = ''; paint(); return; }
       if (e.target.closest('#fmMapZoomIn')) { mapZoom = Math.min(1.4, +(mapZoom + 0.1).toFixed(2)); paint(); return; }
       if (e.target.closest('#fmMapZoomOut')) { mapZoom = Math.max(minMapZoom, +(mapZoom - 0.1).toFixed(2)); paint(); return; }
@@ -857,12 +934,11 @@
           const n = nodes.find((x) => x.id === nid);
           if (n) openNodeDetailDrawer(n, nodes, edges, p, termCtx, fp, activeCwd);
         } else {
-          mapSelectedId = nid;
-          paint();
+          focusNode(nid);
         }
         return;
       }
-      if (e.target.closest('#fmRescan')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx });
+      if (e.target.closest('#fmRescan')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force:true });
       const share = e.target.closest('#fmShareDiagram');
       if (share && !share.disabled) {
         share.disabled = true;
@@ -872,6 +948,8 @@
             method: 'POST', requireOk: true, body: { sessionId: diagramSession, termId: diagramTerm, locale: document.documentElement.lang },
           });
           if (gen !== viewGen || !host.contains(share)) return;
+          recentFile = artifact;
+          showCreated();
           await openArtifact(diagramSession, artifact, floorplanDiagramUrl(artifact.id));
         } catch (error) {
           toast(error.message, 5000, 'danger');
@@ -906,6 +984,7 @@
             },
           });
           if (r.error) throw new Error(r.error);
+          if (gen === viewGen && host.isConnected) { recentFile = r; showCreated(); }
           toast(r.pinned ? `FLOORPLAN.md 생성 및 산출물 탭 등록 완료` : `작업 폴더에 저장됨: ${r.path}`);
         } catch (er) {
           toast(er.message, 5000, 'danger');

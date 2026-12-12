@@ -83,6 +83,16 @@ test('code-workspace lists tree, reads/writes safely, blocks traversal & binary,
     assert.equal(s2.engine, 'git-grep');
     assert.equal(s2.matches.length, 2);
 
+    const name='src/한글 파일.js';
+    fs.writeFileSync(path.join(dir,name),'one\ntwo:한글테스트\n');
+    git(dir,['add','--',name]);
+    for (const folder of ['.hub-worktrees/tmp','src/node_modules/lib']) {
+      fs.mkdirSync(path.join(dir,folder),{recursive:true});
+      fs.writeFileSync(path.join(dir,folder,'skip.js'),'한글테스트');
+    }
+    const hits=await searchWorkspaceCode(dir,'한글테스트');
+    assert.deepEqual(hits.matches,[{file:name,line:2,text:'two:한글테스트'}]);
+
     // Bug 2: beforeWrite checkpoint MUST capture pre-edit content before write completes
     const gc = createGitCheckpoints({ dataDir: path.join(dir, '.data') });
     const beforeRead = readWorkspaceFile(dir, 'src/app.js');

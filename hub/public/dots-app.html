@@ -73,7 +73,7 @@
     button:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-2); }
     button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
     button.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
     button.icon-btn { width: 32px; height: 32px; min-height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
     button.icon-btn:hover { color: var(--text); }
@@ -115,8 +115,8 @@
     .bubble.md hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
     .bubble.md a { color: var(--accent); text-decoration: underline; }
     .msg.dot .bubble { background: var(--surface-2); border: 1px solid var(--line); border-top-left-radius: 4px; color: var(--text); }
-    .msg.user .bubble { background: var(--accent); color: #fff; border-top-right-radius: 4px; }
-    .msg.user .bubble a { color: #fff; }
+    .msg.user .bubble { background: var(--accent); color: var(--surface); border-top-right-radius: 4px; }
+    .msg.user .bubble a { color: var(--surface); }
     .msg-meta { font-size: 11.5px; color: var(--muted); padding: 0 4px; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
     .msg-act { background: transparent; border: 0; padding: 2px 6px; font-size: 11.5px; color: var(--muted); border-radius: 5px; min-height: 24px; }
     .msg-act:hover { color: var(--accent); background: var(--surface-2); }
@@ -137,10 +137,26 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px; }
     .step { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); font-size: 12px; }
     .empty { text-align: center; padding: 28px 16px; color: var(--muted); font-size: 13px; }
+    #dotDetails summary { cursor:pointer; padding:5px 0; font-weight:600 }
+    #curDotTitle { margin:0; font:inherit; font-weight:bold; overflow-wrap:anywhere }
+    .dot-card.active { font-weight:700; color:var(--text) }
+    @media(max-width:660px){
+      .topbar > .row { width:100%; min-width:0; flex-basis:100% !important }
+      .topbar > .row:last-child { justify-content:flex-end }
+      .topbar button,.topbar select,.settings-panel button { min-height:38px;padding-inline:9px }
+      .topbar:has(#btnLogin:not([hidden])) .float-hide:first-child { display:none }
+      #selAccount { min-width:0 !important; max-width:none !important; flex:1 1 120px !important }
+      .settings-panel { max-height:min(40dvh,320px); padding:10px }
+      .settings-panel > * { flex-shrink:0; min-width:0 }
+      .chat-hd { flex-wrap:wrap; gap:4px }
+      .chat-hd .row { min-width:0 }
+      #curDotTitle { max-width:65vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+      #addAccForm input { min-width:0 !important; width:100% }
+    }
   </style>
 </head>
 <body>
-  <div class="app" id="appRoot">
+  <main class="app" id="appRoot">
     <!-- Top bar -->
     <header class="topbar">
       <div class="row" style="flex:1;min-width:0">
@@ -149,11 +165,11 @@
         <button type="button" class="primary" id="btnLogin" hidden>로그인하기</button>
       </div>
       <div class="row">
-        <button type="button" id="btnToggleInsights" title="선택한 Dot의 상태, 연결 PC 및 자동화 보기">Dot 정보</button>
-        <button type="button" class="float-hide" id="btnToggleSettings" title="연결 및 계정 설정">
+        <button type="button" id="btnToggleInsights" aria-controls="insightsPanel" aria-expanded="false" title="선택한 Dot의 상태, 연결 PC 및 자동화 보기">Dot 정보</button>
+        <button type="button" class="float-hide" id="btnToggleSettings" aria-controls="settingsPanel" aria-expanded="false" title="연결 및 계정 설정">
           <span class="row" style="gap:5px"><span>연결 설정</span><span class="badge" id="progBadge">0%</span></span>
         </button>
-        <button type="button" id="btnRefresh" title="대화 새로고침">새로고침</button>
+        <button type="button" id="btnRefresh" title="대화 새로고침">대화 갱신</button>
       </div>
     </header>
 
@@ -166,12 +182,12 @@
       <div class="prog-track"><div class="prog-fill" id="progFill" style="width:0%"></div></div>
       <div class="grid" id="stepsGrid"></div>
       <div class="row">
-        <button type="button" id="btnCopyDotGuide">?? ?? ??</button>
-        <button type="button" id="btnSendDotGuide">1? ?? ??</button>
-        <button type="button" id="btnCopyDotBridge">???? ?? ??</button>
+        <button type="button" id="btnCopyDotGuide">연동 지침 복사</button>
+        <button type="button" id="btnSendDotGuide">이 Dot에 지침 보내기</button>
+        <button type="button" id="btnCopyDotBridge">연결 명령 복사</button>
       </div>
       <form id="addAccForm" class="row" style="gap:6px">
-        <input id="accLabel" required placeholder="다른 ChatGPT 계정 추가 (별칭 예: 개인 Plus)" style="flex:1;min-width:180px" />
+        <input id="accLabel" aria-label="추가할 ChatGPT 계정 별칭" required placeholder="다른 ChatGPT 계정 추가 (별칭 예: 개인 Plus)" style="flex:1;min-width:180px" />
         <button type="submit">+ 계정 추가</button>
       </form>
     </section>
@@ -186,11 +202,11 @@
         <div class="row" style="justify-content:space-between">
           <b style="font-size:13px" id="insightsTitle">Dot 정보</b>
           <div class="row" style="gap:4px">
-            <button type="button" id="btnReloadInsights" title="다시 확인">새로고침</button>
+            <button type="button" id="btnReloadInsights" title="Dot 정보 다시 확인">정보 갱신</button>
             <button type="button" id="btnCloseInsights" aria-label="닫기" title="닫기">✕</button>
           </div>
         </div>
-        <div class="grid" id="insightsGrid"><div class="muted">불러오는 중…</div></div>
+        <details id="dotDetails"><summary>연결된 PC · 자동화 · 대화</summary><div class="grid" id="insightsGrid"><div class="muted">불러오는 중…</div></div></details>
         <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px" id="relayBox">
           <div class="row" style="justify-content:space-between">
             <b style="font-size:12.5px">Pickle 양방향 릴레이</b>
@@ -217,13 +233,13 @@
       <div class="chat-hd">
         <div class="row" style="gap:8px">
           <span id="curDotAvSlot"></span>
-          <b id="curDotTitle">Dot 불러오는 중…</b>
+          <h1 id="curDotTitle">Dot 불러오는 중…</h1>
           <span class="badge ok" id="curDotStatus" hidden>활성</span>
         </div>
         <span class="muted" id="toastMsg" role="status"></span>
       </div>
 
-      <div class="chat-feed" id="chatFeed">
+      <div class="chat-feed" id="chatFeed" role="region" aria-labelledby="curDotTitle" tabindex="0">
         <div class="empty">대화를 불러오는 중…</div>
       </div>
 
@@ -243,13 +259,13 @@
             <span style="font-weight:700;font-size:14px">@</span>
           </button>
           <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
-          <textarea id="msgInput" rows="1" placeholder="메시지 입력…"></textarea>
+          <textarea id="msgInput" aria-label="메시지 입력" rows="1" placeholder="메시지 입력…"></textarea>
           <button type="button" class="primary" id="btnSend" style="height:36px">보내기</button>
         </div>
       </div>
       </section>
     </div>
-  </div>
+  </main>
 
   <script>
     const qs = new URLSearchParams(location.search);
@@ -515,6 +531,7 @@
 
       const accounts = st.accounts || [];
       const sel = document.getElementById('selAccount');
+      sel.hidden = !accounts.length;
       const prev = sel.value || localStorage.getItem('dots.view.account');
       const rawDef = accounts.find((a) => a.isDefault) || accounts[0];
       const def = rawDef?.hasAuth ? rawDef : (accounts.find((a) => a.hasAuth) || rawDef);
@@ -534,7 +551,7 @@
         const av = d.avatarUrl
           ? `<img class="dot-av" src="${esc(d.avatarUrl)}" alt="" />`
           : `<span class="dot-av">${esc(d.name.slice(0, 1).toUpperCase())}</span>`;
-        return `<button type="button" class="dot-card${d.id === selectedDotId ? ' active' : ''}" data-dot-id="${esc(d.id)}">${av}<b>${esc(d.name)}</b></button>`;
+        return `<button type="button" class="dot-card${d.id === selectedDotId ? ' active' : ''}" data-dot-id="${esc(d.id)}" aria-pressed="${d.id === selectedDotId}">${av}<b>${esc(d.name)}</b></button>`;
       }).join('');
       strip.querySelectorAll('[data-dot-id]').forEach((btn) => {
         btn.onclick = () => {
@@ -577,7 +594,7 @@
           ? (dot.avatarUrl ? `<img class="dot-av" src="${esc(dot.avatarUrl)}" alt="" />` : `<span class="dot-av">${esc(dot.name.slice(0, 1).toUpperCase())}</span>`)
           : '';
       }
-      document.getElementById('curDotTitle').textContent = dot ? dot.name : 'Dot 없음';
+      document.getElementById('curDotTitle').textContent = dot ? [currentAccount()?.label, dot.name].filter(Boolean).join(' · ') : 'Dot 없음';
       const stBadge = document.getElementById('curDotStatus');
       if (dot) { stBadge.hidden = false; stBadge.textContent = dot.status === 'paused' ? '일시정지' : '활성'; }
       else stBadge.hidden = true;
@@ -702,7 +719,20 @@
       if (!acc || !acc.hasAuth) {
         dots = []; selectedDotId = ''; lastMsgSig = '';
         renderDotStrip();
-        document.getElementById('chatFeed').innerHTML = '<div class="empty">로그인이 필요합니다. 상단 [로그인하기]를 눌러주세요.</div>';
+        document.getElementById('curDotTitle').textContent = acc ? '로그인 필요' : '연결된 계정 없음';
+        document.getElementById('curDotAvSlot').replaceChildren();
+        document.getElementById('curDotStatus').hidden = true;
+        const feed = document.getElementById('chatFeed');
+        feed.innerHTML = acc ? '<div class="empty">상단의 로그인하기를 눌러 계정을 연결하세요.</div>' :
+          '<div class="empty">먼저 ChatGPT 계정을 연결하세요.<br><button type="button">연결 설정에서 계정 추가</button></div>';
+        if (!acc) feed.querySelector('button').onclick = () => {
+          const section = document.getElementById('settingsPanel');
+          section.classList.remove('float-hide');
+          section.hidden = false;
+          document.getElementById('btnToggleSettings').classList.remove('float-hide');
+          document.getElementById('btnToggleSettings').setAttribute('aria-expanded','true');
+          document.getElementById('accLabel').focus();
+        };
         return;
       }
       try {
@@ -1219,25 +1249,34 @@
         const info = await api('/api/dots/sessions');
         const url = info.bridge?.url || 'http://127.0.0.1:7794';
         await navigator.clipboard.writeText('curl -s ' + url + '/guide.txt');
-        toast('???? ??? ??????.');
-      } catch (error) { toast('?? ?? ? ' + error.message); }
+        toast('연결 명령을 복사했습니다.');
+      } catch (error) { toast('연결 명령 복사 실패 · ' + error.message); }
     };
-    document.getElementById('btnCopyDotGuide').onclick = async () => {
-      const r = await api('/api/dots/guide');
-      await navigator.clipboard.writeText(r.guide || '');
-      toast('Dot 연동 기본 지침을 복사했습니다.');
-    };
-    document.getElementById('btnSendDotGuide').onclick = async () => {
-      const acc = currentAccount();
-      const dot = currentDot();
-      if (!acc || !dot) return toast('계정과 Dot을 먼저 선택하세요.');
-      const r = await api('/api/dots/guide');
-      const result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: r.guide, internal: true, includeHubSessions: false } });
-      if (result.guideVersion === guideVersion && r.guideVersion === guideVersion) rememberGuide(guideKey(acc, dot));
-      toast(`${dot.name}에 Hub 연동 기본 지침을 1회 전송했습니다.`);
-      startFastReplyPoll();
-    };
-
+    async function useGuide(send) {
+      const acc = currentAccount(), dot = currentDot();
+      const button = document.getElementById(send ? 'btnSendDotGuide' : 'btnCopyDotGuide');
+      if (button.disabled) return;
+      if (send && (!acc?.hasAuth || !dot)) return toast('로그인한 계정과 Dot을 먼저 선택하세요.');
+      if (send && !confirm(`${acc.label} · ${dot.name}에 Hub 연동 지침을 한 번 전송할까요?`)) return;
+      button.disabled = true;
+      try {
+        const r = await api('/api/dots/guide');
+        if (!r.guide) throw Error('연동 지침을 불러올 수 없습니다.');
+        if (!send) {
+          await navigator.clipboard.writeText(r.guide);
+          return toast('Dot 연동 지침을 복사했습니다.');
+        }
+        if (currentAccount()?.id !== acc.id || currentDot()?.id !== dot.id) return toast('선택한 대상이 바뀌어 전송하지 않았습니다.');
+        const result = await api('/api/dots/send', { method:'POST', body:{codexHome:acc.codexHome, dotId:dot.id, message:r.guide, internal:true, includeHubSessions:false} });
+        if (result.guideVersion === guideVersion && r.guideVersion === guideVersion) rememberGuide(guideKey(acc, dot));
+        toast(`${dot.name}에 Hub 연동 기본 지침을 1회 전송했습니다.`);
+        startFastReplyPoll();
+      } catch (e) {
+        toast((send ? '전송 결과를 확인하지 못했습니다. 대화를 먼저 확인하세요. ' : '연동 지침 복사 실패 · ') + e.message);
+      } finally { button.disabled = false; }
+    }
+    document.getElementById('btnCopyDotGuide').onclick = () => useGuide(false);
+    document.getElementById('btnSendDotGuide').onclick = () => useGuide(true);
     async function boot() {
       try {
         const st = await api('/api/dots/status');
@@ -1290,6 +1329,7 @@
         const r = await api('/api/dots/insights', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot?.id || '' } });
         if (activityKey(acc, dot) !== activityKey(currentAccount(), currentDot())) return;
         insightsLoadedFor = key;
+        document.getElementById('insightsTitle').textContent = [dot?.name || 'Dot 정보', dot?.status === 'paused' ? '일시정지' : dot?.status === 'active' ? '활성' : '', new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) + ' 확인'].filter(Boolean).join(' · ');
         const unwrap = (d) => (d && typeof d === 'object' && 'body' in d ? d.body : d);
         const listFmt = (raw, emptyMsg) => {
           const d = unwrap(raw);
@@ -1327,6 +1367,8 @@
       const btn = document.getElementById('btnToggleInsights');
       p.hidden = !open;
       btn?.classList.toggle('active', open);
+      btn?.setAttribute('aria-expanded',String(open));
+      if (open && !document.getElementById('settingsPanel').hidden) document.getElementById('btnToggleSettings').click();
       if (open) loadInsights(false);
       if (isFloatMode) {
         try { window.parent?.postMessage({ type: 'dots:insights-toggle', open }, location.origin); } catch {}
@@ -1341,6 +1383,8 @@
     document.getElementById('btnToggleSettings').onclick = () => {
       const p = document.getElementById('settingsPanel');
       p.hidden = !p.hidden;
+      document.getElementById('btnToggleSettings').setAttribute('aria-expanded', String(!p.hidden));
+      if (!p.hidden) setInsightsOpen(false);
     };
     document.getElementById('btnRefresh').onclick = boot;
     document.getElementById('btnLogin').onclick = async () => {

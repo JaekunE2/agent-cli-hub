@@ -1,7 +1,28 @@
-function mountTaskVerification(host, project, task) {
-  mountBehaviorVerification(host, '/api/projects/behavior-verification', { project, task });
+function projectProofLabel(status) {
+  const label = {pass:'통과',fail:'실패',unknown:'미확인',running:'실행 중'}[status];
+  return label ? '동작 검증 · ' + label : '';
 }
-
+function mountTaskVerification(host, project, task) {
+  const area = host.closest('.drw-panel');
+  const version = project.scope?.version;
+  const context = {projectVersion:task.version || '', taskStartedAt:task.lastRun?.startedAt || 0,
+    attempt:task.lastRun?.apiAttemptId || task.lastRun?.fileRunId || task.lastRun?.termId || '',
+    versionCreatedAt:version?.createdAt || 0, completedCommit:version?.completedCommit || ''};
+  const run = context.taskStartedAt && new Date(context.taskStartedAt).toLocaleString(uiLocale());
+  const label = [task.title,context.projectVersion ? `v${context.projectVersion}` : '기본 작업',run || '시작 시각 없음'].join(' · ');
+  const ready = mountBehaviorVerification(host,'/api/projects/behavior-verification',{project:project.id,task:task.id},null,label,context);
+  const evidence = area?.querySelector('[data-open-evidence]');
+  host.openEvidence = async () => {
+    await ready;
+    if (!host.isConnected) return;
+    const target = host.querySelector('[data-behavior-runs] details') || host.querySelector('[data-new-behavior]');
+    if (target) {
+      target.open = true;
+      target.querySelector('summary').focus();
+    } else host.scrollIntoView({block:'nearest'});
+  };
+  if (evidence) evidence.onclick = host.openEvidence;
+}
 function openSessionVerification(sid, scheduleRunId) {
   if (!sid) { toast('대화가 연결된 후 검증을 열 수 있습니다.'); return; }
   const drawer = openDrawer({ title: '동작 검증', focus: true, bodyHTML: '<section data-session-verification></section>' });
@@ -9,19 +30,86 @@ function openSessionVerification(sid, scheduleRunId) {
   mountBehaviorVerification($('[data-session-verification]', drawer), '/api/transcript/behavior-verification', scope);
 }
 
-function mountBehaviorVerification(host, endpoint, scope) {
+function bindVerificationInput(form, scope, isRunning) {
+  const picker = $('[data-test-options]',form);
+  const path = form.elements.path;
+  const field = form.elements.behavior;
+  const note = $('[data-path-feedback]',form);
+  const submit = $('button',form);
+  const details = form.closest('details');
+  let files = [], revision = 0, timer;
+  const notify = (text,valid=false) => {
+    note.textContent = text;
+    path.setCustomValidity(valid ? '' : text);
+    submit.disabled = !valid || !field.value.trim() || isRunning();
+  };
+  function check() {
+    clearTimeout(timer);
+    const token = ++revision;
+    const file = path.value.replaceAll('\\','/');
+    if (!file) return notify('먼저 테스트 파일을 선택하거나 경로를 입력하세요.');
+    if (!/\.test\.[cm]?js$/i.test(file) || /(?:^\/|:|[\x00-\x1f])/.test(file)) {
+      return notify('작업 폴더 안의 .test.js, .test.cjs, .test.mjs 상대 경로만 지원합니다.');
+    }
+    if (files.includes(file)) return notify('테스트 파일 확인됨',true);
+    notify('파일 확인 중…');
+    timer = setTimeout(async () => {
+      if (!form.isConnected) return;
+      try {
+        const r = await previewRequest({...scope,op:'test-files',path:file});
+        if (token !== revision) return;
+        const found = r.valid || r.files?.includes(file);
+        if (found) notify('테스트 파일 확인됨',true);
+        else if (Array.isArray(r.files) && (r.files.length >= 100 || !/^(?:(?:test|tests)\/)?[^/]+$/.test(file))) {
+          notify('목록 밖의 경로입니다. 실행 직전에 한 번 더 확인합니다.',true);
+        } else notify('작업 폴더에서 테스트 파일을 찾지 못했습니다.');
+      } catch(e) { if (token === revision) notify(e.message); }
+    },250);
+  }
+  field.oninput = () => { submit.disabled = isRunning() || !field.value.trim() || !path.validity.valid; };
+  path.oninput = () => { picker.value = ''; check(); };
+  picker.onchange = () => {
+    path.value = picker.value;
+    path.parentElement.hidden = !!picker.value;
+    if (!picker.value) path.focus();
+    check();
+  };
+  details.ontoggle = async () => {
+    if (!details.open) return;
+    check();
+    try {
+      const result = await previewRequest({...scope,op:'test-files'});
+      if (!form.isConnected || !details.open) return;
+      files = result.files || [];
+      picker.replaceChildren(new Option('직접 입력',''),...files.map(file=>new Option(file,file)));
+      picker.value = files.includes(path.value) ? path.value : '';
+      picker.parentElement.hidden = files.length === 0;
+      path.parentElement.hidden = !!picker.value;
+      check();
+    } catch {
+      picker.parentElement.hidden = true;
+      path.parentElement.hidden = false;
+    }
+  };
+  return check;
+}
+
+function mountBehaviorVerification(host, endpoint, scope, selectedRun, title, taskScope) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   host.innerHTML = `<div class="drw-lbl">사용자 동작 검증</div>
+    ${taskScope ? '<strong data-behavior-scope>'+esc(title)+'</strong><span class="ums" data-behavior-summary></span>' : ''}
     ${local ? `<div class="review-controls"><button type="button" class="btn-sm" data-preview-lab>화면 실행 및 검증</button>
       <button type="button" class="btn-sm" data-screen-history hidden>화면 검증 기록</button></div>
-      <p class="ums">화면 결과 저장을 켜고 PC·모바일에서 재생하면 결과가 여기에 남습니다.</p>
+      <p class="ums">화면 실행은 PC·모바일에서 보이는 결과를 확인합니다. 화면 결과 저장을 켜면 검증 기록에 남습니다.</p>
+      <p class="ums">반복 검증은 테스트 파일을 실행합니다. 최근 결과에서 같은 검증을 다시 실행할 수 있습니다.</p>
       <details data-new-behavior><summary>새 동작 검증</summary>
       <p class="ums">작업 폴더에 있는 .test.js, .test.cjs 또는 .test.mjs 파일을 실행하면 기록이 추가됩니다. 기대 동작은 기록 제목이며 실제 판정은 테스트 코드가 합니다.</p>
       <form class="review-controls">
-        <label>기대 동작<input name="behavior" required maxlength="500" placeholder="저장 후 새로고침해도 값이 유지됨"></label>
         <label hidden>테스트 파일 선택<select data-test-options></select></label>
         <label>작업 폴더의 테스트 파일<input name="path" required maxlength="260" placeholder="tests/save.test.js"></label>
-        <button class="btn-sm" type="submit">검증 실행</button>
+        <span class="ums" role="status" data-path-feedback></span>
+        <label>기대 동작 (기록 제목)<input name="behavior" required maxlength="500" placeholder="저장 후 새로고침해도 값이 유지됨"></label>
+        <button class="btn-sm" type="submit" disabled>검증 실행</button>
       </form></details>` : '<p class="ums">Hub가 설치된 PC에서 검증을 실행하세요. 여기서는 테스트 이력을 확인할 수 있습니다.</p>'}
     <details class="behavior-help"><summary>기록은 언제 추가되나요?</summary>
       <p>앱이나 대화를 열거나 일반 작업을 완료해도 검증 기록은 생기지 않습니다. 검증 실행을 누르면 테스트를 시작하고 통과·실패·확인 불가로 표시합니다.</p>
@@ -40,69 +128,62 @@ function mountBehaviorVerification(host, endpoint, scope) {
     const refresh = async () => {
       if (!host.isConnected || typeof previewRequest !== 'function') return;
       try {
-        const {reports} = await previewRequest({...screenScope,op:'history'});
+        const {reports,total,resumable} = await previewRequest({...screenScope,op:'history'});
         const latest = reports?.[0];
-        history.hidden = !latest;
-        if (latest) history.textContent = '화면 검증 기록' + ' (' + reports.length + ') · ' + (latest.passed ? '통과' : '실패');
+        history.hidden = !latest && !resumable?.length;
+        if (resumable?.length) history.textContent='미리보기 이어서 열기';
+        else if (latest) history.textContent = '화면 검증 기록' + ' (' + (total ?? reports.length) + ') · ' + (latest.videoOnly ? '녹화' : latest.passed ? '통과' : '실패');
       } catch { history.hidden = true; }
     };
     if (typeof openPreviewLab === 'function') {
-      button.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh});
-      history.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh, history:true});
+      button.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh, title});
+      history.onclick = () => openPreviewLab(screenScope, [], null, null, {onClose:refresh, history:true, title});
       void refresh();
     } else button.remove();
   }
   const items = $('[data-behavior-runs]', host), status = $('[data-behavior-status]', host);
   const form = $('form', host);
-  if (form) {
-    const details = form.closest('details');
-    const picker = $('[data-test-options]',form);
-    const path = form.elements.path;
-    let revision = 0;
-    details.ontoggle = async () => {
-      const request = ++revision;
-      if (!details.open || typeof previewRequest !== 'function') return;
-      try {
-        const {files} = await previewRequest({...scope,op:'test-files'});
-        if (request !== revision || !form.isConnected) return;
-        if (!files?.length) {
-          picker.parentElement.hidden = true;
-          path.parentElement.hidden = false;
-          return;
-        }
-        picker.replaceChildren(new Option('직접 입력',''), ...files.map(file=>new Option(file,file)));
-        picker.value = files.includes(path.value) ? path.value : '';
-        picker.parentElement.hidden = false;
-        path.parentElement.hidden = !!picker.value;
-        path.oninput = () => { picker.value = ''; };
-        picker.onchange = () => {
-          path.value = picker.value;
-          path.parentElement.hidden = !!picker.value;
-          if (!picker.value) path.focus();
-        };
-      } catch { picker.parentElement.hidden = true; path.parentElement.hidden = false; }
-    };
-  }
   let running = false;
+  const check = form && bindVerificationInput(form, scope, () => running);
   const label = run => ({ pass: '통과', fail: '실패', running: '실행 중', unknown: '확인 불가' })[run.status];
   async function load() {
-    const { runs } = await api(endpoint + '?' + new URLSearchParams(scope), { requireOk: true });
+    const { runs, taskScope: current, behavior } = await api(endpoint + '?' + new URLSearchParams(scope), { requireOk: true });
     if (!host.isConnected) return;
+    if (taskScope) {
+      if (current && Object.keys(taskScope).some(k => current[k] !== taskScope[k])) {
+        items.textContent = '작업 실행 또는 버전이 변경됐습니다. 카드를 다시 여세요.';
+        if (form) form.hidden = true;
+        return;
+      }
+      const summary = projectProofLabel(behavior);
+      $('[data-behavior-summary]',host).textContent = summary;
+      if (summary && state.sel.id === scope.project) {
+        const proof = [...document.querySelectorAll('[data-task] [data-task-proof]')].find(b => b.closest('[data-task]').dataset.task === scope.task);
+        if (proof && runs.length) { proof.textContent = summary; proof.hidden = false; }
+      }
+    }
     const behaviorRuns = runs.filter(run => run.kind === 'behavior');
     const latest = behaviorRuns.filter((run, i) => behaviorRuns.findIndex(row => row.group === run.group) === i);
+    if (selectedRun) latest.sort((a,b) => Number(b.scheduleRunId === selectedRun) - Number(a.scheduleRunId === selectedRun));
     if (!running && latest.some(run => run.status === 'running')) setTimeout(() => {
       if (host.isConnected) void load().catch(error => { status.textContent = error.message; });
     }, 2500);
-    items.innerHTML = latest.map(run => `<div class="chat-work-observations">
-      <small class="muted">${run.automatic ? '예약 후 자동 검증' : '테스트 파일'} · ${esc(new Date(run.createdAt).toLocaleString(uiLocale()))}</small><br>
-      <strong>${esc(run.criteria.behavior)}</strong> <span class="badge ${run.status === 'pass' ? 'ok' : run.status === 'fail' ? 'lim' : 'warn'}">${label(run)}</span>
+    const older = run => taskScope && (run.older || run.createdAt < Math.max(taskScope.taskStartedAt,taskScope.versionCreatedAt));
+    if (taskScope) latest.sort((a,b) => Number(older(a)) - Number(older(b)));
+    const expanded = new Set([...items.querySelectorAll('details[open]')].map(d=>d.parentElement.dataset.runGroup));
+    const focus = items.contains(document.activeElement) && document.activeElement.closest('[data-run-group]')?.dataset.runGroup;
+    items.innerHTML = latest.map(run => `<div class="chat-work-observations" data-run-group="${esc(run.group)}"${older(run) ? ' data-older' : ''}>
+      <small class="muted">${selectedRun && run.scheduleRunId === selectedRun ? '선택한 예약 · ' : ''}${run.automatic ? '예약 후 자동 검증' : '테스트 파일'} · ${esc(new Date(run.createdAt).toLocaleString(uiLocale()))}</small><br>
+      ${older(run) ? '<small class="ums">이전 실행 · 현재 판정 제외</small> ' : ''}
+      <strong>${esc(run.criteria.behavior)}</strong> <span class="badge ${older(run) ? '' : run.status === 'pass' ? 'ok' : run.status === 'fail' ? 'lim' : 'warn'}">${label(run)}</span>
       ${local && run.status !== 'running' ? `<button type="button" class="ghost btn-sm" data-behavior-repeat="${esc(run.id)}" data-verification-schedule="${esc(run.scheduleRunId || '')}">같은 검증 실행</button>` : ''}
       ${scope.project && run.status === 'fail' ? `<button type="button" class="ghost btn-sm" data-behavior-fix="${esc(run.id)}">이 실패 수정 요청</button>` : ''}
       ${run.status === 'fail' && run.evidence?.failedChecks?.length ? `<ul>${run.evidence.failedChecks.map(name => `<li>${esc(name)}</li>`).join('')}</ul>` : ''}
-      <details><summary>검증 실행 이력</summary>${behaviorRuns.filter(row => row.group === run.group && row.status !== 'running').map(row =>
-        `<p>${esc(new Date(row.createdAt).toLocaleString(uiLocale()))} · ${label(row)} · ${row.commit ? `<code title="${esc(row.commit)}">${esc(row.commit.slice(0, 8))}</code>` : '작업 폴더 기준'}</p>
+      <details${expanded.has(run.group) ? ' open' : ''}><summary>검증 실행 이력</summary>${behaviorRuns.filter(row => row.group === run.group && row.status !== 'running').map(row =>
+        `<p>${older(row) ? '이전 실행 · ' : ''}${esc(new Date(row.createdAt).toLocaleString(uiLocale()))} · ${label(row)} · ${row.commit ? `<code title="${esc(row.commit)}">${esc(row.commit.slice(0, 8))}</code>` : '작업 폴더 기준'}</p>
           <p><code title="${esc(row.version)}">${esc(row.evidence?.command || row.path)}</code>${Number.isInteger(row.evidence?.exitCode) ? ` · 종료 코드 ${row.evidence.exitCode}` : ''}</p>
           ${row.evidence?.summary ? `<pre class="mdpre">${esc(row.evidence.summary)}</pre>` : ''}`).join('')}</details></div>`).join('');
+    if (focus) [...items.children].find(el => el.dataset.runGroup === focus)?.querySelector('summary')?.focus({preventScroll:true});
     if (!latest.length) items.textContent = '아직 테스트 파일 실행 이력이 없습니다.';
     for (const button of items.querySelectorAll('[data-behavior-fix]')) {
       const run = latest.find(row => row.id === button.dataset.behaviorFix);
@@ -125,14 +206,14 @@ function mountBehaviorVerification(host, endpoint, scope) {
     if (form) $('button', form).disabled = true;
     status.textContent = '검증 실행 중…';
     try {
-      await api(endpoint, { method: 'POST', requireOk: true, body: { ...scope, ...input } });
+      await api(endpoint, { method: 'POST', requireOk: true, body: { ...scope, ...input, ...(taskScope && {taskScope}) } });
       await load();
       status.textContent = '';
       void refreshOverview();
     } catch (error) { status.textContent = error.message; }
     finally {
       running = false;
-      if (form) $('button', form).disabled = false;
+      if (form) check();
     }
   }
   items.onclick = event => {
@@ -144,9 +225,9 @@ function mountBehaviorVerification(host, endpoint, scope) {
   };
   if (form) form.onsubmit = event => {
     event.preventDefault();
-    void execute(Object.fromEntries(new FormData(form)));
+    if (!$('button',form).disabled) void execute(Object.fromEntries(new FormData(form)));
   };
-  void load().catch(error => {
+  return load().catch(error => {
     if (scope.appId && error.status === 404) {
       host.textContent = '앱 검증을 불러오지 못했습니다. 앱 등록 상태와 Hub 서버 업데이트를 확인하세요.';
     } else status.textContent = error.message;

@@ -359,15 +359,15 @@ function attachFileInput(el, insert, cwd, opts = {}) {
     for (let i = 0; i < total; i++) {
       if (entries[i]?.isDirectory) {
         const r = await dirToPath(entries[i], cwd).catch(() => null);
-        if (r?.path) paths.push(quotePath(r.path));
+        if (r?.path) paths.push(r.path);
         else toast(`폴더 경로를 자동으로 찾지 못했습니다 (${entries[i].name})`);
         continue;
       }
       if (!files[i]) continue;
       const p = await fileToPath(files[i], cwd).catch(() => null);
-      if (p) paths.push(quotePath(p));
+      if (p) paths.push(p);
     }
-    if (paths.length && insert) insert(paths.join(' ') + ' ');
+    if (paths.length) el.dispatchEvent(new CustomEvent('hub-file-paths', { detail: { paths } }));
   };
   const onDragHighlight = (e) => {
     if (hasDragType(e.dataTransfer, 'Files') || hasDragType(e.dataTransfer, 'application/x-hub-path')) {
@@ -748,13 +748,14 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
   for (const row of rows) {
     const cardState = row.previous?._chatArtifactState;
     if (row.bubble && cardState?.scope === scope && cardState.output === row.output) {
-      (row.outcome || row.bubble).after(row.previous);
+      const anchor = row.outcome || row.bubble;
+      if (anchor.nextElementSibling !== row.previous) anchor.after(row.previous);
       row.bubble._chatArtifactPaths = cardState.paths;
     } else row.previous = null;
   }
   const items = await loadChatArtifactItems(sid, termId).catch(() => null);
   if (!items) return;
-  const stick = scroller?.isConnected && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const stick = scroller?.isConnected && ChatFeed.atEnd(scroller) && !scroller._editingPrompt?.();
   let layoutChanged = false;
   for (const { bubble, output, observation, outcome, latest, request, verification, previous } of rows) {
     if (!bubble?.isConnected) continue;
@@ -867,7 +868,12 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
       frame.title = 'HTML 정적 미리보기';
       frame.setAttribute('sandbox', '');
       frame.src = url;
-      content.replaceChildren(frame);
+      const note = document.createElement('button');
+      note.className = 'btn-sm ghost chat-static-open';
+      note.type = 'button';
+      note.textContent = '정적 미리보기 · 전체 보기에서 열기';
+      note.onclick = () => card.querySelector('.chat-result-expand').click();
+      content.replaceChildren(note,frame);
     } else if (item.kind === 'text' || item.kind === 'markdown') {
       content.textContent = '불러오는 중…';
       try {
@@ -959,7 +965,7 @@ function pickArtifact(onPath) {
     seenSids.add(sid);
     return { v: 's:' + sid, label: `터미널 t:${t.id} · ${termLabel(t)}`, cur: state.sel.kind === 'term' && String(state.sel.id) === String(t.id) };
   });
-  const recentSources = state.recent.filter((r) => r.sessionId && !seenSids.has(r.sessionId)).slice(0, 15).map((r) => ({
+  const recentSources = visibleRecentSessions().filter((r) => r.sessionId && !seenSids.has(r.sessionId)).slice(0, 15).map((r) => ({
     v: 's:' + r.sessionId,
     label: `최근 · ${(r.title || r.firstPrompt || r.sessionId).slice(0, 42)}`,
     cur: false,
@@ -1003,7 +1009,6 @@ function pickArtifact(onPath) {
   paint();
 }
 
-let artShowAll = false;
 // time order with day headers (오늘 / 어제 / 9월 25일 (목)); newest or oldest first, remembered per viewer
 let artOrder = 'new';
 let artGroup = 'time'; // 'time' | 'folder'
@@ -1013,7 +1018,7 @@ try {
 } catch {}
 const LIBREOFFICE_INSTALL_CMD = 'winget install --id TheDocumentFoundation.LibreOffice -e';
 const LIBREOFFICE_DOWNLOAD_URL = 'https://www.libreoffice.org/download/download-libreoffice/';
-const artOrderSel = () => `<select id="artOrder" title="정렬"><option value="new" ${artOrder === 'new' ? 'selected' : ''}>최신순</option><option value="old" ${artOrder === 'old' ? 'selected' : ''}>오래된순</option></select>`;
+const artOrderSel = () => `<select id="artOrder" aria-label="정렬" title="정렬"><option value="new" ${artOrder === 'new' ? 'selected' : ''}>최신순</option><option value="old" ${artOrder === 'old' ? 'selected' : ''}>오래된순</option></select>`;
 function bindArtOrder(repaint) {
   const el = $('#artOrder');
   if (el) el.onchange = (e) => { artOrder = e.target.value; try { localStorage.setItem('ccd.artOrder', artOrder); } catch {} repaint(); };
@@ -1161,19 +1166,30 @@ window.ACH_ARTIFACT_MENU = {
   openFolder: openArtifactFolder,
   openNative: openArtifactNative,
 };
-async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
+async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source = null) {
   if (!host) return;
   host.innerHTML = '<div class="empty" style="padding:20px">산출물 찾는 중…</div>';
-  let query = '';
-  let showCards = false;
-  let autoExpanded = false;
+  const filterKey = `art-view:${sid || 'term:' + termId}`;
+  let {query = '', showCards = false, artShowAll = false, pinnedOnly = false} = ChatFeed.position(filterKey) || {};
+  let optionsOpen = false, snapshot = null, paintId = 0;
+  let autoExpanded = artShowAll;
   let selecting = false;
   const selected = new Set();
   const target = artifactChatTarget();
-  const paint = async () => {
-    const r = await api(`/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`).catch((e) => ({ error: e.message }));
-    if (gen !== viewGen || !host.isConnected) return;
-    if (r.error) { host.innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }
+  const paint = async (fresh = false) => {
+    const seq = ++paintId;
+    const url = `/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}&details=1`;
+    const r = snapshot && !fresh ? snapshot : await api(url + (fresh ? '&fresh=1' : ''),{requireOk:true}).catch((e) => ({ error: e.message }));
+    if (seq !== paintId || gen !== viewGen || !host.isConnected) return;
+    if (r.error) {
+      if (snapshot) return toast(r.error,5000,'danger');
+      host.innerHTML = `<div class="err">${esc(r.error)} <button class="btn-sm">다시 확인</button></div>`;
+      $('button',host).onclick = () => paint(true);
+      return;
+    }
+    snapshot = r;
+    const active = host.contains(document.activeElement) ? document.activeElement : null;
+    const top = $('.session-artifacts',host)?.scrollTop || 0;
     const all = r.items || [];
     const available = new Set(all.map(item => item.path));
     for (const file of selected) if (!available.has(file)) selected.delete(file);
@@ -1186,29 +1202,62 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
     const card = ([it, i]) => {
       const location = String(it.path || '').split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join('/');
       const issueBadge = artifactPreviewIssueBadge(it);
-      return `<div class="acard" data-ai="${i}">
-        ${target ? `<input class="artifact-select" type="checkbox" data-art-choose aria-label="질문에 첨부할 파일 선택" title="${esc(it.title || it.name)}"${selecting ? '' : ' hidden'}${selected.has(it.path) ? ' checked' : ''}>` : ''}
+      const stamp = ms => new Date(ms).toLocaleString(uiLocale());
+      const history = state.sel.kind === 'recent';
+      const found = it.source === 'pinned';
+      const later = it.linkedAt && it.mtime > it.linkedAt + 1000;
+      const thumb = it.kind === 'image';
+      const timeInfo = history ? `<span class="art-stamp">${it.linkedAt ? `${found ? '지정' : '기록 연결'} ${esc(stamp(it.linkedAt))}` : '기록 연결 시각 미제공'}</span>
+        <span class="art-stamp">현재 파일 수정 ${esc(stamp(it.mtime))}${later ? ' · 연결 후 변경' : ''}</span>` : '';
+      return `<div class="acard${thumb ? '' : ' art-compact'}" data-ai="${i}">
+        ${target ? `<input class="artifact-select" type="checkbox" data-art-choose aria-label="${esc(it.title || it.name)} 선택"${selecting ? '' : ' hidden'}${selected.has(it.path) ? ' checked' : ''}>` : ''}
         <button class="artifact-open" type="button">
-        <span class="athumb">${it.kind === 'image' ? `<img loading="lazy" src="${artUrl(sid, it.path, termId)}" alt="">` : `<span>${ART_ICON[it.kind] || ART_ICON.file}</span>`}</span>
-        <span class="ameta"><b title="${esc(it.path)}">${esc(it.title || it.name)}</b>
-          <span class="artifact-location" title="${esc(it.path)}">${esc(location)}</span>
-          <span class="ums">${esc(it.ext.toUpperCase())} · ${fmtSize(it.size)} · ${relTime(it.mtime)}${it.source === 'pinned' ? ' · 지정됨' : ''}${issueBadge ? ` ${issueBadge}` : ''}</span></span></button></div>`;
+          <span class="athumb">${thumb ? `<img loading="lazy" src="${artUrl(sid, it.path, termId)}" alt="">` : `<span>${ART_ICON[it.kind] || ART_ICON.file}</span>`}</span>
+          <span class="ameta"><b title="${esc(it.path)}">${esc(it.title || it.name)}</b>
+            <span class="artifact-location" title="${esc(it.path)}">${esc(location)}</span>
+            <span class="ums"><span class="art-origin">${found ? '★ 지정' : '◇ 자동'}</span> · ${esc(it.ext.toUpperCase())} · ${fmtSize(it.size)}${history ? '' : ' · ' + relTime(it.mtime)}${issueBadge ? ` ${issueBadge}` : ''}</span>
+            ${timeInfo}
+          </span>
+        </button>
+      </div>`;
+
     };
-    host.innerHTML = `<div class="subtoolbar">
-        <div class="seg" role="tablist" aria-label="산출물 범위">
-          <button data-art-scope="main" class="${!artShowAll ? 'on' : ''}">주요 산출물 <span class="seg-cnt">${all.filter((x) => x.main).length}</span></button>
-          <button data-art-scope="all" class="${artShowAll ? 'on' : ''}">전체 파일 <span class="seg-cnt">${all.length}</span></button>
+    const optionTitle = [artGroup === 'folder' ? '폴더별' : '날짜별', artOrder === 'old' ? '오래된순' : '최신순', showCards ? '카드' : '목록', pinnedOnly ? '지정만' : ''].filter(Boolean).join(' · ');
+    const missing = r.missing || [];
+    const toolbar = `<section class="art-tools" aria-label="산출물 도구">
+      <div class="art-line" data-art-standard>
+        <div class="seg" role="tablist" data-keyboard-tabs aria-label="산출물 범위">
+          <button data-art-scope="main" role="tab" aria-selected="${!artShowAll}" tabindex="${artShowAll ? -1 : 0}" class="${!artShowAll ? 'on' : ''}">주요 산출물 <span class="seg-cnt">${mainCount}</span></button>
+          <button data-art-scope="all" role="tab" aria-selected="${artShowAll}" tabindex="${artShowAll ? 0 : -1}" class="${artShowAll ? 'on' : ''}">전체 파일 <span class="seg-cnt">${all.length}</span></button>
         </div>
-        <span class="sp"></span>
-        <input id="artSearch" class="btn-sm" type="search" aria-label="파일명 · 폴더 · 형식 검색" placeholder="파일명 · 폴더 · 형식" value="${esc(query)}">
-        <button class="btn-sm" type="button" id="artGroupBtn" aria-pressed="${artGroup === 'folder'}">폴더별</button>
-        <button class="btn-sm" type="button" id="artLayout" aria-pressed="${showCards}">카드 보기</button>
-        ${target && all.length ? `<button type="button" class="btn-sm" data-art-select aria-pressed="${selecting}">결과 선택</button>
-          <button type="button" class="btn-sm" data-art-all${selecting ? '' : ' hidden'}>표시된 결과 모두 선택</button>
-          <button type="button" class="primary btn-sm" data-art-ask${selecting ? '' : ' hidden'}>선택한 결과에 질문 <span data-art-count></span></button>` : ''}
-        ${artOrderSel()}
-        <button id="artAdd" class="btn-sm">${ICO.plus} 산출물 지정</button>
+        <button id="artAdd" class="btn-sm" aria-label="산출물 지정">${ICO.plus} <span class="art-label">산출물 </span>지정</button>
       </div>
+      ${target && all.length ? `<div class="art-line" data-select-bar hidden>
+        <button type="button" class="btn-sm" data-art-cancel>취소</button>
+        <span data-art-count role="status"></span>
+        <button type="button" class="primary btn-sm" data-art-ask>선택한 결과에 질문</button>
+        <button type="button" class="btn-sm" data-art-all>표시된 결과 모두 선택</button>
+      </div>` : ''}
+      <div class="art-line">
+        <input id="artSearch" class="btn-sm" type="search" aria-label="파일명 · 폴더 · 형식 검색" placeholder="파일명 · 폴더 · 형식" value="${esc(query)}">
+        <button type="button" class="btn-sm" id="artOptions" aria-controls="artOptionsBar" aria-expanded="${optionsOpen}">표시 옵션</button>
+        ${target && all.length ? '<button type="button" class="btn-sm" data-art-select>결과 선택</button>' : ''}
+      </div>
+      <div id="artOptionsBar" class="art-line"${optionsOpen ? '' : ' hidden'}>
+        <button class="btn-sm" type="button" id="artGroupBtn" aria-pressed="${artGroup === 'folder'}">${artGroup === 'folder' ? '묶기 · 폴더별' : '묶기 · 날짜별'}</button>
+        <button class="btn-sm" type="button" id="artLayout" aria-pressed="${showCards}">카드 보기</button>
+        ${artOrderSel()}
+        <label><input type="checkbox" id="artPinned"${pinnedOnly ? ' checked' : ''}> 지정만</label>
+      </div>
+      <div class="art-line art-summary"><span data-art-summary>${optionTitle}</span><span data-art-matches></span>
+        <button type="button" class="ghost btn-sm" data-art-refresh aria-label="파일 다시 확인" title="파일 다시 확인">${ICO.refresh}</button>
+      </div>
+    </section>`;
+    const lost = missing.length ? `<details class="art-missing"><summary>원래 경로에서 확인할 수 없음 · ${missing.length}</summary>
+      <p>이동·삭제했거나 대화에서 경로만 언급한 파일일 수 있습니다.</p>
+      ${missing.map((item,i) => `<div class="art-line"><code>${esc(item.path)}</code><button class="btn-sm" type="button" data-art-find="${i}">다시 찾기</button></div>`).join('')}</details>` : '';
+    const origin = source ? `<p class="console-art"><b>대화 산출물 · ${esc(source.name)}</b> · ${esc(source.cwd || '기준 폴더 미확인')}</p>` : '';
+    host.innerHTML = `${origin}${toolbar}${lost}
       <div class="rwrap session-artifacts${showCards ? '' : ' artifact-list'}">
       ${items.length ? (artGroup === 'folder' ? artFolderGroups : artTimeline)(items.map((it, i) => [it, i]), card) : `<div class="h-empty-card" style="margin-top:8px"><b>아직 등록된 산출물이 없습니다</b><span class="ums" style="margin:0;max-width:460px">대화에 나온 파일 경로가 자동으로 모이며, 직접 파일을 지정하거나 코드 구조 탭에서 보고서(FLOORPLAN.md)를 저장할 수 있습니다.</span><button type="button" class="primary btn-sm" id="artEmptyAdd" style="margin-top:6px">${ICO.plus} 산출물 지정</button></div>`}</div>`;
     bindArtOrder(paint);
@@ -1217,22 +1266,24 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
     const selectAll = $('[data-art-all]', host);
     const syncSelection = () => {
       if (!askSelected) return;
-      selectResults.setAttribute('aria-pressed', String(selecting));
-      askSelected.hidden = !selecting;
-      selectAll.hidden = !selecting;
+      selectResults.hidden = selecting;
+      $('[data-art-standard]',host).hidden = selecting;
+      $('[data-select-bar]',host).hidden = !selecting;
       askSelected.disabled = !selected.size;
-      $('[data-art-count]', askSelected).textContent = `(${selected.size})`;
+      const visible = [...host.querySelectorAll('[data-ai]:not([hidden])')].map(row => items[Number(row.dataset.ai)].path);
+      const hidden = selected.size - visible.filter(path => selected.has(path)).length;
+      $('[data-art-count]',host).textContent = `선택 ${selected.size}개` + (hidden ? ` · 숨김 ${hidden}개` : '');
+      selectAll.disabled = !visible.length;
+      selectAll.textContent = `표시된 ${visible.length}개 모두 선택`;
       host.querySelectorAll('[data-art-choose]').forEach((box) => {
         box.hidden = !selecting;
         box.checked = selected.has(items[Number(box.closest('[data-ai]').dataset.ai)].path);
       });
     };
     if (selectResults) {
-      selectResults.onclick = () => {
-        selecting = !selecting;
-        if (!selecting) selected.clear();
-        syncSelection();
-      };
+      const cancel = $('[data-art-cancel]',host);
+      selectResults.onclick = () => { selecting = true; syncSelection(); cancel.focus(); };
+      cancel.onclick = () => { selecting = false; selected.clear(); syncSelection(); selectResults.focus(); };
       askSelected.onclick = () => {
         if (askArtifactQuestion(all.filter(item => selected.has(item.path)), target)) {
           selecting = false;
@@ -1260,11 +1311,16 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
       for (const row of rows) {
         const { title, name, path, ext } = items[Number(row.dataset.ai)];
         const label = [title, name, path, ext].join(' ').toLowerCase();
-        row.hidden = !keywords.every((term) => label.includes(term));
+        row.hidden = (pinnedOnly && items[Number(row.dataset.ai)].source !== 'pinned') || !keywords.every((term) => label.includes(term));
       }
       for (const heading of host.querySelectorAll('.session-artifacts .aday')) {
-        heading.hidden = !heading.nextElementSibling.querySelector('[data-ai]:not([hidden])');
+        const count = heading.nextElementSibling.querySelectorAll('[data-ai]:not([hidden])').length;
+        heading.nextElementSibling.hidden = heading.hidden = !count;
+        $('.empty',heading).textContent = `${count}개`;
       }
+      $('[data-art-matches]',host).textContent = `${rows.filter(row => !row.hidden).length} / ${rows.length}`;
+      ChatFeed.remember(filterKey, {query, showCards, artShowAll, pinnedOnly});
+      syncSelection();
       $('#artNoMatch', host).hidden = !rows.length || rows.some((row) => !row.hidden);
     };
     $('.session-artifacts', host).insertAdjacentHTML('beforeend', '<p id="artNoMatch" class="empty" hidden>일치하는 파일이 없습니다</p>');
@@ -1275,29 +1331,36 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view')) {
       e.currentTarget.setAttribute('aria-pressed', String(artGroup === 'folder'));
       paint();
     };
-    $('#artLayout', host).onclick = (e) => {
-      showCards = !showCards;
-      e.currentTarget.setAttribute('aria-pressed', String(showCards));
-      $('.session-artifacts', host).classList.toggle('artifact-list', !showCards);
+    $('#artLayout', host).onclick = () => { showCards = !showCards; paint(); };
+    $('#artOptions', host).onclick = (e) => {
+      optionsOpen = !optionsOpen;
+      e.currentTarget.setAttribute('aria-expanded',String(optionsOpen));
+      $('#artOptionsBar', host).hidden = !optionsOpen;
     };
+    $('#artPinned', host).onchange = e => { pinnedOnly = e.target.checked; paint(); };
+    $('[data-art-refresh]',host).onclick = () => paint(true);
     filterRows();
+    $('.session-artifacts',host).scrollTop = top;
+    if (active?.id) document.getElementById(active.id)?.focus({preventScroll:true});
+    if (active?.dataset.artScope) $('[data-art-scope][aria-selected=true]',host)?.focus();
     host.querySelectorAll('[data-art-scope]').forEach((b) => (b.onclick = () => { artShowAll = b.dataset.artScope === 'all'; paint(); }));
-    $('#artAdd', host).onclick = () => addArtifactDialog(sid, paint);
-    const emptyAdd = $('#artEmptyAdd', host);
-    if (emptyAdd) emptyAdd.onclick = () => addArtifactDialog(sid, paint);
+    const add = (find = '') => addArtifactDialog(sid, () => paint(true), '', {termId, find});
+    host.querySelectorAll('#artAdd,#artEmptyAdd').forEach(b => b.onclick = () => add());
+    host.querySelectorAll('[data-art-find]').forEach(b => b.onclick = () => add(missing[Number(b.dataset.artFind)].name));
     const hideArtifactItem = async (item, btn = null) => {
       if (!item) return;
       if (btn) btn.disabled = true;
       try {
         const r = await api('/api/artifacts/hide', { method: 'POST', body: { session: sid, term: termId, path: item.path } });
         if (r.error) throw new Error(r.error);
-        await paint();
+        await paint(true);
       } catch (err) { toast(err.message, 5000, 'danger'); }
       finally { if (btn) btn.disabled = false; }
     };
     host.querySelectorAll('[data-ai]').forEach((el) => {
       el.onclick = (e) => {
         if (e.target.closest('[data-art-choose]')) return;
+        if (selecting) return $('[data-art-choose]', el).click();
         const item = items[Number(el.dataset.ai)];
         openArtifact(sid, item, artUrl(sid, item.path, termId), target);
       };
@@ -1418,26 +1481,63 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
   return tryUpload();
 }
 
-function addArtifactDialog(sid, done, initialPath = '') {
-  const term = state.sel.kind === 'term' ? state.sel.id : '';
+function addArtifactDialog(sid, done, initialPath = '', {termId, find} = {}) {
+  const term = termId || (state.sel.kind === 'term' ? state.sel.id : '');
   const body = `${initialPath ? '<p>경로를 확인하고 이 세션의 산출물에 등록하면 파일을 미리 볼 수 있습니다.</p>' : ''}
-    <label>파일 경로<br><input id="apPath" style="width:100%" placeholder="예: C:\\work\\project\\out\\result.mp4 — 파일을 여기로 끌어놓아도 됩니다"></label>
-    <label>이름 (선택)<br><input id="apTitle" style="width:100%" placeholder="예: 최종 비교 영상"></label>`;
-  const d = openDrawer({ title: '산출물 지정', bodyHTML: body, footerHTML: `<button data-drw-close>취소</button><button class="primary" id="apOk">${initialPath ? '등록 후 미리보기' : '추가'}</button>`, width: 440 });
-  const pathInput = $('#apPath', d);
-  pathInput.value = initialPath;
-  attachFileInput($('.drw-body', d), (txt) => { pathInput.value = txt.trim().replace(/^"|"$/g, ''); }, null, {
-    onPaths: ([path]) => { pathInput.value = path; },
-  });
-  $('#apOk', d).onclick = async (e) => {
-    const button = e.currentTarget;
+    <label for="apPath">파일 경로</label>
+    <div class="art-line"><input id="apPath" placeholder="파일을 선택하거나 여기에 끌어놓으세요"><button id="apPick">파일 찾기</button></div>
+    <label>이름 (선택)<br><input id="apTitle" style="width:100%" placeholder="파일명 사용"></label>
+    <p class="ums" id="apSummary" role="status"></p>`;
+  let timer;
+  const d = openDrawer({ title: '산출물 지정', bodyHTML: body, footerHTML: `<button data-drw-close>취소</button><button class="primary" id="apOk" disabled>${initialPath ? '등록 후 미리보기' : '추가'}</button>`, width: 440, onClose:()=>clearTimeout(timer) });
+  const input = $('#apPath', d), button = $('#apOk',d), status = $('#apSummary',d);
+  const change = (file) => {
+    clearTimeout(timer);
+    if (file !== input.value) input.value = file;
+    const path = file.trim().replace(/^"|"$/g, '');
     button.disabled = true;
+    status.textContent = path ? '파일 확인 중…' : '';
+    $('#apTitle',d).placeholder = path ? base(path) : '파일명 사용';
+    if (!path) return;
+    timer = setTimeout(async () => {
+      const valid = () => input.value === file && d.isConnected;
+      try {
+        const r = await api('/api/artifacts/check',{method:'POST',body:{session:sid,term,path},requireOk:true});
+        if (!valid()) return;
+        status.textContent = r.ok ? `${fmtSize(r.size)} · ${r.path}` : path;
+        button.disabled = false;
+      } catch(e) {
+        if (!valid()) return;
+        button.disabled = e.status !== 404;
+        status.textContent = e.status === 404 ? '추가할 때 파일을 확인합니다.' : e.message;
+      }
+    },250);
+  };
+  input.oninput = () => change(input.value);
+  attachFileInput($('.drw-body', d), null, null, { onPaths: ([path]) => change(path) });
+  const pick = $('#apPick',d);
+  pick.onclick = () => {
+    const cwd = recentSession(sid)?.cwd || currentViewCwd() || fileSearchWorkspaces()[0];
+    const search = fileCwd => openCommandPalette(find || '', {fileOnly:true, fileCwd, openFile:(file,line,folder) => {
+      const sep = folder.includes('\\') ? '\\' : '/';
+      change(/^(?:[a-z]:[\\/]|[\\/])/i.test(file) ? file : folder.replace(/[\\/]$/,'') + sep + file.replace(/[\\/]/g,sep));
+      $('#apTitle',d).focus();
+    }});
+    if (cwd) search(cwd);
+    else openFolderPickerDialog('',search);
+  };
+  change(initialPath);
+  pick.focus();
+  if (find) pick.click();
+  button.onclick = async () => {
+    button.disabled = true;
+    input.disabled = pick.disabled = true;
     try {
-      const r = await api('/api/artifacts/add', { method: 'POST', body: { session: sid, term, path: pathInput.value.trim(), title: $('#apTitle', d).value.trim() || undefined } });
+      const r = await api('/api/artifacts/add', { method:'POST', requireOk:true, body: { session: sid, term, path:input.value.trim(), title:$('#apTitle',d).value.trim() || undefined } });
       if (r.error) throw new Error(r.error);
       d.close(); toast('산출물로 지정했습니다'); await done?.(r.path);
-    } catch (er) { toast(er.message, 6000, 'danger'); }
-    finally { button.disabled = false; }
+    } catch (er) { status.textContent = er.message; }
+    finally { input.disabled = button.disabled = pick.disabled = false; }
   };
 }
 function floorplanDiagramUrl(id, format = 'html') {
@@ -1522,18 +1622,46 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   d.setAttribute('aria-labelledby', 'avTitle');
   d.innerHTML = `<span class="sr-only" tabindex="0" data-av-edge="start"></span>
     <div class="box wide aview"><div class="row avhead artifact-preview-head"><b id="avTitle" class="av-drag" draggable="true" data-apath="${esc(it.path)}"${sid ? ` data-asid="${esc(sid)}"` : ''} title="${esc(it.path)} — ${esc(AV_DRAG_HINT)}">${ART_ICON[it.kind] || ''} ${esc(it.title || it.name)}</b>
-      <a class="btnlike btn-sm" href="${url}" target="_blank" rel="noopener">${ICO.external} 새 탭</a><a class="btnlike btn-sm" href="${url}&dl=1" download="${esc(it.name)}">다운로드</a>${canOpenNative ? '<button type="button" class="btn-sm" id="avOpenNative" title="PC 기본 앱으로 원본 열기">기본 앱</button>' : ''}${filePath ? '<button type="button" class="btn-sm" id="avOpenDir" title="파일이 있는 폴더 열기">폴더 열기</button>' : ''}<button type="button" class="btn-sm" id="avDrive" title="Google Drive에 업로드">${ICO.upload} Drive</button><button class="primary btn-sm" id="avSend" title="이 파일 경로를 세션에 보내기">${ICO.arrowUpRight} 세션에</button>
+      ${reviewable ? '<span class="ums" data-av-status aria-live="polite">불러오는 중…</span>' : ''}
+      <button type="button" class="ghost icon-btn btn-sm" id="avClose" autofocus aria-label="닫기">${ICO.close}</button></div>
+    <div class="art-line av-primary">
       ${target ? '<button type="button" class="btn-sm" data-av-ask>이 결과에 질문</button>' : ''}
-      ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
-      ${reviewable ? '<button type="button" class="btn-sm" data-av-review>영역 코멘트</button><button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
-      ${reviewable && artifactReviewApi(url) ? '<button type="button" class="btn-sm" data-av-review-history>코멘트 이력</button>' : ''}
-      ${it.kind === 'html' && navigator.mediaDevices?.getDisplayMedia ? '<button type="button" class="btn-sm" data-av-capture>실제 화면 코멘트</button>' : ''}<button class="ghost icon-btn btn-sm" id="avClose" autofocus aria-label="닫기">${ICO.close}</button></div>
-    <div class="ums mono" style="word-break:break-all">${esc(it.path)} · ${fmtSize(it.size)}</div>
+      ${reviewable ? '<button type="button" class="btn-sm" data-av-review>영역 코멘트</button>' : ''}
+      <button type="button" class="btn-sm" data-av-more aria-controls="avExtra" aria-expanded="false">더보기</button>
+    </div>
+    <div id="avExtra" hidden>
+      <div class="art-line"><strong>열기</strong>
+        <a class="btnlike btn-sm" href="${esc(url)}" target="_blank" rel="noopener">${ICO.external} 새 탭</a>
+        <a class="btnlike btn-sm" href="${esc(url)}&amp;dl=1" download="${esc(it.name)}">다운로드</a>
+        ${canOpenNative ? '<button type="button" class="btn-sm" id="avOpenNative" title="PC 기본 앱으로 원본 열기">기본 앱</button>' : ''}
+        ${filePath ? '<button type="button" class="btn-sm" id="avOpenDir" title="파일이 있는 폴더 열기">폴더 열기</button>' : ''}
+        ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
+        ${reviewable ? '<button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
+      </div>
+      <div class="art-line"><strong>전달</strong>
+        <button type="button" class="btn-sm" id="avDrive">${ICO.upload} Google Drive에 업로드</button>
+        <button type="button" class="btn-sm" id="avSend">${ICO.arrowUpRight} 세션 선택 후 전송</button>
+      </div>
+      ${reviewable ? `<div class="art-line"><strong>검토</strong>
+        ${artifactReviewApi(url) ? '<button type="button" class="btn-sm" data-av-review-history>코멘트 이력</button>' : ''}
+        ${it.kind === 'html' && navigator.mediaDevices?.getDisplayMedia ? '<button type="button" class="btn-sm" data-av-capture>실제 화면 코멘트</button>' : ''}
+      </div>` : ''}
+      <div class="ums mono">${esc(filePath)} · ${fmtSize(it.size)}</div>
+      <div class="ums">${it.createdAt ? `파일 생성 ${esc(new Date(it.createdAt).toLocaleString())} · ` : ''}${it.mtime ? `수정 ${esc(new Date(it.mtime).toLocaleString())}` : ''}</div>
+    </div>
     <div data-av-review-slot></div>
     <div id="avBody" class="avbody" tabindex="0" role="region" aria-label="미리보기 내용">불러오는 중…</div></div>
     <span class="sr-only" tabindex="0" data-av-edge="end"></span>`;
   const box = $('.aview', d);
   const send = $('#avSend', d);
+  const more = $('[data-av-more]',d), extra = $('#avExtra',d);
+  more.onclick = () => {
+    extra.hidden = !extra.hidden;
+    more.setAttribute('aria-expanded',String(!extra.hidden));
+  };
+  d.addEventListener('cancel', e => {
+    if (!extra.hidden && !box.inert) { e.preventDefault(); more.click(); more.focus(); }
+  });
   const body = $('#avBody', d);
   const end = $('[data-av-edge=end]', d);
   d.addEventListener('focusin', e => {
@@ -1583,7 +1711,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   else if (it.kind === 'image') body.innerHTML = `<img src="${url}" style="max-width:100%;max-height:74vh;object-fit:contain">`;
   else if (it.kind === 'pdf' || it.kind === 'html') {
     const frameUrl = it.kind === 'html' && window.isTauriHost?.() ? `${url}${url.includes('?') ? '&' : '?'}hub_ext=1` : url;
-    const frame = `<iframe src="${frameUrl}" style="width:100%;height:74vh;border:0;background:#fff"${it.kind === 'html' ? ' sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"' : ''}></iframe>`;
+    const frame = `<iframe title="${esc(it.name || base(it.path))}" src="${frameUrl}" style="width:100%;height:74vh;border:0;background:#fff"${it.kind === 'html' ? ' sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"' : ''}></iframe>`;
     body.innerHTML = it.kind === 'html' ? `<div class="artifact-html-surface">${frame}</div>` : frame;
   }
   // PowerPoint / Word: the server renders a PDF (LibreOffice, cached) — first open takes a few seconds
@@ -1593,7 +1721,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       body.innerHTML = '<div class="empty">슬라이드를 PDF로 변환하는 중… (처음 한 번만 몇 초 걸립니다)</div>';
       const r = await fetch(pv, { method: 'HEAD' }).catch(() => null);
       if (r && r.ok) {
-        body.innerHTML = `<iframe src="${pv}" style="width:100%;height:74vh;border:0;background:#fff"></iframe>`;
+        body.innerHTML = `<iframe title="${esc(it.name || base(it.path))}" src="${pv}" style="width:100%;height:74vh;border:0;background:#fff"></iframe>`;
         return;
       }
       const missingLo = r?.status === 503 || r?.headers?.get('x-preview-error') === 'missing-libreoffice' || it.previewIssue === 'missing-libreoffice';
@@ -1666,7 +1794,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     });
   }
   if (reviewable) bindArtifactReview(d, body, url, it);
-  $('[data-av-review-history]', d)?.addEventListener('click', () => openArtifactReviews(url, it, target));
+  $('[data-av-review-history]', d)?.addEventListener('click', () => openArtifactReviews(url, it, target, () => $('[data-av-review]',d).click()));
   if (diagramId) bindFloorplanDiagramSource(d, diagramId);
 }
 
@@ -1765,7 +1893,9 @@ async function uploadReviewCrop(image, area) {
 
 function reviewControls(slot, onSubmit, onCancel, { perRegion = false } = {}) {
   slot.innerHTML = `<form class="review-controls">
-    <div class="row"><button type="button" class="btn-sm" data-review-drag>영역 선택</button>
+    <div class="row review-mode">
+      <button type="button" class="btn-sm" data-review-move hidden>이동</button>
+      <button type="button" class="btn-sm" data-review-drag>영역 선택</button>
       <button type="button" class="ghost btn-sm" data-review-full>전체 영역</button>
       <span class="ums" role="status"></span></div>
     <textarea rows="2" required maxlength="3000" aria-label="수정 코멘트" placeholder="이 영역에서 바꿀 내용을 입력하세요"></textarea>
@@ -1795,9 +1925,15 @@ function reviewControls(slot, onSubmit, onCancel, { perRegion = false } = {}) {
     comment,
     sync,
     get sending() { return sending; },
-    setSelecting(selecting) { drag.textContent = selecting ? '위치 이동' : '영역 선택'; },
+    setSelecting(selecting) {
+      drag.setAttribute('aria-pressed',String(selecting));
+      $('[data-review-move]',form).setAttribute('aria-pressed', String(!selecting));
+    },
     connect(picker, allowMove = false) {
-      drag.onclick = () => allowMove && picker.selecting ? picker.pause() : picker.begin();
+      const move = $('[data-review-move]', form);
+      move.hidden = !allowMove;
+      move.onclick = () => picker.pause();
+      drag.onclick = () => picker.begin();
       $('[data-review-full]', form).onclick = () => picker.full();
     },
   };
@@ -1809,7 +1945,7 @@ function bindReviewElementPick(media, slot, picker, status, signal, addRegion, i
   button.className = 'ghost btn-sm';
   button.textContent = '요소 지정';
   button.setAttribute('aria-pressed', 'false');
-  $('[data-review-full]', slot).after(button);
+  $('[data-review-full]', slot).before(button);
 
   const outline = document.createElement('div');
   outline.className = 'review-element-outline';
@@ -1825,12 +1961,14 @@ function bindReviewElementPick(media, slot, picker, status, signal, addRegion, i
   const disarm = () => {
     armed = false;
     button.setAttribute('aria-pressed', 'false');
+    $('[data-review-drag]', slot).setAttribute('aria-pressed',String(picker.selecting));
   };
   button.onclick = () => {
     const next = !armed;
     picker.begin();
     if (next) {
       armed = true;
+      $('[data-review-drag]',slot).setAttribute('aria-pressed','false');
       button.setAttribute('aria-pressed', 'true');
       status.textContent = '수정할 요소를 누르세요.';
     } else disarm();
@@ -1940,6 +2078,24 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
   list.hidden = true;
   tools.comment.before(list);
   const commentLabel = tools.comment.getAttribute('aria-label');
+  const overview = document.createElement('span');
+  overview.className = 'review-mini';
+  overview.setAttribute('aria-hidden','true');
+  if (!isHtml) {
+    const miniature = document.createElement('img');
+    miniature.src = media.src;
+    miniature.alt = '';
+    overview.append(miniature);
+  }
+  const bounds = document.createElement('i');
+  overview.append(bounds);
+  const note = document.createElement('span');
+  note.className = 'ums';
+  list.append(overview,note);
+  const updateDrafts = () => {
+    const others = [...regions].filter(([id,r]) => id !== selected && r.draft.trim()).length;
+    note.textContent = others ? `다른 초안 ${others}개 유지` : '';
+  };
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'ghost btn-sm';
@@ -1958,6 +2114,14 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
     elementPick?.paint();
     remove.hidden = !region;
     tools.comment.disabled = !region;
+    tools.comment.hidden = !region;
+    const submit = $('button.primary',slot);
+    submit.hidden = !region;
+    if (region) {
+      submit.textContent = `영역 ${number} 보내기`;
+      positionReviewMark(bounds,region.area);
+    }
+    updateDrafts();
     tools.comment.value = region?.draft || '';
     tools.comment.setAttribute('aria-label', region ? `#${number} · ${commentLabel}` : commentLabel);
     tools.sync();
@@ -1982,6 +2146,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
     const region = regions.get(selected);
     if (!region || tools.sending) return;
     region.draft = tools.comment.value;
+    updateDrafts();
     region.button.toggleAttribute('data-has-comment', !!region.draft.trim());
   };
   selectRegion(null);
@@ -2050,7 +2215,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
     const region = { area, documentRect, context, mark, button, draft: '' };
     regions.set(number, region);
     list.hidden = false;
-    list.append(button);
+    note.before(button);
     updateMarkers();
     selectRegion(number);
     return region;
@@ -2058,7 +2223,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
   const picker = reviewRegion(media, tools.status, {
     host,
     onSelectingChange(selecting) {
-      if (!selecting) elementPick?.disarm();
+      elementPick?.disarm();
       if (isHtml) tools.setSelecting(selecting);
     },
     onCommit(area) { elementPick?.disarm(); addRegion(area); },
@@ -2080,7 +2245,8 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
     media.addEventListener('load', requestScroll, options);
     requestScroll();
   }
-  picker.begin();
+  if (isHtml && matchMedia('(max-width:760px)').matches) picker.pause();
+  else picker.begin();
   return dispose;
 }
 
@@ -2091,6 +2257,11 @@ function bindArtifactReview(dialog, body, url, item) {
   const capture = $('[data-av-capture]', dialog);
   const initial = $('img,iframe', body);
   const originalUrl = initial.src;
+  const status = $('[data-av-status]',dialog);
+  const indicate = value => { if (status) status.textContent = value; };
+  initial.addEventListener('load', () => indicate('열림'));
+  initial.addEventListener('error', () => indicate('열기 실패'));
+  if (initial.complete) indicate(initial.naturalWidth ? '열림' : '열기 실패');
   let active = false, revision = '', watching = false, refreshTimer, disposeReview, uncertain = false;
   const file = quotePath(item.abs || item.path);
   const sendReview = async (message, attachment, onSent, regions, comment, hasOtherRegions = false) => {
@@ -2146,6 +2317,7 @@ function bindArtifactReview(dialog, body, url, item) {
   const refresh = () => {
     const updated = new URL(originalUrl);
     updated.searchParams.set('v', String(Date.now()));
+    indicate('갱신 중…');
     initial.src = updated.href;
   };
   refreshButton.onclick = refresh;
@@ -2158,10 +2330,12 @@ function bindArtifactReview(dialog, body, url, item) {
     watching = true;
     try {
       const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
-      const etag = r.ok ? r.headers.get('etag') : null;
+      if (!r.ok) { indicate('확인 실패'); return; }
+      if (status?.textContent === '확인 실패') indicate('확인됨');
+      const etag = r.headers.get('etag');
       if (etag && revision && etag !== revision) refresh();
       if (etag) revision = etag;
-    } catch {} finally { watching = false; }
+    } catch { indicate('확인 실패'); } finally { watching = false; }
   }
   void checkRevision();
   refreshTimer = setInterval(checkRevision, 5000);
@@ -2169,6 +2343,7 @@ function bindArtifactReview(dialog, body, url, item) {
   trigger.onclick = () => {
     if (active) return;
     active = true;
+    $('[data-av-more][aria-expanded=true]',dialog)?.click();
     trigger.disabled = true;
     refreshButton.disabled = true;
     if (capture) capture.disabled = true;

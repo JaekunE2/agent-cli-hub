@@ -228,9 +228,11 @@
 
   async function renderItemBody(bodyEl, item, mode = 'preview', sid = '', preserveScroll = false) {
     if (!bodyEl || !item) return;
+    const version = bodyEl.paintVersion = (bodyEl.paintVersion || 0) + 1;
+    const current = () => bodyEl.isConnected && version === bodyEl.paintVersion;
     const prevScroll = preserveScroll ? bodyEl.scrollTop : 0;
     const restoreScroll = () => {
-      if (preserveScroll && prevScroll > 0) requestAnimationFrame(() => { if (bodyEl.isConnected) bodyEl.scrollTop = prevScroll; });
+      if (preserveScroll && prevScroll > 0) requestAnimationFrame(() => { if (current()) bodyEl.scrollTop = prevScroll; });
     };
 
     if (item.source === 'code') {
@@ -284,23 +286,27 @@
       mountZoomableImage(bodyEl, url, '', it.name || '이미지 미리보기');
     } else if (it.kind === 'html' && mode !== 'source') {
       const frameUrl = window.isTauriHost?.() ? `${url}${url.includes('?') ? '&' : '?'}hub_ext=1` : url;
-      bodyEl.innerHTML = `<div class="artifact-html-surface"><iframe class="pv-frame" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"></iframe></div>`;
+      bodyEl.innerHTML = `<div class="artifact-html-surface"><iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"></iframe></div>`;
     } else if (it.kind === 'pdf') {
-      bodyEl.innerHTML = `<iframe class="pv-frame" src="${url}"></iframe>`;
+      bodyEl.innerHTML = `<iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${url}"></iframe>`;
     } else if (/^(pptx?|ppsx?|odp|docx?|odt|rtf)$/i.test(it.ext || '')) {
       if (!bodyEl.children.length) bodyEl.innerHTML = '<div class="empty" style="padding:18px">문서를 PDF로 변환하는 중…</div>';
       const pv = `${url}&preview=pdf`;
       const r = await fetch(pv, { method: 'HEAD' }).catch(() => null);
-      if (!bodyEl.isConnected) return;
+      if (!current()) return;
       if (!r || !r.ok) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">미리보기를 만들지 못했습니다 — 새 탭이나 다운로드로 여세요.</div>'; return; }
-      bodyEl.innerHTML = `<iframe class="pv-frame" src="${pv}"></iframe>`;
+      bodyEl.innerHTML = `<iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${pv}"></iframe>`;
     } else if (it.kind === 'markdown' || it.kind === 'text' || (it.kind === 'html' && mode === 'source')) {
       if (it.size > 3e6) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">파일이 커서 미리보기를 생략합니다 — 새 탭으로 여세요.</div>'; return; }
       const hadContent = !!bodyEl.querySelector('.pv-doc, .pv-code');
       if (!hadContent) bodyEl.innerHTML = '<div class="empty" style="padding:18px">불러오는 중…</div>';
-      const txt = await (await fetch(url)).text();
-      if (!bodyEl.isConnected) return;
-      if (hadContent && item._cachedText === txt && bodyEl.dataset.pvMode === mode) return;
+      const r = await fetch(url);
+      if (!current()) return;
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const txt = await r.text();
+      if (!current()) return;
+      if (hadContent && bodyEl.cachedItem === item.id && item._cachedText === txt && bodyEl.dataset.pvMode === mode) return;
+      bodyEl.cachedItem = item.id;
       item._cachedText = txt;
       bodyEl.dataset.pvMode = mode;
       if (it.kind === 'markdown' && mode !== 'source') {
@@ -381,6 +387,14 @@
     let isPaneVisible = false;
     let lastPickSig = '';
     let lastRenderedSig = '';
+    const previewKey = () => getSessionId?.() && 'preview:' + getSessionId();
+    const savedArtifact = window.ChatFeed?.position(previewKey());
+    const lastFileKey = () => previewKey() && 'last-file:' + previewKey();
+    const lastFile = window.ChatFeed?.position(lastFileKey());
+    if (lastFile) {
+      selectedId = 'art:' + lastFile.path;
+      viewMode = lastFile.mode;
+    }
 
     const applySplitRatio = () => {
       if (!splitEl || !rootEl) return;
@@ -418,21 +432,22 @@
 
     rootEl.innerHTML = `<div class="pv-shell">
       <div class="pv-bar">
-        <div class="seg" data-pv-panels role="tablist" aria-label="사이드 패널 선택">
-          <button type="button" data-pv-panel="preview" class="on">미리보기</button>
+        <select class="btn-sm" data-pv-pick aria-label="미리보기 대상 선택"></select>
+        <div class="seg" data-pv-panels data-keyboard-tabs role="tablist" aria-label="사이드 패널 선택">
+          <button type="button" data-pv-panel="preview" class="on">결과 보기</button>
           <button type="button" data-pv-panel="refs">산출물</button>
           <button type="button" data-pv-panel="floorplan">코드 구조</button>
         </div>
-        <select class="btn-sm" data-pv-pick aria-label="미리보기 대상 선택"></select>
-        <div class="seg" data-pv-modes role="tablist" aria-label="보기 전환">
-          <button type="button" data-pv-mode="preview" class="on">미리보기</button>
+        <div class="seg" data-pv-modes data-keyboard-tabs role="tablist" aria-label="보기 전환">
+          <button type="button" data-pv-mode="preview" class="on">화면</button>
           <button type="button" data-pv-mode="source">소스</button>
         </div>
         <div class="row pv-actions">
+          <span class="ums" data-pv-readonly hidden>읽기 전용</span>
           <button type="button" class="btn-sm" data-pv-ask hidden>이 결과에 질문</button>
           <button type="button" class="btn-sm" data-pv-area hidden>영역 코멘트</button>
           <button type="button" class="btn-sm" data-pv-review-history hidden>코멘트 이력</button>
-          <button type="button" class="ghost icon-btn btn-sm" data-pv-copy title="내용 복사" aria-label="복사">${UI_ICO.copy}</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-pv-copy title="원문 복사" aria-label="원문 복사">${UI_ICO.copy}<span data-pv-copy-label>원문 복사</span></button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-ext title="새 탭에서 열기" aria-label="새 탭">${UI_ICO.external}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-pv-refresh title="목록 새로고침" aria-label="새로고침">${UI_ICO.refresh}</button>
           ${movable ? '<button type="button" class="ghost btn-sm" data-pv-position></button>' : ''}
@@ -466,6 +481,20 @@
     const askTarget = artifactChatTarget();
     const bodyEl = $('[data-pv-body]', rootEl);
     const reviewSlot = $('[data-pv-review]', rootEl);
+    const copy = $('[data-pv-copy]',rootEl);
+    const raw = $('[data-pv-readonly]',rootEl);
+    const external = $('[data-pv-ext]',rootEl);
+    const tab = (b,on) => {
+      b.classList.toggle('on',on);
+      b.setAttribute('role','tab');
+      b.setAttribute('aria-selected',String(on));
+      b.tabIndex = on ? 0 : -1;
+    };
+    let readingKey = '';
+    bodyEl.addEventListener('scroll', () => {
+      if (readingKey && isPaneVisible && bodyEl.isConnected)
+        window.ChatFeed?.remember(readingKey,bodyEl.scrollTop);
+    },{passive:true});
     let areaReview = null;
     $('.pv-shell', rootEl)?.addEventListener('contextmenu', (e) => {
       if (paneKind !== 'preview' || e.target.closest('input, textarea, select')) return;
@@ -504,6 +533,7 @@
       const next = !!show;
       if (isPaneVisible === next) { syncBarSideButtons(); return; }
       isPaneVisible = next;
+      if (!next) window.ChatFeed?.remember(previewKey(), null);
       if (!next) stopPaneAreaReview();
       rootEl.hidden = !next;
       if (resizerEl) resizerEl.hidden = !next;
@@ -605,12 +635,16 @@
 
     const syncControlsAndPaint = (forcePaint = false) => {
       if (!rootEl.isConnected) return;
-      panelsEl?.querySelectorAll('[data-pv-panel]').forEach((b) => b.classList.toggle('on', b.dataset.pvPanel === paneKind));
+      panelsEl?.querySelectorAll('[data-pv-panel]').forEach((b) => tab(b, b.dataset.pvPanel === paneKind));
       syncBarSideButtons();
       const inPreview = paneKind === 'preview';
+      if (!inPreview) window.ChatFeed?.remember(previewKey(), null);
       pickEl.hidden = !inPreview;
       if (!inPreview) {
         stopPaneAreaReview();
+        readingKey = '';
+        bodyEl.paintVersion = (bodyEl.paintVersion || 0) + 1;
+        raw.hidden = copy.hidden = external.hidden = reviewHistory.hidden = true;
         askEl.hidden = true;
         areaEl.hidden = true;
         modesEl.hidden = true;
@@ -620,6 +654,7 @@
       }
       const list = allItems();
       const cur = findItem(selectedId);
+      if (isPaneVisible) window.ChatFeed?.remember(previewKey(), cur?.source === 'artifact' ? cur.artifact : null);
       askEl.hidden = !(askTarget && cur?.source === 'artifact');
       if (cur && cur.id !== selectedId) selectedId = cur.id;
 
@@ -627,7 +662,7 @@
       if (pickSig !== lastPickSig) {
         lastPickSig = pickSig;
         pickEl.innerHTML = list.length
-          ? list.map((it) => `<option value="${esc(it.id)}">[${esc(itemBadgeLabel(it))}] ${esc(it.title)}</option>`).join('')
+          ? list.map((it) => `<option value="${esc(it.id)}">${esc(it.title)} · ${esc(itemBadgeLabel(it))}</option>`).join('')
           : '<option value="">미리볼 항목 없음</option>';
       }
       if (cur && pickEl.value !== cur.id) pickEl.value = cur.id;
@@ -641,9 +676,20 @@
       if (!canSource) viewMode = 'preview';
       areaEl.hidden = !(askTarget && viewMode === 'preview' && canReviewArtifactArea(cur?.artifact));
       reviewHistory.hidden = !(viewMode === 'preview' && canReviewArtifactArea(cur?.artifact));
-      modesEl.querySelectorAll('[data-pv-mode]').forEach((b) => b.classList.toggle('on', b.dataset.pvMode === viewMode));
+      modesEl.querySelectorAll('[data-pv-mode]').forEach((b) => tab(b,b.dataset.pvMode === viewMode));
 
+      raw.hidden = viewMode !== 'source';
+      external.hidden = copy.hidden = !cur;
+      $('[data-pv-copy-label]',copy).hidden = raw.hidden;
+      copy.classList.toggle('icon-btn',raw.hidden);
+      const fileText = cur?.source === 'artifact' && (['markdown','text'].includes(cur.kind) || viewMode === 'source');
+      copy.title = cur?.source === 'code' || fileText ? '원문 복사' : '파일 경로 복사';
+      copy.setAttribute('aria-label',copy.title);
+      if (cur?.source === 'artifact' && isPaneVisible)
+        window.ChatFeed?.remember(lastFileKey(),{path:cur.artifact.path,mode:viewMode});
       if (!cur) {
+        readingKey = '';
+        bodyEl.paintVersion = (bodyEl.paintVersion || 0) + 1;
         stopPaneAreaReview();
         if (lastRenderedSig !== 'empty' || forcePaint) {
           lastRenderedSig = 'empty';
@@ -654,9 +700,22 @@
       const nextSig = itemRenderSig(cur, viewMode);
       if (!forcePaint && nextSig === lastRenderedSig) return;
       stopPaneAreaReview();
-      const sameItem = lastRenderedSig.startsWith(`${cur.source === 'code' ? 'code' : 'art'}|${cur.id}|`);
+      const key = previewKey() && `${previewKey()}:${cur.id}:${viewMode}`;
+      const previous = readingKey === key ? bodyEl.scrollTop : window.ChatFeed?.position(key) || 0;
+      readingKey = '';
       lastRenderedSig = nextSig;
-      renderItemBody(bodyEl, cur, viewMode, getSessionId?.() || '', sameItem);
+      copy.disabled = fileText;
+      const paint = renderItemBody(bodyEl, cur, viewMode, getSessionId?.() || '');
+      const version = bodyEl.paintVersion;
+      paint.then(() => {
+        if (version !== bodyEl.paintVersion || !bodyEl.isConnected) return;
+        copy.disabled = fileText && typeof cur._cachedText !== 'string';
+        bodyEl.scrollTop = previous;
+        readingKey = key;
+      }).catch(error => {
+        if (version !== bodyEl.paintVersion) return;
+        bodyEl.textContent = `파일을 읽을 수 없습니다. ${error.message}`;
+      });
     };
 
     const loadArtifacts = async (force = false) => {
@@ -715,6 +774,7 @@
 
     const openCode = ({ title = '코드 미리보기', lang = 'html', code = '', mode = 'preview' }) => {
       const kind = normCodeKind(lang);
+      paneKind = 'preview';
       setDismissed(getSessionId?.() || '', false);
       const existing = allItems().find((x) => x.source === 'code' && x.code === code && x.kind === kind);
       if (existing) {
@@ -737,8 +797,9 @@
       syncControlsAndPaint();
     };
 
-    const openArtifact = (sid, it) => {
+    const openArtifact = (sid, it, mode = 'preview') => {
       if (!it) return;
+      paneKind = 'preview';
       setDismissed(sid || getSessionId?.() || '', false);
       const id = `art:${it.path}`;
       const existing = artItems.find((x) => x.id === id);
@@ -754,7 +815,7 @@
         }, ...artItems];
       }
       selectedId = id;
-      viewMode = 'preview';
+      viewMode = mode;
       setVisible(true);
       syncControlsAndPaint();
     };
@@ -804,7 +865,7 @@
     };
     reviewHistory.onclick = () => {
       const initial = $('img, iframe', bodyEl), item = findItem(selectedId)?.artifact;
-      if (item && initial) openArtifactReviews(initial.src, item, askTarget);
+      if (item && initial) openArtifactReviews(initial.src, item, askTarget, () => areaEl.click());
     };
     areaEl.onclick = () => {
       const item = findItem(selectedId)?.artifact;
@@ -839,7 +900,7 @@
       const cur = findItem(selectedId);
       if (!cur) return;
       if (cur.source === 'code') return window.copyText?.(cur.code);
-      if (cur._cachedText) return window.copyText?.(cur._cachedText);
+      if (copy.title === '원문 복사' && typeof cur._cachedText === 'string') return window.copyText?.(cur._cachedText);
       if (cur.artifact?.path) return window.copyText?.(cur.artifact.path);
     };
     $('[data-pv-ext]', rootEl).onclick = () => {
@@ -870,6 +931,7 @@
       if (isPaneVisible && paneKind === 'preview') syncControlsAndPaint();
     };
 
+    if (savedArtifact) openArtifact(getSessionId(), savedArtifact, viewMode);
     return {
       openCode,
       openArtifact,

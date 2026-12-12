@@ -64,6 +64,18 @@ function createProjectReplyRoute(hub, queue, accountKey) {
       });
     }
     const fail = (status, error, state = 'not-sent') => send(res, status, { ...session, state, error });
+    if (mode === 'cancel') {
+      const item = readReceipts().find(row => row.requestId === requestId);
+      if (typeof requestId !== 'string' || !requestPattern.test(requestId) || item?.state !== 'queued'
+          || input.termId !== termId || (input.sessionId ?? null) !== sessionId) {
+        return fail(409, '대기 중인 답장만 취소할 수 있습니다.');
+      }
+      try {
+        if (chat) hub.structuredChat.cancelProjectReply(chat.id, cardReplyOrigin(session) + requestId);
+        else await queue.resolve(term, requestId, 'skip', 'queued', session);
+        return send(res,200,{...session,state:'skipped'});
+      } catch (error) { return fail(409,error.message); }
+    }
     if (typeof requestId !== 'string' || !requestPattern.test(requestId) ||
         !['now', 'after'].includes(mode) || !text || text.length > 12000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(text.replace(/\r\n/g, '\n'))) {
       return fail(400, '답장 내용 또는 전달 방식을 확인하세요.');

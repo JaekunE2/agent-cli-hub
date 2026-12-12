@@ -3,7 +3,7 @@
 // A redraw during paste can already mark the terminal busy. Require both the
 // submitted row and a new progress indicator above the now empty composer.
 const progress = /^[ \t]*[◦•][ \t]+Working[ \t]*\((?:\d+[hms][ \t]*)+•[ \t]*esc to interrupt\)[ \t]*$/im;
-const prompt = /^[ \t]*[›❯][ \t]+/;
+const prompt = /^[ \t]*[›»❯][ \t]+/;
 const compact = s => s.replace(/\s+/g, '');
 
 module.exports = function codexStarted(screen, before, text) {

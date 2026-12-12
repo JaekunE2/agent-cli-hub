@@ -31,9 +31,12 @@ test('one changed transcript is updated without a full index refresh', { timeout
   const index = new SearchIndex(root, null, []);
   index.save = () => {};
   index.refresh = () => assert.fail('filesystem updates should be targeted');
-  const updated = new Promise(resolve => { index.updateFile = async path => resolve(path); });
-  index.watchFiles()();
+  const notified = new Promise(resolve => {
+    const close = index.watchFiles(resolve)();
+    t.after(close);
+  });
   fs.writeFileSync(file, '{}\n');
   fs.appendFileSync(file, '{}\n');
-  assert.equal(await updated, file);
+  assert.equal(await notified, 'one');
+  assert.equal(index.get('one').file, file);
 });

@@ -46,8 +46,10 @@ function agyStatusFromScreen(screen, { exited = null, background = false, lastOu
   if (background || AGY_COMMAND_PROGRESS_RE.test(tail)) return 'busy';
   if (hasPrompt && !hasCancel) return 'idle';
   if (AGY_BUSY_RE.test(raw)) return 'busy';
-  const resizeQuiet = lastResizeAt && now - lastResizeAt < 2500;
-  if (!resizeQuiet && lastOutputAt && now - lastOutputAt < 1800 && now - (spawnedAt || 0) > 3500) return 'busy';
+  // Expiring the startup/resize window must not turn the same old output into new activity.
+  const streaming = lastOutputAt && lastOutputAt - (spawnedAt || 0) > 3500 &&
+    (!lastResizeAt || lastOutputAt - lastResizeAt >= 2500);
+  if (streaming && now - lastOutputAt < 1800) return 'busy';
   return 'idle';
 }
 

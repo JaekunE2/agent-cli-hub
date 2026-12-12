@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { nextSlot, latestSlot } = require('./schedule-timing');
 const { openStore, prune } = require('./schedule-store');
@@ -9,6 +10,8 @@ const { UUID, iso, error, fields, normalizeTrigger, itemFor, editableItem } = re
 const { newRun, finish, ownsSlot, cancelQueued, admit } = require('./schedule-runs');
 
 const { pollEvents } = require('./schedule-events');
+const { validateLink } = require('./schedule-links');
+const { candidates, retrySource } = require('./schedule-retry');
 const POLL = 5_000;
 const GRACE = 60_000;
 const DAY = 86_400_000;
@@ -32,7 +35,6 @@ function createScheduleEngine({
 
   async function initializeEvents(item, data, now) {
     item.nextRunAt = null;
-    if (require('./schedule-agent-event').cycle(item,data.schedules)) throw error('INVALID_TRIGGER', '같은 세션을 다시 호출할 수 없습니다.');
     try { await pollEvents(item, data, now, eventSource, true); }
     catch { throw error('INVALID_TRIGGER', '이벤트 대상을 읽을 수 없습니다.'); }
   }
@@ -69,6 +71,10 @@ function createScheduleEngine({
         target.termStartedAt = item.target.termStartedAt;
       }
       const resolved = await resolveTarget(structuredClone(target), { validating:true });
+      if (target.appId && values.verification) {
+        if (!resolved.app?.cwd || !path.isAbsolute(resolved.app.cwd)) throw error('INVALID_TARGET','앱의 로컬 작업 폴더를 먼저 설정하세요.');
+        values.verificationRoot = fs.realpathSync(resolved.app.cwd);
+      }
       if (resolved.termId) {
         target.termId = resolved.termId;
         if (resolved.termStartedAt) target.termStartedAt = resolved.termStartedAt;
@@ -86,10 +92,11 @@ function createScheduleEngine({
         lastConsumedAt: item?.lastConsumedAt ?? null,
         createdAt: item?.createdAt ?? iso(now), updatedAt: iso(now),
       };
+      validateLink(next, data.schedules);
       if (next.trigger.kind === 'event') {
         if (item?.eventSeen && item.trigger.event === next.trigger.event && item.trigger.target === next.trigger.target) {
-          if (require('./schedule-agent-event').cycle(next,data.schedules)) throw error('INVALID_TRIGGER', '같은 세션을 다시 호출할 수 없습니다.');
           next.eventSeen = item.eventSeen;
+          if (item.eventPending) next.eventPending = item.eventPending;
         } else await initializeEvents(next, data, now);
       }
       if (item) {
@@ -115,6 +122,7 @@ function createScheduleEngine({
         item.nextRunAt = null;
         if (state === 'active') {
           item.trigger = normalizeTrigger(item.trigger, now);
+          validateLink(item, data.schedules);
           if (item.trigger.kind === 'event') await initializeEvents(item, data, now);
           else item.nextRunAt = iso(nextSlot(item.trigger, Math.max(now, Date.parse(item.lastConsumedAt) || now)));
         } else cancelQueued(data, id, state === 'archived' ? 'ARCHIVED' : 'PAUSED', now);
@@ -123,7 +131,7 @@ function createScheduleEngine({
     });
   }
 
-  function runNow(id, revision, requestId) {
+  function runNow(id, revision, requestId, retryRunId) {
     return serialize(async () => {
       if (typeof requestId !== 'string' || !UUID.test(requestId)) throw error('INVALID_REQUEST_ID', 'A UUID request ID is required');
       const data = store.snapshot();
@@ -133,10 +141,21 @@ function createScheduleEngine({
       const current = itemFor(data, id);
       if (current.state === 'archived') throw error('SCHEDULE_CONFLICT', 'Schedule revision or state changed');
       if (previous && Date.parse(previous.expiresAt) > now) {
-        return { run: data.runs.find(row => row.id === previous.runId), seq: data.seq, replayed: true };
+        const run = data.runs.find(row => row.id === previous.runId);
+        if (run.retryOf !== retryRunId) throw error('SCHEDULE_CONFLICT', 'Request ID already used');
+        return { run, seq: data.seq, replayed: true };
       }
       const item = editableItem(data, id, revision);
+      const source = retryRunId === undefined ? null : retrySource(data, id, retryRunId);
       const run = admit(data, item, 'manual', now, now);
+      if (source) {
+        run.retryOf = source.id;
+        if (source.eventData) run.eventData = structuredClone(source.eventData);
+        if (source.parentRunId) {
+          run.parentRunId = source.parentRunId;
+          run.parentScheduleId = source.parentScheduleId;
+        }
+      }
       data.manualRequests[key] = { runId: run.id, expiresAt: iso(now + DAY) };
       const admitted = { run: structuredClone(run), seq: commit(data), replayed: false };
       try { await advance(false); }
@@ -238,6 +257,19 @@ function createScheduleEngine({
     return evidence.state;
   }
 
+  // Only defer a known pre-launch conflict. Never restart a worker on a timer.
+  function deferBusy(run, reason, now) {
+    const delay = [5000, 15000, 25000][run.busyChecks || 0];
+    if (!delay || run.trigger === 'manual') finish(run, 'skipped', reason, now);
+    else {
+      run.busyChecks = (run.busyChecks || 0) + 1;
+      run.busyDeadline ||= now + 55000;
+      run.busyReason = reason;
+      run.recheckAt = now + delay;
+      run.reason = reason;
+    }
+  }
+
   async function dispatch(data, now) {
     const current = data.runs.find(ownsSlot);
     if (current) {
@@ -245,8 +277,13 @@ function createScheduleEngine({
       if (current.cancelRequestedAt) await worker.requestCancel(current.id, current.targetSnapshot);
       return;
     }
-    const run = data.runs.findLast(row => row.status === 'queued');
+    const run = data.runs.findLast(row => row.status === 'queued' && !(row.recheckAt > now));
     if (!run) return;
+    if (run.busyDeadline && run.busyDeadline < now) {
+      finish(run, 'skipped', run.busyReason, now);
+      commit(data);
+      return;
+    }
     const item = itemFor(data, run.scheduleId);
     if (item.target.appId) {
       await dispatchApp(data, item, run, now);
@@ -256,7 +293,7 @@ function createScheduleEngine({
     try {
       const resolved = await resolveTarget(structuredClone(item.target));
       if (resolved.busy) {
-        finish(run, 'skipped', 'PROJECT_BUSY', now);
+        deferBusy(run, 'PROJECT_BUSY', now);
         commit(data);
         return;
       }
@@ -310,8 +347,14 @@ function createScheduleEngine({
       if (!appRunner) throw error('CAPABILITY_UNSUPPORTED', 'App schedule runner is unavailable');
       const { app, action, busy } = await resolveTarget(structuredClone(item.target));
       run.targetSnapshot = { ...item.target, appName: app.name, actionLabel: action.label };
+      if (item.verification) {
+        if (!app.cwd || fs.realpathSync(app.cwd) !== item.verificationRoot) {
+          throw error('TARGET_MISSING','앱 작업 폴더가 변경됐습니다. 스케줄을 다시 저장하세요.');
+        }
+        Object.assign(run.targetSnapshot, { verification:item.verification, primaryCwd:item.verificationRoot });
+      }
       if (busy) {
-        finish(run, 'skipped', 'APP_BUSY', now);
+        deferBusy(run, 'APP_BUSY', now);
         commit(data);
         return;
       }
@@ -363,7 +406,11 @@ function createScheduleEngine({
     resume: (id, revision) => setState(id, revision, 'active'),
     archive: (id, revision) => setState(id, revision, 'archived'),
     runNow, confirmEnded, tick,
-    snapshot: store.snapshot,
+    snapshot() {
+      const data = store.snapshot();
+      for (const run of candidates(data).values()) run.retryable = true;
+      return data;
+    },
     preview(trigger) {
       const now = clock.now();
       const normalized = normalizeTrigger(trigger, now);

@@ -10,6 +10,20 @@ const { promisify } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { ensureTaskWorktree } = require('../project-autopilot');
 
+test('a merge terminal exiting without a result pauses its cards and leaves unrelated work alone', async () => {
+  let project = { id: 'failed', tasks: [
+    { id: 'a', stage: 'merge', reviewStatus: 'merge-session', mergeTermId: 'm' },
+    { id: 'b', stage: 'planned', after: ['a'] },
+  ] };
+  const term = { id: 'm', exited: 1, _projectDispatchedAt: Date.now() - 100000,
+    meta: { projectMerge: { projectId: project.id, taskIds: ['a'] } } };
+  const hub = { projects: { list: () => [project], save: updated => (project = updated) }, terms: new Map([['m', term]]) };
+  await require('../project-autopilot').checkAutopilotCompletions(hub);
+  assert.equal(project.tasks[0].reviewStatus, 'merge-blocked');
+  assert.equal(project.tasks[0].reviewPaused, true);
+  assert.equal(project.tasks[1].stage, 'planned');
+});
+
 test('a server restart reattaches the in-progress conflict retry and publishes exactly once', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-merge-restart-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -126,7 +140,7 @@ test('integrateBatch blocks target-branch collisions without moving local change
   assert.equal(gitSync(cwd, 'stash', 'list'), '');
 });
 
-test('two-phase merge moves tasks to merge stage, opens one merge session, then transitions to done', async (t) => {
+test('failed integration opens one recovery session and verifies its result before completion', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-merge-session-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cwd = path.join(dir, 'repo');
@@ -161,7 +175,10 @@ test('two-phase merge moves tasks to merge stage, opens one merge session, then 
   let sessionCalls = 0;
   const hub = {
     projects, terms, baseDir: dir,
-    validateIntegration: async () => {},
+    validateIntegration: async where => {
+      if (where !== cwd) throw new Error('integration test failed');
+      assert.equal(gitSync(cwd, 'rev-parse', 'HEAD'), mergeCommit);
+    },
     agentOf: () => 'codex',
     termSessionId: () => 'merge-session',
     index: { get: () => ({ msgs }) },
@@ -170,6 +187,8 @@ test('two-phase merge moves tasks to merge stage, opens one merge session, then 
     stripAnsi: (s) => s,
     startProjectMergeSession: async (project, queue, result) => {
       sessionCalls++;
+      assert.match(result.error, /integration test failed/);
+      gitSync(cwd, 'merge', '--ff-only', mergeCommit);
       const at = Date.now() - 20000;
       const term = {
         id: 'mterm-1', exited: null, lastOutputAt: Date.now() - 15000, _done: false,

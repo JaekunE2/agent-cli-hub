@@ -1,8 +1,9 @@
 function paintWorkspaceDetail(host, folders, editable) {
   const summary = folders.trustSummary;
   if (!summary) {
-    host.innerHTML = `<p>${folderStateLabel(folders.trustState)}</p>
-      <p>${'참조 폴더 ' + folders.referenceCount}</p><p>이 PC에서 허브를 열어 폴더를 관리하세요.</p>`;
+    const count = Number.isInteger(folders.referenceCount) ? '참조 폴더 ' + folders.referenceCount : '참조 폴더 수 확인 불가';
+    host.innerHTML = `<p>기본 폴더 · ${esc(folderStateLabel(folders.trustState))}</p>
+      <p>${count}</p><p class="muted">읽기 전용입니다. 경로 확인과 편집은 Hub를 실행한 PC에서 가능합니다.</p>`;
     return;
   }
   const trustBadge = (path, trust) => {

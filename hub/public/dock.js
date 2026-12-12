@@ -46,13 +46,15 @@
     saveJson(SIZES_KEY, sizes);
   }
 
+  const sessionKey = () => state.sel?.id && 'panes:' + state.sel.kind + ':' + state.sel.id + ':' + isCompactMobile();
+  const sessionPanes = () => ChatFeed.position(sessionKey());
   function getDockOpen(mode, explicitTab = null) {
     const mobile = isCompactMobile();
     if (explicitTab === 'screen') return ['term'];
-    if (explicitTab === 'split') return mobile ? ['chat'] : ['term', 'chat'];
+    if (explicitTab === 'split') return ['term', 'chat'];
     if (explicitTab === 'chat' && mode === 'term') return ['chat'];
     const key = mode === 'recent' ? OPEN_RECENT_KEY : OPEN_TERM_KEY;
-    const saved = loadJson(key, null);
+    const saved = sessionPanes() || loadJson(mobile ? key + ':compact' : key, null);
     if (Array.isArray(saved) && saved.length) {
       const valid = saved.filter((x) => ALL_PANES.includes(x));
       if (valid.length) {
@@ -72,7 +74,10 @@
   function saveDockOpen(mode, openList) {
     const key = mode === 'recent' ? OPEN_RECENT_KEY : OPEN_TERM_KEY;
     const valid = [...new Set(openList.filter((x) => ALL_PANES.includes(x)))];
-    if (valid.length) saveJson(key, valid);
+    if (valid.length) {
+      saveJson(isCompactMobile() ? key + ':compact' : key, valid);
+      if (mode === (state.sel.kind === 'recent' ? 'recent' : 'term')) ChatFeed.remember(sessionKey(), valid);
+    }
   }
 
   let shellDialog = null;
@@ -337,7 +342,8 @@
       const firstAvail = order.find((p) => panelsMeta[p]);
       if (firstAvail) openSet.add(firstAvail);
     }
-    if (isCompactMobile() && openSet.size > 1) {
+    let compact = isCompactMobile(), wideSet = new Set(openSet);
+    if (compact && openSet.size > 1) {
       const pick = openSet.has('chat') ? 'chat' : [...openSet][0];
       openSet.clear();
       openSet.add(pick);
@@ -377,20 +383,34 @@
       bodyEls.set(id, $('.dock-body', pane));
     }
 
+    const mobileLabel = document.createElement('div');
+    mobileLabel.className = 'dock-compact';
+    mobileLabel.hidden = true;
+    wsEl.append(mobileLabel);
+    let focused = '';
+    function markFocus(id) {
+      focused = id;
+      for (const [key, el] of paneEls) el.classList.toggle('is-focused', key === id);
+      document.querySelectorAll('#bar [data-dock-toggle]').forEach(el => el.classList.toggle('is-focused', el.dataset.dockToggle === id));
+    }
+    const track = e => {
+      const id = e.target.closest('[data-dock-pane]')?.dataset.dockPane;
+      if (id) markFocus(id);
+    };
+    wsEl.addEventListener('pointerdown', track);
+    wsEl.addEventListener('focusin', track);
+    const positions = new WeakMap();
     let draggingId = null;
+
 
     const rebuildLayout = () => {
       // Snapshot scrollable descendants BEFORE any DOM move/resize so panels never jump back to top
       const scrollSnapshots = [];
       for (const pane of paneEls.values()) {
         for (const sc of pane.querySelectorAll('.chat-scroll, .win-body, .screen, .chat-live-pre')) {
-          if (sc.scrollHeight > sc.clientHeight) {
-            scrollSnapshots.push({
-              el: sc,
-              top: sc.scrollTop,
-              wasBottom: sc.scrollHeight - sc.scrollTop - sc.clientHeight < 48,
-            });
-          }
+          if (!pane.hidden && sc.clientHeight && sc.scrollHeight > sc.clientHeight)
+            positions.set(sc, { el:sc, top:sc.scrollTop, wasBottom:ChatFeed.atEnd(sc) });
+          if (positions.has(sc)) scrollSnapshots.push(positions.get(sc));
         }
       }
       // Remove existing resizers without detaching pane DOM nodes unnecessarily
@@ -429,47 +449,55 @@
         res.setAttribute('aria-label', '패널 크기 조절');
         wsEl.insertBefore(res, rightEl);
 
-        res.addEventListener('pointerdown', (e) => {
-          if (window.innerWidth <= 1040) return;
-          e.preventDefault();
-          res.setPointerCapture?.(e.pointerId);
-          res.classList.add('dragging');
-          const startX = e.clientX;
+        res.tabIndex = 0;
+        const resizePair = () => {
           const lw = leftEl.getBoundingClientRect().width;
-          const rw = rightEl.getBoundingClientRect().width;
-          const sumW = lw + rw;
-          const lf0 = Number(sizes[leftId]) || 1;
-          const rf0 = Number(sizes[rightId]) || 1;
-          const sumF = lf0 + rf0;
-          const move = (ev) => {
+          const sumW = lw + rightEl.getBoundingClientRect().width;
+          const sumF = (Number(sizes[leftId]) || 1) + (Number(sizes[rightId]) || 1);
+          const minWidth = id => Math.min(id === 'chat' ? 400 : 260, sumW * (id === 'chat' ? .44 : .30));
+          return dx => {
             if (sumW <= 120) return;
-            const dx = ev.clientX - startX;
-            const minWidth = (id) => Math.min(id === 'chat' ? 400 : 260, sumW * (id === 'chat' ? 0.44 : 0.30));
-            const nextLw = Math.max(minWidth(leftId), Math.min(sumW - minWidth(rightId), lw + dx));
-            const ratio = nextLw / sumW;
-            sizes[leftId] = Math.max(0.25, sumF * ratio);
-            sizes[rightId] = Math.max(0.25, sumF * (1 - ratio));
+            const ratio = Math.max(minWidth(leftId), Math.min(sumW - minWidth(rightId), lw + dx)) / sumW;
+            sizes[leftId] = Math.max(.25, sumF * ratio);
+            sizes[rightId] = Math.max(.25, sumF * (1 - ratio));
             leftEl.style.flex = `${sizes[leftId].toFixed(3)} 1 0`;
             rightEl.style.flex = `${sizes[rightId].toFixed(3)} 1 0`;
+            res.setAttribute('aria-valuenow', Math.round(ratio * 100));
             saveDockSizes(sizes);
           };
-          const up = () => {
+        };
+        res.setAttribute('aria-valuenow', Math.round(100 * (sizes[leftId] || 1) / ((sizes[leftId] || 1) + (sizes[rightId] || 1))));
+        res.onkeydown = e => {
+          if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+          e.preventDefault();
+          resizePair()(e.key === 'ArrowRight' ? 24 : -24);
+          window.dispatchEvent(new Event('resize'));
+        };
+        res.onpointerdown = e => {
+          if (window.innerWidth <= 1040 || e.button !== 0) return;
+          e.preventDefault();
+          res.setPointerCapture(e.pointerId);
+          res.classList.add('dragging');
+          const resize = resizePair();
+          res.onpointermove = ev => resize(ev.clientX - e.clientX);
+          res.onlostpointercapture = () => {
             res.classList.remove('dragging');
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
+            res.onpointermove = null;
             window.dispatchEvent(new Event('resize'));
           };
-          window.addEventListener('pointermove', move);
-          window.addEventListener('pointerup', up);
-        });
+        };
       }
       const restoreScroll = () => {
         for (const s of scrollSnapshots) {
-          if (!s.el.isConnected) continue;
+          if (!s.el.isConnected || !s.el.clientHeight) continue;
           s.el.scrollTop = s.wasBottom ? s.el.scrollHeight : s.top;
         }
       };
       restoreScroll();
+      if (!compact) wideSet = new Set(openSet);
+      mobileLabel.hidden = !compact || wideSet.size < 2;
+      if (!mobileLabel.hidden) mobileLabel.textContent = `열린 보기 ${new Set([...wideSet, ...openSet]).size}개 · ${panelsMeta[visibleIds[0]].title}`;
+      markFocus(openSet.has(focused) ? focused : visibleIds.length === 1 ? visibleIds[0] : '');
       saveDockOpen(mode, [...openSet]);
       onOpenChange?.([...openSet], [...order]);
       requestAnimationFrame(() => {
@@ -566,6 +594,22 @@
     };
 
     rebuildLayout();
+    const observer = new ResizeObserver(() => {
+      if (!wsEl.isConnected || compact === isCompactMobile()) return;
+      compact = !compact;
+      if (compact) {
+        wideSet = new Set(openSet);
+        const keep = openSet.has(focused) ? focused : openSet.has('chat') ? 'chat' : [...openSet][0];
+        openSet.clear();
+        openSet.add(keep);
+      } else if (wideSet.size > 1) {
+        openSet.clear();
+        wideSet.forEach(id => openSet.add(id));
+      }
+      rebuildLayout();
+      openSet.forEach(id => panelsMeta[id]?.onShow?.());
+    });
+    observer.observe(wsEl);
 
     return {
       wsEl,
@@ -580,6 +624,7 @@
   }
 
   window.ACH_DOCK = {
+    sessionPanes,
     getDockOrder,
     getDockOpen,
     saveDockOpen,

@@ -52,6 +52,17 @@ test('search with an empty directory retains workspace scope', async t => {
   assert.match(JSON.stringify(result.matches[0]), /folder\/sample\.txt/);
 });
 
+test('find explains the folder argument without searching another directory on error', async t => {
+  const { root } = fixture(t);
+  const [find, help] = localSearchTools(root, undefined, value => workspaceDirectory([root], value)).find;
+  assert.match(help, /Omit cwd/);
+  for (const cwd of ['missing', 'folder/sample.txt']) {
+    await assert.rejects(async () => find({ cwd, query: 'sample' }),
+      { code: 'TOOL_NOT_FOUND', message: /Omit cwd.*file name in query/ });
+  }
+  assert.deepEqual((await find({ cwd: 'folder', query: 'sample' })).files, ['sample.txt']);
+});
+
 test('search handles a file passed as cwd and keeps the search scoped to that file', async t => {
   const { root } = fixture(t);
   fs.writeFileSync(path.join(root, 'folder/other.txt'), 'needle elsewhere');

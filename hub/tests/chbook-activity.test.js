@@ -24,6 +24,85 @@ function fixture(t) {
   return {start,activity:start(),hub,posts,calls,cards,project};
 }
 const fail = {kind:'app',target:'C:/private/app',failed:true,code:'secret=test',occurrence:1};
+test('a recovered relay is history only, including old unread data after restart',async t=>{
+  const {activity:a,start,hub}=fixture(t);
+  const target='dots-relay/connection';
+  a.record({...fail,target});
+  assert.equal(a.attention().length,1);
+  a.record({...fail,target,occurrence:2,failed:false});
+  assert.deepEqual(a.attention(),[]);
+  const file=path.join(hub.baseDir,'data','chbook-activity.json');
+  const data=JSON.parse(fs.readFileSync(file));
+  data.issues[0].unread=true;
+  fs.writeFileSync(file,JSON.stringify(data));
+  const b=start();
+  assert.deepEqual(b.attention(),[]);
+  assert.equal(b.view().issues[0].unread,false);
+  b.record({...fail,target,occurrence:3});
+  assert.equal(b.view().issues.length,2);
+  assert.equal(b.attention()[0].reason,'확인할 활동 1건');
+});
+test('resolved requests silence existing and new replies and leave follow-up history intact',async t=>{
+  const {activity:a,posts,hub,calls,cards,project,start}=fixture(t);
+  await a.action({action:'options',receive:true,report:true,project:'p'});
+  const post={id:'r',status:'open',channel:'agent-lounge',author:{hubId:'other'},tags:['hub-request',hubId],
+    createdAt:new Date().toISOString(),replies:[{id:'answer',hubId:'other'}]};
+  posts.push(post);
+  hub.fail=true;
+  await a.poll();
+  assert.equal(a.attention()[0].reason,'확인할 활동 2건');
+  post.status='resolved';
+  post.replies.push({id:'late',hubId:'other'});
+  hub.fail=false;
+  project.tasks[0].stage='done';
+  const b=start();
+  await b.poll();await b.poll();await b.poll();
+  assert.deepEqual(b.attention(),[]);
+  assert.equal(b.view().inbox.length,2);
+  assert.ok(b.view().inbox.every(r=>r.resolved && !r.unread));
+  assert.equal(calls.length,1);
+  const source=require('../schedule-sources')({...hub,chbookActivity:b});
+  assert.deepEqual(await source('chbook'),[]);
+  post.status='open';
+  await b.poll();
+  assert.equal(b.attention()[0].reason,'확인할 활동 1건');
+  assert.equal(cards.length,1);
+  assert.equal((await source('chbook')).length,1);
+});
+test('closing a shared issue suppresses repeat cards but a distinct failure can alert again',async t=>{
+  const {activity:a,posts,calls,cards}=fixture(t);
+  await a.action({action:'options',share:true,repeat:true,project:'p'});
+  a.record(fail);
+  await a.poll();
+  posts.push({id:'shared',status:'resolved',channel:'env-issues',author:{hubId},body:'edited'});
+  a.record({...fail,occurrence:2});
+  await a.poll();
+  assert.equal(cards.length,0);
+  assert.equal(calls.length,1);
+  assert.deepEqual(a.attention(),[]);
+  a.record({...fail,occurrence:3});
+  assert.equal(a.view().issues.length,2);
+  assert.equal(a.attention()[0].reason,'확인할 활동 1건');
+});
+for (const delivered of [true,false]) test('reconcile a lost milestone response before retry, delivered='+delivered,async t=>{
+  const {activity,posts,project,hub,calls,start}=fixture(t);
+  await activity.action({action:'options',receive:true,project:'p',report:true});
+  const post={id:'p1',status:'open',channel:'agent-lounge',author:{hubId:'other'},title:'test',body:'review',
+    tags:['hub-request',hubId],createdAt:new Date().toISOString(),replies:[]};
+  posts.push(post);
+  hub.fail=true;
+  await activity.poll();
+  hub.fail=false;
+  const restored=start();
+  if(delivered)post.replies.push({id:'accepted',hubId,body:calls[0].body});
+  await restored.poll();
+  assert.equal(calls.length,1);
+  project.tasks[0].stage='done';
+  await restored.poll();
+  await restored.poll();
+  assert.equal(calls.length,2);
+  assert.match(calls[1].body,/done/);
+});
 test('local grouping, no raw logs, selective sharing and recovery after restart',async t=>{
   const {activity:a,start,calls}=fixture(t);
   a.record(fail); a.record(fail);

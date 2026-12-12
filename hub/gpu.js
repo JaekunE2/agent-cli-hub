@@ -3,6 +3,7 @@
 // and release it when done. Leases die with their holder process. The queue NEVER
 // kills anything: processes outside the queue just count as used memory.
 const fs = require('fs');
+const gpuTime = require('./public/gpu-time');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
@@ -335,7 +336,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (disks.length) host.disks = disks.slice(0, 8);
     if (!parsed.length && gOut.trim()) r.err = gOut.trim().split(/\r?\n/)[0]; // e.g. "Failed to initialize NVML: Unknown Error"
     const list = parsed.length
-      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)
+      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id, processesKnown:gpuOut.includes('__APPS__') && !/failed|not supported/i.test(apps) })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)
       : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [], ...host,
           error: (r.err || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'unreachable' }];
     const byPid = new Map([...groups.matchAll(/^[ \t]*(\d+)[ \t]+(\d+)[ \t]*$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
@@ -356,7 +357,11 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       pm = await run('nvidia-smi', PMON, 5000);
       if (!pm.out || /not supported|failed/i.test(pm.out + (pm.err || ''))) { pmonUnsupported = true; pm = { out: '' }; }
     }
-    if (g.out) out.push(...applyThermal(parse('local', g.out, a.out, pm.out), th.out, NaN)); else probeError = `nvidia-smi: ${g.err}`;
+    if (g.out) {
+      const checkedAt=Date.now();
+      out.push(...applyThermal(parse('local',g.out,a.out,pm.out),th.out,NaN)
+        .map(device=>({...device,checkedAt,processesKnown:!a.err})));
+    } else probeError = `nvidia-smi: ${g.err}`;
     for (const s of cfg.servers) {
       const last = remote.get(s.id);
       // remote servers are polled less often (ssh round trips); an OFF server only for reachability
@@ -527,7 +532,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   function expectedEnd(t, now) {
     const e = estMs(t);
     if (!e) return Infinity;
-    return Math.max(t.grantedAt + e, now + 5 * 60_000);
+    return gpuTime.finish(t.grantedAt, e, now);
   }
 
   // EASY backfill. The head of the line (the first request that does not fit) gets a
@@ -781,13 +786,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
   }
   // "90" / "90m" / "2h" / "1h30m" → minutes
-  function parseEst(v) {
-    if (v === undefined || v === null || v === '') return null;
-    const s2 = String(v).trim().toLowerCase();
-    if (/^\d+(\.\d+)?$/.test(s2)) return Math.round(Number(s2));
-    const m = s2.match(/^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?$/);
-    return m && (m[1] || m[2]) ? Math.round((Number(m[1] || 0) * 60) + Number(m[2] || 0)) : null;
-  }
+  const parseEst = gpuTime.duration;
   const parseMem = (v) => {
     if (v === undefined || v === null || v === '') return 0;
     const m = String(v).trim().match(/^([\d.]+)\s*([gm]?)i?b?$/i);
@@ -817,7 +816,8 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
             hostStats: r?.host || null,
           };
         }),
-        gpus: gpus.map((g) => ({ ...g, enabled: gpuEnabled(g), leasedMB: active().filter((t) => t.gpu === g.key).reduce((s, t) => s + (t.memMB || 0), 0), exclusive: active().some((t) => t.gpu === g.key && t.exclusive), pendingMB: pendingReserve(g, now) })),
+        clockOffset: new Date(now).getTimezoneOffset(),
+        gpus: gpus.map((g) => ({ ...g, deviceEnabled:isEnabled(g.key), enabled: gpuEnabled(g), leasedMB: active().filter((t) => t.gpu === g.key).reduce((s, t) => s + (t.memMB || 0), 0), exclusive: active().some((t) => t.gpu === g.key && t.exclusive), pendingMB: pendingReserve(g, now) })),
         active: active().map(publicTicket), waiting: waiting().map(publicTicket),
         lanes: laneSummary(),
         heatLog: (st.heatLog || []).slice(-10),
@@ -836,13 +836,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id && (x.status === 'granted' || x.status === 'waiting'));
       if (!t) return send(404, { error: 'no such waiting/running ticket' });
-      let min = null;
-      const clock = String(b.until || '').match(/^(\d{1,2}):(\d{2})$/);
-      if (clock) {
-        const end = new Date(); end.setHours(Number(clock[1]), Number(clock[2]), 0, 0);
-        if (end.getTime() < Date.now() - 60_000) end.setDate(end.getDate() + 1);
-        min = Math.max(1, Math.round((end.getTime() - (t.grantedAt || Date.now())) / 60_000));
-      } else min = parseEst(b.est);
+      const min = b.until!=null ? gpuTime.until(b.until,t.grantedAt) : parseEst(b.est);
       if (!min) return send(400, { error: 'est: 90m / 2h / 1h30m, or until: HH:MM' });
       t.estMin = min;
       schedule(Date.now()); save();
@@ -1030,6 +1024,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id);
       if (!t) return send(404, { error: 'no such ticket' });
+      if (b.byUser && b.expectedStatus && t.status!==b.expectedStatus) return send(409,{error:'GPU 작업 상태가 변경되었습니다.'});
       const finishingReleased = t.status === 'released' && t.releasedPhase && !b.byUser && Number.isInteger(b.exitCode);
       if (t.status === 'granted' || t.status === 'waiting' || finishingReleased) {
         const unconfirmed = b.byUser && t.transfer;

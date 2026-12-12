@@ -21,8 +21,9 @@
   .slash-option { min-height: 38px; padding: 6px 10px; }
 }
 .slash-menu[hidden] { display: none; }
-.slash-group { padding: 6px 8px 3px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.slash-group { position:sticky; top:0; z-index:1; background:var(--popover); padding: 6px 8px 3px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .slash-option {
+  scroll-margin-block-start:28px;
   display: flex;
   align-items: center;
   gap: 8px;

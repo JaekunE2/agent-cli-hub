@@ -12,6 +12,7 @@ function cleanProjectApi(value) {
     return { agent: value.agent, model: value.model, effort: value.effort };
   }
   if (value?.agent === 'local' && typeof value.serverId === 'string' && /^[a-zA-Z\d-]{1,80}$/.test(value.serverId)
+    && !['auto', 'default-login'].includes(value.serverId)
     && typeof value.model === 'string' && value.model.trim() && value.model.length <= 200
     && ['auto', 'off', 'on', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.effort)) {
     return { agent: value.agent, serverId: value.serverId, model: value.model, effort: value.effort };
@@ -42,6 +43,9 @@ function validate(p) {
   if (p.effort !== undefined && !efforts.includes(String(p.effort || ''))) fail('Project 추론 성능 설정이 올바르지 않습니다.');
   if (!Array.isArray(p.termIds) || p.termIds.length > 100 || p.termIds.some(id => !str(id, 80, true))) fail('터미널 목록이 올바르지 않습니다.');
   if (!Array.isArray(p.tasks) || p.tasks.length > 200) fail('작업은 최대 200개까지 등록할 수 있습니다.');
+  if (p.maxConcurrent !== undefined && (!Number.isInteger(p.maxConcurrent) || p.maxConcurrent < 1 || p.maxConcurrent > 6)) {
+    fail('동시 실행 한도는 1~6 사이의 정수로 지정하세요.');
+  }
   const versions = p.versions ?? [];
   if (!Array.isArray(versions)) fail('프로젝트 버전 정보가 올바르지 않습니다.');
   const versionNumbers = new Set();
@@ -83,22 +87,44 @@ function validate(p) {
     }
   }
   const checking = new Set(), checked = new Set();
+  const { dependencies, children } = require('./project-dependencies');
+  const grouped = children(p);
   function visit(id) {
     if (checked.has(id)) return;
     if (!byId.has(id)) fail('선행 작업을 찾을 수 없습니다.');
     if (checking.has(id)) fail('선행 작업이 서로를 기다리는 순환 연결은 저장할 수 없습니다.');
     checking.add(id);
-    byId.get(id).after.forEach(visit);
+    const task = byId.get(id);
+    const auto = task.stage === 'planned' && !task.autoExclude && (p.autopilot || task.leaderTurnId);
+    (auto ? dependencies(task, byId) : task.after).forEach(visit);
+    if (auto) for (const child of grouped.get(id) || []) if (child.stage === 'planned') visit(child.id);
     checking.delete(id);
     checked.add(id);
   }
   seen.forEach(visit);
+  const { paths, covers } = require('./project-ownership');
+  const scopes = new Map();
+  function scopeOf(task) {
+    if (!task) return;
+    if (scopes.has(task)) return scopes.get(task);
+    const parent = scopeOf(byId.get(task.parentId));
+    const scope = task.writePaths === undefined ? parent : paths(task.writePaths);
+    if (parent && scope.some(file => !parent.some(dir => covers(dir, file)))) {
+      fail('하위 작업의 담당 경로가 상위 작업 범위를 벗어났습니다.');
+    }
+    scopes.set(task, scope);
+    return scope;
+  }
+  p.tasks.forEach(scopeOf);
   const versionOf = (task) => task.version || (task.parentId ? versionOf(byId.get(task.parentId)) : '');
   return {
     name: p.name.trim(),
     cwd: p.cwd.trim(),
     goal: p.goal,
     autopilot: !!p.autopilot,
+    ...(p.nativeChecks === true && { nativeChecks: true }),
+    ...(p.earlyChecks === true && { earlyChecks: true }),
+    ...(p.maxConcurrent !== undefined && { maxConcurrent: p.maxConcurrent }),
     autoCloseDoneTerms: !!p.autoCloseDoneTerms,
     agent: p.agent || 'codex',
     ...(p.mcpFallbackAgent ? { mcpFallbackAgent: p.mcpFallbackAgent } : {}),
@@ -106,12 +132,15 @@ function validate(p) {
     model: String(p.model || '').trim(),
     effort: String(p.effort || ''),
     ...(p.reviewSettings !== undefined ? { reviewSettings: cleanReviewSettings(p.reviewSettings, cleanProjectApi) } : {}),
+    ...(p.execution !== undefined && { execution: require('./project-execution-settings').executionSettings(p.execution, cleanProjectApi) }),
     termIds: [...new Set(p.termIds)],
     versions: cleanVersions,
     tasks: p.tasks.map(t => ({
       id: t.id,
       title: t.title.trim(),
       detail: t.detail,
+      ...(t.checks !== undefined && { checks: require('./project-checks').checklist(t.checks) }),
+      ...(scopes.get(t) && { writePaths: scopes.get(t) }),
       stage: t.stage,
       kind: kinds.includes(t.kind) ? t.kind : inferTaskKind(t.title, t.detail),
       role: typeof t.role === 'string' && kinds.includes(t.role.trim()) ? t.role.trim() : '',
@@ -120,10 +149,11 @@ function validate(p) {
       model: String(t.model || '').trim(),
       effort: String(t.effort || ''),
       parentId: t.parentId ? String(t.parentId) : '',
+      ...(t.parentId && { prerequisites: dependencies(t, byId) }),
       version: versionOf(t),
       ...(t.apiExecution ? { apiExecution: cleanProjectApi(t.apiExecution) } : {}),
       autoExclude: !!t.autoExclude,
-      reviewStatus: ['reviewing', 'approved', 'rejected', 'error', 'merge-pending', 'merge-integrating', 'merge-session', 'merge-blocked'].includes(t.reviewStatus) ? t.reviewStatus : '',
+      reviewStatus: ['awaiting-input', 'retry-queued', 'reviewing', 'approved', 'rejected', 'error', 'merge-pending', 'merge-integrating', 'merge-session', 'merge-blocked'].includes(t.reviewStatus) ? t.reviewStatus : '',
       mergeCommit: commit(t.mergeCommit),
       ...(t.mergeTip ? { mergeTip: commit(t.mergeTip) } : {}),
       ...(typeof t.mergeTermId === 'string' && t.mergeTermId ? { mergeTermId: t.mergeTermId.slice(0, 80) } : {}),

@@ -107,10 +107,19 @@ test('recent sessions omit background app runs, internal side chat, and the Hub 
     { sessionId: 'app', agent: 'claude', cwd: path.join(__dirname, '..', 'data', 'store-apps', 'package-example', 'files') },
     { sessionId: 'side', agent: 'agy', firstPrompt: "Answer the user's request concisely in the user's language. Workspace directory: demo. You MUST inspect the actual files, data, and git status/diff/log in the workspace directly" },
     { sessionId: 'probe', agent: 'codex', firstPrompt: 'Reply exactly HUB-022E38 without tools.' },
+    { sessionId: 'card-test', agent: 'codex', cwd: 'C:/Temp/hub-card-retry-4444', firstPrompt: 'Reply with exactly FIXTURE_CARD. Use no tools.' },
+    { sessionId: 'slot-test', agent: 'agy', cwd: '/tmp/hub-real-card-retry-qwerty', firstPrompt: 'Reply with exactly FIXTURE. Use no tools.' },
+    { sessionId: 'live-test', agent: 'local', cwd: '/tmp/hub-live-chat-qa-j1g2', structured:true, title: '[Hub live QA] Reply exactly FIXTURE.' },
+    { sessionId: 'agy-check', agent: 'agy', firstPrompt: 'Reply with only: AGY_OK' },
+    { sessionId: 'app-action', agent: 'agy', firstPrompt: 'Get results' },
+    { sessionId: 'app-pinned', agent: 'agy', firstPrompt: 'Keep my conversation' },
+    { sessionId: 'user', agent: 'codex', cwd: '/tmp/my-app', firstPrompt: 'Reply with exactly FIXTURE_CARD. Use no tools.' },
+    { sessionId: 'named', agent: 'agy', firstPrompt: 'Reply with only: AGY_OK', title:'Personal chat' },
     { sessionId: 'normal', agent: 'agy', firstPrompt: '오늘의 AI 기술 동향을 한국어로 같이 정리해 주세요.' },
   ];
   const { handleSessionRoutes } = createSessionRoutes({
-    baseDir: path.join(__dirname, '..'), config: {}, terms: new Map(),
+    baseDir: path.join(__dirname, '..'), config: {}, termSessionId: t => t.sid,
+    terms: new Map([['1',{sid:'app-action',meta:{appId:'my-app'}}],['2',{sid:'app-pinned',meta:{appId:'my-app',args:['--conversation','app-pinned']}}]]),
     index: { ready: true, recent: () => rows, get: () => null },
     projects: { hidden: () => new Set(), sessionOwners: () => new Map() },
     conversationBranches: { resolveLinks() {}, getTitle() {}, branchMetaFor() {}, baseTitle: (_, title) => title },
@@ -122,6 +131,6 @@ test('recent sessions omit background app runs, internal side chat, and the Hub 
       assert.equal(status, 200);
       result = payload.sessions.map(session => session.sessionId);
     }, () => true);
-    assert.deepEqual(result, query ? rows.map(row => row.sessionId) : ['normal']);
+    assert.deepEqual(result, query ? rows.map(row => row.sessionId) : ['app-pinned','user','named','normal']);
   }
 });

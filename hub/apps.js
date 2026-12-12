@@ -9,6 +9,11 @@ const { spawn } = require('child_process');
 const { serve: serveFile } = require('./artifacts');
 const createAppStore = require('./app-store');
 const runtime = require('./app-runtime');
+const { appFailure, failureKind } = require('./schedule-app-failure');
+const { verifiedPath, scheduleAppOutputs } = require('./schedule-app-outputs');
+const { appOutputView } = require('./schedule-api-view');
+const { capture, appKey } = require('./schedule-app-archive');
+const { prune, retention } = require('./schedule-app-storage');
 const switchVersion = require('./app-update-switch');
 const { githubSource } = require('./app-store-github');
 const { localSource, assetFile, unmet } = require('./app-store-local');
@@ -135,6 +140,7 @@ module.exports = function appsModule(deps = {}) {
   const dataFile = deps.dataFile || path.join(__dirname, 'data', 'apps.json');
   const appStore = createAppStore({ dataFile, fetcher: deps.storeFetch, python: deps.python, secretsDir: deps.secretsDir || path.join(__dirname, 'secrets') });
   const runsFile = deps.runsFile || path.join(__dirname, 'data', 'app-runs.json');
+  const archiveDir = path.join(path.dirname(runsFile), 'schedule-results');
   const secretsDir = deps.secretsDir || path.join(__dirname, 'secrets');
   const hubDir = deps.hubDir || __dirname;
   // a store app may carry a hub plugin (server routes, nav, ccd commands); it is copied here (gitignored)
@@ -827,6 +833,41 @@ module.exports = function appsModule(deps = {}) {
     return { views, data, viewAbs, dataAbs };
   }
 
+  function published(app, ref) {
+    const kind = ref.kind;
+    if (!['view', 'data'].includes(kind) || !app.outputs?.[kind + 'Dir']) return false;
+    const dir = resolveInside(app.cwd, app.outputs[kind + 'Dir']);
+    const glob = app.outputs[kind + 'Glob'] || (kind === 'view' ? '*.html' : '*.json');
+    if (dir !== path.dirname(ref.path) || !globToRegex(glob).test(path.basename(ref.path))) return false;
+    return !fs.existsSync(dir) || !path.relative(fs.realpathSync.native(dir),
+      path.resolve(fs.realpathSync.native(app.cwd), path.relative(app.cwd, dir)));
+  }
+
+  function recordOutput(app, run, beforeFiles, nextFiles) {
+    const before = new Map([...beforeFiles.views, ...beforeFiles.data].map(f => [f.path, f]));
+    const changed = f => before.get(f.path)?.mtimeMs !== f.mtimeMs || before.get(f.path)?.size !== f.size;
+    const views = nextFiles.views.filter(changed);
+    const data = nextFiles.data.filter(changed);
+    run.outputView = views[0]?.name || null;
+    const file = views[0] || data[0];
+    const real = run.scheduled && file && verifiedPath(app, file);
+    if (real) {
+      run.appOutput = capture(archiveDir, app, run, file, views.length ? 'view' : 'data', real);
+    }
+    return [...views.slice(0, 3), ...data.slice(0, 2)];
+  }
+
+  function publicRun(run) {
+    if (!run?.scheduled) return run;
+    const { appOutput, ...view } = run;
+    if (run.status !== 'ok') {
+      delete view.stdout;
+      delete view.stderr;
+      if (run.status === 'error' || run.reason === 'TIMEOUT') view.errorSummary = appFailure(run);
+    }
+    return view;
+  }
+
   function enrichApp(app) {
     const runs = loadRuns()[app.id] || [];
     const latestRun = runs[0] || null;
@@ -839,7 +880,7 @@ module.exports = function appsModule(deps = {}) {
       pluginState: app.hubPlugin ? pluginState(app) : null,
       status,
       activeRunId: active?.runId || null,
-      latestRun,
+      latestRun: publicRun(latestRun),
       latestView: files.views[0] || null,
       latestData: files.data[0] || null,
       counts: { views: files.views.length, data: files.data.length },
@@ -941,6 +982,7 @@ module.exports = function appsModule(deps = {}) {
     const runId = scheduled?.runId || `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const runObj = {
       runId,
+      ...(scheduled && { scheduled: true }),
       appId: app.id,
       actionId: action.id,
       actionLabel: action.label,
@@ -974,6 +1016,7 @@ module.exports = function appsModule(deps = {}) {
       }).finally(() => {
         clearTimeout(timer);
         if (activeProcs.get(app.id) === entry) activeProcs.delete(app.id);
+        if (scheduled && runObj.status === 'ok') recordOutput(app, runObj, files, getAppFiles(app));
         runObj.finishedAt = new Date().toISOString();
         appendRun(app.id, runObj);
       });
@@ -1065,14 +1108,7 @@ module.exports = function appsModule(deps = {}) {
       if (entry.cancelReason) runObj.reason = entry.cancelReason;
       if (runObj.status === 'ok') {
         const nextFiles = getAppFiles(app);
-        const before = new Map([...beforeFiles.views, ...beforeFiles.data].map((f) => [f.path, f.mtimeMs]));
-        const changed = (f) => before.get(f.path) !== f.mtimeMs;
-        const views = nextFiles.views.filter(changed);
-        const data = nextFiles.data.filter(changed);
-        runObj.outputView = views[0]?.name || null;
-        const output = views[0] || data[0];
-        if (scheduled && output) runObj.appOutput = { path: output.path, size: output.size, mtimeMs: output.mtimeMs };
-        runObj.pinnedArtifacts = autoPinOutputs(app, [...views.slice(0, 3), ...data.slice(0, 2)]);
+        runObj.pinnedArtifacts = autoPinOutputs(app, recordOutput(app, runObj, beforeFiles, nextFiles));
         if (action.kind === 'pipeline' && action.prompt) {
           const promptText = applyTemplate(action.prompt, {
             ...paramVars,
@@ -1124,7 +1160,10 @@ module.exports = function appsModule(deps = {}) {
   function scheduleApps() {
     return loadStore().apps.map(app => ({
       id: app.id, name: app.name,
-      actions: (app.actions || []).filter(canSchedule).map(({ id, label }) => ({ id, label })),
+      actions: (app.actions || []).filter(canSchedule).map(({ id, label, kind, params, model }) => ({
+        id, label, kind, ...(kind === 'local' && {model}),
+        inputs:(params || []).map(param => param.label || param.key),
+      })),
     })).filter(app => app.actions.length);
   }
 
@@ -1143,11 +1182,21 @@ module.exports = function appsModule(deps = {}) {
   const appScheduleRunner = {
     async start({ runId, target, timeoutSec }) {
       const { app, action } = scheduleAction(target);
-      return runAction(app, action, {}, { runId, timeoutSec });
+      try {
+        return await runAction(app, action, {}, { runId, timeoutSec });
+      } catch (cause) {
+        if (cause.statusCode === 409) throw cause;
+        const at = new Date().toISOString();
+        const run = { runId, scheduled: true, appId: app.id, actionId: action.id, actionLabel: action.label,
+          kind: action.kind, startedAt: at, finishedAt: at, status: 'error', reason: 'APP_FAILED',
+          exitCode: null, failureKind: failureKind({ stderr: cause.message, stdout: cause.code }) };
+        appendRun(app.id, run);
+        return run;
+      }
     },
-    recover(id, { appId }) {
+    recover(id, { appId, actionId }) {
       const run = loadRuns()[appId]?.find(item => item.runId === id);
-      if (!run) return { state: 'closed' };
+      if (!run || (actionId && run.actionId !== actionId)) return { state: 'closed' };
       if (run.status === 'running') {
         if (activeProcs.get(appId)?.runId === id) return { state: 'running', startedAt: run.startedAt };
         appendRun(appId, { ...run, status: 'error', reason: 'APP_INTERRUPTED', finishedAt: new Date().toISOString() });
@@ -1157,6 +1206,7 @@ module.exports = function appsModule(deps = {}) {
       return { state: 'finished', result: {
         outcome, startedAt: run.startedAt, finishedAt: run.finishedAt, exitCode: run.exitCode,
         appOutput: run.appOutput,
+        ...(outcome === 'failed' && { errorSummary: appFailure(run) }),
         reason: run.reason || (outcome === 'failed' ? 'APP_FAILED' : null),
       } };
     },
@@ -1420,6 +1470,11 @@ module.exports = function appsModule(deps = {}) {
     return listUpdates();
   }
   let updateTimer = null, firstCheck = null;
+  function cleanupArchives(purgeApp) {
+    try { prune(archiveDir, null, purgeApp); } catch { /* Retried by the next sweep or capture. */ }
+  }
+  const archiveTimer = setInterval(cleanupArchives, 3600e3);
+  archiveTimer.unref();
   if (deps.updateChecks) {
     firstCheck = setTimeout(() => checkUpdates(), 60e3); firstCheck.unref?.();
     updateTimer = setInterval(() => checkUpdates(), 6 * 3600e3); updateTimer.unref?.();
@@ -1624,6 +1679,7 @@ module.exports = function appsModule(deps = {}) {
       }
       store.apps = store.apps.filter((a) => a.id !== app.id);
       saveStore(store);
+      cleanupArchives(appKey(app));
       // the installed package folder belongs to the store; remove it with the app
       let removedPackage = false;
       if (app.storeSource && app.cwd && appStore.owns(app.cwd)) {
@@ -1736,7 +1792,11 @@ module.exports = function appsModule(deps = {}) {
 
     if (sub === 'runs' && req.method === 'GET') {
       const runs = loadRuns()[app.id] || [];
-      return send(200, { runs, running: appBusy(app.id) });
+      const outputs = scheduleOutputs(runs.filter(r => r.appOutput && r.status === 'ok').map(r => ({
+        id: r.runId, status: 'succeeded', targetSnapshot: { appId: app.id, actionId: r.actionId }, appOutput: r.appOutput,
+      })));
+      return send(200, { runs: runs.map(r => ({ ...publicRun(r), ...appOutputView(outputs, r.runId) })),
+        running: appBusy(app.id), appOutputRetention: retention });
     }
 
     if (sub.startsWith('runs/') && req.method === 'DELETE') {
@@ -1863,6 +1923,7 @@ module.exports = function appsModule(deps = {}) {
   }
 
   function stop() {
+    clearInterval(archiveTimer);
     clearTimeout(firstCheck); clearInterval(updateTimer);
     for (const active of activeProcs.values()) {
       active.cancelRequested = true;
@@ -1872,6 +1933,6 @@ module.exports = function appsModule(deps = {}) {
     activeProcs.clear();
   }
 
-  const scheduleOutputs = runs => require('./schedule-app-outputs').scheduleAppOutputs(runs, { loadStore, loadRuns, getAppFiles });
-  return { handle, stop, loadStore, latestRun:id=>loadRuns()[id]?.[0], enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs, checkUpdates, listUpdates };
+  const scheduleOutputs = runs => scheduleAppOutputs(runs, { loadStore, loadRuns, getAppFiles, archiveDir, published });
+  return { handle, stop, loadStore, loadRuns, latestRun:id=>loadRuns()[id]?.[0], enrichApp, scheduleApps, scheduleAction, appScheduleRunner, scheduleOutputs, checkUpdates, listUpdates };
 };

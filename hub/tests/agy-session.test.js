@@ -26,3 +26,23 @@ test('agyStatusFromScreen ignores resize redraw output spikes but keeps explicit
   // Explicit busy text (spinner / esc to cancel) still marks busy even right after resize
   assert.equal(agyStatusFromScreen('⠋ thinking... (esc to cancel)', { lastOutputAt: now - 500, lastResizeAt: now - 600, spawnedAt, now }), 'busy');
 });
+
+test('AGY does not resume an interrupted turn when startup or resize grace expires', () => {
+  const {interruptWrite,observeInterrupt}=require('../term-interruption');
+  const at=Date.now();
+  for(const times of [{spawnedAt:at-2400},{spawnedAt:at-10000,lastResizeAt:at-1800}]){
+    const t={lastInputAt:at-300};
+    const hub={termInfo:()=>({agent:'agy',status:'busy'})};
+    interruptWrite(hub,t,'\x1b')();
+    const screen='Cancelled';
+    for(const ms of [50,1200,2900]){
+      const now=at+ms;
+      const status=agyStatusFromScreen(screen,{...times,lastOutputAt:at,now});
+      const info={status};
+      observeInterrupt(t,info,now);
+      assert.equal(info.status,'idle');
+      assert.ok(info.turnStoppedAt);
+    }
+    assert.equal(agyStatusFromScreen('New output',{...times,lastOutputAt:at+3000,now:at+3300}),'busy');
+  }
+});

@@ -54,7 +54,7 @@
         <span class="ast-meta">${esc([e.author, e.category].filter(Boolean).join(' · '))}</span></span>
     </button>`;
   const row = (title, list, id, h) => (list.length ? `<section class="ast-row" aria-labelledby="${id}" ${h !== undefined ? `style="--h:${h}"` : ''}>
-      <div class="ast-row-head">${h !== undefined ? '<span class="ast-cat-dot" aria-hidden="true"></span>' : ''}<h3 id="${id}">${esc(title)}</h3><span class="ums">${list.length}</span></div>
+      <div class="ast-row-head">${h !== undefined ? '<span class="ast-cat-dot" aria-hidden="true"></span>' : ''}<h2 id="${id}">${esc(title)}</h2><span class="ums">${list.length}</span></div>
       <div class="ast-rail"><button type="button" class="ast-arrow prev" aria-label="이전" tabindex="-1">${SVG.left}</button>
         <div class="ast-scroller ast-stagger" role="list">${list.map((e, i) => `<div role="listitem" style="--i:${Math.min(i, 8)}">${card(e)}</div>`).join('')}</div>
         <button type="button" class="ast-arrow next" aria-label="다음" tabindex="-1">${SVG.right}</button></div></section>` : '');
@@ -87,21 +87,23 @@
   // ---------- data ----------
   async function load(force) {
     if (data && !force) return data;
-    data = await api('/api/apps-store', { requireOk: true });
-    for (const e of data.entries) { e.category ||= (e.tags && e.tags[0]) || ''; e.tagline ||= ''; }
+    const catalog = await api('/api/apps-store', { requireOk: true });
+    if (!Array.isArray(catalog?.entries)) throw new Error('앱 목록 형식을 확인하세요.');
+    for (const e of catalog.entries) { e.category ||= (e.tags && e.tags[0]) || ''; e.tagline ||= ''; }
+    data = catalog;
     return data;
   }
   const find = (key) => data?.entries.find((e) => e.key === key);
 
   // ---------- bar: tabs with a sliding ink ----------
   function bar() {
-    const tabs = [['home', '둘러보기'], ['mine', '내 앱'], ['register', '앱 등록']];
+    const tabs = [['home', '둘러보기'], ['mine', '설치 앱'], ['register', '앱 등록']];
     if (!document.getElementById('astTabs')) {
       setBar(`<h2 style="flex:none">${ICO.grid} <span class="ast-bar-title">앱 스토어</span></h2>
         <nav class="ast-tabs" id="astTabs" aria-label="앱 스토어"><span class="ast-ink" aria-hidden="true"></span>${tabs.map(([p, l]) => `<button type="button" class="ast-tab" data-ast-tab="${p}">${l}</button>`).join('')}</nav>
         <span class="sp"></span>
         <button type="button" class="btn-sm" id="astSources" title="레지스트리·저장소 소스 관리">소스</button>
-        <button type="button" class="btn-sm" id="astBack">Apps</button>`);
+        <button type="button" class="btn-sm" id="astBack">앱 목록</button>`);
       document.querySelectorAll('[data-ast-tab]').forEach((b) => { b.onclick = () => go({ page: b.dataset.astTab }); });
       $('#astSources').onclick = () => H().sources();
       $('#astBack').onclick = () => viewApps();
@@ -153,14 +155,17 @@
     // the catalog is reloaded when the store is entered; switching tabs or pages reuses it and paints at once
     try { await load(!data || !keep); }
     catch (e) {
+      if (!box.isConnected) return;
+      box.removeAttribute('aria-busy');
       box.innerHTML = `<div class="ast-empty">${art('error')}<p>스토어를 불러오지 못했습니다.<br><span class="ums">${esc(e.message)}</span></p><button type="button" class="primary" id="astRetry">다시 시도</button></div>`;
-      $('#astRetry').onclick = () => window.viewAppStore(route, true);
+      $('#astRetry',box).onclick = () => window.viewAppStore(route);
       return;
     }
     if (!document.contains(box)) return;
     box.removeAttribute('aria-busy');
     // the transition only waits for the synchronous part of a page (its frame); data inside fills in afterwards
     await transit(() => {
+      if (!box.isConnected) return;
       box.classList.remove('ast-enter');
       box.onclick = null;
       if (route.page === 'app') void renderApp(box, route.key);
@@ -168,6 +173,7 @@
       else if (route.page === 'register') renderRegister(box);
       else renderHome(box);
     }, from);
+    if (!box.isConnected) return;
     window.scrollTo?.(0, 0);
     $('#view').scrollTop = 0;
   };
@@ -175,15 +181,16 @@
   // ---------- home ----------
   function renderHome(box) {
     // every store app is an add-on for this hub: ones whose requirement it does not meet stay out of the lists
-    const all = data.entries.filter((e) => e.compatible !== false);
-    const hidden = data.entries.length - all.length;
+    const available = data.entries.filter(e => e.compatible !== false);
+    const all = [...new Map(available.map(e => [e.key,e])).values()];
+    const hidden = data.entries.length - available.length;
     const cats = [...new Set(all.map((e) => e.category).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     box.innerHTML = `
       <div class="ast-search">
         <div class="ast-search-box">${SVG.search}<input type="search" id="astQ" value="${esc(query)}" placeholder="앱, 작성자, 태그 검색" aria-label="앱 스토어 검색" autocomplete="off"></div>
         <div class="ast-chips" role="group" aria-label="카테고리">
-          <button type="button" class="ast-chip" data-cat="" aria-pressed="${!cat}">전체</button>
-          ${cats.map((c) => `<button type="button" class="ast-chip" data-cat="${esc(c)}" aria-pressed="${cat === c}">${esc(c)}</button>`).join('')}
+          <button type="button" class="ast-chip" data-cat="" aria-pressed="${!cat}">전체 ${all.length}</button>
+          ${cats.map((c) => `<button type="button" class="ast-chip" data-cat="${esc(c)}" aria-pressed="${cat === c}">${esc(c)} ${all.filter(e => e.category === c).length}</button>`).join('')}
         </div>
       </div>
       ${data.unavailable?.length ? `<p class="ums ast-warn" role="status">확인하지 못한 소스: ${esc(data.unavailable.join(', '))}</p>` : ''}
@@ -204,19 +211,20 @@
       } else {
         const featured = all.filter((e) => e.featured || e.screenshots?.length).slice(0, 5);
         const byDate = (a, b) => (Date.parse(b.added || b.updated || 0) || 0) - (Date.parse(a.added || a.updated || 0) || 0);
-        const popular = all.filter((e) => Number.isInteger(e.installs)).sort((a, b) => b.installs - a.installs);
+        const popular = [...all].sort((a,b) => (b.installs || 0) - (a.installs || 0) || byDate(a,b));
         body.innerHTML = `
           ${featured.length ? `<section class="ast-hero" aria-roledescription="carousel" aria-label="추천 앱">
             ${featured.map((e, i) => `<article class="ast-slide${i ? '' : ' is-active'}" data-h style="--h:${hue(e.category || e.name)}" aria-roledescription="slide" aria-label="${i + 1} / ${featured.length}" ${i ? 'aria-hidden="true"' : ''}>
               ${e.screenshots?.[0] ? `<div class="ast-slide-art"><img src="${esc(assetUrl(e.screenshots[0]))}" alt="" ${i ? 'loading="lazy"' : ''} decoding="async"></div>` : ''}
-              <div class="ast-slide-text">${icon(e, 'lg')}<div><span class="ast-kicker">추천</span><h3>${esc(e.name)}</h3><p>${esc(e.tagline || e.description)}</p>
+              <div class="ast-slide-text">${icon(e, 'lg')}<div><span class="ast-kicker">추천</span><h2>${esc(e.name)}</h2><p>${esc(e.tagline || e.description)}</p>
                 <button type="button" class="primary" data-open="${esc(e.key)}" ${i ? 'tabindex="-1"' : ''}>자세히 보기</button></div></div>
             </article>`).join('')}
             ${featured.length > 1 ? `<div class="ast-dots" role="tablist">${featured.map((e, i) => `<button type="button" class="ast-dot${i ? '' : ' is-active'}" data-slide="${i}" role="tab" aria-label="${esc(e.name)}" aria-selected="${!i}"></button>`).join('')}</div>` : ''}
           </section>` : ''}
           ${row('새로 등록된 앱', [...all].sort(byDate).slice(0, 12), 'astNew')}
-          ${row('많이 설치된 앱', popular.slice(0, 12), 'astPop')}
-          ${cats.map((c, i) => row(c, all.filter((e) => e.category === c), `astCat${i}`, hue(c))).join('')}`;
+          <section class="ast-all-apps"><h2>전체 앱 · ${all.length}</h2>
+            <div class="ast-grid ast-stagger">${popular.map((e,i) => card(e,Math.min(i,10))).join('')}</div>
+          </section>`;
         bindHero(body);
       }
       settleImages(body);
@@ -305,6 +313,7 @@
     else if (installed) set('open', '열기');
     else set('install', '설치');
     host.replaceChildren(btn, sub);
+    if (!installed || outdated) host.insertAdjacentHTML('afterbegin',H().packageOrigin(pkg));
     let upd = null;
     if (outdated && !pkg.unmet?.length) {
       upd = document.createElement('button');
@@ -513,8 +522,10 @@
           ${a.settings?.length ? `<button type="button" class="btn-sm" data-m="settings" data-id="${esc(a.id)}">설정</button>` : ''}
           <button type="button" class="btn-sm danger" data-m="remove" data-id="${esc(a.id)}">제거</button>
         </div></article>`;
-    }).join('')}</div>` : `<div class="ast-empty">${art('installed')}<p>스토어에서 설치한 앱이 없습니다.</p><button type="button" class="primary" data-m="browse">둘러보기</button></div>`;
+    }).join('')}</div>` : `<div class="ast-empty">${art('installed')}<p>스토어에서 설치한 앱이 없습니다.</p><p>직접 만든 앱은 앱 목록에서 관리하세요.</p><button type="button" data-m="local">앱 목록</button><button type="button" class="primary" data-m="browse">둘러보기</button></div>`;
     settleImages(box);
+    const local = $('[data-m="local"]',box);
+    if (local) local.onclick = e => { e.stopPropagation(); viewApps(); };
     void refreshMineRuntime(box);
     if (before.size && !reduce()) {
       for (const el of box.querySelectorAll('[data-row]')) {
@@ -589,23 +600,26 @@
       <p class="ums">앱은 작성자의 GitHub 저장소에 있습니다 (최상위 <code>app.json</code>, 릴리스 ZIP). 여기서 저장소를 검사한 뒤 이 허브에 바로 추가하거나, 공용 레지스트리에 등록을 요청하세요.</p>
       <form id="astReg" class="ast-reg-form"><label for="astRepo">저장소 주소</label>
         <div class="row"><input id="astRepo" required placeholder="https://github.com/owner/app 또는 D:\\src\\app" spellcheck="false" autocomplete="off">
-        <button class="primary">검사</button></div></form>
+        <button class="primary">검사</button></div>
+        <small class="ums">예시 · https://github.com/owner/app 또는 D:\\src\\app</small>
+        <p>검사는 등록하거나 설치하지 않습니다. 이 Hub에 추가하면 여기서만 조회합니다. 공용 제출은 GitHub에서 공개 범위를 확인하세요.</p></form>
       <div id="astRegOut" aria-live="polite"></div></div>`;
     const form = $('#astReg', box), out = $('#astRegOut', box), input = $('#astRepo', box);
-    let timer = null;
+    let revision = 0;
     const check = async () => {
+      const request = ++revision;
       const repo = input.value.trim();
       if (!repo) { out.replaceChildren(); return; }
       out.innerHTML = '<div class="ast-skel ast-skel-line" style="width:40%"></div><div class="ast-skel ast-skel-line" style="width:55%"></div><div class="ast-skel ast-skel-line" style="width:35%"></div>';
       const r = await api('/api/apps-store/inspect', { method: 'POST', body: { repo } }).catch((e) => ({ checks: [{ label: '검사', pass: false, detail: e.message }] }));
-      if (input.value.trim() !== repo) return;
+      if (request !== revision || input.value.trim() !== repo || !out.isConnected) return;
       const m = r.manifest;
-      const issue = submit && m ? `${submit}${submit.includes('?') ? '&' : '?'}${new URLSearchParams({ title: `Register app: ${m.name}`, repo: /^[\w.-]+\/[\w.-]+$/.test(r.repo) ? `https://github.com/${r.repo}` : repo, 'app-id': m.id, category: m.store?.category || '' })}` : '';
-      out.innerHTML = `<ul class="ast-checks">${(r.checks || []).map((c, i) => `<li class="${c.pass ? 'ok' : 'bad'}" style="--i:${i}"><span aria-hidden="true">${c.pass ? '✓' : '✗'}</span> ${esc(c.label)} <span class="ums">${esc(c.detail || '')}</span></li>`).join('')}</ul>
+      const issue = submit && m && r.valid && /^[\w.-]+\/[\w.-]+$/.test(r.repo) && /^https:\/\//i.test(submit) ? `${submit}${submit.includes('?') ? '&' : '?'}${new URLSearchParams({ title: `Register app: ${m.name}`, repo: /^[\w.-]+\/[\w.-]+$/.test(r.repo) ? `https://github.com/${r.repo}` : repo, 'app-id': m.id, category: m.store?.category || '' })}` : '';
+      out.innerHTML = `<ul class="ast-checks">${(r.checks || []).map((c, i) => `<li class="${c.pass ? 'ok' : c.optional ? '' : 'bad'}" style="--i:${i}"><span>${c.pass ? '통과' : c.optional ? '권장' : '확인 필요'}</span> ${esc(c.label)} <span class="ums">${esc(c.detail || '')}</span></li>`).join('')}</ul>
         ${m ? `<p class="ums">미리보기</p><div class="ast-preview">${card({ key: '', name: m.name, tagline: m.store?.tagline || m.description, author: '', category: m.store?.category || '', icon: '' })}</div>` : ''}
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="primary" id="astAddHere" ${r.valid ? '' : 'disabled'}>이 허브의 스토어에 추가</button>
-          ${issue ? `<a class="btnlike" href="${esc(issue)}" target="_blank" rel="noopener" ${r.valid ? '' : 'aria-disabled="true"'}>공용 레지스트리에 제출 (GitHub 이슈)</a>` : '<span class="ums">공용 레지스트리 소스가 없어 제출 링크를 만들 수 없습니다.</span>'}
+          ${issue ? `<a class="btnlike" href="${esc(issue)}" target="_blank" rel="noopener" ${r.valid ? '' : 'aria-disabled="true"'}>공용 레지스트리에 제출 (GitHub 이슈)</a>` : '<span class="ums">공용 제출은 검사에 통과한 GitHub 저장소와 제출용 레지스트리가 필요합니다.</span>'}
         </div>`;
       $('#astAddHere', out)?.addEventListener('click', async () => {
         try { await api('/api/apps-store/source', { method: 'POST', body: { source: repo }, requireOk: true }); toast('스토어 소스에 추가했습니다'); await load(true); }
@@ -613,7 +627,7 @@
       });
     };
     form.onsubmit = (ev) => { ev.preventDefault(); check(); };
-    input.oninput = () => { clearTimeout(timer); timer = setTimeout(check, 700); };
+    input.oninput = () => { revision++; out.replaceChildren(); };
   }
 
 

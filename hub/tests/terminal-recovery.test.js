@@ -302,6 +302,26 @@ test('terminal input recovery leaves Codex locks and folder trust prompts untouc
   }
 });
 
+test('narrow Codex views ignore stale columns but keep actual multiline input', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
+  const { composerText } = require('../prompt-submission');
+  const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: s => s });
+  const term = hub.createTerm({ cmd: 'codex.exe' });
+  await term.spawnResult;
+  term.cols = 57;
+  const read = async (marker, first, next) => {
+    const lines = ['› old prompt', marker + ' ' + first, next.padEnd(57) + 'old redraw', '  GPT-6 medium · D:\\repo', '  ← for agents'];
+    await new Promise(resolve => term.vt.write('\x1b[2J\x1b[H' + lines.join('\r\n'), resolve));
+    return composerText(hub.readTermForInput(term, 40).join('\n'), hub.termCursorLine(term, 40));
+  };
+  for (const marker of ['›', '»']) {
+    assert.equal(await read(marker, 'Ask Codex to do anything', ''), 'Ask Codex to do anything');
+    assert.equal(await read(marker, '직접 입력', '미전송 내용'), '직접 입력\n미전송 내용');
+  }
+  assert.equal(composerText('» Ask Codex to do anything\n\n  Goal active'), 'Ask Codex to do anything');
+  assert.equal(composerText('» 내 초안\n\n  Goal active'), '내 초안\n\n  Goal active');
+});
+
 test('Codex input inspection ignores a prompt that has scrolled off the active screen', async t => {
   t.mock.method(globalThis, 'fetch', async () => ({ json: async () => ({ ok: true }) }));
   const hub = createTermManager({ baseDir: os.tmpdir(), port: 7777, cleanModelEffort: () => ({}), stripAnsi: s => s });

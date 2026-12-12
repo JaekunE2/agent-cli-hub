@@ -182,6 +182,16 @@ npm test
 - Stop all services: `stop.bat`
 - Uninstall integration: `uninstall.ps1`
 
+### Session notifications with the app closed
+
+1. Open the Hub over HTTPS. On iOS or iPadOS 16.4 or later, add the app to the Home Screen and launch it from there.
+2. In the sidebar footer, choose **Bell → Push alerts** or **⋯ → Session push notifications**.
+3. Select **Turn on notifications** and allow notifications on this device. Select **Send test notification** and check your device. Repeat on each device you want to notify.
+
+Tap an alert to open its conversation. Regular CLI, API and local LLM chats can alert you about replies, requests for input, failures and interruptions. Keep the Hub PC and server running. Force-stopping the browser, blocking notifications or restricting background activity can prevent delivery.
+
+The Hub sends encrypted status and routing IDs through the browser's push service. Alerts omit conversation text, file paths and Hub tokens. Keep the generated signing key and subscriptions in `hub/data/plugins/mobile-web/push.json` private. Reconnect each device if you move servers or change the Hub address.
+
 ## Configuration — `hub\config.json` (optional; see `hub\config.example.json`)
 | Key | Meaning |
 |---|---|

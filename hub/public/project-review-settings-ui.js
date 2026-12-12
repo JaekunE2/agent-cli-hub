@@ -7,7 +7,7 @@ function projectReviewSettingsForm(project) {
       <option value="role">공통 교차 리뷰 역할 사용</option>
     </select></label>
     <div data-review-primary></div>
-    <p class="ums">기본 검토부터 실행하고, 연결·인증·한도 오류가 나면 아래 순서로 이어갑니다.</p>
+    <p class="ums" data-review-route role="status"></p>
     <div data-review-fallbacks></div>
     <button type="button" class="btn-sm" data-review-add>대체 검토 추가</button>
     <label class="row"><input type="checkbox" name="reviewFallback">설정한 순서 이후 여유 모델·등록 계정도 자동 시도</label>`, async () => {
@@ -33,12 +33,25 @@ function projectReviewSettingsForm(project) {
   const primary = dialog.querySelector('[data-review-primary]');
   const fallbacks = dialog.querySelector('[data-review-fallbacks]');
   const add = dialog.querySelector('[data-review-add]');
-  const renumber = () => [...fallbacks.children].forEach((row, i) => {
-    row.querySelector('legend').textContent = `${i + 2}번째 검토`;
-    row.querySelector('[data-review-order]').textContent = `${i + 2}번째 검토`;
-    row.querySelector('[data-review-up]').disabled = i === 0;
-    row.querySelector('[data-review-down]').disabled = i === fallbacks.children.length - 1;
-  });
+  const route = dialog.querySelector('[data-review-route]');
+  const preview = () => {
+    const base = source.value === 'custom' ? primary.querySelector('[data-review-summary]')?.textContent : source.selectedOptions[0]?.textContent;
+    const next = [...fallbacks.querySelectorAll('[data-review-summary]')].map(el => el.textContent);
+    if (auto.checked) next.push('가능하면 여유 모델·계정 자동 시도');
+    route.textContent = next.length
+      ? `${base} → 연결·인증·한도 오류 시 ${next.join(' → ')} · 중복 제외`
+      : `${base} · 대체 검토 없이 종료`;
+  };
+  const renumber = () => {
+    add.disabled = fallbacks.children.length >= 20;
+    [...fallbacks.children].forEach((row, i) => {
+      row.querySelector('legend').textContent = `${i + 2}번째 검토`;
+      row.querySelector('[data-review-order]').textContent = `${i + 2}번째 검토`;
+      row.querySelector('[data-review-up]').disabled = i === 0;
+      row.querySelector('[data-review-down]').disabled = i === fallbacks.children.length - 1;
+    });
+    preview();
+  };
   const editor = (host, settings, label, removable, open = false) => {
     const row = document.createElement('fieldset');
     row.className = 'pj-review-target';
@@ -64,19 +77,25 @@ function projectReviewSettingsForm(project) {
       const account = agent.value === 'local' ? selected('apiServer') : agent.value === 'claude-api' ? 'Hub API 키' : selected('account');
       summary.textContent = [projectApiName(agent.value), account, model, selected(apiMode ? 'apiEffort' : 'effort')].filter(Boolean).join(' · ');
       summary.title = summary.textContent;
+      preview();
     };
     row.addEventListener('change', summarize);
     row.addEventListener('input', summarize);
     new MutationObserver(summarize).observe(row.querySelector('.pj-review-target-fields'), { childList: true, subtree: true });
     row.addEventListener('invalid', () => { row.querySelector('details').open = true; }, true);
     bindProjectAccounts(row, settings.account || '', project, settings.model, settings.effort,
-      { autoPickAccount: false, ignoreAgent: projectApiMode });
+      { ignoreAgent: projectApiMode });
     bindProjectApiFields(row, agent, cli, settings);
     summarize();
     if (removable) {
-      row.querySelector('[data-review-remove]').onclick = () => { row.remove(); renumber(); };
-      row.querySelector('[data-review-up]').onclick = () => { if (row.previousElementSibling) host.insertBefore(row, row.previousElementSibling); renumber(); };
-      row.querySelector('[data-review-down]').onclick = () => { if (row.nextElementSibling) host.insertBefore(row.nextElementSibling, row); renumber(); };
+      row.querySelector('[data-review-remove]').onclick = () => {
+        const focus = (row.nextElementSibling || row.previousElementSibling)?.querySelector('summary') || add;
+        row.remove();
+        renumber();
+        focus.focus();
+      };
+      row.querySelector('[data-review-up]').onclick = () => { if (row.previousElementSibling) host.insertBefore(row, row.previousElementSibling); renumber(); row.querySelector('summary').focus(); };
+      row.querySelector('[data-review-down]').onclick = () => { if (row.nextElementSibling) host.insertBefore(row.nextElementSibling, row); renumber(); row.querySelector('summary').focus(); };
       renumber();
     }
   };
@@ -84,8 +103,12 @@ function projectReviewSettingsForm(project) {
   auto.checked = stored.autoFallback;
   editor(primary, stored.target || { agent: project.agent || 'codex', account: project.account, model: project.model, effort: project.effort }, '기본 검토 실행', false);
   for (const target of stored.fallbacks) editor(fallbacks, target, '대체 검토', true);
-  add.onclick = () => editor(fallbacks, { agent: 'local' }, '대체 검토', true, true);
-  const sync = () => { primary.hidden = source.value !== 'custom'; primary.firstElementChild.disabled = primary.hidden; };
+  auto.onchange = preview;
+  add.onclick = () => {
+    editor(fallbacks, { agent: 'local' }, '대체 검토', true, true);
+    fallbacks.lastElementChild.querySelector('[name=agent]').focus();
+  };
+  const sync = () => { primary.hidden = source.value !== 'custom'; primary.firstElementChild.disabled = primary.hidden; preview(); };
   source.onchange = sync;
   sync();
 }

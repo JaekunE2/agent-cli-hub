@@ -61,7 +61,9 @@ test('manual and automatic launches persist the selected CLI and its source', as
   const [legacy] = openProjects(file).list();
   assert.equal(legacy.agent, undefined);
   assert.equal(launched.at(-1), 'agy.exe');
-  assert.deepEqual(legacy.tasks[3].lastRun, { agent: 'agy', source: 'role', termId: '5' });
+  const { startedAt, ...legacyRun } = legacy.tasks[3].lastRun;
+  assert.ok(Number.isSafeInteger(startedAt) && startedAt > 0 && startedAt <= Date.now());
+  assert.deepEqual(legacyRun, { agent: 'agy', source: 'role', termId: '5' });
 });
 
 test('a project improvement reopens a completed card and submits once to its matching CLI', async t => {

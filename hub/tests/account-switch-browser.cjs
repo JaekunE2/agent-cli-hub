@@ -33,7 +33,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(await page.locator('[data-session-accounts]').count(), 0);
     const accountAction = async name => {
       await button.click();
-      await page.getByRole('menuitem', { name:'계정 · CLI', exact:true }).click();
+      await page.getByRole('menuitem', { name:'계정 · CLI 전환', exact:true }).click();
       await page.getByRole('menuitem', { name, exact: true }).click();
     };
     const recommend = () => accountAction('추천 계정으로 계속');
@@ -70,7 +70,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await page.locator('[data-drw-close]').first().click();
     await page.setViewportSize({ width: 390, height: 844 });
     await button.click();
-    await page.getByRole('menuitem', { name: '계정 · CLI', exact: true }).click();
+    await page.getByRole('menuitem', { name: '계정 · CLI 전환', exact: true }).click();
     await page.getByRole('menuitem', { name: '추천 계정으로 계속', exact: true }).waitFor();
     await page.keyboard.press('Escape');
     const overflow = await page.locator('.session-actions').evaluate(el => el.getBoundingClientRect().right > innerWidth + 1);

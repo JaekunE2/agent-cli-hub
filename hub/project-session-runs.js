@@ -1,6 +1,6 @@
 'use strict';
-module.exports = function projectSessionRuns(hub, project) {
-  const runs = new Map((hub.projects.sessionRuns?.(project.id) || []).map(run => {
+module.exports = function projectSessionRuns(hub, project, saved = hub.projects.sessionRuns?.(project.id) || []) {
+  const runs = new Map(saved.map(run => {
     const doc = hub.index.get(run.sessionId);
     return [run.sessionId, { ...run, updatedAt: doc?.mtime || 0, status: 'record' }];
   }));

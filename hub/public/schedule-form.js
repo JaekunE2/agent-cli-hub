@@ -1,52 +1,70 @@
-function openScheduleForm({ item, projects, capabilities, defaults, apps = [], schedules = [], activateOnSave = false, onSaved = () => {}, onClose }) {
+function openScheduleForm({ item, projects, capabilities, defaults, apps = [], schedules, activateOnSave = false, onSaved = () => {}, onClose }) {
+  const linked = !item && ['succeeded','failed'].includes(defaults?.trigger?.event);
+  const scheduleFormId='schedule-'+Date.now();
   const drawer = openDrawer({
-    title: item ? '스케줄 편집' : '스케줄 만들기',
+    title: item ? '스케줄 편집' : linked ? '후속 단계 추가' : '스케줄 만들기',
     width: 640,
     focus: true,
     onClose,
-    bodyHTML: `<form class="schedule-form">
+    bodyHTML: `<form class="schedule-form" id="${scheduleFormId}" novalidate>
+      ${linked ? '<strong data-sch-follow></strong>' : ''}
       <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || defaults?.name || '')}"></label>
       ${scheduleTargetFields()}
-      ${scheduleTriggerFields()}
-      <label>프롬프트 <textarea name="prompt" required maxlength="16000" rows="4" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
+      <label>작업 지시 <textarea name="prompt" required maxlength="16000" rows="3" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
+      ${linked ? `<details data-sch-link><summary>선행 조건 변경</summary>${scheduleTriggerFields()}</details>` : scheduleTriggerFields()}
       <details class="sch-advanced">
         <summary>고급 옵션</summary>
         <div class="sch-adv-body">
           <label>참조 폴더 (한 줄에 하나) <textarea name="referenceDirs" rows="2"></textarea></label>
           <div class="sch-grid-3">
             <label>동시 실행 <select name="overlap">
-              <option value="skip">건너뛰기</option><option value="queue">한 건 대기</option><option value="replace">기존 실행 교체</option>
+              <option value="skip">겹친 실행 건너뛰기</option><option value="queue">한 건 대기</option><option value="replace">기존 실행 교체</option>
             </select></label>
-            <label>놓친 실행 (Misfire) <select name="misfire">
-              <option value="skip">건너뛰기</option><option value="run_once">최근 누락 한 번 실행</option>
+            <label>놓친 실행 <select name="misfire">
+              <option value="skip">지난 실행 건너뛰기</option><option value="run_once">최근 누락 한 번 실행</option>
             </select></label>
             <label>제한 시간 (초) <input name="timeoutSec" type="number" required min="30" max="3600" value="${item?.timeoutSec ?? 900}"></label>
           </div>
-          <p class="sch-help">이전 작업이 끝나지 않았거나 PC 절전 등으로 예약 시각을 놓쳤을 때의 동작을 정합니다.</p>
+          <p class="sch-help" data-sch-policy></p>
           <fieldset>
-            <legend>세션 실행 후 자동 검증</legend>
+            <legend>실행 후 자동 검증 (선택)</legend>
+            <p class="sch-help">실행이 성공하면 선택한 세션이나 앱의 작업 폴더에서 테스트를 실행합니다.</p>
             <label>테스트 파일 <input name="verifyPath" maxlength="260" placeholder="tests/save.test.js" value="${esc(item?.verification?.path || '')}"></label>
             <label>기대 동작 <input name="verifyBehavior" maxlength="500" value="${esc(item?.verification?.behavior || '')}"></label>
           </fieldset>
         </div>
       </details>
-      ${!item && activateOnSave ? '<label class="schedule-activate"><input type="checkbox" name="activate"> 저장 후 다음 예약부터 실행</label>' : ''}
-      <p role="status" data-form-error></p>
     </form>`,
-    footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-schedule-save>저장</button>',
+    footerHTML: `<div class="sch-recap"><div data-sch-summary></div><div role="alert" data-form-error></div></div>
+      ${!item && activateOnSave ? `<label class="schedule-activate"><input type="checkbox" name="activate" form="${scheduleFormId}"> 자동 실행</label>` : ''}
+      <button type="button" data-drw-close>취소</button><button type="button" class="primary" data-schedule-save>저장</button>`,
   });
+  drawer.classList.add('sch-editor');
   const form = $('form', drawer);
   const fields = form.elements;
   fields.overlap.value = item?.overlap || 'skip';
   fields.misfire.value = item?.misfire || 'skip';
-  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger, schedules);
+  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger, schedules, item?.id);
   const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target, apps);
   const save = $('[data-schedule-save]', drawer);
   const error = $('[data-form-error]', drawer);
   save.onclick = () => form.requestSubmit();
+  bindScheduleSummary(form,trigger,target,item);
+  function report(field,message) {
+    error.textContent=message;
+    for (let p=field?.parentElement;p && p!==form;p=p.parentElement) if(p.tagName==='DETAILS') p.open=true;
+    field?.focus({preventScroll:true});
+    field?.scrollIntoView({block:'center'});
+  }
+  form.oninput=()=>{error.textContent='';};
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
+    for (const el of form.elements) {
+      if (!el.willValidate) continue;
+      const blank = el.required && !el.value.trim();
+      if (blank || !el.validity.valid) return report(el,blank ? '필수 항목을 입력하거나 선택하세요.' : el.validationMessage);
+    }
     const body = {
       name: fields.name.value.trim(), trigger: trigger.read(), target: target(),
       prompt: fields.prompt.value, overlap: fields.overlap.value,
@@ -54,15 +72,11 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
     };
     if (body.target.appId) delete body.prompt;
     const path = fields.verifyPath.value.trim(), behavior = fields.verifyBehavior.value.trim();
-    if (!body.target.appId && (path || behavior)) {
-      if (!path || !behavior) { error.textContent = '자동 검증에는 테스트 파일과 기대 동작을 모두 입력하세요.'; return; }
+    if (path || behavior) {
+      if (!path || !behavior) return report(path ? fields.verifyBehavior : fields.verifyPath,'자동 검증에는 테스트 파일과 기대 동작을 모두 입력하세요.');
       body.verification = { path, behavior };
     } else if (item?.verification) body.verification = null;
     if (fields.activate?.checked) body.activate = true;
-    if (!body.name || (!body.target.appId && !body.prompt.trim())) {
-      error.textContent = '이름과 프롬프트를 입력하세요.';
-      return;
-    }
     if (item) {
       body.revision = item.revision;
       if (JSON.stringify(body.trigger) === JSON.stringify(trigger.original)) delete body.trigger;
@@ -75,11 +89,57 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
       if (!item) toast(body.activate ? '활성 스케줄을 저장했습니다.' : '스케줄을 일시정지 상태로 저장했습니다.');
       onSaved();
     } catch (cause) {
-      error.textContent = cause.message;
+      if(cause.folder) {
+        const field=fields.referenceDirs;
+        const lines=field.value.split('\n');
+        let index=0;
+        const line=lines.findIndex(text=>text.trim() && ++index===cause.folder);
+        report(field,cause.message);
+        if(line>=0) {
+          const start=lines.slice(0,line).reduce((a,s)=>a+s.length+1,0);
+          field.setSelectionRange(start,start+lines[line].length);
+        }
+        return;
+      }
+      error.textContent = cause.code === 'INVALID_TRIGGER' && ['succeeded','failed'].includes(fields.eventType.value) && fields.kind.value === 'event'
+        ? '선행 스케줄과 순환 연결, 같은 작업의 중복 여부를 확인하세요.' : cause.message;
       if (cause.code === 'SCHEDULE_CONFLICT') onSaved();
     } finally {
       save.disabled = false;
     }
   };
   return drawer;
+}
+
+function bindScheduleSummary(form, trigger, target, item) {
+  const f=form.elements, root=form.closest('.drw-panel');
+  const info=$('[data-sch-summary]',root);
+  const commit=$('[data-schedule-save]',root);
+  const label=el=>el.value && el.selectedOptions?.[0]?.text;
+  function describe() {
+    const picked=target(), t=trigger.read();
+    const app=!f.appId.disabled, proj=!f.projectId.disabled;
+    const destination=app ? [label(f.appId),label(f.appActionId)]
+      : [proj ? label(f.projectId) : '',picked.version,label(f.taskId),picked.sessionLabel,
+         !proj && !picked.sessionLabel && base(picked.cwd || ''),label(f.cli),!f.localModel.disabled && label(f.localModel)];
+    const what=destination.filter(Boolean).join(' · ') || '실행 대상 선택';
+    const when=t.kind==='event' ? [t.event==='file'?t.target:!f.eventSource.disabled?label(f.eventSource):'',formatScheduleCadence(t)].filter(Boolean).join(' · ')
+      : formatScheduleCadence(t);
+    const follows=$('[data-sch-follow]',root);
+    if(follows) follows.textContent=t.kind==='event'?`${when} → ${what}`:what;
+    const missing=!f.name.value.trim() ? '이름 입력' : !app && !f.prompt.value.trim() ? '작업 지시 입력'
+      : [...form.elements].some(el=>el.willValidate && !el.validity.valid) ? '입력 항목 확인' : '';
+    const active=item ? item.state==='active' : f.activate?.checked;
+    commit.textContent=item ? '변경 저장' : active ? '저장하고 켜기' : '정지 상태로 저장';
+    const first=f.preview.dataset.first;
+    info.textContent=[missing,`${when} → ${what}`,t.kind==='event' ? '' : `${active?'다음 실행 예상':'재개 시 예상'} · ${first}`].filter(Boolean).join('\n');
+    info.title=info.textContent;
+    $('[data-sch-policy]',form).textContent=[
+      {skip:'실행 중이면 새 요청을 건너뜁니다.',queue:'실행 중이면 한 건만 대기합니다.',replace:'진행 중인 작업을 중단 요청하고 종료 확인 후 교체합니다.'}[f.overlap.value],
+      f.misfire.value==='skip'?'놓친 실행은 건너뜁니다.':'최근 놓친 실행을 한 번 처리합니다.',
+    ].join(' ');
+  }
+  for(const type of ['change','input','click','schedule-summary'])form.addEventListener(type,describe);
+  f.activate?.addEventListener('change',describe);
+  describe();
 }

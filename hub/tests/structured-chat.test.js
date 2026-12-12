@@ -411,4 +411,9 @@ test('a scheduled chat uses the stored conversation and labels its prompt as aut
   const { id } = hub.structuredChat.create({ agent: 'cursor', account: 'profile', cwd: dir });
   assert.equal(await runScheduledChat(hub, { sessionId: id }, '예약 입력', Date.now() + 500, 10), '예약 결과');
   assert.equal(hub.structuredChat.load(id).messages[0].origin, 'schedule');
+  assert.equal(hub.structuredChat.list()[0].internalSession,true);
+  const saved = hub.structuredChat.load(id);
+  hub.structuredChat.send(saved,{revision:saved.messages.length,text:'manual follow-up'});
+  await hub.structuredChat.wait(id);
+  assert.equal(hub.structuredChat.list()[0].internalSession,undefined);
 });

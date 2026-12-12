@@ -37,6 +37,7 @@ window.startHubEvents = (handlers) => {
     } catch {
       // Refresh timers cover unavailable streams until the next connection.
     } finally {
+      if (online) handlers.disconnected?.();
       online = false;
       clearTimeout(heartbeat);
       setTimeout(loop, 5000);

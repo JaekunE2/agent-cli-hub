@@ -8,7 +8,7 @@ function recordIssue(data, event) {
   const { kind, target, occurrence, failed, code, agent } = event;
   if (!Object.hasOwn(categories, kind) || !occurrence || !target) return;
   const key = digest(kind + '/' + target);
-  let row = data.issues.find(r => r.key === key && !r.recoveredAt);
+  let row = data.issues.find(r => r.key === key && !r.recoveredAt && !r.resolved);
   if (!failed && !row) return;
   const stamp = digest([key, occurrence, failed].join('/'));
   if (data.seen.includes(stamp)) return;
@@ -24,7 +24,7 @@ function recordIssue(data, event) {
   if (failed) row.count++;
   else row.recoveredAt = Date.now();
   row.at = Date.now();
-  row.unread = true;
+  row.unread = !!failed;
   return row;
 }
 

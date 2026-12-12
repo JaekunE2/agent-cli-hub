@@ -1,6 +1,7 @@
 'use strict';
 const { issuePost } = require('./chbook-issues');
 async function share(board, row, persist) {
+  if (row.resolved) return;
   if (row.pending || row.uncertain) throw Error('게시 여부를 먼저 CHBook에서 확인하세요.');
   if (row.recoveredAt && !row.postId) return;
   row.pending = true;

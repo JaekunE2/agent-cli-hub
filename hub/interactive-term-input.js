@@ -14,9 +14,11 @@ async function writeInteractiveTerm(hub, term, data) {
     hub.termMonitor?.onInput(term, data);
     if (term.meta?.projectAutoClose && term.lastInputAt === term.meta.spawnedAt) hub.touchUserInput(term);
   }
+  const interrupted = require('./term-interruption').interruptWrite(hub,term,data);
   const result = await term.proc.write(data);
   if (result?.guardError) throw result.guardError;
   if (result?.ok && userInput) {
+    interrupted?.();
     if (data.includes('\x03')) term._subagentsInterruptedAt = Date.now();
     if (/[\r\n]/.test(data)) hub.touchUserInput(term);
   }

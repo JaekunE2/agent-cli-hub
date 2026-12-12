@@ -46,19 +46,24 @@ async function rolloutRoots(homes) {
   return roots;
 }
 
+// On Windows replacing a file still open by a reader can take longer than opening a lock.
+async function retryFileOp(operation, syscall) {
+  const retries = syscall === 'rename' ? 9 : 4;
+  for (let n = 0; ; n++) {
+    try { return await operation(); }
+    catch (e) {
+      if (process.platform !== 'win32' || n >= retries || e.syscall !== syscall ||
+          !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      await wait(25 * (n + 1));
+    }
+  }
+}
+
 async function saveState(file, state) {
   const tmp = file + '.' + process.pid + '.tmp';
   try {
     await fsp.writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fsp.rename(tmp, file);
-        break;
-      } catch (error) {
-        if (process.platform !== 'win32' || attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
-        await wait(25 * (attempt + 1));
-      }
-    }
+    await retryFileOp(() => fsp.rename(tmp, file), 'rename');
   } finally {
     await fsp.unlink(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; });
   }
@@ -81,4 +86,4 @@ async function restoreWeeklyObservations(state, now = Date.now()) {
   return true;
 }
 
-module.exports = { readAppend, rolloutRoots, readState, saveState, restoreWeeklyObservations };
+module.exports = { retryFileOp, readAppend, rolloutRoots, readState, saveState, restoreWeeklyObservations };

@@ -69,6 +69,20 @@ test('session archive, shared snippets, and durable direct calls use server rout
     ],
   });
   assert.deepEqual((await request(callPath)).directCalls.map(entry => entry.reply), ['Migrated answer']);
+
+  // A provider can return a final answer after cancellation. Simulate that race
+  // without signalling the child process or making a model request.
+  const late = request('/api/transcript/sidechat', {
+    sessionId:sid, callId:'dc-late', agent:'codex', question:'cancel',
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  const job = [...hub._sidechatJobs.values()].find(j=>j.status==='running');
+  job.cancelled=true;
+  assert.match((await late).error,/중단/);
+  const row=(await request(callPath)).directCalls.find(r=>r.id==='dc-late');
+  assert.equal(row.status,'error');
+  assert.equal(row.cancelled,true);
+  assert.match(row.error,/중단/);
 });
 
 test('SSE connects and sends an event frame over HTTP', async () => {
@@ -132,4 +146,67 @@ test('webhook runtime config persists generic HTTPS webhook and never exposes se
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('webhook tests only notify the chosen channel and invalidate stale results on edit',async()=>{
+  const targets=[];
+  const notify=makeWebhookNotifier({
+    slack:'https://hooks.slack.com/services/one',discord:'https://discord.com/api/webhooks/two',
+    telegram:'https://api.telegram.org/botdemo/sendMessage',telegramChatId:'12345',hubUrl:'https://hub.example.org/foo?key=test-only',
+  },async(url,opts)=>{
+    targets.push([url.hostname,JSON.parse(opts.body)]);
+    return {ok:targets.length===1,status:targets.length===1?204:400};
+  });
+  const before=notify.getPublicConfig();
+  assert.equal(before.testByChannel,true);
+  assert.doesNotMatch(JSON.stringify(before),/12345|services|botdemo|two|test-only/);
+  await notify.sendTest('discord');
+  await notify.sendTest('slack');
+  assert.deepEqual(targets.map(t=>t[0]),['discord.com','hooks.slack.com']);
+  assert.equal(targets[0][1].content,'Agent CLI Hub · 웹훅 연결 테스트 알림\nhttps://hub.example.org/?open=home');
+  assert.equal(notify.getPublicConfig().tests.discord.ok,true);
+  assert.equal(notify.getPublicConfig().tests.slack.status,400);
+  assert.throws(()=>notify.updateConfig({slack:'https://other.example.org'}));
+  assert.deepEqual(notify.getPublicConfig().revision,before.revision);
+  const cfg=notify.updateConfig({clear_telegram:true,clear_slack:true});
+  assert.notEqual(cfg.revision,before.revision);
+  assert.equal(cfg.hasTelegramChat,false);
+  assert.deepEqual(Object.keys(cfg.tests),['discord']);
+  await notify.sendTest('slack');
+  assert.equal(targets.length,2);
+});
+
+test('SSE stops writing immediately after ending a slow or disconnected stream',()=>{
+  const events=createHubEvents();
+  const {EventEmitter}=require('node:events');
+  function stream(){
+    const res=new EventEmitter();
+    res.written=[];
+    res.writeHead=()=>{};
+    res.end=()=>{res.writableLength=0;res.writableEnded=true};
+    res.write=frame=>{
+      assert.ok(!res.writableEnded&&!res.destroyed,'write after end');
+      res.written.push(frame);
+    };
+    events.connect({setTimeout(){}},res);
+    return res;
+  }
+  const slow=stream(),live=stream();
+  slow.writableLength=256*1024+1;
+  events.publish('overview',{});
+  assert.ok(slow.writableEnded);
+  // One transcript flush can publish many times before the 'close' callback.
+  for(let i=0;i<440;i++)events.publish('transcript',{i});
+  assert.equal(slow.written.length,1);
+  assert.equal(live.written.length,442);
+  live.destroyed=true;
+  events.publish('recent',{});
+  assert.ok(!events.hasClients());
+  const ended=stream();
+  ended.end();
+  events.publish('recent',{});
+  assert.ok(!events.hasClients());
+  const broken=stream();
+  broken.emit('error',new Error('reset'));
+  assert.ok(!events.hasClients());
 });

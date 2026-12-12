@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const gitVersion = require('util').promisify(execFile);
+const { versionDirty } = require('./project-version-status');
 
 const { resolveTaskConfig, computeHarnessStats } = require('./project-harness');
 const { runProjectAutopilot, completeAutopilotTask, cleanupCompletedProjectTerminals } = require('./project-autopilot');
@@ -13,6 +14,7 @@ const { versionFolder, copyVersion, versionWorkspace, withGitVersionWorkspace, s
 const { createFileRuns, fileRunPath } = require('./project-file-runs');
 const { compareProjectSnapshots } = require('./project-result-files');
 const { projectDeliveryResult } = require('./project-history');
+const { releaseFile, deployment, behaviorStatus, releaseSummary, verificationScope, earlierVerification } = require('./project-release');
 const projectSessionRuns = require('./project-session-runs');
 const { createSubChatWorkspace, applySubChatWorkspace, closeSubChatWorkspace } = require('./project-subchat-workspace');
 const { VERSION_RE } = require('./project-validation');
@@ -27,7 +29,7 @@ const { discoverEverything, detectEverything } = require('./everything-discovery
 const { everythingDownload } = require('./everything-download');
 const projectLeader = require('./project-leader');
 const { projectLeaderActivity } = require('./project-leader-activity');
-const { isProjectApi, projectApiTarget, projectProviderSummary, runProjectApiPlan } = require('./project-providers');
+const { isProjectApi, cleanProjectApi, projectApiTarget, projectProviderSummary, runProjectApiPlan } = require('./project-providers');
 
 const projectAgents = ['codex', 'claude', 'agy', 'cursor'];
 
@@ -101,7 +103,7 @@ function createProjectRoutes(hub) {
       }
       results.push({ id: task.id, title: run?.title || task.title, stage: task.stage, runId: run?.id || '', output,
         verification: !sourceRunId || sourceRunId === task.lastRun?.fileRunId ? (check ? {
-          status: check.status, older: check.createdAt < (task.lastRun?.startedAt || 0),
+          status: check.status, older: earlierVerification(check,verificationScope(project,task)),
         } : null) : null, files: files.slice(0, 100), total: files.length, fileError,
         source: run?.finishedAt && !fileError ? 'snapshot' : 'unknown' });
     }
@@ -165,7 +167,8 @@ function createProjectRoutes(hub) {
         const basis = versions.find(item => item.number === draft.sourceVersion);
         const currentBasis = latest?.versions?.find(item => item.number === draft.sourceVersion);
         const stamp = item => JSON.stringify([item?.snapshotId, item?.workspace, item?.completedCommit]);
-        if (!latest || latest.cwd !== project.cwd || stamp(basis) !== stamp(currentBasis) || latest.versions.some(item => item.number === number)) {
+        if (!latest || latest.cwd !== project.cwd || JSON.stringify(latest.execution) !== JSON.stringify(project.execution)
+          || stamp(basis) !== stamp(currentBasis) || latest.versions.some(item => item.number === number)) {
           throw new Error('버전 파일 준비 중 프로젝트나 기준 버전이 변경되었습니다. 다시 요청하세요.');
         }
       }
@@ -182,15 +185,16 @@ function createProjectRoutes(hub) {
     }
   }
 
-  const leader = projectLeader(projects, async (project, version, goal, leaderHistory, settings) => {
+  const leader = projectLeader(projects, async (project, version, goal, leaderHistory, settings, taskSize) => {
     const { agent, account, model, effort } = settings;
     const source = version ? versionPlanSource(project, version.number) : { cwd: project.cwd };
     const tasks = project.tasks.filter(task => (task.version || '') === (version?.number || '')).slice(-80)
-      .map(({ id, title, stage, detail, termId, lastRun, reviewPaused, launchBlock }) => ({ title, stage,
-        ...(stage === 'planned' && !termId && !lastRun && !launchBlock ? { id, detail } : { detail: detail.slice(0, 400) }),
+      .map(({ id, title, stage, detail, checks, writePaths, termId, lastRun, reviewPaused, launchBlock, reviewStatus }) => ({ title, stage,
+        ...(writePaths && { writePaths }), ...(reviewStatus && { reviewStatus }),
+        ...(stage === 'planned' && !termId && !lastRun && !launchBlock ? { id, detail, ...(checks && { checks }) } : { detail: detail.slice(0, 400) }),
         blocked: !!(reviewPaused || launchBlock),
       }));
-    const draft = { name: project.name, goal, agent, leaderHistory, workspaceVersion: version?.number, model, effort,
+    const draft = { name: project.name, goal, agent, leaderHistory, taskSize, workspaceVersion: version?.number, model, effort,
       leaderVersions: (project.versions || []).map(item => item.number), existingPlan: { goal: version?.goal || project.goal, tasks } };
     if (isProjectApi(agent)) return withGitVersionWorkspace(source.cwd, source.commit, cwd => runProjectApiPlan(hub, settings, { ...draft, cwd }));
     const auth = hub.projectAccounts.resolve(agent, account);
@@ -366,6 +370,8 @@ function createProjectRoutes(hub) {
       if (await eraseSingleRecord(id, { agentHint: agent, fileHint: doc?.file, accountEnv })) removed++;
     }
     projects.remove(p.id, p.revision);
+    try { fs.rmSync(releaseFile(baseDir, p.id), { force: true }); }
+    catch { console.warn('프로젝트 배포 확인 기록을 삭제하지 못했습니다.'); }
     for (const t of members) if (t.exited !== null) hub.forgetTerm(t);
     return removed;
   }
@@ -387,15 +393,22 @@ function createProjectRoutes(hub) {
       const project = projects.list().find(item => item.id === input.project);
       const task = project?.tasks.find(item => item.id === input.task);
       if (!task) { send(res, 404, { error: '프로젝트 작업을 찾을 수 없습니다.' }); return true; }
+      const taskScope = verificationScope(project,task);
       if (req.method === 'GET') {
-        const runs = (hub.verificationRuns?.forTask(project.id, task.id) || []).map(({ workspace, ...run }) => run);
-        send(res, 200, { runs });
+        const runs = (hub.verificationRuns?.forTask(project.id,task.id) || []).map(({workspace,...run}) =>
+          ({...run, older:earlierVerification(run,taskScope)}));
+        const version = project.versions?.find(v => v.number === task.version) || {};
+        send(res,200,{runs,taskScope,behavior:behaviorStatus(runs,task,version)});
+        return true;
+      }
+      if (input.taskScope && Object.entries(taskScope).some(([key,value]) => input.taskScope[key] !== value)) {
+        send(res,409,{error:'작업 실행 또는 버전이 변경됐습니다. 카드를 다시 여세요.'});
         return true;
       }
       const cwd = task.worktreePath || versionWorkspace(project, task.version);
       if (!cwd || !hub.verifyProjectBehavior) { send(res, 409, { error: '작업 폴더를 먼저 여세요.' }); return true; }
       try {
-        const { workspace, ...run } = await hub.verifyProjectBehavior(project.id, task.id, cwd, input);
+        const { workspace, ...run } = await hub.verifyProjectBehavior(project.id, task.id, cwd, input,{taskScope});
         send(res, 200, { run });
       } catch (error) {
         if (!error.status) throw error;
@@ -692,7 +705,7 @@ function createProjectRoutes(hub) {
         output: delivery?.text?.slice(0, 6000) || (task.stage !== 'doing' ? task.lastOutput : ''), source: 'unknown', files: [], total: 0 };
       const latest = hub.verificationRuns?.forTask(project.id, task.id)?.[0];
       if (latest) result.verification = { status: latest.status, behavior: latest.criteria.behavior, at: latest.createdAt,
-        older: Boolean(startedAt && latest.createdAt < startedAt) };
+        older: Boolean(startedAt && latest.createdAt < startedAt) || earlierVerification(latest,verificationScope(project,task)) };
       try {
         if (url.searchParams.get('changes') === '1' && fileRun?.finishedAt) {
           const start = savedFileRunPath(project, fileRun.id, 'start');
@@ -733,6 +746,41 @@ function createProjectRoutes(hub) {
       return true;
     }
 
+    if (p === '/api/projects/version-release' && req.method === 'GET' && url.searchParams.get('summary') === '1') {
+      const project = projects.list().find(item => item.id === url.searchParams.get('projectId'));
+      if (!project) send(res,404,{error:'프로젝트를 찾을 수 없습니다.'});
+      else send(res,200,{revision:project.revision, versions:releaseSummary(baseDir,project,hub.verificationRuns)});
+      return true;
+    }
+    if (p === '/api/projects/version-release' && ['GET', 'POST'].includes(req.method)) {
+      let input;
+      if (req.method === 'POST') {
+        if (!local(req)) { send(res, 403, { error: '배포 확인은 Hub가 설치된 PC에서 기록하세요.' }); return true; }
+        try { input = await require('./verification-runs').readVerificationBody(req, 2048); }
+        catch (error) { send(res, error.status || 400, { error: '배포 확인 요청을 읽지 못했습니다.' }); return true; }
+        if (typeof input.confirmed !== 'boolean' || !Number.isSafeInteger(input.expectedAt)) {
+          send(res, 400, { error: '배포 확인 상태를 확인하세요.' }); return true;
+        }
+      }
+      const project = projects.list().find(item => item.id === url.searchParams.get('projectId'));
+      const version = project?.versions?.find(item => item.number === url.searchParams.get('version'));
+      if (!version) { send(res, 404, { error: '프로젝트 버전을 찾을 수 없습니다.' }); return true; }
+      if (deletingProjects.has(project.id)) { send(res, 409, { error: 'Project 기록을 삭제 중입니다.' }); return true; }
+      const checks = project.tasks.filter(task => task.version === version.number).map(task => ({
+        id: task.id, status: behaviorStatus(hub.verificationRuns?.forTask(project.id, task.id) || [], task, version),
+      }));
+      let confirmedAt = 0, warning;
+      try { confirmedAt = deployment(baseDir, project, version, input); }
+      catch {
+        warning = '배포 확인 기록을 처리하지 못했습니다.';
+        if (input) { send(res, 500, { error: warning }); return true; }
+      }
+      if (confirmedAt === null) {
+        send(res, 409, { error: '확정 커밋과 배포 확인 상태를 다시 확인하세요.' }); return true;
+      }
+      send(res, 200, { revision: project.revision, checks, confirmedAt, local: local(req), warning });
+      return true;
+    }
     if (p === '/api/projects/version-results' && req.method === 'GET') {
       const results = projects.versionResults(url.searchParams.get('projectId'), url.searchParams.get('version'));
       send(res, 200, { results });
@@ -746,20 +794,19 @@ function createProjectRoutes(hub) {
       const options = { cwd: project.cwd, timeout: 6000, windowsHide: true, maxBuffer: 1024 * 1024 };
       try {
         const head = version.completedCommit || (await gitVersion('git', ['rev-parse', 'HEAD'], options)).stdout.trim();
-        const [{ stdout }, status, baseIncluded] = await Promise.all([
+        const [{ stdout }, dirty, baseIncluded] = await Promise.all([
           gitVersion('git', ['diff', '--name-status', '--no-renames', '-z', version.baseCommit, head, '--'], options),
-          version.completedCommit ? null : gitVersion('git', ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'], options),
+          version.completedCommit ? false : versionDirty(project, head),
           gitVersion('git', ['merge-base', '--is-ancestor', version.baseCommit, head], options).then(() => true, () => false),
         ]);
         const fields = stdout.split('\0');
         const files = [];
         for (let i = 0; i + 1 < fields.length; i += 2) files.push({ status: fields[i], path: fields[i + 1] });
         const tasks = project.tasks.filter(task => task.version === version.number).map(task => {
-          const check = hub.verificationRuns?.forTask(project.id, task.id)?.[0];
           return { id: task.id, title: task.title, stage: task.stage, reviewStatus: task.reviewStatus,
-            verification: check && check.createdAt >= (task.lastRun?.startedAt || 0) ? check.status : '' };
+            verification: behaviorStatus(hub.verificationRuns?.forTask(project.id, task.id) || [], task, version) };
         });
-        send(res, 200, { base: version.baseCommit, head, baseIncluded, dirty: Boolean(status?.stdout.trim()),
+        send(res, 200, { base: version.baseCommit, head, baseIncluded, dirty,
           tasks, files: files.slice(0, 100), total: files.length,
           ...(version.completedCommit && { savedResults: projects.versionResults(project.id, version.number) }) });
       } catch (error) { send(res, 409, { error: '버전 시작점과 현재 커밋의 변경을 비교하지 못했습니다.' }); }
@@ -825,7 +872,7 @@ function createProjectRoutes(hub) {
           }
         }
         if (!targetDir && !version) throw new Error('분석할 작업 폴더를 찾을 수 없습니다.');
-        const floorplan = scanFloorplan(targetDir, { fullGraph: Boolean(diagramRoute) });
+        const floorplan = scanFloorplan(targetDir, { fullGraph: Boolean(diagramRoute) || url.searchParams.get('full') === '1' });
         if (diagramRoute) {
           if (!floorplan.exists || !floorplan.nodes?.length) throw new Error('다이어그램으로 만들 코드가 없습니다.');
           let revision = commit || '';
@@ -895,13 +942,18 @@ function createProjectRoutes(hub) {
       const project = projects.list().find((x) => x.id === b.projectId);
       const task = project?.tasks.find((x) => x.id === b.taskId);
       if (!project || !task) { send(res, 404, { error: 'Project 작업을 찾을 수 없습니다.' }); return true; }
-      const effAgent = b.agent || task.agent || project.agent || 'codex';
-      if (!['agy', 'claude', 'codex'].includes(effAgent)) { send(res, 400, { error: '서브 작업 자동 분해는 AGY, Claude Code 또는 Codex에서 지원됩니다.' }); return true; }
-      const effAccount = b.account ?? task.account ?? (effAgent === (project.agent || 'codex') ? project.account : '');
-      const effModel = b.model ?? (task.model || (effAgent === (project.agent || 'codex') ? project.model : ''));
-      const effEffort = b.effort ?? (task.effort || (effAgent === (project.agent || 'codex') ? project.effort : ''));
+      const planner = project.execution?.plan;
+      if (Object.hasOwn(b, 'expectedPlanner') && JSON.stringify(b.expectedPlanner) !== JSON.stringify(planner || null)) {
+        send(res, 409, { error: '설계 실행기가 변경되었습니다. 작업 카드를 다시 열어주세요.' }); return true;
+      }
+      const api = planner ? isProjectApi(planner.agent) && planner : task.apiExecution;
+      const effAgent = planner?.agent || api?.agent || b.agent || task.agent || project.agent || 'codex';
+      if (!api && !['agy', 'claude', 'codex'].includes(effAgent)) { send(res, 400, { error: '서브 작업 자동 분해는 AGY, Claude Code 또는 Codex에서 지원됩니다.' }); return true; }
+      const effAccount = planner?.account ?? b.account ?? task.account ?? (effAgent === (project.agent || 'codex') ? project.account : '');
+      const effModel = planner?.model ?? b.model ?? (task.model || (effAgent === (project.agent || 'codex') ? project.model : ''));
+      const effEffort = planner?.effort ?? b.effort ?? (task.effort || (effAgent === (project.agent || 'codex') ? project.effort : ''));
       let auth;
-      try { auth = hub.projectAccounts.resolve(effAgent, effAccount); } catch (e) { send(res, 400, { error: e.message }); return true; }
+      try { if (!api) auth = hub.projectAccounts.resolve(effAgent, effAccount); } catch (e) { send(res, 400, { error: e.message }); return true; }
       planningLocks.set(lockKey, Date.now());
       projectPlanState = { active: true, agent: effAgent, name: task.title, startedAt: Date.now(), stage: '서브 작업 분해 준비 중…', pct: 8, logs: [] };
       const onProgress = (ev) => {
@@ -912,11 +964,19 @@ function createProjectRoutes(hub) {
       };
       let dir;
       try {
+        const cwd = versionWorkspace(project, task.version);
+        if (!cwd || (cwd !== project.cwd && !fs.existsSync(cwd))) throw new Error('버전 작업 폴더를 열어주세요.');
+        if (api) {
+          onProgress({ stage: '세부 작업과 검증 기준 설계 중…', pct: 30 });
+          const { tasks } = await runProjectApiPlan(hub, api, { ...project, cwd }, task);
+          projectPlanState.stage = `서브 작업 ${tasks.length}개 생성 완료`;
+          projectPlanState.pct = 100;
+          send(res, 200, { tasks });
+          return true;
+        }
         await hub.ensureAgySwap(auth);
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-project-sub-'));
         const exe = effAgent === 'agy' ? hub.agyExe() : effAgent === 'claude' ? 'claude.exe' : hub.codexExe();
-        const cwd = versionWorkspace(project, task.version);
-        if (!cwd || (cwd !== project.cwd && !fs.existsSync(cwd))) throw new Error('버전 작업 폴더를 열어주세요.');
         const env = { ...hub.cleanEnv(), ...auth.env };
         const prep = await unifiedVault.prepareLaunch(effAgent, { env, cwd });
         projects.recordVaultRun(project.id, [task.id], 'plan', effAgent, prep.vault);
@@ -948,7 +1008,7 @@ function createProjectRoutes(hub) {
 
     if (p === '/api/projects/plan/status' && req.method === 'GET') {
       const st = projectPlanState;
-      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true, newVersionPlan: true, sourceVersionPlan: true });
+      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true, newVersionPlan: true, sourceVersionPlan: true, executionTargets: true });
       return true;
     }
 
@@ -970,11 +1030,23 @@ function createProjectRoutes(hub) {
     }
 
     if (p === '/api/projects/plan' && req.method === 'POST') {
-      const b = await body(req);
+      const input = await body(req);
+      let planner;
+      try {
+        const configured = input.execution === undefined ? null
+          : require('./project-execution-settings').executionSettings(input.execution, cleanProjectApi).plan;
+        planner = configured || (isProjectApi(input.agent) ? cleanProjectApi(input) : null);
+      } catch (e) { send(res, 400, { error: e.message }); return true; }
+      const b = { ...input, ...planner, leaderHistory: undefined };
+      const useApi = isProjectApi(b.agent);
+      if (b.taskSize !== undefined && !require('./project-checks').sizes.includes(b.taskSize)) {
+        send(res, 400, { error: '작업 크기를 확인하세요.' });
+        return true;
+      }
       const lockKey = `plan:${b.projectId || (typeof b.name === 'string' ? b.name.trim() : '')}`;
-      if (!['agy', 'claude', 'codex'].includes(b.agent) || typeof b.goal !== 'string' || !b.goal.trim() || b.goal.length > 6000
+      if ((!useApi && !['agy', 'claude', 'codex'].includes(b.agent)) || typeof b.goal !== 'string' || !b.goal.trim() || b.goal.length > 6000
         || typeof b.name !== 'string' || !b.name.trim() || b.name.length > 120 || typeof b.cwd !== 'string' || !b.cwd.trim() || b.cwd.length > 1000) {
-        send(res, 400, { error: 'Project 이름, 작업 폴더, 목표 및 설계에 사용할 CLI를 확인하세요.' });
+        send(res, 400, { error: 'Project 이름, 작업 폴더, 목표 및 설계에 사용할 CLI·API를 확인하세요.' });
         return true;
       }
       const existing = b.projectId ? projects.list().find((pr) => pr.id === b.projectId) : null;
@@ -1000,14 +1072,17 @@ function createProjectRoutes(hub) {
         tasks: existing.tasks
           .filter(task => reviewChanges ? (task.version || '') === (b.sourceVersion || version?.number || '') : !version || task.version === version.number)
           .slice(-40)
-          .map(({ id, title, stage, detail, termId, lastRun }) => ({
-            title, stage, ...(reviewChanges && !newVersionPlan && stage === 'planned' && !termId && !lastRun ? { id, detail } : {}),
+          .map(({ id, title, stage, detail, checks, writePaths, termId, lastRun }) => ({
+            ...(writePaths && { writePaths }),
+            title, stage, ...(reviewChanges && !newVersionPlan && stage === 'planned' && !termId && !lastRun ? { id, detail, ...(checks && { checks }) } : {}),
           })),
       } } : { ...b, reviewChanges };
       let auth;
-      try { auth = hub.projectAccounts.resolve(b.agent, b.account); } catch (e) { send(res, 400, { error: e.message }); return true; }
+      if (!useApi) {
+        try { auth = hub.projectAccounts.resolve(b.agent, b.account); } catch (e) { send(res, 400, { error: e.message }); return true; }
+      }
 
-      const sig = JSON.stringify([b.projectId || '', b.name.trim(), cwd, sourceCommit || '', b.goal.trim(), b.agent, b.account || '', b.model || '', b.effort || '', b.projectVersion || '', b.sourceVersion || '', reviewChanges, newVersionPlan, reviewChanges ? existing.revision : '']);
+      const sig = JSON.stringify([b.projectId || '', b.name.trim(), cwd, sourceCommit || '', b.goal.trim(), b.taskSize || 'auto', b.agent, useApi ? planner.serverId : b.account || '', b.model || '', b.effort || '', b.projectVersion || '', b.sourceVersion || '', reviewChanges, newVersionPlan, reviewChanges ? existing.revision : '']);
       const priorRun = activePlanRuns.get(lockKey);
       if (priorRun) {
         if (priorRun.sig === sig) {
@@ -1026,7 +1101,7 @@ function createProjectRoutes(hub) {
 
       const controller = new AbortController();
       planningLocks.set(lockKey, Date.now());
-      projectPlanState = { active: true, agent: b.agent, name: b.name.trim(), startedAt: Date.now(), stage: 'CLI 준비 중…', pct: 8, logs: [] };
+      projectPlanState = { active: true, agent: b.agent, name: b.name.trim(), startedAt: Date.now(), stage: useApi ? 'API 준비 중…' : 'CLI 준비 중…', pct: 8, logs: [] };
       const onProgress = (ev) => {
         if (!ev || controller.signal.aborted) return;
         if (ev.stage) projectPlanState.stage = ev.stage;
@@ -1035,8 +1110,15 @@ function createProjectRoutes(hub) {
       };
       let dir;
       const runPromise = withGitVersionWorkspace(cwd, sourceCommit, async sourceCwd => {
-        await hub.ensureAgySwap(auth);
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-project-plan-'));
+        if (useApi) {
+          const { tasks } = await runProjectApiPlan(hub, planner, { ...draft, cwd: sourceCwd,
+            agent: undefined, account: '', model: '', effort: '' }, null, { onProgress, signal: controller.signal, runCwd: dir });
+          projectPlanState.stage = `작업 ${tasks.length}개 생성 완료`;
+          projectPlanState.pct = 100;
+          return tasks;
+        }
+        await hub.ensureAgySwap(auth);
         const exe = b.agent === 'agy' ? hub.agyExe() : b.agent === 'claude' ? 'claude.exe' : hub.codexExe();
         const env = { ...hub.cleanEnv(), ...auth.env };
         const prep = await unifiedVault.prepareLaunch(b.agent, { env, cwd: fs.existsSync(sourceCwd) ? sourceCwd : undefined });
@@ -1060,7 +1142,7 @@ function createProjectRoutes(hub) {
         send(res, 200, { tasks });
       } catch (e) {
         console.error('[project-plan]', b.agent, e.message);
-        send(res, 502, { error: e.message || '작업 흐름을 생성하지 못했습니다. 선택한 CLI의 로그인 상태를 확인하고 다시 시도하세요.' });
+        send(res, 502, { error: e.message || '작업 흐름을 생성하지 못했습니다. 선택한 실행기 설정을 확인하고 다시 시도하세요.' });
       } finally {
         if (activePlanRuns.get(lockKey)?.controller === controller) {
           activePlanRuns.delete(lockKey);
@@ -1338,11 +1420,17 @@ function createProjectRoutes(hub) {
 
     if (p === '/api/projects') {
       if (req.method === 'GET') {
-        for (const t of hub.terms.values()) if (t.meta?.projectTask) hub.rememberProjectTerm(t);
-        const list = projects.list().map((pr) => ({
-          ...pr, sessionIds: projects.records(pr.id), sessionRuns: projectSessionRuns(hub, pr), attempts: projects.attempts?.(pr.id),
-          tokens: projects.tokenSummary(pr.id, (sid) => index.get(sid)?.tokens), subChats: projects.allSubChats(pr.id), resources: projects.getResources(pr.id),
-        }));
+        const pairs = [...hub.terms.values()].filter(t => t.meta?.projectTask).map(t => hub.projectTermRecord(t));
+        const list = projects.board(pairs, sid => index.get(sid)?.tokens);
+        for (const pr of list) {
+          pr.sessionRuns = projectSessionRuns(hub, pr, pr.sessionRuns);
+          for (const task of pr.tasks) {
+            const runs = hub.verificationRuns?.forTask?.(pr.id,task.id);
+            if (!runs?.length) continue;
+            const version = pr.versions?.find(v => v.number === task.version) || {};
+            task.behavior = behaviorStatus(runs, task, version);
+          }
+        }
         send(res, 200, { projects: list, defaultCwd: PROJECTS_DIR, harness: hub.projectHarness.get() });
         return true;
       }
@@ -1393,8 +1481,7 @@ function createProjectRoutes(hub) {
             if (version.baseCommit && !await gitVersion('git', ['merge-base', '--is-ancestor', version.baseCommit, head], gitOptions).then(() => true, () => false)) {
               throw new Error('현재 Git 커밋이 버전 시작 커밋을 포함하지 않습니다.');
             }
-            const status = await gitVersion('git', ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'], gitOptions);
-            if (status.stdout.trim() || head !== (await gitVersion('git', ['rev-parse', 'HEAD'], gitOptions)).stdout.trim()) {
+            if (await versionDirty(previous, head) || head !== (await gitVersion('git', ['rev-parse', 'HEAD'], gitOptions)).stdout.trim()) {
               throw new Error('버전을 확정하기 전에 작업 폴더의 Git 변경을 커밋하세요.');
             }
             const versionResults = await captureVersionResults(previous, version.number, versionTasks);
@@ -1403,7 +1490,7 @@ function createProjectRoutes(hub) {
             }
             const project = projects.save({ ...previous, revision: draft.revision,
               versions: previous.versions.map((x) => x === version ? { ...x, completedCommit: head } : x) }, { versionResults });
-            cleanupCompletedProjectTerminals(hub, project, { versionNumber: version.number, force: true });
+            cleanupCompletedProjectTerminals(hub, project, { versionNumber: version.number });
             hub.overviewStale?.();
             send(res, 200, { project, autoStarted: [] });
             return true;
@@ -1418,13 +1505,7 @@ function createProjectRoutes(hub) {
               .map((version) => version && { number: version.number, goal: version.goal, createdAt: Date.now(), baseCommit: head, completedCommit: '' })];
           } else if (previous) draft.versions = previous.versions || [];
           else if (Array.isArray(draft.versions)) draft.versions = draft.versions.map((version) => version && { number: version.number, goal: version.goal });
-          if (previous && Array.isArray(draft.tasks)) {
-            const byId = new Map(previous.tasks.map((task) => [task.id, task]));
-            draft.tasks = draft.tasks.map((task) => {
-              if (task?.stage !== 'doing' || byId.get(task.id)?.stage !== 'review') return task;
-              return { ...task, reviewPaused: true, ...(task.reviewStatus === 'reviewing' ? { reviewStatus: '', reviewNote: '' } : {}) };
-            });
-          }
+          if (Array.isArray(draft.tasks)) draft.tasks = require('./project-board-input').boardTasks(draft.tasks, previous);
           const project = projects.save(draft);
           for (const run of project.fileRuns || []) {
             if (run.completingAt && !run.finishedAt && (!run.error || draft.tasks.some((task) => task.id === run.taskId && task.stage === 'done'))) {
@@ -1484,7 +1565,13 @@ function createProjectRoutes(hub) {
         }
         const referencedNames = [];
         for (const proj of (projects.list?.() || [])) {
+          if (proj.cwd) referencedNames.push(path.resolve(proj.cwd));
+          for (const version of proj.versions || []) {
+            if (version.workspace) referencedNames.push(path.resolve(version.workspace));
+          }
           for (const task of (proj.tasks || [])) {
+            if (task.worktreePath) referencedNames.push(path.resolve(task.worktreePath));
+            if (task.integrationWorktreePath) referencedNames.push(path.resolve(task.integrationWorktreePath));
             if (task.worktree) referencedNames.push(task.worktree, path.basename(task.worktree));
             if (task.integrationWorktree) referencedNames.push(task.integrationWorktree, path.basename(task.integrationWorktree));
           }
@@ -1495,7 +1582,7 @@ function createProjectRoutes(hub) {
       try {
         if (p === '/api/git/review' && req.method === 'GET') {
           const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
-          const git = await inspectGit(cwd);
+          const git = await inspectGit(cwd, { includePushTarget:true });
           if (!git.ok) { send(res, 200, git); return true; }
           hub.watchEventGit?.(cwd);
           const [ck, wt] = await Promise.all([
@@ -1529,7 +1616,7 @@ function createProjectRoutes(hub) {
           if (p === '/api/git/checkpoint') { send(res, 200, await gitCheckpoints.createCheckpoint(cwd, { label: b.label || '', source: b.source || 'manual', termId: b.termId || '' })); return true; }
           if (p === '/api/git/checkpoint/restore') { send(res, 200, await gitCheckpoints.restoreCheckpoint(cwd, b.checkpointId)); return true; }
           if (p === '/api/git/worktree/remove') { send(res, 200, await gitCheckpoints.removeWorktree(cwd, b.path, { force: !!b.force, ...collectWorktreeCtx() })); return true; }
-          if (p === '/api/git/worktree/prune-safe') { send(res, 200, await gitCheckpoints.pruneSafeWorktrees(cwd, collectWorktreeCtx())); return true; }
+          if (p === '/api/git/worktree/prune-safe') { send(res, 200, await gitCheckpoints.pruneSafeWorktrees(cwd, { ...collectWorktreeCtx(), paths: b.paths })); return true; }
         }
       } catch (e) {
         send(res, 400, { ok: false, error: e.message || String(e) });

@@ -2,14 +2,14 @@
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 const assert = require('node:assert/strict');
 (async()=>{
-  const data={options:{},issues:[],inbox:[{type:'request',at:Date.now(),title:'<b>followup</b>',body:'task',unread:true,id:'one',postId:'p'}]};
+  const data={options:{},peers:[{id:'chb-1111',label:'동명'},{id:'chb-2222',label:'동명'}],issues:[],inbox:[{type:'request',at:Date.now(),title:'<b>followup</b>',body:'task',unread:true,id:'one',postId:'p'}]};
   const project={id:'sample',name:'Fixture',agent:'codex',tasks:[{id:'task',title:'Linked task',stage:'planned',after:[],detail:'demo'}]};
   data.inbox[0].card={projectId:project.id,taskId:'task'};
   const calls=[];
   const app=await require('./browser-fixture')({list:()=>[project],hidden:()=>new Set(),allSubChats:()=>[],tokenSummary:()=>({}),listSubChats:()=>[],vaultRuns:()=>[]},async(url,req,res)=>{
     if(url.pathname==='/api/chbook/config'){
       res.setHeader('content-type','application/json');
-      res.end(JSON.stringify({hubId:'chb-fixture'}));
+      res.end(JSON.stringify({hubId:'chb-fixture',displayName:'테스트'}));
       return true;
     }
     if(url.pathname!=='/api/chbook/activity') return;
@@ -51,7 +51,19 @@ const assert = require('node:assert/strict');
     await page.getByText('후속 작업 요청',{exact:true}).click();
     await page.getByText('이 PC의 에이전트에게 요청').click();
     await page.waitForFunction(()=>document.querySelector('.drw-panel input[name=target]')?.value==='chb-fixture');
+    await page.selectOption('[data-peer]','chb-2222');
+    await page.fill('.chbook-compose input[name=title]','요청 제목');
+    await page.fill('.chbook-compose textarea','검토할 사항');
+    let recipient='';
+    page.once('dialog',async d=>{recipient=d.message();await d.dismiss();});
+    await page.click('[data-publish]');
+    assert.match(recipient,/동명 · chb-2222/);
+    await page.keyboard.press('Escape');
+    await page.click('[data-request]');
+    await page.waitForFunction(()=>document.querySelector('[data-peer]')?.value==='chb-2222');
+    assert.equal(await page.inputValue('.chbook-compose textarea'),'검토할 사항');
     assert.equal(calls.length,3);
+
     console.log('PASS');
   } finally {await browser.close(); await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

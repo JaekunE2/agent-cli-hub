@@ -19,4 +19,20 @@ function projectRunVisibility(projects, terms) {
   }
   return { previousTerms, previousSessions };
 }
-if (typeof module !== 'undefined') module.exports = { projectRunVisibility };
+
+// Hub smoke tests also produce real CLI transcripts. Match the disposable workspace
+// and the probe together so that normal conversations in temporary folders survive.
+function internalHubConversation(s) {
+  if (!s) return false;
+  if (s.internalSession || s.appSession || s.appId || s.research) return true;
+  const cwd = String(s.cwd || '').replace(/\\/g,'/');
+  const text = String(s.firstPrompt || s.title || '').trim();
+  if (/(?:^|\/)hub-(?:(?:real-)?card-(?:native|retry)|reply-native|live-chat-qa)-[\w-]+(?:\/|$)/i.test(cwd)
+      && /^(?:Reply with exactly [\w-]+|Do not use tools or read or write files\. Reply only with: CARD_NATIVE_|\[Hub live QA\])/i.test(text)) return true;
+  if (s.agent === 'agy' && !cwd && !s.title && /^(?:Reply only OK\.?|Reply with only: AGY_OK\.?)$/i.test(text)) return true;
+  if (s.structured && !s.firstPrompt && (!text || text === '새 대화')
+      && /\/hub-gptoss-maintenance-v[\w-]+\/workspace\/?$/i.test(cwd)) return true;
+  return false;
+}
+
+if (typeof module !== 'undefined') module.exports = { projectRunVisibility, internalHubConversation };

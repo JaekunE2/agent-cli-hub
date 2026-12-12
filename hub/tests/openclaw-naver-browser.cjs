@@ -24,7 +24,17 @@ const fixture = require('./browser-fixture');
   try {
     browser = await chromium.launch();
     const page = await browser.newPage();
+    await page.route('**/*', route => new URL(route.request().url()).origin === app.url
+      ? route.continue() : route.abort());
     await page.goto(app.url + '/?t=fixture');
+    // The widget left public/ in efbfe523. Only mount the compatibility fixture in this isolated page.
+    if (!await page.locator('#ocFab').count()) {
+      const widget = process.env.HUB_OPENCLAW_WIDGET
+        ? require('node:fs').readFileSync(process.env.HUB_OPENCLAW_WIDGET, 'utf8')
+        : require('node:child_process').execFileSync('git', ['cat-file', 'blob', '1c4d55416ecec193e90d545b691cfcb6b870efb7'],
+          { cwd: __dirname, encoding: 'utf8', windowsHide: true });
+      await page.addScriptTag({ content: widget });
+    }
     await page.locator('#ocFab').press('Enter');
     const input = page.locator('#ocPrompt');
     const chat = page.locator('#ocChat');

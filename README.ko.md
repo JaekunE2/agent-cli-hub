@@ -180,6 +180,16 @@ npm test
 - 로그인 시 자동 시작: `powershell -ExecutionPolicy Bypass -File install-autostart.ps1` (해제: `uninstall-autostart.ps1`)
 - 종료: `stop.bat` / 제거: `uninstall.ps1`
 
+### 앱을 닫은 뒤에도 세션 알림 받기
+
+1. 휴대폰에서 HTTPS로 Hub에 접속하세요. iPhone·iPad는 iOS 또는 iPadOS 16.4 이상에서 홈 화면에 추가한 앱을 여세요.
+2. 사이드바 하단 **종 아이콘 → 푸시 알림** 또는 **⋯ → 세션 푸시 알림**을 여세요.
+3. **알림 켜기**를 누르고 기기 권한을 허용하세요. **테스트 알림 보내기**를 눌러 실제 기기에서 수신을 확인하세요. 기기마다 따로 켜거나 끌 수 있습니다.
+
+일반 CLI·API·로컬 LLM 대화에 답변이나 확인 요청이 오거나 작업이 실패·중단되면 알림이 표시됩니다. 알림을 누르면 해당 대화로 이동합니다. Hub PC와 서버는 켜져 있어야 하며, 브라우저 강제 중지·알림 차단·절전 설정에 따라 수신이 지연되거나 제한될 수 있습니다.
+
+Hub는 브라우저 푸시 서비스를 통해 암호화한 상태와 이동용 세션 식별자를 보냅니다. 대화 내용, 파일 경로, Hub 인증 토큰은 포함하지 않습니다. 자동 생성되는 서명 키와 구독 정보는 `hub/data/plugins/mobile-web/push.json`에 보관합니다. 이 파일은 공유하지 마세요. 다른 서버나 연결 주소로 옮기면 해당 기기에서 다시 설정하세요.
+
 ## 설정: `hub\config.json` (선택, 예시는 `hub\config.example.json`)
 
 `webhooks` 설정을 채우면 Hub 화면이 닫혀 있어도 터미널 완료·승인 대기·실패, 직접 호출 완료·실패, GPU 오류를 받을 수 있습니다. `slack`, `dooray`, `discord`에는 해당 서비스의 수신 URL을, `telegram`에는 Bot API의 `sendMessage` URL을 넣고 `telegramChatId`를 지정하세요. `hubUrl`에는 휴대폰이 접속하는 Hub 주소를 넣으면 알림에서 세션을 열 수 있습니다. 알림에는 이벤트 종류와 이동 링크만 포함됩니다. 실제 URL과 봇 토큰은 비공개 `config.json`에 보관하세요.

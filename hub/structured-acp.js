@@ -9,6 +9,10 @@ async function runAcp(launch, chat, text, control, connect = openStdio) {
   const client = connect(launch, async ({ method, params, id: requestId }, reply) => {
     if (method === 'session/update' && receiving && params.sessionId === id) {
       const update = params.update;
+      if (update?.sessionUpdate === 'tool_call') control.boundary?.();
+      if (update?.sessionUpdate === 'tool_call_update' && ['failed','completed'].includes(update.status)) {
+        control.check?.(update.toolCallId, update.status === 'failed');
+      }
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         control.delta(update.content.text);
       }
@@ -44,6 +48,7 @@ async function runAcp(launch, chat, text, control, connect = openStdio) {
     const result = await client.request('session/prompt', {
       sessionId: id, prompt: [{ type: 'text', text }],
     }, 30 * 60_000);
+    if (result?.stopReason !== 'end_turn') control.check?.('session/prompt', true);
     return result?.stopReason === 'cancelled' ? 'stopped' : 'done';
   } finally {
     if (canClose && id) await client.request('session/close', { sessionId: id }, 2000).catch(() => {});

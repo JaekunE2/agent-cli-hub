@@ -73,7 +73,7 @@ test('the local project leader uses a registered server without sending write to
     if (!req.url.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
     received = JSON.parse(body);
     const content = JSON.stringify({ intent: 'plan', reply: 'One proposed card', versionRequest: '', tasks: [
-      { title: 'Inspect configuration', detail: 'Check settings', kind: 'plan', after: [], existingTaskId: '' },
+      { title: 'Inspect configuration', detail: 'Check settings', kind: 'plan', after: [], existingTaskId: '', checks: ['Check defaults', 'Check overrides'] },
     ] });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
@@ -82,7 +82,8 @@ test('the local project leader uses a registered server without sending write to
   t.after(() => new Promise(resolve => server.close(resolve)));
   const hub = { baseDir: dir, config: { llm: { url: `http://127.0.0.1:${server.address().port}`, model: 'fixture-model' } } };
   const settings = { agent: 'local', serverId: 'default', model: 'fixture-model', effort: 'auto' };
-  const result = await runProjectApiPlan(hub, settings, { agent: 'local', cwd: dir, name: 'Demo', goal: 'Plan only', leaderHistory: [], existingPlan: { tasks: [] } });
+  const result = await runProjectApiPlan(hub, settings, { agent: 'local', cwd: dir, name: 'Demo', goal: 'Plan only', taskSize: 'detailed', leaderHistory: [], existingPlan: { tasks: [] } });
+  assert.deepEqual(result.tasks[0].checks, ['Check defaults', 'Check overrides']);
   assert.equal(result.intent, 'plan');
   assert.equal(result.tasks[0].title, 'Inspect configuration');
   assert.equal(received.model, 'fixture-model');

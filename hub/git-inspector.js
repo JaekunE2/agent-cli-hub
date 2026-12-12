@@ -30,7 +30,7 @@ function buildMermaidGitGraph(commits) {
   return lines.join('\n');
 }
 
-async function inspectGit(cwd, { file = '', staged = false, untracked = false } = {}) {
+async function inspectGit(cwd, { file = '', staged = false, untracked = false, includePushTarget = false } = {}) {
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, error: '작업 폴더를 찾을 수 없습니다.' };
   let topLevel = '';
   try {
@@ -58,9 +58,10 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false } 
     return { ok: true, file: cleanRel, staged: Boolean(staged), version, diff: diff || '(변경 내용 없음)' };
   }
 
-  const [statusRaw, worktreeRaw, logRaw] = await Promise.all([
+  const [statusRaw, worktreeRaw, pushRaw, logRaw] = await Promise.all([
     runGit(topLevel, ['status', '--porcelain=v1', '-b']).catch(() => ''),
     runGit(topLevel, ['worktree', 'list', '--porcelain']).catch(() => ''),
+    includePushTarget ? runGit(topLevel, ['for-each-ref','--points-at=HEAD','--format=%(if)%(HEAD)%(then)%(push:short)%(end)','refs/heads']).catch(()=>'') : '',
     runGit(topLevel, ['log', '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s', '-n', '20']).catch(() => ''),
   ]);
 
@@ -124,6 +125,7 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false } 
     root: topLevel,
     branch,
     upstream,
+    ...(includePushTarget ? { pushTarget: upstream ? pushRaw.trim() : '' } : {}),
     ahead,
     behind,
     worktrees,

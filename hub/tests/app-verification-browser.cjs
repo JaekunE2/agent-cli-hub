@@ -31,6 +31,14 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
     await page.evaluate(()=>viewApps('demo'));
     await page.click('[data-app-verify]');
     await page.click('[data-new-behavior] summary');
+    const run = page.locator('[data-new-behavior] [type=submit]');
+    await page.fill('[name=behavior]','demo success');
+    await page.fill('[data-new-behavior] [name=path]','tests/not-a-test.js');
+    await page.getByText(/상대 경로만 지원/).waitFor();
+    assert.ok(await run.isDisabled());
+    await page.fill('[data-new-behavior] [name=path]','tests/missing.test.js');
+    await page.locator('[data-path-feedback]').filter({hasText:/찾을 수 없|발견하지 못/}).waitFor();
+    assert.ok(await run.isDisabled());
     await page.selectOption('[data-test-options]','tests/demo.test.js');
     await page.fill('[name=behavior]','demo success');
     await page.click('[data-new-behavior] [type=submit]');

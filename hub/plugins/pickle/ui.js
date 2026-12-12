@@ -118,13 +118,40 @@ async function pkSubmit(ta,button,cur,post,title='') {
   } finally { button.disabled=false; }
 }
 
-async function viewPickle(keepScroll = false) {
+let pkRenderId = 0;
+async function pkReadInbox() {
+  const r = await api('/api/plugins/pickle').catch(e => ({ error:e.message }));
+  if (r?.error) return r;
+  const list = rows => rows == null || (Array.isArray(rows) && rows.every(item => item && typeof item === 'object'));
+  if (!Array.isArray(r?.items) || !r.items.every(item => item?.id != null && list(item.messages)) ||
+      !list(r.files) || !list(r.sessions?.reqs)) {
+    return { error:'피클 대화 목록을 불러오지 못했습니다. 잠시 후 다시 시도하세요.' };
+  }
+  return r;
+}
+
+async function viewPickle(keepScroll = false, polling = false) {
+  const read = ++pkRenderId;
+  const schedulePoll = delay => {
+    clearTimeout(pkTimer);
+    pkTimer = setTimeout(() => {
+      if (gen !== viewGen || state.sel?.kind !== 'pickle') return;
+      if ($('#pkConn')?.style.display !== 'none' || $('#pkSend')?.disabled) return schedulePoll(3000);
+      viewPickle(true, true);
+    }, delay);
+  };
   const gen = viewGen;
   clearTimeout(pkTimer);
-  const r = await api('/api/plugins/pickle').catch((e) => ({ error: e.message }));
-  if (gen !== viewGen) return;
+  const r = await pkReadInbox();
+  if (gen !== viewGen || read !== pkRenderId) return;
   const v = $('#view');
+  if (r.error && polling) { schedulePoll(15000); return; }
   if (r.error) { v.innerHTML = `<div class="err" style="padding:16px">${esc(r.error)}</div>`; return; }
+  if (polling && ($('#pkConn')?.style.display !== 'none' || $('#pkSend')?.disabled ||
+      (!getSelection()?.isCollapsed && v.contains(getSelection()?.anchorNode)))) {
+    schedulePoll(3000);
+    return;
+  }
   PK_FILES = Object.fromEntries((r.files || []).map((f) => [f.id, f]));
   const when = (s) => (s ? new Date(s).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
   const day = (s) => (s ? new Date(s).toLocaleString() : '-');
@@ -134,8 +161,8 @@ async function viewPickle(keepScroll = false) {
   if (cur) pkMarkSeen(cur);
   const visit = r.visits?.last ? `피클 마지막 확인 ${esc(day(r.visits.last))}` : '피클이 아직 주소를 열어 보지 않았습니다';
   setBar(`<h2>🥒 피클</h2><span class="empty" style="padding:0 10px;font-size:12px">${visit}${r.listening ? '' : ` · <span class="err">수신 꺼짐${r.listenError ? `: ${esc(r.listenError)}` : ''}</span>`}</span><span class="sp"></span>`
-    + `<select id="pkFilter" class="btn-sm">${[['active', '처리할 것'], ['done', '끝난 것'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === pkFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`
-    + `<button class="btn-sm" id="pkFloatBtn" title="다른 화면에서도 오른쪽 아래에 🥒 버튼을 띄웁니다">${localStorage.getItem('pickle.float') === 'off' ? '플로팅 켜기' : '플로팅 끄기'}</button>` + `<button class="btn-sm${r.publicUrl ? '' : ' primary'}" id="pkConnBtn">${r.publicUrl ? '피클 연결' : '피클 연결 설정'}</button>`);
+    + `<select id="pkFilter" aria-label="처리 상태" class="btn-sm">${[['active', '처리할 것'], ['done', '끝난 것'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === pkFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`
+    + `<button class="btn-sm" id="pkFloatBtn" title="다른 화면에서도 피클을 열 수 있습니다">${localStorage.getItem('pickle.float') === 'off' ? '플로팅 켜기' : '플로팅 끄기'}</button>` + `<button class="btn-sm${r.publicUrl ? '' : ' primary'}" id="pkConnBtn">${r.publicUrl ? '피클 연결' : '피클 연결 설정'}</button>`);
 
   const terms = (state.terms || []).filter((t) => t.exited === null && t.agent);
   const termOf = (id) => terms.find((x) => `t:${x.id}` === id);
@@ -145,14 +172,14 @@ async function viewPickle(keepScroll = false) {
   const S = r.sessions || { mode: 'off', reqs: [], grants: [] };
   const pend = (S.reqs || []).filter((q) => ['pending', 'approved', 'opening'].includes(q.status));
   const grants = S.grants || [];
-  const sessBlock = `<div class="pk-sec">🖥 피클 세션<span style="flex:1"></span><select id="pkMode" class="btn-sm" title="피클이 관제 세션을 열어 일을 시킬 수 있는지">${Object.entries(PK_MODE).map(([k, l]) => `<option value="${k}"${k === S.mode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`
+  const sessBlock = `<div class="pk-sec"><label for="pkMode">🖥 피클 세션</label><span style="flex:1"></span><select id="pkMode" class="btn-sm" title="피클이 관제 세션을 열어 일을 시킬 수 있는지">${Object.entries(PK_MODE).map(([k, l]) => `<option value="${k}"${k === S.mode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`
     + (S.mode === 'off' ? '<div class="pk-sub" style="padding:0 4px">꺼져 있습니다. 켜면 피클이 세션을 열어 PC 작업을 시킬 수 있습니다.</div>' : '')
     + pend.map((q) => `<div class="pk-card"><b>${esc(q.id)}</b> ${esc(q.title)}<div class="pk-sub" title="${esc(q.prompt)}" style="white-space:pre-wrap;max-height:4.5em;overflow:hidden">${esc(q.prompt)}</div>
         ${q.status === 'pending' ? `<div style="display:flex;gap:6px;margin-top:5px"><button class="btn-sm primary" data-allow="${esc(q.id)}">허용</button><button class="btn-sm" data-deny="${esc(q.id)}">거절</button>${q.task ? `<a href="#" class="pk-sub" data-pk-go="${esc(q.task)}" style="margin-left:auto">대화 보기</a>` : ''}</div>` : `<div class="pk-sub">${esc(PK_REQ[q.status] || q.status)}…</div>`}</div>`).join('')
     + grants.map((g) => { const t = termOf(g.term); return `<div class="pk-item" data-term="${esc(g.term)}"><span class="pk-t">${t ? (t.status === 'busy' ? '⏳ ' : '💬 ') : '⏹ '}${esc(termName(g.term))}</span>
         <span class="pk-sub">${g.by === 'pickle' ? '피클이 연 세션' : '내가 공유한 세션'}${t ? '' : ' · 종료됨'} · <a href="#" data-unshare="${esc(g.term)}">공유 끊기</a></span></div>`; }).join('')
     + (S.mode !== 'off' ? `<label class="pk-sub" style="display:flex;gap:6px;align-items:center;margin:6px 2px" title="열려 있는 내 Claude·Codex 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있습니다"><input type="checkbox" id="pkShareAll"${S.shareAll ? ' checked' : ''}> 내 세션 전부 피클에게 공유</label>` : '')
-    + (S.mode !== 'off' && !S.shareAll ? `<select id="pkShare" class="btn-sm" style="width:100%;margin-top:4px"><option value="">내 세션을 피클에게 공유…</option>${terms.filter((t) => !grants.some((g) => g.term === `t:${t.id}`)).map((t) => `<option value="t:${t.id}">t:${t.id} ${esc((t.title || '').slice(0, 40))}</option>`).join('')}</select>` : '');
+    + (S.mode !== 'off' && !S.shareAll ? `<select id="pkShare" aria-label="피클에게 공유할 세션" class="btn-sm" style="width:100%;margin-top:4px"><option value="">내 세션을 피클에게 공유…</option>${terms.filter((t) => !grants.some((g) => g.term === `t:${t.id}`)).map((t) => `<option value="t:${t.id}">t:${t.id} ${esc((t.title || '').slice(0, 40))}</option>`).join('')}</select>` : '');
   const list = items.map((x) => `<div class="pk-item${x.id === pkSel ? ' sel' : ''}" data-pk="${esc(x.id)}">
       <span class="pk-t">${x.origin === 'pickle' ? '🥒 ' : ''}<b>${esc(x.title)}</b>${pkUnread(x) && x.id !== pkSel ? '<span class="pk-dot"></span>' : ''}</span>
       <span class="pk-sub">${esc(x.id)} · ${esc(PK_STATUS[x.status] || x.status)} · ${esc(day(x.updatedAt))}</span></div>`).join('');
@@ -183,11 +210,22 @@ async function viewPickle(keepScroll = false) {
     : `<div class="msg assistant"><div class="msg-av"><span class="pk-av">🥒</span></div><div class="msg-col"><div class="msg-bubble">무엇을 맡길까요? 아래에 적고 Enter 를 누르세요.<br><span class="pk-sub">세션에서는 <code>ccd pickle add "할 일"</code> 로 맡기면 그 세션이 답장 알림을 받습니다.</span></div></div></div>`;
   const prevScroll = $('#pickleChat .chat-scroll');
   const atBottom = !prevScroll || prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 40;
+  const lastTop = prevScroll?.scrollTop || 0;
+  if (polling && prevScroll && $('#pickleChat')?.contains(document.activeElement)) {
+    const feed = $('.chat',prevScroll);
+    if (feed && feed._thread !== thread) {
+      feed.innerHTML = thread;
+      feed._thread = thread;
+      prevScroll.scrollTop = atBottom ? prevScroll.scrollHeight : lastTop;
+    }
+    schedulePoll(pend.length ? 5000 : 15000);
+    return;
+  }
   const draft = $('#pkText')?.value || '';
   const draftTitle = $('#pkTitle')?.value || '';
   const connOpen = $('#pkConn') && $('#pkConn').style.display !== 'none';
   v.innerHTML = `<div id="pkConn" style="display:none"></div><div id="pickleChat">
-    <div class="pk-list"><button class="btn-sm primary" id="pkNew" style="width:100%;margin-bottom:6px">＋ 새 대화</button>${list || '<div class="empty" style="padding:10px">대화가 없습니다</div>'}${sessBlock}</div>
+    <div class="pk-list${keepScroll && $('#pkListMenu')?.getAttribute('aria-expanded') === 'true' ? ' expanded' : ''}"><button class="btn-sm primary" id="pkNew">＋ 새 대화</button><button type="button" class="btn-sm" id="pkListMenu">대화 목록 · 공유 세션 ▾</button>${list || '<div class="empty" style="padding:10px">대화가 없습니다</div>'}${sessBlock}</div>
     <div class="pk-main">
       <div class="pk-head">${head}</div>
       <div class="chat-scroll"><div class="chat">${thread}</div></div>
@@ -206,10 +244,15 @@ async function viewPickle(keepScroll = false) {
   pkAttach(ta, $('#pkAttach'));
   const sc = $('#pickleChat .chat-scroll');
   if (!keepScroll || atBottom) sc.scrollTop = sc.scrollHeight;
-  else if (prevScroll) sc.scrollTop = prevScroll.scrollTop;
+  else if (prevScroll) sc.scrollTop = lastTop;
+  $('.chat',sc)._thread = thread;
 
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
   $('#pkFilter').onchange = (e) => { pkFilter = e.target.value; viewPickle(); };
+  const listMenu = $('#pkListMenu');
+  const syncList = () => listMenu.setAttribute('aria-expanded',String(listMenu.parentElement.classList.contains('expanded')));
+  listMenu.onclick = () => { listMenu.parentElement.classList.toggle('expanded'); syncList(); };
+  syncList();
   $('#pkNew').onclick = () => { pkSel = null; viewPickle(); setTimeout(() => $('#pkText')?.focus(), 0); };
   $('#pickleChat .pk-list').onclick = async (e) => {
     const allow = e.target.closest('[data-allow]'), deny = e.target.closest('[data-deny]');
@@ -274,19 +317,8 @@ async function viewPickle(keepScroll = false) {
     viewPickle(true);
   };
   $('#pkConnBtn').onclick = () => pkConnection(r);
-  $('#pkFloatBtn').onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 오른쪽 아래)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
+  $('#pkFloatBtn').onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 상단)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
   // replies arrive while the view is open (never steal focus while typing in the view or connection panel)
-  const schedulePoll = (delay) => {
-    clearTimeout(pkTimer);
-    pkTimer = setTimeout(() => {
-      if (gen !== viewGen || state.sel?.kind !== 'pickle') return;
-      const ae = document.activeElement;
-      const typing = !!(ae && $('#pickleChat')?.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName));
-      const connVisible = $('#pkConn')?.style.display !== 'none';
-      if (typing || connVisible || $('#pkSend')?.disabled) return schedulePoll(3000);
-      viewPickle(true);
-    }, delay);
-  };
   schedulePoll(pend.length ? 5000 : 15000);
 }
 
@@ -468,39 +500,109 @@ HubPlugins.register({
     + '#pkFloat .pkf-pk{align-self:flex-start;background:var(--panel2,#262730);border-bottom-left-radius:4px}#pkFloat .pkf-sys{align-self:center;font-size:11px;color:var(--muted,#999);text-align:center}'
     + '#pkFloat .pkf-ask{border:1px solid #d29922;border-radius:10px;padding:7px 9px;font-size:12.5px}'
     + '#pkFloat .pkf-in{display:flex;gap:6px;align-items:flex-end;padding:8px;border-top:1px solid var(--line,#333)}#pkFloat .pkf-in textarea{flex:1;resize:none;min-height:36px;max-height:140px;border-radius:12px}';
+  css.textContent += `
+    #pkNew { width:100%;margin-bottom:6px }
+    #pkFloat.pkf-docked { position:relative; inset:auto; z-index:auto; flex:none }
+    #pkFloat.pkf-docked .pkf-fab { width:32px; height:32px; padding:0; font-size:17px; box-shadow:none; background:transparent; border-radius:var(--radius-md) }
+    #pkFloat .pkf-panel { position:fixed; inset:auto; z-index:61; max-width:calc(100vw - 16px) }
+    #pkFloat .pkf-panel[hidden], #pkFloat .pkf-n[hidden], #pkListMenu { display:none }
+    #pkFloat .pkf-in textarea { min-width:0 }
+    #pickleChat .pk-main, #pickleChat .chat-scroll { min-height:0 }
+    @media(max-width:760px) {
+      #pkFloat.pkf-docked .pkf-fab { width:40px; height:40px; font-size:20px }
+      #pkFloat .pkf-panel button { min-width:38px; min-height:38px }
+    }
+    #view:has(#pickleChat) { container:pickle-view / inline-size }
+    @container pickle-view (max-width:740px) {
+      #pickleChat { min-height:0; height:100%; flex-direction:column }
+      #pickleChat .pk-list { width:100%; padding:6px 10px; border:0; border-bottom:1px solid var(--line); max-height:40dvh }
+      #pickleChat .pk-list:not(.expanded) > :not(#pkNew, #pkListMenu) { display:none !important }
+      #pickleChat .pk-list #pkNew { width:auto; margin:0 6px 0 0 }
+      #pickleChat .pk-list button { min-height:38px }
+      #pkListMenu { display:inline-flex }
+      #pickleChat .pk-head { max-height:20dvh; overflow:auto; padding:6px 10px }
+      #pickleChat #pkText { min-width:0; max-height:25dvh; font-size:16px }
+    }`;
   document.head.appendChild(css);
 
   let data = null, open = false, sel = localStorage.getItem('pickle.float.sel') || '', known = null, unreadTitle = 0;
   const baseTitle = document.title;
   const box = document.createElement('div');
   box.id = 'pkFloat';
-  box.innerHTML = '<div class="pkf-panel" hidden></div><button type="button" class="pkf-fab" title="피클 (끌어서 옮기기)">🥒<span class="pkf-n" hidden></span></button>';
+  box.innerHTML = '<div id="pkQuickChat" class="pkf-panel" role="region" aria-label="피클 대화" hidden></div><button type="button" class="pkf-fab" aria-controls="pkQuickChat" aria-label="피클 대화" aria-expanded="false" title="피클 대화 · 끌어 이동, 상단으로 끌어 복귀">🥒<span class="pkf-n" hidden></span></button>';
   const fab = box.querySelector('.pkf-fab'), panel = box.querySelector('.pkf-panel'), badge = box.querySelector('.pkf-n');
-  const place = () => {
-    let p = null; try { p = JSON.parse(localStorage.getItem('pickle.float.pos') || 'null'); } catch {}
-    const oc = document.getElementById('openclaw-widget');
-    if (p) { box.style.left = `${Math.min(innerWidth - 60, Math.max(4, p.x))}px`; box.style.top = `${Math.min(innerHeight - 60, Math.max(4, p.y))}px`; box.style.right = 'auto'; box.style.bottom = 'auto'; }
-    else if (oc) box.style.bottom = '70px';
-    const r = box.getBoundingClientRect();
-    box.classList.toggle('pkf-left', r.left < 400); box.classList.toggle('pkf-top', r.top < 560);
+  // Keep the entry point out of the working surface. A saved drag position is
+  // available on other views, but never above an editor, composer or dialog.
+  const mobile = matchMedia('(max-width:760px)');
+  const clamp = (n, max) => Math.max(8, Math.min(n, max - 8));
+  const positionPanel = () => {
+    if (!open || panel.hidden) return;
+    const r = fab.getBoundingClientRect(), v = window.visualViewport;
+    const width = v?.width || innerWidth, height = v?.height || innerHeight;
+    const left = v?.offsetLeft || 0, top = v?.offsetTop || 0;
+    panel.style.width = Math.min(380, width - 24) + 'px';
+    const h = Math.max(80, Math.min(540, height - 82));
+    panel.style.height = h + 'px';
+    panel.style.left = left + clamp(r.right - left - panel.offsetWidth, width - panel.offsetWidth) + 'px';
+    panel.style.top = top + clamp((r.top - top > h + 12 ? r.top - h - 8 : r.bottom + 8) - top, height - h) + 'px';
   };
-  // drag the button; a click without moving opens the chat
-  let drag = null;
-  fab.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, r: box.getBoundingClientRect(), moved: false }; fab.setPointerCapture(e.pointerId); });
-  fab.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-    drag.moved = true;
-    box.style.left = `${drag.r.left + dx}px`; box.style.top = `${drag.r.top + dy}px`; box.style.right = 'auto'; box.style.bottom = 'auto';
+  const place = () => {
+    const anchor = document.getElementById(mobile.matches ? 'mBtnNew' : 'btnSideNew');
+    let p;
+    try { p = JSON.parse(localStorage.getItem('pickle.float.pos')); } catch {}
+    const protect = p && document.querySelector('.chat-reply-in, .cw-shell, .pj-leader, .term-input, .modal:not([hidden]), #view textarea, #view iframe');
+    const floating = Number.isFinite(p?.x) && Number.isFinite(p?.y) && !protect;
+    if (anchor && box.parentElement !== anchor.parentElement) anchor.before(box);
+    box.classList.toggle('pkf-docked', !!anchor && !floating);
+    box.style.left = floating ? clamp(p.x, innerWidth - 48) + 'px' : '';
+    box.style.top = floating ? clamp(p.y, innerHeight - 48) + 'px' : '';
+    box.style.right = box.style.bottom = floating ? 'auto' : '';
+    positionPanel();
+  };
+  const showPanel = (show) => {
+    open = show;
+    panel.hidden = !show;
+    fab.setAttribute('aria-expanded', String(show));
+    if (show) {
+      render(true);
+      positionPanel();
+      panel.querySelector('textarea')?.focus({ preventScroll:true });
+    } else fab.focus({ preventScroll:true });
+  };
+  let drag = null, moved = false;
+  fab.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    drag = { x:e.clientX, y:e.clientY };
+    moved = false;
+    fab.setPointerCapture(e.pointerId);
   });
+  fab.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const x = e.clientX - drag.x, y = e.clientY - drag.y;
+    if (!moved && Math.hypot(x,y) < 5) return;
+    moved = true;
+    fab.style.translate = `${x}px ${y}px`;
+  });
+  fab.addEventListener('pointercancel', () => { drag = null; fab.style.translate = ''; });
   fab.addEventListener('pointerup', () => {
     if (!drag) return;
-    const moved = drag.moved; drag = null;
-    if (moved) { const r = box.getBoundingClientRect(); localStorage.setItem('pickle.float.pos', JSON.stringify({ x: r.left, y: r.top })); place(); return; }
-    open = !open; panel.hidden = !open; if (open) { render(true); setTimeout(() => panel.querySelector('textarea')?.focus(), 0); }
+    drag = null;
+    if (!moved) return;
+    const r = fab.getBoundingClientRect();
+    fab.style.translate = '';
+    if (r.top < 55) localStorage.removeItem('pickle.float.pos');
+    else localStorage.setItem('pickle.float.pos', JSON.stringify({x:r.left,y:r.top}));
+    place();
   });
+  fab.onclick = e => { if (!moved || e.detail === 0) showPanel(!open); };
+  panel.onkeydown = e => { if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); showPanel(false); } };
   addEventListener('resize', place);
+  window.visualViewport?.addEventListener('resize', positionPanel);
+  window.visualViewport?.addEventListener('scroll', positionPanel);
+  addEventListener('hashchange', place);
+  // Selection can change without a hash update, e.g. from split mode.
+  const viewRoot = document.getElementById('view');
+  if (viewRoot) new MutationObserver(place).observe(viewRoot, {childList:true});
 
   const msgsOf = (x) => (x.messages || []).filter((m) => m.from === 'pickle').length + (x.origin === 'pickle' ? 1 : 0);
   const seenOf = (x) => { try { return JSON.parse(localStorage.getItem('pickle.seen') || '{}')[x.id]; } catch { return undefined; } };
@@ -511,8 +613,9 @@ HubPlugins.register({
   async function alertUser(x) {
     const last = [...(x.messages || [])].reverse().find((m) => m.from === 'pickle');
     const text = `🥒 피클 · ${x.title}: ${(last?.text || (x.origin === 'pickle' ? x.text : '') || PK_STATUS[x.status] || '').slice(0, 140)}`;
-    const here = state.sel?.kind === 'pickle' && document.hasFocus();
-    if (!here) toast(text, 6500, 'default', { label: '열기', onClick: () => { sel = x.id; open = true; panel.hidden = false; render(true); } });
+    const here = document.hasFocus() && (state.sel?.kind === 'pickle' ||
+      (open && sel === x.id && panel.getClientRects().length > 0));
+    if (!here) toast(text, 6500, 'default', { label: '열기', onClick: () => { sel = x.id; showPanel(true); } });
     if (here) return;
     unreadTitle++; document.title = `(${unreadTitle}) 🥒 ${baseTitle}`;
     if (window.notifyAttention) { if (await window.notifyAttention(text)) return; }
@@ -529,8 +632,9 @@ HubPlugins.register({
     badge.hidden = !n; badge.textContent = n > 99 ? '99+' : String(n);
     box.style.display = state.sel?.kind === 'pickle' || localStorage.getItem('pickle.float') === 'off' ? 'none' : '';
     if (!open) return;
-    const activeInPanel = document.activeElement && panel.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/i.test(document.activeElement.tagName);
-    if (!scroll && (activeInPanel || panel.querySelector('[data-send]')?.disabled)) return;
+    if (!scroll && (panel.querySelector('[data-send]')?.disabled ||
+        panel.contains(document.activeElement) && document.activeElement.tagName==='SELECT' ||
+        !getSelection()?.isCollapsed && panel.contains(getSelection()?.anchorNode))) return;
     const items = data.items.filter((x) => !['done', 'dropped'].includes(x.status) || x.id === sel || unreadOf(x)).slice(0, 30);
     if (sel && !data.items.some((x) => x.id === sel)) sel = '';
     const cur = sel ? data.items.find((x) => x.id === sel) : null;
@@ -545,15 +649,26 @@ HubPlugins.register({
       return `<div class="pkf-b ${me ? 'pkf-me' : 'pkf-pk'}"><small>${me ? '나' : m.from === 'pickle-act' ? '피클 → 세션' : '피클'} · ${esc(tm(m.at))}</small>${pkLinkFiles(esc(m.text))}</div>`;
     };
     const askHtml = asks().map((q) => `<div class="pkf-ask">🖥 <b>${esc(q.id)}</b> 피클이 세션을 열려고 합니다: ${esc(q.title)}<div style="display:flex;gap:6px;margin-top:5px"><button class="btn-sm primary" data-ok="${esc(q.id)}">허용</button><button class="btn-sm" data-no="${esc(q.id)}">거절</button></div></div>`).join('');
-    panel.innerHTML = `<div class="pkf-hd"><b>🥒</b><select class="btn-sm" data-sel><option value="">＋ 새 대화</option>${items.map((x) => `<option value="${esc(x.id)}"${x.id === sel ? ' selected' : ''}>${unreadOf(x) && x.id !== sel ? '● ' : ''}${esc(x.id)} ${esc(x.title.slice(0, 40))}</option>`).join('')}</select>
+    const markup = `<div class="pkf-hd"><b>🥒</b><select class="btn-sm" data-sel aria-label="대화 선택"><option value="">＋ 새 대화</option>${items.map((x) => `<option value="${esc(x.id)}"${x.id === sel ? ' selected' : ''}>${unreadOf(x) && x.id !== sel ? '● ' : ''}${esc(x.id)} ${esc(x.title.slice(0, 40))}</option>`).join('')}</select>
       <button class="btn-sm ghost" data-big title="크게 보기">⤢</button><button class="btn-sm ghost" data-close title="닫기">✕</button></div>
       <div class="pkf-log">${askHtml}${cur ? `<div class="pkf-b ${cur.origin === 'pickle' ? 'pkf-pk' : 'pkf-me'}"><small>${cur.origin === 'pickle' ? '피클' : '나'} · ${esc(tm(cur.createdAt))}</small>${pkLinkFiles(esc(cur.text))}</div>${(cur.messages || []).map(b).join('')}`
         : '<div class="pkf-sys">피클에게 맡길 웹 일을 적으세요. 피클이 다음 확인 때 가져가 답합니다.</div>'}</div>
-      <div class="pkf-in"><button type="button" class="pk-attach" data-attach title="파일 올리기 (붙여넣기도 됩니다)">📎</button><textarea rows="1" placeholder="${cur ? '피클에게 메시지 (Enter)' : '새로 맡길 일 (Enter)'}"></textarea><button class="primary btn-sm" data-send>${window.ICO?.send || '보내기'}</button></div>`;
+      <div class="pkf-in"><button type="button" class="pk-attach" data-attach title="파일 올리기 (붙여넣기도 됩니다)">📎</button><textarea rows="1" aria-label="피클에 보낼 메시지" placeholder="${cur ? '피클에게 메시지 (Enter)' : '새로 맡길 일 (Enter)'}"></textarea><button class="primary btn-sm" data-send aria-label="보내기">${window.ICO?.send || '보내기'}</button></div>`;
+    const keepEntry = !scroll && log && panel.contains(document.activeElement);
+    if (keepEntry) {
+      const next=document.createElement('template');
+      next.innerHTML=markup;
+      const content=next.content.querySelector('.pkf-log').innerHTML;
+      if (log.innerHTML!==content) log.innerHTML=content;
+      log.scrollTop=keep ?? log.scrollHeight;
+    } else panel.innerHTML = markup;
     const lg = panel.querySelector('.pkf-log');
     lg.scrollTop = keep ?? lg.scrollHeight;
-    const ta = panel.querySelector('textarea'); ta.value = draft;
-    pkAttach(ta, panel.querySelector('[data-attach]'));
+    const ta = panel.querySelector('textarea');
+    if (!keepEntry) {
+      ta.value = draft;
+      pkAttach(ta, panel.querySelector('[data-attach]'));
+    }
     const post = (p, body) => api(p, { method: 'POST', body }).catch((e) => ({ error: e.message }));
     const send = async () => {
       const item=await pkSubmit(ta,panel.querySelector('[data-send]'),cur,post);
@@ -564,8 +679,8 @@ HubPlugins.register({
     ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
     panel.querySelector('[data-send]').onclick = send;
     panel.querySelector('[data-sel]').onchange = (e) => { sel = e.target.value; localStorage.setItem('pickle.float.sel', sel); render(true); };
-    panel.querySelector('[data-close]').onclick = () => { open = false; panel.hidden = true; };
-    panel.querySelector('[data-big]').onclick = () => { open = false; panel.hidden = true; if (sel) pkSel = sel; select({ kind: 'pickle' }); };
+    panel.querySelector('[data-close]').onclick = () => showPanel(false);
+    panel.querySelector('[data-big]').onclick = () => { showPanel(false); if (sel) pkSel = sel; select({ kind: 'pickle' }); };
     panel.querySelectorAll('[data-ok],[data-no]').forEach((el) => { el.onclick = async () => {
       const id = el.dataset.ok || el.dataset.no;
       if (el.dataset.ok && !confirm(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 허용할까요?`)) return;
@@ -577,8 +692,11 @@ HubPlugins.register({
 
   async function refresh(scroll) {
     if (typeof api !== 'function') return;
-    const r = await api('/api/plugins/pickle').catch(() => null);
-    if (!r || r.error) { box.style.display = 'none'; return; }
+    const r = await pkReadInbox();
+    if (r.error) {
+      if (!data) box.style.display = 'none';
+      return;
+    }
     data = r;
     for (const f of r.files || []) PK_FILES[f.id] = f;
     // alerts: Pickle wrote something new since the last look (not on the first load)

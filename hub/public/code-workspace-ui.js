@@ -7,6 +7,69 @@
     return root.replace(/[\\/]$/, '') + sep + relative.replaceAll('/', sep);
   }
 
+  function chooseCodePath(root, action, source) {
+    const d = document.createElement('dialog');
+    d.className = 'pj-dialog cw-path-dialog';
+    const title = action === 'rename' ? '이름 변경' : action === 'folder' ? '새 폴더' : '새 파일';
+    d.setAttribute('aria-label', title);
+    d.innerHTML = `<form><h3>${title}</h3>
+      <label>기준 폴더 아래 경로<input name="name" required autocomplete="off" aria-describedby="cwDestination cwPathResult"></label>
+      <code id="cwDestination"></code><span class="ums" id="cwPathResult" role="status"></span>
+      <div class="row"><button type="button">취소</button><button class="primary" type="submit" disabled>${action === 'rename' ? '변경' : '만들기'}</button></div>
+    </form>`;
+    document.body.append(d);
+    const field = $('input',d), submit = $('[type=submit]',d), status = $('#cwPathResult',d);
+    const windows = /^[a-z]:|^\\\\/i.test(root);
+    let timer, request, checked = '';
+    const path = () => field.value.trim().replace(/\\/g,'/');
+    field.value = source;
+    field.oninput = () => {
+      clearTimeout(timer);
+      request?.abort();
+      checked = '';
+      submit.disabled = true;
+      const name = path(), parts = name.split('/'), file = parts.at(-1);
+      $('#cwDestination',d).textContent = workspacePath(root,name);
+      if (!file || parts.some(p=>!p || p==='.' || p==='..' || /[:\0]/.test(p))) {
+        status.textContent = '기준 폴더 안의 상대 경로와 이름을 입력하세요.';
+        return;
+      }
+      if (windows && parts.some(p=>/[<>|"?*]|[ .]$/.test(p) || /^(con|aux|prn|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p))) {
+        status.textContent = 'Windows에서 사용할 수 없는 이름입니다.';
+        return;
+      }
+      status.textContent = '같은 이름 확인 중…';
+      const controller = request = new AbortController();
+      timer = setTimeout(async () => {
+        try {
+          const qs = new URLSearchParams({ cwd:root, dir:parts.slice(0,-1).join('/') });
+          const data = await api('/api/code/tree?' + qs, {requireOk:true,signal:controller.signal});
+          if (controller.signal.aborted || !d.open) return;
+          if (!Array.isArray(data.items)) throw new Error('폴더를 확인할 수 없습니다.');
+          if (data.items.some(x=>windows ? x.name.toLowerCase() === file.toLowerCase() : x.name === file)) {
+            status.textContent = '같은 이름이 있습니다. 다른 이름을 입력하세요.';
+            return;
+          }
+          status.textContent = '목록에 같은 이름이 없습니다.';
+          checked = name;
+          submit.disabled = false;
+        } catch (err) { if (!controller.signal.aborted) status.textContent = err.message; }
+      },180);
+    };
+    let result;
+    $('form',d).onsubmit = e => {
+      e.preventDefault();
+      if (checked && path() === checked) { result = checked; d.close(); }
+    };
+    $('[type=button]',d).onclick = () => d.close();
+    d.showModal();
+    field.focus();
+    field.oninput();
+    return new Promise(resolve => {
+      d.onclose = () => { clearTimeout(timer); request?.abort(); d.remove(); resolve(result); };
+    });
+  }
+
   function activeWorkspaceCwd() {
     const sel = state?.sel || {};
     if (sel.kind === 'term') {
@@ -32,9 +95,10 @@
         <aside class="cw-side">
           <div class="cw-side-hd">
             <div class="seg" role="tablist">
-              <button type="button" role="tab" class="${leftTab === 'files' ? 'on' : ''}" data-cw-tab="files">파일</button>
-              <button type="button" role="tab" class="${leftTab === 'search' ? 'on' : ''}" data-cw-tab="search">검색</button>
+              <button type="button" role="tab" class="${leftTab === 'files' ? 'on' : ''}" data-cw-tab="files" aria-selected="${leftTab === 'files'}">파일</button>
+              <button type="button" role="tab" class="${leftTab === 'search' ? 'on' : ''}" data-cw-tab="search" aria-selected="${leftTab === 'search'}">폴더 검색</button>
             </div>
+            <button type="button" data-cw-return class="ghost btn-sm" title="편집기로 돌아가기">편집기</button>
             <button type="button" class="ghost icon-btn btn-sm" data-cw-tree-refresh title="새로고침" aria-label="새로고침">${ICO.refresh || '↻'}</button>
             <button type="button" class="ghost icon-btn btn-sm" data-cw-quick-open title="파일 빠른 열기" aria-label="파일 빠른 열기">${ICO.search || ''}</button>
           </div>
@@ -44,6 +108,7 @@
               <button type="button" class="ghost btn-sm" data-cw-change-root>폴더 변경</button>
             </div>
             <code data-cw-root-path aria-live="polite"></code>
+            <div data-cw-overlaps role="status" hidden></div>
           </div>
           <div class="cw-pane" data-cw-files-pane ${leftTab === 'files' ? '' : 'hidden'}>
             <div class="cw-actions row">
@@ -55,7 +120,7 @@
           </div>
           <div class="cw-pane" data-cw-search-pane ${leftTab === 'search' ? '' : 'hidden'}>
             <div class="cw-search-box">
-              <input type="search" class="btn-sm" data-cw-q placeholder="코드 검색 (Enter)…" value="${esc(query)}">
+              <input type="search" class="btn-sm" data-cw-q aria-label="폴더에서 찾기" placeholder="폴더에서 찾기" value="${esc(query)}">
               <div class="row" style="gap:6px;flex-wrap:wrap">
                 <label class="cw-chk"><input type="checkbox" data-cw-regex><span>정규식</span></label>
                 <label class="cw-chk"><input type="checkbox" data-cw-cs><span>대소문자</span></label>
@@ -66,27 +131,28 @@
           </div>
         </aside>
         <section class="cw-main">
-          <div class="cw-tabs" data-cw-tabs aria-label="열린 파일"></div>
+          <div class="cw-open-files"><button type="button" class="ghost btn-sm" data-cw-files>파일</button><div class="cw-tabs" data-cw-tabs role="group" aria-label="열린 파일"></div></div>
           <div class="cw-ed-hd">
             <div class="row" style="gap:6px;min-width:0;flex:1">
               <code class="cw-path" data-cw-path>파일을 선택하세요</code>
               <span class="badge warn" data-cw-dirty hidden>수정됨</span>
               <span class="badge c" data-cw-line-badge hidden></span>
             </div>
-            <div class="row" style="gap:4px">
+            <div class="row cw-commands" style="gap:4px">
               <input type="number" class="btn-sm cw-goto-in" data-cw-goto min="1" placeholder="줄 #" title="줄 번호로 이동" aria-label="줄 번호로 이동">
-              <button type="button" class="ghost btn-sm" data-cw-reload disabled>다시 불러오기</button>
-              <button type="button" class="ghost btn-sm" data-cw-find-btn>찾기</button>
+              <button type="button" class="ghost btn-sm" data-cw-reload disabled title="다시 불러오기">새로고침</button>
+              <button type="button" class="ghost btn-sm" data-cw-find-btn title="이 파일에서 찾기">찾기</button>
               <button type="button" class="ghost btn-sm" data-cw-history>버전</button>
-              <button type="button" class="primary btn-sm" data-cw-save disabled>저장 (Ctrl+S)</button>
+              <button type="button" class="primary btn-sm" data-cw-save disabled title="저장 (Ctrl+S)">저장</button>
             </div>
           </div>
           <div class="cw-actions row" data-cw-find hidden>
-            <input type="search" data-cw-find-query aria-label="파일에서 찾기" placeholder="파일에서 찾기">
+            <input type="search" data-cw-find-query aria-label="이 파일에서 찾기" placeholder="이 파일에서 찾기">
             <button type="button" class="btn-sm" data-cw-find-dir="prev">이전</button>
             <button type="button" class="btn-sm" data-cw-find-dir="next">다음</button>
             <input data-cw-replace aria-label="바꿀 내용" placeholder="바꿀 내용" hidden>
             <button type="button" class="btn-sm" data-cw-replace-btn>바꾸기</button>
+            <button type="button" class="ghost btn-sm" data-cw-close-find aria-label="찾기 닫기">×</button>
           </div>
           <div class="cw-actions row" data-cw-selection hidden>
             <button type="button" class="btn-sm" data-cw-ask="question">이 코드 질문</button>
@@ -104,6 +170,7 @@
   }
 
   function mountCodeWorkspace(containerEl, { cwd = '', file = '', path: absOrRel = '', line = 0, mode = 'files', query = '', drw = null } = {}) {
+    const sessionRoot = cwd || activeWorkspaceCwd();
     const initialPath = file || absOrRel || '';
     const isAbsInitial = /^(?:[A-Za-z]:[\\/]|\/)/.test(initialPath);
     let curCwd = cwd || (isAbsInitial ? '' : activeWorkspaceCwd());
@@ -140,6 +207,10 @@
 
     const treeEl = host.querySelector('[data-cw-tree]');
     const rootPathEl = host.querySelector('[data-cw-root-path]');
+    const showRoot = root => {
+      rootPathEl.textContent = root;
+      window.showEditOverlaps?.(host.querySelector('[data-cw-overlaps]'), curCwd, root);
+    };
     const filesPane = host.querySelector('[data-cw-files-pane]');
     const searchPane = host.querySelector('[data-cw-search-pane]');
     const qIn = host.querySelector('[data-cw-q]');
@@ -227,7 +298,7 @@
       const qs = new URLSearchParams({ cwd: curCwd, dir: relDir });
       const r = await api(`/api/code/tree?${qs}`);
       if (cache !== dirCache) return [];
-      if (!relDir && r?.ok && r.root) rootPathEl.textContent = r.root;
+      if (!relDir && r?.ok && r.root) showRoot(r.root);
       const items = r?.ok && Array.isArray(r.items) ? r.items : [];
       dirCache.set(relDir, items);
       return items;
@@ -261,9 +332,19 @@
       treeEl.innerHTML = renderTreeHTML('') || '<div class="ums">표시할 파일이 없습니다.</div>';
     };
 
+    const showEditor = (open) => {
+      host.classList.toggle('has-file',!!curFile);
+      host.classList.toggle('editing',!!curFile && open);
+      if (!open && !host.querySelector('.cw-main').getClientRects().length) {
+        const selected = leftTab === 'search' ? qIn : $('.cw-file.on',treeEl);
+        (selected || host.querySelector('[data-cw-tab=files]')).focus();
+      }
+    };
     const selectFile = (tab, goLine) => {
-      if (curFile) curFile.scroll = { top: ta.scrollTop, left: ta.scrollLeft };
+      if (curFile) curFile.scroll = { top:ta.scrollTop, left:ta.scrollLeft, start:ta.selectionStart, end:ta.selectionEnd };
       curFile = tab;
+      showEditor(!!tab);
+      if (!tab) findBar.hidden = true;
       pathEl.textContent = tab?.path || '파일을 선택하세요';
       pathEl.title = tab?.abs || '';
       ta.disabled = !tab;
@@ -276,6 +357,7 @@
       lineBadge.hidden = true;
       if (goLine > 0) jumpToLine(goLine);
       else {
+        if (tab?.scroll) ta.setSelectionRange(tab.scroll.start,tab.scroll.end);
         ta.scrollTop = tab?.scroll?.top || 0;
         ta.scrollLeft = tab?.scroll?.left || 0;
         syncScroll();
@@ -359,7 +441,9 @@
         if (!resultsEl.isConnected || ticket !== searchRun) return;
         const list = r.matches || [];
         if (!list.length) {
-          resultsEl.innerHTML = '<div class="ums">일치하는 코드가 없습니다.</div>';
+          resultsEl.innerHTML = r.truncated
+            ? '<div class="ums">검색을 일부만 마쳤습니다. 더 작은 폴더에서 다시 검색하세요.</div>'
+            : '<div class="ums">일치하는 코드가 없습니다.</div>';
           return;
         }
         resultsEl.innerHTML = `${list.map((m) => `<button type="button" class="cw-hit" data-cw-hit-file="${esc(m.file)}" data-cw-hit-line="${m.line}">
@@ -374,6 +458,7 @@
 
     const showFind = (replace = false) => {
       if (!curFile) return;
+      showEditor(true);
       findBar.hidden = false;
       replaceIn.hidden = !replace;
       findQuery.focus();
@@ -410,7 +495,7 @@
         expandedDirs.clear();
         expandedDirs.add('');
         dirCache = new Map([['', r.items]]);
-        rootPathEl.textContent = r.root;
+        showRoot(r.root);
         treeEl.innerHTML = renderTreeHTML('') || '<div class="ums">표시할 파일이 없습니다.</div>';
         resultsEl.textContent = '';
         if (leftTab === 'search' && qIn.value.trim()) runCodeSearch();
@@ -424,10 +509,10 @@
       const root = rootPathEl.textContent;
       const affected = [...tabs.values()].filter(tab => tab.root === root && (tab.path === source || tab.path.startsWith(source + '/')));
       if (affected.some(tab => tab.value !== tab.savedContent)) return toast('먼저 수정 중인 파일을 저장하세요.');
-      const field = action === 'rename' ? '새 경로' : '작업 폴더 기준 경로';
       const name = action === 'trash'
-        ? (confirm(`“${source}”을 백업 폴더로 옮길까요?`) ? source : null)
-        : prompt(field, source);
+        ? (await confirmHubAction({title:'백업 폴더로 이동',target:workspacePath(root,source),detail:'Hub 백업으로 옮깁니다. 이동 직후 알림에서 되돌릴 수 있습니다.',action:'이동'}) ? source : null)
+        : await chooseCodePath(root, action, source);
+      if (!host.isConnected || curCwd !== cwd) return;
       if (!name?.trim()) return;
       try {
         const result = await api('/api/code/operation', {
@@ -509,7 +594,7 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus();
     };
-    const syncSelection = () => { selectionEl.hidden = !curFile || ta.selectionStart === ta.selectionEnd; };
+    const syncSelection = () => { selectionEl.hidden = !curFile || !findBar.hidden || ta.selectionStart === ta.selectionEnd; };
     ta.addEventListener('select', syncSelection);
     ta.addEventListener('keyup', syncSelection);
     ta.addEventListener('pointerup', syncSelection);
@@ -525,7 +610,7 @@
         return;
       }
       if (e.key === 'Escape' && !findBar.hidden) {
-        e.preventDefault();
+        e.preventDefault(); e.stopPropagation();
         findBar.hidden = true;
         ta.focus();
         return;
@@ -556,10 +641,12 @@
     const openTreeMenu = (node) => {
       const name = node.dataset.cwDir || node.dataset.cwOpen;
       openMoreMenu(node, [
+        { heading:name },
         ...(node.dataset.cwDir ? [
           { label: '여기에 새 파일', onClick: () => fileOperation('file', name + '/') },
           { label: '여기에 새 폴더', onClick: () => fileOperation('folder', name + '/') },
         ] : []),
+        { divider:true },
         { label: '이름 변경', onClick: () => fileOperation('rename', name) },
         { label: '백업 폴더로 이동', onClick: () => fileOperation('trash', name) },
       ]);
@@ -593,9 +680,16 @@
     host.addEventListener('click', async (e) => {
       const button = e.target.closest('button');
       if (!button) return;
+      if (button.hasAttribute('data-cw-files')) return showEditor(false);
+      if (button.hasAttribute('data-cw-return')) { showEditor(true); return ta.focus({preventScroll:true}); }
+      if (button.hasAttribute('data-cw-close-find')) { findBar.hidden=true; return ta.focus(); }
       if (button.hasAttribute('data-cw-switch')) return openFile(button.dataset.cwSwitch);
       if (button.hasAttribute('data-cw-close-tab')) return closeTab(button.dataset.cwCloseTab);
-      if (button.hasAttribute('data-cw-change-root')) return openFolderPickerDialog(curCwd, changeFolder);
+      if (button.hasAttribute('data-cw-change-root')) {
+        const note = [hasUnsaved() ? '저장 전인 탭은 기존 파일에 연결된 채 유지됩니다.' : '', '파일 목록과 폴더 검색의 기준만 바뀝니다.',
+          '탐색 · ' + curCwd, sessionRoot ? '명령 실행 · ' + sessionRoot : '세션 작업 폴더는 바뀌지 않습니다.'].filter(Boolean).join('\n');
+        return openFolderPickerDialog(curCwd, changeFolder, note);
+      }
       if (button.hasAttribute('data-cw-op')) return fileOperation(button.dataset.cwOp);
       if (button.hasAttribute('data-cw-menu')) return openTreeMenu(button.previousElementSibling);
       if (button.hasAttribute('data-cw-find-btn')) return showFind();
@@ -618,7 +712,7 @@
       const tabBtn = e.target.closest('[data-cw-tab]');
       if (tabBtn) {
         leftTab = tabBtn.dataset.cwTab;
-        host.querySelectorAll('[data-cw-tab]').forEach((b) => b.classList.toggle('on', b.dataset.cwTab === leftTab));
+        host.querySelectorAll('[data-cw-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.cwTab === leftTab); b.setAttribute('aria-selected', String(b.dataset.cwTab === leftTab)); });
         filesPane.hidden = leftTab !== 'files';
         searchPane.hidden = leftTab !== 'search';
         if (leftTab === 'search') qIn?.focus();

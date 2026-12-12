@@ -63,7 +63,10 @@ const fixture = require('./browser-fixture');
       assert.deepEqual(await rows.allTextContents(), ['original']);
       term.status = 'idle';
       await page.evaluate(() => { document.querySelector('.chat-scroll')._liveChatHints[0].until = 0; });
-      for (let i = 0; i < 3; i++) await poll();
+      await poll();
+      // Bursts of updates must not end the idle grace period early.
+      assert.equal(await pending.locator('.msg-meta span').textContent(), '전달 완료 · 응답 대기 중');
+      await pending.getByText('대화 기록 반영 대기 중', { exact: true }).waitFor({ timeout: 8500 });
       assert.deepEqual(await rows.allTextContents(), ['original']);
       assert.equal(await pending.locator('.msg-meta').textContent(), '대화 기록 반영 대기 중');
       await confirm(agent === 'codex' ? 'original' : wrapped);

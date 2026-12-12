@@ -6,7 +6,7 @@ module.exports = (hub, lastError) => {
   const remote = require('./forge-events').remoteEvents(hub);
   return async (event, target, initial) => {
   if (event === 'issues' || event === 'mrs') return remote(event,target,initial);
-  if (event === 'chbook') return hub.chbookActivity.view().inbox.filter(r=>r.type==='request').map(r=>r.id);
+  if (event === 'chbook') return hub.chbookActivity.view().inbox.filter(r=>r.type==='request' && !r.resolved).map(r=>r.id);
   if (event === 'gpu') {
     const file = hub.port === 7777 ? 'gpu-queue.json' : 'gpu-queue-' + hub.port + '.json';
     const raw = await fs.readFile(path.join(hub.baseDir, file), 'utf8').catch(err => {

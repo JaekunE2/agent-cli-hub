@@ -174,9 +174,9 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   let scannedBytes = 0;
   const scanSingleFile = (full, relFile, matches) => {
     let st;
-    try { st = fs.statSync(full); } catch { return false; }
+    try { st = fs.lstatSync(full); } catch { return false; }
     if (!st.isFile() || st.size === 0 || st.size > 512 * 1024) return false;
-    if (allowPath && (scannedBytes += st.size) > 32 * 1024 * 1024) return true;
+    if ((scannedBytes += st.size) > 32 * 1024 * 1024) return true;
     let buf;
     try { buf = fs.readFileSync(full); } catch { return false; }
     if (isProbablyBinary(buf)) return false;
@@ -195,8 +195,9 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   let isGitRepo = false;
   const gitMatches = [];
   let gitTruncated = false;
+  const exclusions = [...SKIP_DIRS].map(dir => ':(exclude,icase,glob)**/' + dir + '/**');
   if (!allowPath) try {
-    const args = ['grep', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q];
+    const args = ['grep', '-z', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q, '--', '.', ...exclusions];
     const { stdout } = await execFileAsync('git', args, {
       cwd: root,
       timeout: 8000,
@@ -204,10 +205,7 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
       windowsHide: true,
     });
     isGitRepo = true;
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line) continue;
-      const m = /^([^:]+):(\d+):(.*)$/.exec(line);
-      if (!m) continue;
+    for (const m of stdout.matchAll(/([^\0]+)\0(\d+)\0([^\n]*)\n/g)) {
       if (gitMatches.length >= cap) { gitTruncated = true; break; }
       gitMatches.push({ file: m[1], line: Number(m[2]), text: m[3].slice(0, 260) });
     }
@@ -221,21 +219,25 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   if (isGitRepo) {
     if (!gitTruncated) {
       try {
-        const { stdout: untrackedRaw } = await execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+        const { stdout: untrackedRaw } = await execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...exclusions], {
           cwd: root,
           timeout: 5000,
           maxBuffer: 4 * 1024 * 1024,
           windowsHide: true,
         });
+        let visited = 0;
         for (const relFile of untrackedRaw.split('\0').filter(Boolean)) {
           if (gitTruncated) break;
+          if (relFile.split('/').some(part => SKIP_DIRS.has(part.toLowerCase()))) continue;
+          if (++visited > 1500) { gitTruncated = true; break; }
+          if (visited % 50 === 0) await new Promise(resolve => setImmediate(resolve));
           const full = path.resolve(root, relFile);
           if (scanSingleFile(full, relFile.replace(/\\/g, '/'), gitMatches)) {
             gitTruncated = true;
             break;
           }
         }
-      } catch {}
+      } catch { gitTruncated = true; }
     }
     return { ok: true, root, query: q, matches: gitMatches, truncated: gitTruncated, engine: 'git-grep' };
   }

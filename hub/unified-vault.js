@@ -5,9 +5,7 @@ const os = require('os');
 const path = require('path');
 const {
   ALL_CLIS,
-  SECRET_KEY_RE,
   BUNDLED_SYSTEM_SKILLS,
-  maskSecret,
   safeName,
   readJsonSafe,
   writeJsonAtomic,
@@ -24,9 +22,12 @@ const {
 } = require('./vault-formats');
 const { createVaultCliOps } = require('./vault-cli-ops');
 const vaultTargets = [...ALL_CLIS, 'local'];
+const {mergePairs,validateFile}=require('./vault-edit');
+const review=require('./vault-target-review');
 
 /** Create a Unified Vault manager for skills, MCP servers, shared harness, and CLI rules. */
-function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', configPath = '' }) {
+function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', configPath = '',detectCli }) {
+  const checks=new Map();
   let currentVaultDir = path.resolve(vaultDir || path.join(repoRoot, 'vault'));
 
   const layout = () => ({
@@ -132,10 +133,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
   };
 
   const maskMcpForView = (name, cfg, extra = {}) => {
-    const env = {};
-    for (const [k, v] of Object.entries(cfg.env || {})) env[k] = SECRET_KEY_RE.test(k) ? maskSecret(v) : String(v);
-    const headers = {};
-    for (const [k, v] of Object.entries(cfg.headers || {})) headers[k] = SECRET_KEY_RE.test(k) ? maskSecret(v) : String(v);
+    const masked=map=>Object.fromEntries(Object.keys(map||{}).map(k=>[k,'••••••']));
+    const env=masked(cfg.env), headers=masked(cfg.headers);
     const url = cfg.url || cfg.httpUrl || cfg.serverUrl || '';
     return {
       name,
@@ -219,6 +218,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       cliOnly: !!cfg.cliOnly,
       autoEnable: cfg.autoEnable === true,
       lazy: cfg.lazy === true,
+      check:checks.get(name),
       sessionIsolation: cfg.sessionIsolation || (cfg.url ? 'shared' : 'per-session'),
     })).sort((a, b) => a.name.localeCompare(b.name));
   };
@@ -226,7 +226,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
   const getState = () => {
     const l = ensureVaultDirs();
     const manifest = readManifest();
-    return {
+    return review({
+      rulesDir:l.rulesDir,
       vaultDir: l.root,
       autoLoad: manifest.autoLoad !== false,
       clis: getCliStatus(),
@@ -237,10 +238,11 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       lastGatherAt: manifest.lastGatherAt,
       lastSyncAt: manifest.lastSyncAt,
       lastSyncSummary: manifest.lastSyncSummary,
-    };
+    },{cliPaths,readRawCliMcps,readMcps,detectCli});
   };
 
-  const saveSkill = ({ name, content, enabled = true, targets = ALL_CLIS, requiredMcps }) => {
+  const saveSkill = ({ name, content, enabled = true, targets = ALL_CLIS, requiredMcps,createOnly,baseContent }) => {
+    if (createOnly || baseContent!==undefined) validateFile(ensureVaultDirs().skillsDir,name,{content,createOnly,baseContent,skill:true});
     const clean = safeName(name);
     if (!clean) throw new Error('스킬 이름을 입력하세요.');
     const manifest = readManifest();
@@ -248,7 +250,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       const registered = readMcps();
       const prior = manifest.skills[clean]?.requiredMcps || [];
       if (!Array.isArray(requiredMcps) || requiredMcps.some((id) => typeof id !== 'string'
-        || (!Object.hasOwn(registered, id) && !prior.includes(id)))) {
+        || (!Object.hasOwn(registered, id) && (baseContent!==undefined || createOnly || !prior.includes(id))))) {
         throw new Error('Vault에 등록된 필수 MCP를 선택하세요.');
       }
     }
@@ -290,9 +292,9 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     return getState();
   };
 
-  const saveMcp = ({ name, command = '', args = [], url = '', env = null, headers = null, bearer_token = '', enabled = true, targets = ALL_CLIS, autoEnable, lazy, sessionIsolation }) => {
+  const saveMcp = ({ name, command = '', args = [], url = '', env = null, headers = null, bearer_token = '', enabled = true, targets = ALL_CLIS, autoEnable, lazy, sessionIsolation,keepEnv,keepHeaders,createOnly }) => {
     const clean = String(name || '').trim().slice(0, 80);
-    if (!clean) throw new Error('MCP 서버 이름을 입력하세요.');
+    if (!clean || clean!==String(name).trim() || /[\r\n\0]/.test(clean) || ['__proto__','prototype','constructor'].includes(clean)) throw new Error('MCP 서버 이름을 입력하세요.');
     const isoMode = ['per-session', 'shared-isolated', 'shared'].includes(String(sessionIsolation || ''))
       ? String(sessionIsolation)
       : (String(url || '').trim() ? 'shared' : 'per-session');
@@ -305,20 +307,12 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       throw new Error('실행 명령(command) 또는 URL 중 하나를 입력하세요.');
     }
     const mcps = readMcps();
+    if (createOnly && Object.keys(mcps).some(k=>k.toLowerCase()===clean.toLowerCase())) throw Error('이미 등록된 이름입니다. 기존 항목을 수정하세요.');
     const prev = mcps[clean] || {};
-    const mergePairs = (prevMap, nextMap) => {
-      if (!nextMap || typeof nextMap !== 'object') return prevMap || undefined;
-      const out = {};
-      for (const [k, v] of Object.entries(nextMap)) {
-        const key = String(k || '').trim();
-        if (!key) continue;
-        const val = String(v ?? '');
-        out[key] = (val.includes('••••') && prevMap && key in prevMap) ? prevMap[key] : val;
-      }
-      return Object.keys(out).length ? out : undefined;
-    };
-    const nextEnv = mergePairs(prev.env, env);
-    const nextHeaders = mergePairs(prev.headers, headers);
+    const nextEnv = mergePairs(prev.env,env,keepEnv);
+    const nextHeaders = mergePairs(prev.headers,headers,keepHeaders);
+    if(finalUrl && !/^https?:\/\/[^\s]+$/i.test(finalUrl)) throw Error('HTTP 서버 주소를 확인하세요.');
+    checks.delete(clean);
     mcps[clean] = {
       ...(finalUrl
         ? { url: finalUrl, ...(nextHeaders ? { headers: nextHeaders } : {}), ...(bearer_token ? { bearer_token: String(bearer_token) } : (prev.bearer_token ? { bearer_token: prev.bearer_token } : {})) }
@@ -326,7 +320,7 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       enabled: enabled !== false,
       autoEnable: (autoEnable ?? prev.autoEnable) === true,
       lazy: (lazy ?? prev.lazy) === true,
-      sessionIsolation: isoMode,
+      sessionIsolation: finalUrl ? (isoMode==='shared-isolated'?'shared-isolated':'shared'):'per-session',
       targets: Array.isArray(targets) ? targets.filter(x => (prev.cliOnly ? ALL_CLIS : vaultTargets).includes(x)) : [...ALL_CLIS],
       source: prev.source || 'vault', ...(prev.cliOnly ? { cliOnly: true } : {}),
       managed: true,
@@ -335,7 +329,27 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     return getState();
   };
 
+  const checkSavedMcp=async name=>{
+    const mcps=readMcps();
+    if(!Object.hasOwn(mcps,name)) throw Error('등록된 MCP 서버를 선택하세요.');
+    const ok=await require('./vault-mcp-check').checkMcp(mcps[name],{cwd:repoRoot,env:process.env});
+    if(JSON.stringify(readMcps()[name])!==JSON.stringify(mcps[name])) throw Error('검사 중 설정이 변경되었습니다.');
+    const result={ok,at:Date.now()};
+    checks.set(name,result);
+    return result;
+  };
+  const updateMcpTargets=({name,enabled,targets})=>{
+    const map=readMcps();
+    if(!Object.hasOwn(map,name)||!Array.isArray(targets))throw Error('등록된 MCP 서버를 선택하세요.');
+    const cfg=map[name];
+    cfg.enabled=enabled!==false;
+    cfg.targets=targets.filter(t=>cfg.cliOnly ? t===cfg.source : vaultTargets.includes(t));
+    writeMcps(map);
+    return getState();
+  };
+
   const deleteMcp = (name) => {
+    checks.delete(name);
     const mcps = readMcps();
     delete mcps[String(name || '').trim()];
     writeMcps(mcps);
@@ -347,7 +361,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     return getState();
   };
 
-  const saveRule = ({ name, content, enabled = true, targets = ALL_CLIS }) => {
+  const saveRule = ({ name, content, enabled = true, targets = ALL_CLIS,createOnly,baseContent }) => {
+    if(createOnly || baseContent!==undefined)validateFile(ensureVaultDirs().rulesDir,name,{content,createOnly,baseContent});
     let clean = safeName(name);
     if (!clean) throw new Error('규칙 파일 이름을 입력하세요.');
     if (!/\.(md|rules|txt)$/i.test(clean)) clean += '.md';
@@ -376,14 +391,18 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
   const setVaultDir = (newDir) => {
     const raw = String(newDir || '').trim();
     if (!raw || !path.isAbsolute(raw)) throw new Error('볼트 경로는 절대 경로여야 합니다.');
+    const prior=currentVaultDir;
     currentVaultDir = path.resolve(raw);
-    ensureVaultDirs();
+    try {
+      ensureVaultDirs();
     if (configPath) {
       const cfg = readJsonSafe(configPath, {}) || {};
       cfg.vaultDir = currentVaultDir;
       writeJsonAtomic(configPath, cfg);
     }
+    checks.clear();
     return getState();
+    }catch(error){currentVaultDir=prior;throw error;}
   };
 
   const readSkillContent = (name) => {
@@ -429,6 +448,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
     saveSkill,
     deleteSkill,
     saveMcp,
+    checkSavedMcp,
+    updateMcpTargets,
     deleteMcp,
     saveHarness,
     saveRule,

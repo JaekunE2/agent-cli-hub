@@ -244,6 +244,12 @@ async function downloadArtifact(notebookId, artifactId, rawType) {
   return { filePath: outPath, mime: spec.mime, ext: spec.ext };
 }
 
+async function refreshSource(id,source){
+  const {stdout}=await runCli(['source','refresh',source,'-n',id,'--json']);
+  const result=parseJsonLoose(stdout);
+  if(result?.error||result?.success===false)throw Error('자료 새로고침 요청이 거절되었습니다.');
+}
+
 async function askNotebook(notebookId, question, { saveAsNote = false } = {}) {
   const args = ['ask', question, '-n', notebookId, '--json'];
   if (saveAsNote) args.push('--save-as-note');
@@ -261,4 +267,5 @@ module.exports = {
   generateArtifact,
   downloadArtifact,
   askNotebook,
+  refreshSource,
 };
