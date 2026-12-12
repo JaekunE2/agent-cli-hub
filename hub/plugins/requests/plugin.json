@@ -1,0 +1,37 @@
+{
+  "id": "requests",
+  "name": "Requests",
+  "description": "Text-only inbox for bugs, connection problems and feature requests; hand one to a Claude/Codex session that reports back with ccd requests done (config requests); optional GitHub issue intake (config requests.github)",
+  "apiVersion": 1,
+  "server": "server.js",
+  "cli": "cli.js",
+  "commands": [
+    "req"
+  ],
+  "scripts": [
+    "ui.js"
+  ],
+  "valueFlags": [
+    "type",
+    "title",
+    "status",
+    "to",
+    "cwd",
+    "agent",
+    "source"
+  ],
+  "help": [
+    "  requests [ls] [--all|--status open,doing] | add \"text\" [--type bug|connection|feature|other] [--title T]   text-only request inbox   (plugin requests, alias req)",
+    "  requests show <id> | claim <id> | note <id> \"text\" | done <id> \"result\" | block <id> \"why\" | drop <id> | reopen <id>",
+    "  requests dispatch <id> [--to t:N] [--agent claude|codex] [--cwd DIR]   hand a request to an agent session (new one unless --to)",
+    "  requests next   oldest open request as an agent prompt",
+    "  requests sync   check the GitHub issues now (config requests.github: \"owner/repo\" | { repo, label, authors, every })"
+  ],
+  "routes": [
+    "GET  /api/plugins/requests            list (?status=open,doing)",
+    "POST /api/plugins/requests/add        { type, title?, text, source? }",
+    "POST /api/plugins/requests/update     { id, status?, note?, by? }",
+    "POST /api/plugins/requests/dispatch   { id, to?, agent?, cwd? }",
+    "POST /api/plugins/requests/sync       check GitHub issues now (requests.github, main hub)"
+  ]
+}

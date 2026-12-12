@@ -5,12 +5,13 @@
 // session id), and parking on usage limits until the real reset time.
 const fs = require('fs');
 const path = require('path');
-const P = require('../research-harness/lib/project');
-const RG = require('../research-harness/lib/reviewgate');
+const P = require('./harness').lib('project');
+const RG = require('./harness').lib('reviewgate');
 const { serve: serveFile, kindOf } = require('./artifacts');
+const { windowParentOf } = require('./window-parent');
 
 module.exports = function research(d) {
-  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl } = d;
+  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl, dispatchPrompt } = d;
   const resumes = new Map(); // dir -> [timestamps]
   const lastNudge = new Map(); // dir -> ms
   const woke = new Map(); // dir -> ms of last wake-up
@@ -31,7 +32,12 @@ module.exports = function research(d) {
     return { live: false };
   }
   async function sendTo(loc, text) {
-    if (loc.term) { loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true; }
+    if (loc.term) {
+      // A bare write + '\r' 350 ms later left long [AUTOPILOT] texts sitting unsubmitted in Claude's input box
+      // (12-01, t:54), which then blocked every later `ccd send`. Use the hub's checked submission first.
+      if (dispatchPrompt) { try { await dispatchPrompt(loc.term, text); return true; } catch {} }
+      loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true;
+    }
     if (loc.console) {
       await helperCall({ op: 'send', pid: loc.console.id, text });
       await sleep(SUBMIT_DELAY + Math.min(6000, text.length * 6)); // long texts need time to land in a console
@@ -45,7 +51,7 @@ module.exports = function research(d) {
     return !/trust this folder|Do you trust/i.test(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|^\s*[>❯]\s*$/m.test(s);
   };
 
-  function spawnDirector(dir, st, { resume, message }) {
+  function spawnDirector(dir, st, { resume, message, windowParent }) {
     const cap = String(hc().autopilot?.stop_hook_block_cap ?? 200);
     const args = [...(resume && st.director_session_id ? ['--resume', st.director_session_id] : []), '--dangerously-skip-permissions'];
     const env = { RESEARCH_ROLE: 'director', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: cap };
@@ -54,7 +60,7 @@ module.exports = function research(d) {
       const acc = tokenAccounts().find((a) => a.id === st.director_account);
       if (acc) { try { env.CLAUDE_CODE_OAUTH_TOKEN = acc.token(); account = { id: acc.id, label: acc.label }; } catch {} }
     }
-    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir });
+    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir, windowParent });
     t.research = dir;
     (async () => {
       let trusted = false;
@@ -161,10 +167,10 @@ module.exports = function research(d) {
   // A director whose Claude account is at the usage limit used to sleep until the reset (a weekly limit = days).
   // Instead: pick the account with the most headroom (both 5 h and weekly under the soft limit), close the
   // director cleanly (/exit — the transcript is on disk), and resume the same conversation under that account.
-  // Opt-in: harness config autopilot.auto_switch_account = true (your own accounts only). At most every 10 min per project.
+  // Off with harness config autopilot.auto_switch_account = false. At most every 10 min per project.
   const switchTried = new Map();
   async function autoSwitch(dir, st, loc, usage) {
-    if (hc().autopilot?.auto_switch_account !== true || !switchCandidates) return false;
+    if (hc().autopilot?.auto_switch_account === false || !switchCandidates) return false;
     const now = Date.now();
     if (now - (switchTried.get(dir) || 0) < 10 * 60e3) return false;
     switchTried.set(dir, now);
@@ -268,6 +274,17 @@ module.exports = function research(d) {
   }
   const bySlug = (slug) => P.listProjects().find((p) => p.state.slug === slug || path.basename(p.dir) === slug);
 
+  // the review-gate evaluation reads every review / benchmark file of a project (~30-70 ms each, synchronous):
+  // reuse it until the project's state changes, at most a minute
+  const gateCache = new Map();
+  function gateOf(dir, st) {
+    const k = `${st.updated_at || ''}|${st.phase || ''}`;
+    const hit = gateCache.get(dir);
+    if (hit && hit.k === k && Date.now() - hit.at < 60_000) return hit.g;
+    const g = RG.evaluate(dir, st);
+    gateCache.set(dir, { k, at: Date.now(), g });
+    return g;
+  }
   async function summary(p, cons) {
     const st = p.state;
     const loc = locate(p.dir, st, cons);
@@ -278,7 +295,7 @@ module.exports = function research(d) {
       updated_at: st.updated_at, gates: st.gates, workers: st.workers || [], questions: unreadQ, goal: st.config?.goal || 'P9_review',
       result: st.result || null, result_summary: st.result_summary || null, lineage: st.lineage || null, children: st.children || [],
       // P9 review loop progress (rounds, latest verdict, blind benchmark rank, what is still missing)
-      review: (st.phase === 'P9_review' || fs.existsSync(path.join(p.dir, 'research', 'reviews'))) && RG.applies(st) ? (() => { try { const g = RG.evaluate(p.dir, st); return { rounds: g.rounds, max: g.cfg.max_review_rounds, recommendation: g.recommendation, min: g.cfg.min_recommendation, bench: g.bench, maxRank: g.cfg.benchmark_max_rank, passed: g.passed, reasons: g.reasons, stalled: g.stalled }; } catch { return null; } })() : null,
+      review: (st.phase === 'P9_review' || fs.existsSync(path.join(p.dir, 'research', 'reviews'))) && RG.applies(st) ? (() => { try { const g = gateOf(p.dir, st); return { rounds: g.rounds, max: g.cfg.max_review_rounds, recommendation: g.recommendation, min: g.cfg.min_recommendation, bench: g.bench, maxRank: g.cfg.benchmark_max_rank, passed: g.passed, reasons: g.reasons, stalled: g.stalled }; } catch { return null; } })() : null,
       director: loc.live ? { term: loc.term?.id || null, console: loc.console?.id || null, busy: loc.s?.status === 'busy', sessionId: loc.s?.sessionId || st.director_session_id } : null,
     };
   }
@@ -353,7 +370,7 @@ module.exports = function research(d) {
       try { pr = P.createProject({ name: b.name, direction: b.direction, venue: b.venue, approvalGates: b.approvalGates || [], goal: b.goal, root, kind: b.kind, parents: b.parents || [] }); } catch (e) { return send(400, { error: e.message }); }
       const kick = pr.state.lineage?.kind === 'derived' ? ' 이 프로젝트는 파생 연구입니다 — BRIEF.md의 "기반 연구"를 먼저 읽으세요.'
         : pr.state.lineage?.kind === 'synthesis' ? ' 이 프로젝트는 여러 연구를 분석하는 종합 논문입니다 — BRIEF.md의 "기반 연구들"과 CLAUDE.md의 Project types를 먼저 읽으세요.' : '';
-      const t = spawnDirector(pr.dir, pr.state, { resume: false,
+      const t = spawnDirector(pr.dir, pr.state, { resume: false, windowParent: windowParentOf(d, b.windowParent),
         message: `[KICKOFF] 자율 연구를 시작합니다. CLAUDE.md(운영 매뉴얼)와 research/BRIEF.md를 읽고 P1부터 진행하세요.${kick} 사용자 입력을 기다리지 말고 계속 진행합니다.` });
       return send(200, { ok: true, slug: pr.slug, dir: pr.dir, term: termInfo(t) });
     }

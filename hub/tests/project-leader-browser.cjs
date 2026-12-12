@@ -1,0 +1,280 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
+const { checkAutopilotCompletions } = require('../project-autopilot');
+const { readLeaderPlan } = require('../project-plan');
+
+(async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-leader-browser-'));
+  const cwd = path.join(dir, 'work');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, 'README.md'), 'fixture');
+  const projects = require('../projects')(path.join(dir, 'projects.json'));
+  const p = projects.save({ name: 'Leader test', cwd, goal: 'Search', agent: 'codex', termIds: [],
+    tasks: [{ id: 'manual', title: 'Manual card', detail: '', stage: 'planned', after: [], termId: '' }] });
+  const launches = [], authSelections = [];
+  const transcript = [{ role: 'user', text: 'Check the search flow.' }, { role: 'assistant', text: 'I found the search bottleneck.' }];
+  let inputs = [];
+  const hub = { baseDir: dir, config: { versionStorageDir: path.join(dir, 'versions'),
+    llm: { url: 'http://127.0.0.1:1', model: 'fixture-model' } }, projects, terms: new Map(),
+    projectAccounts: { list: () => [{ id: 'agy-a', label: 'Test account' }], resolve: (agent, account) => { authSelections.push([agent, account]); return { env: {} }; } },
+    index: { get: id => id === 'fixture-search-session' ? { msgs: transcript } : undefined },
+    unifiedVault: { prepareLaunch: async () => ({}) },
+    ensureAgySwap: async () => {}, codexExe: () => 'unused.exe', agyExe: () => 'unused.exe', cleanEnv: () => ({}),
+    startProjectTaskById: async (id, taskId) => { launches.push(taskId); return { id: 'fixture' }; },
+    generatePlan: async (_exe, draft) => {
+      inputs.push(draft);
+      await new Promise(resolve => setTimeout(resolve, 350));
+      const task = (title, after) => ({ title, detail: 'Verify result', kind: 'dev', after, existingTaskId: '' });
+      const answer = draft.goal === 'How is it going?';
+      const plan = draft.goal === 'Plan only';
+      const reuse = draft.goal === 'Start the existing manual card';
+      const versionPlan = draft.goal === 'Plan upgrading to 2.0.0';
+      const upgrade = draft.goal === 'Upgrade to 2.0.0 and update health behavior';
+      const nextOnly = draft.goal === 'Create next version only';
+      return readLeaderPlan(JSON.stringify({ intent: answer ? 'answer' : plan || versionPlan ? 'plan' : 'run',
+        versionRequest: versionPlan || upgrade ? '2.0.0' : nextOnly ? 'next' : '',
+        reply: answer ? 'Progress summary' : plan ? 'Plan summary' : reuse ? 'Existing work assigned' : versionPlan || upgrade || nextOnly ? 'Version request' : 'Work split',
+        tasks: answer || nextOnly ? [] : plan ? [task('Proposed card', [])] : reuse ? [{ ...task('Manual card', []), existingTaskId: 'manual' }]
+          : versionPlan || upgrade ? [task('Update health display', [])]
+          : [task('Search fix', []), task('Mobile check', [1])] }), draft);
+    },
+  };
+  const { handleProjectRoutes } = require('../routes-projects').createProjectRoutes(hub);
+  const fixture = await require('./browser-fixture')(projects, (url, req, res) => {
+    if (url.pathname === '/api/local-llm/servers') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(url.searchParams.has('model') ? { efforts: ['auto', 'high'] }
+        : { servers: [{ id: 'default', label: 'Fixture LLM', models: ['fixture-model'] }] }));
+      return true;
+    }
+    if (url.pathname !== '/api/projects/leader' && !(url.pathname === '/api/projects' && req.method === 'POST')) return false;
+    return handleProjectRoutes(url.pathname, url, req, res, async () => {
+      let body = ''; for await (const chunk of req) body += chunk;
+      return JSON.parse(body);
+    }, (response, status, json) => {
+      response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(json));
+    }, () => true);
+  });
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`${fixture.url}/?t=fixture#projects:${p.id}:board`);
+    const panel = page.getByRole('complementary', { name: '메인 에이전트' });
+    const input = panel.getByRole('textbox', { name: '프로젝트 요청' });
+    const history = page.getByRole('dialog', { name: '프로젝트 대화 기록' });
+    const historyButton = panel.getByRole('button', { name: /대화 기록/ });
+    const openHistory = async () => {
+      await historyButton.click();
+      await history.waitFor();
+    };
+    const closeHistory = () => history.getByRole('button', { name: '닫기', exact: true }).click();
+    const readHistory = async reply => {
+      await openHistory();
+      await history.getByText(reply, { exact: true }).waitFor();
+      await closeHistory();
+    };
+    const board = page.locator('.pj-board');
+    await board.waitFor();
+    const tabs = () => page.getByRole('tablist', { name: 'Project 보기' }).getByRole('tab').allTextContents();
+    const initialTabs = await tabs();
+    await page.getByRole('tab', { name: '터미널 모아보기', exact: true }).click();
+    assert.deepEqual(await tabs(), initialTabs);
+    await page.getByRole('tab', { name: '칸반 보드', exact: true }).click();
+    await panel.waitFor();
+    await panel.getByRole('button', { name: '접기' }).click();
+    const boardBefore = await board.boundingBox();
+    await page.getByRole('button', { name: '메인 채팅', exact: true }).click();
+    const boardAfter = await board.boundingBox();
+    const blankPanel = await panel.boundingBox();
+    assert.equal(boardAfter.width, boardBefore.width);
+    assert.ok(blankPanel.height < 160 && boardAfter.y >= blankPanel.y + blankPanel.height);
+    assert.equal(await panel.getByRole('log').isVisible(), false);
+    await openHistory();
+    await history.getByText('아직 대화 기록이 없습니다.').waitFor();
+    await closeHistory();
+    await input.fill('Fix search and verify mobile');
+    await input.press('Enter');
+    await page.getByRole('tab', { name: '작업 흐름' }).click();
+    assert.deepEqual(await tabs(), initialTabs);
+    await panel.getByRole('button', { name: '대화 기록 · 새 답변', exact: true }).waitFor();
+    assert.equal(await panel.getByRole('log').isVisible(), false);
+    assert.equal(await input.inputValue(), '');
+    await page.locator('#projectContent').getByText('Search fix', { exact: true }).waitFor();
+    let saved = projects.list()[0];
+    const first = saved.tasks.find(task => task.title === 'Search fix');
+    const second = saved.tasks.find(task => task.title === 'Mobile check');
+    assert.equal(first.stage, 'doing');
+    assert.deepEqual(second.after, [first.id]);
+    assert.deepEqual(launches, [first.id]);
+    assert.equal(saved.autopilot, false);
+    const content = page.locator('#projectContent');
+    const contentBeforeHistory = await content.boundingBox();
+    await openHistory();
+    await history.getByText('Work split', { exact: true }).waitFor();
+    assert.equal((await content.boundingBox()).y, contentBeforeHistory.y);
+    await historyButton.getByText('대화 기록', { exact: true }).waitFor();
+    saved = projects.save({ ...saved, tasks: saved.tasks.map(task => task.id === first.id
+      ? { ...task, lastSessionId: 'fixture-search-session' } : task) });
+    projects.remember([{ projectId: p.id, taskId: first.id, sessionId: 'fixture-search-session' }]);
+    const firstConversation = panel.locator('[data-leader-card]').filter({ hasText: 'Search fix' });
+    await panel.locator('.pj-leader-card-preview').filter({ hasText: 'I found the search bottleneck.' }).waitFor();
+    await firstConversation.locator('summary').click();
+    await firstConversation.getByText('Check the search flow.', { exact: true }).waitFor();
+    assert.equal(await firstConversation.getByRole('button', { name: '전체 대화 열기' }).getAttribute('data-leader-session'), 'fixture-search-session');
+    transcript.push({ role: 'assistant', text: 'I am verifying the fix.' });
+    await firstConversation.getByText('I am verifying the fix.', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await history.waitFor({ state: 'hidden' });
+    await panel.waitFor();
+    saved = projects.save({ ...saved, tasks: saved.tasks.map(task => task.id === first.id ? { ...task, stage: 'done' } : task) });
+    await Promise.all((await checkAutopilotCompletions(hub)).map(item => item.promise));
+    assert.deepEqual(launches, [first.id, second.id]);
+
+    await input.fill('Plan only');
+    await panel.getByRole('button', { name: '보내기', exact: true }).click();
+    await readHistory('Proposed card');
+    assert.equal(projects.list()[0].tasks.length, 3);
+    const revisionBeforeStatus = projects.list()[0].revision;
+    await input.fill('How is it going?');
+    await input.press('Enter');
+    await readHistory('Progress summary');
+    assert.equal(projects.list()[0].revision, revisionBeforeStatus);
+    assert.equal(inputs[2].leaderHistory[0].request, 'Fix search and verify mobile');
+    assert.equal(inputs[2].existingPlan.tasks.find(task => task.title === 'Mobile check').stage, 'doing');
+
+    const firstRequest = projects.leaderTurns(p.id)[0];
+    const duplicate = await page.request.post(`${fixture.url}/api/projects/leader`, { data: { ...firstRequest, projectId: p.id } });
+    assert.equal(duplicate.status(), 200);
+    assert.equal(inputs.length, 3);
+    const current = projects.list()[0];
+    projects.save({ ...current, tasks: current.tasks.map(task => task.id === second.id ? { ...task, stage: 'done' } : task) });
+    await input.fill('Start the existing manual card');
+    await input.press('Enter');
+    await openHistory();
+    await history.getByText('Start the existing manual card', { exact: true }).waitFor();
+    await history.locator('li').filter({ hasText: 'Manual card' }).waitFor();
+    await closeHistory();
+    assert.deepEqual(launches, [first.id, second.id, 'manual']);
+    assert.equal(projects.list()[0].tasks.length, 3);
+    await page.getByRole('button', { name: '새 버전', exact: true }).click();
+    await page.getByRole('dialog', { name: '새 버전', exact: true }).getByRole('button', { name: '저장', exact: true }).click();
+    await page.waitForURL(/:board:1\.0\.0$/);
+    await readHistory('Progress summary');
+    assert.equal(await panel.locator('[data-leader-version]').textContent(), 'v1.0.0');
+    assert.equal(fs.readFileSync(path.join(projects.list()[0].versions[0].workspace, 'README.md'), 'utf8'), 'fixture');
+    const settings = page.getByRole('dialog', { name: '메인 에이전트 실행 설정', exact: true });
+    const settingsButton = panel.getByRole('button', { name: '실행 설정', exact: true });
+    await settingsButton.click();
+    await settings.getByLabel('메인 에이전트 실행 방식').selectOption('agy');
+    await settings.getByLabel('CLI 계정').selectOption('agy-a');
+    await settings.locator('[name=modelPick]').selectOption('gemini-4-neon-high');
+    await settings.locator('[name=effort]').selectOption('high');
+    await settings.getByRole('button', { name: '저장', exact: true }).click();
+    await settings.waitFor({ state: 'detached' });
+    const preferences = { agent: 'agy', account: 'agy-a', model: 'gemini-4-neon-high', effort: 'high' };
+    assert.deepEqual(projects.leaderSettings(p.id), preferences);
+    await panel.locator('[data-leader-config]').filter({ hasText: /Test account.*gemini-4-neon-high/ }).waitFor();
+    assert.equal(projects.list()[0].agent, 'codex');
+
+    await input.fill('Plan upgrading to 2.0.0');
+    await input.press('Enter');
+    await readHistory('제안 버전 v2.0.0');
+    assert.equal(projects.list()[0].versions.length, 1);
+    assert.deepEqual(authSelections.at(-1), ['agy', 'agy-a']);
+    assert.deepEqual([inputs.at(-1).agent, inputs.at(-1).model, inputs.at(-1).effort], ['agy', 'gemini-4-neon-high', 'high']);
+    await input.fill('Upgrade to 2.0.0 and update health behavior');
+    await input.press('Enter');
+    await page.waitForURL(/:board:2\.0\.0$/);
+    await readHistory('v2.0.0 작업 폴더 생성');
+    const upgraded = projects.list()[0].versions.find(version => version.number === '2.0.0');
+    assert.equal(fs.readFileSync(path.join(upgraded.workspace, 'README.md'), 'utf8'), 'fixture');
+    const health = projects.list()[0].tasks.find(task => task.title === 'Update health display');
+    assert.equal(health.version, '2.0.0');
+    assert.equal(launches.at(-1), health.id);
+    const versionRequest = projects.leaderTurns(p.id).find(turn => turn.targetVersion === '2.0.0');
+    const launchCount = launches.length;
+    const replay = await page.request.post(`${fixture.url}/api/projects/leader`, { data: { ...versionRequest, projectId: p.id } });
+    assert.equal((await replay.json()).turn.targetVersion, '2.0.0');
+    assert.equal(launches.length, launchCount);
+    await input.fill('Create next version only');
+    await input.press('Enter');
+    await page.waitForURL(/:board:2\.0\.1$/);
+    assert.equal(projects.list()[0].tasks.some(task => task.version === '2.0.1'), false);
+    await page.setViewportSize({ width: 390, height: 800 });
+    const bounds = await panel.boundingBox();
+    assert.ok(bounds.width <= 390 && bounds.height <= 800);
+    await openHistory();
+    const historyBounds = await history.boundingBox();
+    assert.ok(historyBounds.x >= 0 && historyBounds.x + historyBounds.width <= 390 && historyBounds.y >= 0);
+    await closeHistory();
+    await panel.getByRole('button', { name: '접기' }).click();
+    await panel.waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: '작업 흐름' }).click();
+    await page.getByRole('button', { name: '메인 채팅', exact: true }).click();
+    await readHistory('Progress summary');
+    await page.reload();
+    await panel.waitFor();
+    await history.waitFor({ state: 'hidden' });
+    await readHistory('Work split');
+    await settingsButton.click();
+    assert.equal(await settings.getByLabel('메인 에이전트 실행 방식').inputValue(), 'agy');
+    assert.equal(await settings.getByLabel('CLI 계정').inputValue(), 'agy-a');
+    await settings.getByLabel('메인 에이전트 실행 방식').selectOption('');
+    await settings.getByRole('button', { name: '저장', exact: true }).click();
+    await settings.waitFor({ state: 'detached' });
+    assert.equal(projects.leaderSettings(p.id), null);
+    await settingsButton.click();
+    await settings.getByLabel('메인 에이전트 실행 방식').selectOption('local');
+    await settings.getByLabel('API 모델').selectOption('fixture-model');
+    await settings.getByRole('button', { name: '저장', exact: true }).click();
+    await settings.waitFor({ state: 'detached' });
+    assert.equal(projects.leaderSettings(p.id).agent, 'local');
+    await panel.locator('[data-leader-config]').filter({ hasText: /fixture-model/ }).waitFor();
+    await input.fill('Draft kept inside this project');
+    await panel.getByRole('button', { name: '접기' }).click();
+    await page.getByRole('tab', { name: '칸반 보드' }).click();
+    await page.getByRole('button', { name: '메인 채팅', exact: true }).click();
+    assert.equal(await input.inputValue(), 'Draft kept inside this project');
+    await panel.getByRole('button', { name: '접기' }).click();
+    await page.setViewportSize({ width: 1440, height: 940 });
+    await page.getByRole('button', { name: 'Project 메뉴', exact: true }).click();
+    assert.equal(await page.getByRole('menuitem', { name: 'Role 하네스', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('menuitem', { name: '상위 메뉴', exact: true }).count(), 0);
+    await page.keyboard.press('Escape');
+    await page.locator('[data-side-new-project]').click();
+    await page.getByLabel('Project 이름').fill('Separate project');
+    await page.getByLabel('작업 폴더', { exact: true }).fill(cwd);
+    await page.getByLabel('목표·완료 기준').fill('A separate project');
+    await page.getByRole('button', { name: 'Project 생성', exact: true }).click();
+    await page.locator('#projectPick option:checked').filter({ hasText: 'Separate project' }).waitFor({ state: 'attached' });
+    await panel.waitFor();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await panel.getByText('Work split', { exact: true }).count(), 0);
+    assert.equal(projects.list().find(project => project.name === 'Separate project').tasks.length, 0);
+    assert.equal(inputs.length, 7);
+    await page.evaluate(() => { (state.features ||= {}).projectApiTasks = true; });
+    await page.locator('#projectAdd').click();
+    const taskDialog = page.getByRole('dialog', { name: '새 작업', exact: true });
+    await taskDialog.getByLabel('작업 제목').fill('Local project card');
+    await taskDialog.getByLabel('실행 방식').selectOption('local');
+    await taskDialog.getByLabel('API 모델').selectOption('fixture-model');
+    await taskDialog.getByRole('button', { name: '저장', exact: true }).click();
+    await taskDialog.waitFor({ state: 'detached' });
+    assert.equal(projects.list().find(project => project.name === 'Separate project').tasks[0].apiExecution.agent, 'local');
+    assert.deepEqual(errors, []);
+    console.log('PASS project leader: version scope, dependent dispatch, plan-only, dedup, continued conversation, mobile');
+  } finally {
+    await browser?.close();
+    await fixture.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

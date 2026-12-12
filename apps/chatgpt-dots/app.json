@@ -1,0 +1,19 @@
+{
+  "id": "chatgpt-dots",
+  "name": "ChatGPT Dots 관제",
+  "version": "1.2.1",
+  "description": "ChatGPT Dots 실시간 대화, 피클형 세션 제어(off/ask/on · 공유 · 승인), 1회 연동 지침, 파일 첨부, @ Hub 세션 양방향 릴레이 및 MCP 3종 연동을 한 화면에서 관리합니다.",
+  "usage": "계정을 선택하면 Dot과 대화가 열립니다. 상단 [Dot 세션]에서 세션 제어 모드(off/ask/on)·공유 세션·승인 요청(D1)과 1회 연동 지침을 관리할 수 있으며, @로 세션을 멘션하거나 ccd dot ask --session t:<id>로 양방향 협업이 가능합니다.",
+  "type": "url",
+  "sidebar": true,
+  "entryUrl": "http://127.0.0.1:7777/api/dots/app",
+  "healthPath": "/api/dots/status",
+  "requires": {
+    "ccd": ">=1.0.0"
+  },
+  "store": {
+    "category": "연구·자동화",
+    "tagline": "ChatGPT Dots 실시간 대화 · Hub 세션 연동 · 플로팅 위젯"
+  },
+  "actions": []
+}

@@ -5,11 +5,32 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const os = require('os');
+const { readGpuServerStore, mergeGpuServers } = require('./gpu-server-store');
+const { createTransfers, planFor, finish: finishTransfer } = require('./gpu-transfers');
 
-module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, pidAlive, describePid, procTable, consoleTitleOf }) {
+function sumProcessVram(procs) {
+  return procs.length && procs.every((p) => Number.isFinite(p.memMB))
+    ? procs.reduce((sum, p) => sum + p.memMB, 0)
+    : null;
+}
+
+// readOnly: a side instance of the hub (another port, e.g. a test copy next to the live one) shows the GPUs
+// but never grants, adopts or launches anything, so it cannot compete with the live queue.
+module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, pidAlive, describePid, describeTerm, procTable, consoleTitleOf, readOnly = false }) {
   const FILE = path.join(dir, file);
+  const SERVERS_FILE = path.join(dir, 'gpu-servers.json');
+  const staticServers = Array.isArray(config.gpu?.servers) ? config.gpu.servers : [];
+  let serverStore = readGpuServerStore(dir);
+  const saveServerStore = () => {
+    try {
+      fs.mkdirSync(path.dirname(SERVERS_FILE), { recursive: true });
+      fs.writeFileSync(SERVERS_FILE + '.tmp', JSON.stringify(serverStore, null, 2));
+      fs.renameSync(SERVERS_FILE + '.tmp', SERVERS_FILE);
+    } catch {}
+  };
+  const mergeServers = () => mergeGpuServers(config, serverStore);
   const cfg = {
     pollMs: 5000,
     marginMB: 1024,          // keep this much free on top of a request
@@ -24,34 +45,121 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     hotC: 85, hotTlimitC: 8, hotCpuC: 92, heatHysteresisC: 7,
     ...(config.gpu || {}),
   };
+  cfg.servers = mergeServers();
   const COMPUTE = new RegExp(cfg.computeProcs || 'python|julia|matlab|colmap|^kit\\.exe|isaac|blender|ffmpeg|ollama|llama|vllm|comfy|torch|train|unity|unreal|ue[45]editor', 'i');
   let st = { seq: 0, tickets: [] };
   try { st = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch {}
   let gpus = [];        // [{ key, host, index, name, totalMB, usedMB, util, procs:[{pid,name}] }]
   let probeError = null;
   const save = () => { try { fs.writeFileSync(FILE + '.tmp', JSON.stringify(st, null, 1)); fs.renameSync(FILE + '.tmp', FILE); } catch {} };
+  const transfers = createTransfers({ dir, serverCfg: id => serverCfg(id), save });
 
   const run = (cmd, args, timeout = 8000) => new Promise((resolve) => {
-    execFile(cmd, args, { timeout, windowsHide: true }, (err, out) => resolve(err ? { err: err.message } : { out: String(out) }));
+    // keep exit code / signal / stderr in the error: "Command failed: <cmd>" alone hid why remote probes failed
+    execFile(cmd, args, { timeout, windowsHide: true }, (err, out, stderr) => resolve(err
+      ? { err: `${err.message.split('\n')[0].slice(0, 120)}\n${String(stderr || '').trim()}\n[code=${err.code ?? ''} signal=${err.signal ?? ''}${err.killed ? ' killed(timeout)' : ''}]` }
+      : { out: String(out) }));
   });
+  // remote servers keep the basic field set (an unsupported field makes nvidia-smi fail the whole query);
+  // the local card adds reserved memory, power, P-state and clocks for idle-noise filtering
   const QUERY = ['--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu', '--format=csv,noheader,nounits'];
+  const QUERY_LOCAL = ['--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,memory.reserved,power.draw,power.limit,pstate,clocks.current.graphics,clocks.max.graphics', '--format=csv,noheader,nounits'];
   const THERMAL = ['--query-gpu=index,temperature.gpu,temperature.gpu.tlimit,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown', '--format=csv,noheader,nounits'];
   const APPS = ['--query-compute-apps=pid,process_name,gpu_uuid', '--format=csv,noheader,nounits'];
-  function parse(host, gOut, aOut) {
-    const byUuid = new Map();
-    const list = gOut.trim().split(/\r?\n/).filter(Boolean).map((l) => {
-      const [index, uuid, name, total, used, util] = l.split(',').map((x) => x.trim());
-      const g = { key: `${host}:${index}`, host, index: Number(index), name, totalMB: Number(total), usedMB: Number(used), util: Number(util) || 0, procs: [] };
-      // Grace-class unified-memory boards (e.g. DGX Spark) share system memory: nvidia-smi says [N/A]
+  const APPS_VRAM = [APPS[0] + ',used_gpu_memory', APPS[1]];
+  const PMON = ['pmon', '-c', '1'];
+  let pmonUnsupported = false; // WDDM cards often answer "not supported": stop asking after the first refusal
+  const ACTIVE_APP = /python|julia|matlab|colmap|^kit\.exe|isaac|blender|ffmpeg|ollama|llama|vllm|comfy|torch|train|unity|unreal|ue[45]editor|dfc|surro|onnx|triton|tensorrt/i;
+  const UI_NOISE_APP = /^(msedge|msedgewebview2|chrome|explorer|searchhost|shellexperiencehost|startmenuexperiencehost|textinputhost|applicationframehost|systemsettings|windowsterminal|antigravity|claude|chatgpt|ms-teams|teamviewer|emeditor|snippingtool|draw\.io|crossdeviceresume|shellhost|dwm|csrss)\.exe$/i;
+  const prevGpuUtil = new Map();
+  // CPU utilisation sampled every 2 s; the top two of the last six samples are dropped (process-spawn spikes)
+  let prevCpuTicks = null, cpuHistory = [];
+  const cpuState = { model: (os.cpus()[0]?.model || 'CPU').replace(/\s+/g, ' ').trim(), cores: os.cpus().length, util: 0 };
+  function sampleCpu() {
+    try {
+      let idle = 0, total = 0;
+      for (const c of os.cpus()) { for (const v of Object.values(c.times)) total += v; idle += c.times.idle; }
+      if (prevCpuTicks && total > prevCpuTicks.total) {
+        const dTotal = total - prevCpuTicks.total, dIdle = idle - prevCpuTicks.idle;
+        const raw = Math.max(0, Math.min(100, Math.round(((dTotal - dIdle) / dTotal) * 100)));
+        cpuHistory.push(raw);
+        if (cpuHistory.length > 6) cpuHistory.shift();
+        const sorted = [...cpuHistory].sort((a, b) => a - b);
+        const kept = sorted.length >= 4 ? sorted.slice(0, sorted.length - 2) : sorted;
+        const avg = Math.round(kept.reduce((x, y) => x + y, 0) / kept.length);
+        cpuState.util = cpuHistory.length <= 2 ? avg : Math.round(cpuState.util * 0.65 + avg * 0.35);
+      }
+      prevCpuTicks = { idle, total };
+    } catch {}
+    return cpuState;
+  }
+  sampleCpu();
+  function parse(host, gOut, aOut, pOut) {
+    const byUuid = new Map(), byIdx = new Map();
+    // only real GPU rows ("0, GPU-…, name, …"): a broken driver prints "Failed to initialize NVML: …" instead
+    const list = gOut.trim().split(/\r?\n/).filter((l) => /^\s*\d+\s*,/.test(l)).map((l) => {
+      const [index, uuid, name, total, used, util, reserved, pwrDraw, pwrLimit, pstate, clkCur, clkMax] = l.split(',').map((x) => x.trim());
+      const num = (x) => (x !== undefined && x !== '' && Number.isFinite(Number(x)) ? Number(x) : null);
+      const resMB = num(reserved) || 0;
+      const rawUtil = Number(util) || 0;
+      const curMHz = num(clkCur), maxMHz = num(clkMax);
+      const pwrW = num(pwrDraw) != null ? Math.round(num(pwrDraw)) : null;
+      const pwrLimW = num(pwrLimit) != null ? Math.round(num(pwrLimit)) : null;
+      const ps = pstate && /^P\d+$/i.test(pstate) ? pstate.toUpperCase() : null;
+      // memory.used excludes the driver-reserved block; count it as occupied (total = used + reserved + free)
+      const g = { key: `${host}:${index}`, host, index: Number(index), name, totalMB: Number(total), usedMB: Number(used) + resMB, util: rawUtil, procs: [] };
+      if (reserved !== undefined) Object.assign(g, { appUsedMB: Number(used), reservedMB: resMB, rawUtil, pstate: ps, clockMHz: curMHz, maxClockMHz: maxMHz, powerW: pwrW, powerLimitW: pwrLimW, activeProcs: [] });
+      g._lowP = !!ps && !/^P[012]$/.test(ps);
+      g._idlePower = pwrW != null && pwrLimW != null && pwrW <= Math.max(26, Math.round(pwrLimW * 0.16));
+      // GB10 / Grace-class boards (DGX Spark, ASUS GX10) share system memory: nvidia-smi says [N/A]
       if (!Number.isFinite(g.totalMB)) { g.unified = true; g.totalMB = 0; g.usedMB = 0; }
       byUuid.set(uuid, g);
+      byIdx.set(g.index, g);
       return g;
     });
+    const pidNames = new Map();
     for (const l of (aOut || '').trim().split(/\r?\n/).filter(Boolean)) {
-      const [pid, pname, uuid] = l.split(',').map((x) => x.trim());
+      const [pidStr, pname, uuid, mem] = l.split(',').map((x) => x.trim());
+      const pid = Number(pidStr), baseName = path.basename(pname || '');
+      if (pid && baseName && !/^\[/.test(baseName)) pidNames.set(pid, baseName);
       const g = byUuid.get(uuid);
       // Windows lists every desktop app that touches the GPU; show only likely compute jobs
-      if (g && COMPUTE.test(path.basename(pname))) g.procs.push({ pid: Number(pid), name: path.basename(pname) });
+      if (g && pid && (host !== 'local' || COMPUTE.test(baseName))) {
+        g.procs.push({ pid, name: baseName, memMB: /^\d+$/.test(mem || '') ? Number(mem) : null });
+      }
+    }
+    // nvidia-smi pmon: per-process SM use, so idle desktop/WebView repaints are not mistaken for work
+    for (const l of (pOut || '').trim().split(/\r?\n/).filter((x) => x && !x.startsWith('#'))) {
+      const cols = l.trim().split(/\s+/);
+      if (cols.length < 9) continue;
+      const g = byIdx.get(Number(cols[0]));
+      const pid = Number(cols[1]), pType = cols[2];
+      if (!g || !g.activeProcs || !Number.isFinite(pid)) continue;
+      const name = pidNames.get(pid) || cols.slice(8).join(' ');
+      if (UI_NOISE_APP.test(name)) continue;
+      if (!(pType === 'C' || COMPUTE.test(name) || ACTIVE_APP.test(name))) continue;
+      const scale = (g._lowP && g.clockMHz && g.maxClockMHz) ? Math.min(1, g.clockMHz / g.maxClockMHz) : 1;
+      const sm = (g._lowP && g._idlePower && pType !== 'C') ? 0 : Math.round((Number(cols[3]) || 0) * scale);
+      const mem = Math.round((Number(cols[4]) || 0) * scale);
+      if (sm >= 2 || pType === 'C') g.activeProcs.push({ pid, name, sm, mem });
+    }
+    for (const g of list) {
+      if (g.activeProcs) {
+        g.activeProcs.sort((a, b) => (b.sm - a.sm) || (b.mem - a.mem));
+        // In P5/P8 or at idle power with no compute process, DWM/WebView2 repaints make the raw
+        // utilisation jump 4-54 % at idle clocks (210-450 MHz): scale it down to what it really is.
+        if ((g._lowP || g._idlePower) && g.activeProcs.length === 0 && g.procs.length === 0) {
+          const scale = (g.clockMHz && g.maxClockMHz) ? Math.min(1, g.clockMHz / g.maxClockMHz) : 0.15;
+          const scaled = Math.round(g.rawUtil * scale * 0.35);
+          g.util = scaled <= 2 ? 0 : Math.min(3, scaled);
+        } else if (g._lowP && g.clockMHz && g.maxClockMHz) {
+          g.util = Math.round(g.rawUtil * Math.min(1, g.clockMHz / g.maxClockMHz));
+        }
+        const prev = prevGpuUtil.get(g.key);
+        if (prev !== undefined && g._lowP) g.util = Math.round(prev * 0.5 + g.util * 0.5);
+        prevGpuUtil.set(g.key, g.util);
+      }
+      delete g._lowP; delete g._idlePower;
     }
     return list;
   }
@@ -91,8 +199,48 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   }
   const sshArgs = (s) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new',
     ...(s.port ? ['-p', String(s.port)] : []), ...(s.key ? ['-i', s.key] : []), s.ssh];
+  const runSshServer = (s, command, timeout = 15000) => {
+    if (!s?.password) return run('ssh', [...sshArgs(s), command], timeout);
+    const [userPart, hostPart] = String(s.ssh || '').includes('@') ? String(s.ssh).split('@') : ['', String(s.ssh || '')];
+    const pyScript = [
+      'import json, sys, paramiko',
+      'cfg = json.load(sys.stdin)',
+      'cli = paramiko.SSHClient()',
+      'cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())',
+      'kw = {"hostname": cfg["host"], "port": cfg.get("port") or 22, "password": cfg["password"], "timeout": 8, "look_for_keys": False, "allow_agent": False}',
+      'if cfg.get("user"): kw["username"] = cfg["user"]',
+      'if cfg.get("key"): kw["key_filename"] = cfg["key"]',
+      'cli.connect(**kw)',
+      '_, stdout, stderr = cli.exec_command(cfg["cmd"], timeout=cfg.get("timeout", 15))',
+      'out = stdout.read().decode("utf-8", "replace")',
+      'err = stderr.read().decode("utf-8", "replace")',
+      'code = stdout.channel.recv_exit_status()',
+      'cli.close()',
+      'sys.stdout.write(out)',
+      'if err: sys.stderr.write(err)',
+      'sys.exit(code)',
+    ].join('\n');
+    return new Promise((resolve) => {
+      const child = spawn('python', ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      child.stdout?.on('data', (d) => { out += String(d); });
+      child.stderr?.on('data', (d) => { err += String(d); });
+      child.on('error', (e) => resolve({ err: e.message }));
+      child.on('close', (code) => {
+        if (code === 0 || out.trim()) resolve({ out });
+        else resolve({ err: (err || `ssh password exit ${code ?? ''}`).trim().slice(0, 240) });
+      });
+      try {
+        child.stdin.write(JSON.stringify({
+          host: hostPart, user: userPart, port: s.port || 22,
+          password: s.password, key: s.key || '', cmd: command, timeout: Math.max(5, Math.floor(timeout / 1000)),
+        }));
+        child.stdin.end();
+      } catch (e) { resolve({ err: e.message }); }
+    });
+  };
   const remote = new Map(); // server id -> { at, list }
-  // Slurm cluster: one entry per GPU node of the partition. A Slurm GPU is handed
+  // Slurm cluster (e.g. Delta): one entry per GPU node of the partition. A Slurm GPU is handed
   // out whole (--gres=gpu:1), so a node counts as busy while any job holds its GPU — ours or
   // a teammate's — and as unusable while Slurm has it down/drained.
   async function probeSlurm(s) {
@@ -100,7 +248,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `ls ${t.remoteJob.dir} >/dev/null 2>&1; if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif ${t.remoteJob.slurmId ? `squeue -h -j ${t.remoteJob.slurmId} 2>/dev/null | grep -q .` : `kill -0 ${t.remoteJob.pid} 2>/dev/null`}; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
     const part = sl.partition || 'gpu';
-    const r = await run('ssh', [...sshArgs(s), `sinfo -N -h -p ${part} -o '%N|%G|%T'; echo __Q__; squeue -h -t R,CF -p ${part} -o '%i|%u|%N|%b|%j'${jobCheck ? `; ${jobCheck}` : ''}`], 15000);
+    const r = await runSshServer(s, `sinfo -N -h -p ${part} -o '%N|%G|%T'; echo __Q__; squeue -h -t R,CF -p ${part} -o '%i|%u|%N|%b|%j'${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
     const [nOut, qOut = ''] = String(r.out || '').split('__Q__');
     for (const m of qOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
@@ -131,8 +279,11 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     // detached remote jobs of this server: exit code file, else is the pid alive
     const jobs = st.tickets.filter((t) => t.status === 'granted' && t.remoteJob && String(t.gpu || '').split(':')[0] === s.id);
     const jobCheck = jobs.map((t) => `if [ -f ${t.remoteJob.dir}/exit ]; then echo "__JOB__ ${t.id} exit $(cat ${t.remoteJob.dir}/exit)"; elif kill -0 ${t.remoteJob.pid} 2>/dev/null; then echo "__JOB__ ${t.id} run"; else echo "__JOB__ ${t.id} gone"; fi`).join('; ');
-    const r = await run('ssh', [...sshArgs(s), `nvidia-smi ${QUERY.join(' ')}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)${jobCheck ? `; ${jobCheck}` : ''}`], 15000);
-    const [gOut, memOut = ''] = String(r.out || '').split('__MEM__');
+    const appProbe = jobs.length ? `; echo __APPS__; nvidia-smi ${APPS_VRAM.join(' ')}; echo __GPU_GROUPS__; ps -eo pid=,pgid=` : '';
+    const r = await runSshServer(s, `nvidia-smi ${QUERY.join(' ')}${appProbe}; echo __MEM__; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; echo __THERM__; nvidia-smi ${THERMAL.join(' ')}; echo __CPU__ $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1); echo __STAT__ $(head -1 /proc/stat); sleep 1; echo __STAT2__ $(head -1 /proc/stat) __LOAD__ $(cut -d' ' -f1 /proc/loadavg) $(nproc); echo __DF__; df -B1 -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | tail -n +2${jobCheck ? `; ${jobCheck}` : ''}`, 15000);
+    const [gpuOut, memOut = ''] = String(r.out || '').split('__MEM__');
+    const [gOut, appData = ''] = gpuOut.split('__APPS__');
+    const [apps, groups = ''] = appData.split('__GPU_GROUPS__');
     for (const m of memOut.matchAll(/__JOB__ (\S+) (run|exit|gone)(?: (-?\d+))?/g)) {
       const t = jobs.find((x) => x.id === m[1]);
       if (t) { t.remoteJob.state = m[2]; if (m[3] !== undefined) t.remoteJob.exitCode = Number(m[3]); }
@@ -142,16 +293,70 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     const unify = (x) => (x.unified && kb('MemTotal') ? { ...x, totalMB: Math.round(kb('MemTotal') / 1024), usedMB: Math.round((kb('MemTotal') - kb('MemAvailable')) / 1024) } : x);
     const [, thermOut = ''] = memOut.split('__THERM__');
     const cpuM = /__CPU__ (\d+)/.exec(memOut);
-    const list = r.out && gOut.trim()
-      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuM ? Math.round(Number(cpuM[1]) / 1000) : NaN)
-      : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [],
+    const parsed = r.out && gOut.trim() ? parse(s.id, gOut, apps) : [];
+    // host CPU use (2 /proc/stat samples 1 s apart), load and RAM, shown next to the server's GPUs
+    const st1 = /__STAT__ cpu\s+([\d ]+)/.exec(memOut), st2 = /__STAT2__ cpu\s+([\d ]+?)\s+__LOAD__ ([\d.]+) (\d+)/.exec(memOut);
+    let host = {};
+    if (st1 && st2) {
+      const a = st1[1].trim().split(/\s+/).map(Number), b = st2[1].trim().split(/\s+/).map(Number);
+      const idle = (v) => v[3] + (v[4] || 0), tot = (v) => v.reduce((x, y) => x + y, 0);
+      const dt = tot(b) - tot(a);
+      host = { cpuPct: dt > 0 ? Math.round(100 * (1 - (idle(b) - idle(a)) / dt)) : null, cpuLoad: Number(st2[2]), cpuCores: Number(st2[3]) };
+    }
+    if (kb('MemTotal')) Object.assign(host, { ramTotalMB: Math.round(kb('MemTotal') / 1024), ramUsedMB: Math.round((kb('MemTotal') - kb('MemAvailable')) / 1024) });
+    const cpuTemp = cpuM ? Math.round(Number(cpuM[1]) / 1000) : null;
+    if (Number.isFinite(cpuTemp)) host.cpuTemp = cpuTemp;
+    const dfPart = (memOut.split('__DF__')[1] || '').split('__JOB__')[0];
+    const seenMounts = new Set();
+    const disks = [];
+    for (const line of dfPart.trim().split(/\r?\n/)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 6) continue;
+      const fsName = cols[0];
+      const totalB = Number(cols[1]);
+      const usedB = Number(cols[2]);
+      const availB = Number(cols[3]);
+      const pct = Number(String(cols[4]).replace('%', ''));
+      const mount = cols.slice(5).join(' ');
+      if (!Number.isFinite(totalB) || totalB < 1e9 || !mount || seenMounts.has(mount)) continue;
+      if (/^\/(boot|snap|sys|proc|dev|run)\b/.test(mount)) continue;
+      seenMounts.add(mount);
+      const gb = (b) => Math.round((b / (1024 ** 3)) * 10) / 10;
+      disks.push({
+        fs: fsName,
+        mount,
+        totalGB: gb(totalB),
+        usedGB: gb(usedB),
+        availGB: gb(availB),
+        pct: Number.isFinite(pct) ? pct : Math.round((usedB / totalB) * 100),
+      });
+    }
+    disks.sort((a, b) => (a.mount === '/' ? -1 : b.mount === '/' ? 1 : b.totalGB - a.totalGB));
+    if (disks.length) host.disks = disks.slice(0, 8);
+    if (!parsed.length && gOut.trim()) r.err = gOut.trim().split(/\r?\n/)[0]; // e.g. "Failed to initialize NVML: Unknown Error"
+    const list = parsed.length
+      ? applyThermal(parse(s.id, gOut).map((x) => ({ ...unify(x), ...host, server: s.name || s.id })), thermOut.split('__CPU__')[0], cpuTemp ?? NaN)
+      : [{ key: `${s.id}:?`, host: s.id, server: s.name || s.id, index: -1, name: '연결 안 됨', totalMB: 0, usedMB: 0, util: 0, procs: [], ...host,
           error: (r.err || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || 'unreachable' }];
-    remote.set(s.id, { at: Date.now(), list });
+    const byPid = new Map([...groups.matchAll(/^[ \t]*(\d+)[ \t]+(\d+)[ \t]*$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
+    const jobVram = new Map(jobs.map((t) => {
+      const procs = parsed.find((g) => g.key === t.gpu)?.procs || [];
+      return [t.id, sumProcessVram(procs.filter((p) => byPid.get(p.pid) === t.remoteJob.pid))];
+    }));
+    remote.set(s.id, { at: Date.now(), list, host, jobVram });
   }
   async function probe() {
     const out = [];
-    const [g, a, th] = await Promise.all([run('nvidia-smi', QUERY), run('nvidia-smi', APPS), run('nvidia-smi', THERMAL)]);
-    if (g.out) out.push(...applyThermal(parse('local', g.out, a.out), th.out, NaN)); else probeError = `nvidia-smi: ${g.err}`;
+    let [g, a, th] = await Promise.all([run('nvidia-smi', QUERY_LOCAL), run('nvidia-smi', APPS_VRAM), run('nvidia-smi', THERMAL)]);
+    if (a.err) a = await run('nvidia-smi', APPS);
+    if (!g.out) g = await run('nvidia-smi', QUERY); // older driver without the extra fields
+    // pmon blocks ~1 s: only ask while the card is in a boost state (P0-P2) and only if it is supported
+    let pm = { out: '' };
+    if (g.out && !pmonUnsupported && /,\s*P[012]\s*,/i.test(g.out)) {
+      pm = await run('nvidia-smi', PMON, 5000);
+      if (!pm.out || /not supported|failed/i.test(pm.out + (pm.err || ''))) { pmonUnsupported = true; pm = { out: '' }; }
+    }
+    if (g.out) out.push(...applyThermal(parse('local', g.out, a.out, pm.out), th.out, NaN)); else probeError = `nvidia-smi: ${g.err}`;
     for (const s of cfg.servers) {
       const last = remote.get(s.id);
       // remote servers are polled less often (ssh round trips); an OFF server only for reachability
@@ -214,9 +419,10 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   function pendingReserve(g, now) {
     return active().filter((t) => t.gpu === g.key && !t.exclusive && now - t.grantedAt < cfg.warmupMs).reduce((s, t) => s + (t.memMB || 0), 0);
   }
-  // "auto": this PC's GPUs or any server marked auto:true (e.g. a big-memory but slower box)
+  // "auto": this PC's GPUs or any server marked auto:true (e.g. the big-memory, slower GX10)
   const serverCfg = (host) => cfg.servers.find((x) => x.id === host);
-  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || !!serverCfg(g.host)?.auto
+  const passwordOnly = (s) => Boolean(s?.password && !s.key);
+  const targets = (t, g) => t.gpu === 'auto' ? g.host === 'local' || (!!serverCfg(g.host)?.auto && (!passwordOnly(serverCfg(g.host)) || t.passwordSsh))
     : !t.gpu || t.gpu === 'any' ? g.host === 'local' : t.gpu.endsWith(':*') ? g.host === t.gpu.slice(0, -2) : t.gpu === g.key;
   // Speed-aware choice for "auto" on a slower server (config speed, e.g. 0.35 = 35% of the local GPU):
   // take it now only if finishing there beats waiting for a local GPU. Unknown estimate or
@@ -243,7 +449,18 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     // Honour declared peaks: a job past its warm-up may still grow to what it reserved, so the
     // GPU counts as occupied by whichever is larger — measured use or the sum of reservations.
     const reserved = leases.reduce((sum, x) => sum + (x.memMB || 0), 0);
-    const occupied = Math.max(g.usedMB + pendingReserve(g, now), reserved);
+    // Unified-memory servers (GX10) also hold things the queue does not lease: the always-loaded Ollama
+    // models and the OS (~55 GB on the GX10). Without counting that, leases were judged against the
+    // whole 121 GB: 11-17 three 30 GB jobs granted 3 min apart (each still loading past the warm-up)
+    // plus an 8 GB job drove the GX10 out of memory and it stopped answering. Config: reserveBaseMB.
+    // The local 4090 also drives the displays: 11-18 the desktop compositor (dwm) alone held ~12 GB and jobs that
+    // grew past their leases pushed the card into shared memory (screen froze). Keep cfg.localDisplayReserveMB free.
+    const base = serverCfg(g.host)?.reserveBaseMB ?? (g.unified ? 56000 : g.host === "local" ? (cfg.localDisplayReserveMB ?? 4000) : 0);
+    // Shared servers (config "idleOnly": true): only use a GPU nobody else is using — memory in use beyond our own
+    // leases above idleMB (default 2000) blocks new grants on it.
+    const sc = serverCfg(g.host);
+    if (sc?.idleOnly && g.usedMB - reserved > (sc.idleMB ?? 2000)) return false;
+    const occupied = Math.max(g.usedMB + pendingReserve(g, now), reserved + base);
     const free = g.totalMB - occupied - cfg.marginMB;
     return free >= (t.memMB || 0);
   }
@@ -262,6 +479,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
         if (js === 'exit' || js === 'gone') {
           t.status = 'released'; t.endedAt = now; t.exitCode = t.remoteJob.exitCode ?? null;
           t.endReason = js === 'exit' ? `원격 작업 종료 (exit ${t.remoteJob.exitCode})` : '원격 작업이 사라짐';
+          finishTransfer(t, t.exitCode, null, now, true);
           recordDuration(t); changed = true;
         }
         continue;
@@ -278,12 +496,14 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       if (dead || silent) {
         t.status = t.status === 'granted' ? 'released' : 'cancelled';
         t.endedAt = now; t.endReason = dead ? (t.adopted ? '작업 종료 (자동 감지)' : '요청한 프로세스 종료') : '하트비트 끊김';
+        finishTransfer(t, null, null, now, true);
         if (t.status === 'released') recordDuration(t);
         changed = true;
       }
     }
     // keep history short
-    const done = st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status));
+    const done = st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status)
+      && !['pending', 'retained', 'cleanupFailed', 'unconfirmed'].includes(t.cleanupStatus) && t.fetchStatus !== 'fetching');
     if (done.length > 60) { const drop = new Set(done.sort((a, b) => a.endedAt - b.endedAt).slice(0, done.length - 60)); st.tickets = st.tickets.filter((t) => !drop.has(t)); changed = true; }
     return changed;
   }
@@ -408,6 +628,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   function grant(t, g, now, backfilled) {
     if (t.gpu !== g.key) t.asked = t.gpu; // what it asked for (auto, delta:* ...)
     t.status = 'granted'; t.gpu = g.key; t.gpuIndex = g.index; t.grantedAt = now;
+    t.device = { host: g.host, server: (g.host === 'local' ? '' : serverCfg(g.host)?.name) || g.host, name: g.name, index: g.index };
     if (backfilled) t.backfilled = true;
     delete t.expectedStart; delete t.lanes;
   }
@@ -486,17 +707,30 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   async function tick() {
     await probe().catch((e) => { probeError = e.message; });
     await measureRam().catch(() => {});
+    if (readOnly) return;
     const now = Date.now();
     const adopted = await adopt(now).catch(() => false);
+    for (const ticket of active()) {
+      const sample = measuredVram(ticket);
+      if (sample != null) ticket.lastVramMB = sample;
+    }
     if (reap(now) | schedule(now) | adopted) save();
+    transfers.sweep(st.tickets, now);
   }
   // Heartbeats live in memory only; after a reload/restart give every lease a fresh grace
   // period instead of judging it by the last value written to disk.
   for (const t of st.tickets) if (t.status === 'granted' || t.status === 'waiting') t.heartbeatAt = Date.now();
   if (!st.durationsSeeded) { for (const t of st.tickets) if (t.status === 'released') recordDuration(t); st.durationsSeeded = true; }
-  let timer = null;
-  function start() { if (!timer) { tick(); timer = setInterval(tick, cfg.pollMs); } }
-  function stop() { if (timer) { clearInterval(timer); timer = null; } save(); }
+  let timer = null, cpuTimer = null;
+  function start() {
+    if (!timer) { tick(); timer = setInterval(tick, cfg.pollMs); }
+    if (!cpuTimer) { cpuTimer = setInterval(sampleCpu, 2000); cpuTimer.unref?.(); }
+  }
+  function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (cpuTimer) { clearInterval(cpuTimer); cpuTimer = null; }
+    save();
+  }
 
   // place in its shortest line (1 = next on some GPU)
   function lanePosition(t) {
@@ -529,13 +763,22 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       }
       return { key: g.key, server: srv ? (srv.name || srv.id) : '이 PC', name: g.name, totalMB: g.totalMB, speed: Number(srv?.speed) || 1,
         ahead, start, end: start != null && e ? start + e / (Number(srv?.speed) || 1) : null, why,
-        envs: srv ? Object.keys(srv.envs || {}) : ['로컬 conda 그대로'], note: srv?.note || '', how: srv ? `--gpu ${srv.id}` : '--gpu ' + g.index };
+        envs: srv ? Object.keys(srv.envs || {}) : ['로컬 conda 그대로'], note: srv?.note || '', how: srv ? `--gpu ${srv.id}:*` : '--gpu ' + g.index };
     }).sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0) || (a.end ?? a.start ?? Infinity) - (b.end ?? b.start ?? Infinity));
   }
+  function measuredVram(t) {
+    const gpu = gpus.find(g => g.key === t.gpu);
+    return gpu?.host === 'local'
+      ? sumProcessVram(gpu.procs.filter((p) => (t.holderPids || [t.childPid]).includes(p.pid)))
+      : remote.get(gpu?.host)?.jobVram?.get(t.id) ?? null;
+  }
   function publicTicket(t) {
-    const now2 = Date.now();
-    const exp = t.status === 'granted' ? expectedEnd(t, now2) : null;
-    return { ...t, expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
+    const exp = t.status === 'granted' ? expectedEnd(t, Date.now()) : null;
+    const jobVramMB = t.status === 'granted' ? measuredVram(t) : t.lastVramMB ?? null;
+    const { transfer, ...view } = t;
+    return { ...view, jobVramMB, canRetryFetch: t.fetchStatus === 'failed' && !['pending', 'cleaned', 'cleanupFailed'].includes(t.cleanupStatus)
+      && (!t.retainUntil || t.retainUntil > Date.now()), retryFromHub: Boolean(transfer?.onHub),
+      expectedEnd: exp && Number.isFinite(exp) ? exp : null, estSource: t.estMin ? 'given' : (estMs(t) ? 'learned' : null), requester: t.requester, waitedMs: (t.grantedAt || Date.now()) - t.createdAt, position: t.status === 'waiting' ? lanePosition(t) : null };
   }
   // "90" / "90m" / "2h" / "1h30m" → minutes
   function parseEst(v) {
@@ -553,16 +796,36 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   };
 
   async function handle(p, url, req, body, send) {
+    if (readOnly && req.method === 'POST' && /^\/api\/gpu\/(request|est|toggle|priority|heartbeat|release|fetch)$/.test(p))
+      return send(503, { error: 'this hub instance is read-only for the GPU queue (side/test instance) — use the main hub on port 7777' });
     if (p === '/api/gpu') {
       const now = Date.now();
       return send(200, {
-        servers: cfg.servers.map((x) => ({ id: x.id, name: x.name || x.id, enabled: isEnabled(x.id), reachable: remote.has(x.id) ? !remote.get(x.id).list[0].error : null, checkedAt: remote.get(x.id)?.at || null })),
+        servers: cfg.servers.map((x) => {
+          const r = remote.get(x.id);
+          return {
+            id: x.id, name: x.name || x.id, ssh: x.ssh || '', port: x.port || null,
+            key: x.key || '', hasPassword: Boolean(x.password), canLaunch: true, workdir: x.workdir || '', python: x.python || '', auto: !!x.auto,
+            remotePaths: Array.isArray(x.remotePaths) ? x.remotePaths : [],
+            remoteCliEnabled: x.remoteCliEnabled !== false,
+            remoteExtraPath: x.remoteExtraPath || '',
+            syncVault: x.syncVault !== false,
+            enabled: isEnabled(x.id),
+            reachable: r ? !r.list[0]?.error : null,
+            error: r?.list[0]?.error || null,
+            checkedAt: r?.at || null,
+            hostStats: r?.host || null,
+          };
+        }),
         gpus: gpus.map((g) => ({ ...g, enabled: gpuEnabled(g), leasedMB: active().filter((t) => t.gpu === g.key).reduce((s, t) => s + (t.memMB || 0), 0), exclusive: active().some((t) => t.gpu === g.key && t.exclusive), pendingMB: pendingReserve(g, now) })),
         active: active().map(publicTicket), waiting: waiting().map(publicTicket),
         lanes: laneSummary(),
         heatLog: (st.heatLog || []).slice(-10),
         heatLimits: { hotC: cfg.hotC, hotTlimitC: cfg.hotTlimitC, hotCpuC: cfg.hotCpuC, hysteresisC: cfg.heatHysteresisC },
-        history: st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status)).sort((a, b) => b.endedAt - a.endedAt).slice(0, 12),
+        history: st.tickets.filter((t) => !['granted', 'waiting'].includes(t.status))
+          .sort((a, b) => b.endedAt - a.endedAt).filter((t, index) => index < 12 || ['failed', 'fetching'].includes(t.fetchStatus)
+            || ['pending', 'retained', 'cleanupFailed'].includes(t.cleanupStatus)).map(publicTicket),
+        cpu: cpuState,
         ram: { ...sysRam(), reservedMB: active().filter(onLocalRam).reduce((x, t) => x + (t.ramMB || 0), 0), outstandingMB: ramOutstanding(now), marginMB: cfg.ramMarginMB },
         ramUse: Object.fromEntries(ramUse),
         error: probeError, config: { marginMB: cfg.marginMB, idleMB: cfg.idleMB },
@@ -585,6 +848,90 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       schedule(Date.now()); save();
       return send(200, { ok: true, id: t.id, estMin: min });
     }
+    if (p === '/api/gpu/servers' && req.method === 'POST') {
+      const b = await body();
+      const action = String(b.action || 'save').trim();
+      let id = String(b.id || '').trim();
+      if (action === 'delete' || action === 'probe') {
+        if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
+          return send(400, { ok: false, error: '유효한 서버 ID가 필요합니다.' });
+        }
+      }
+      if (action === 'delete') {
+        serverStore.servers = (serverStore.servers || []).filter((x) => x.id !== id);
+        if (staticServers.some((x) => x.id === id) && !serverStore.removedIds.includes(id)) {
+          serverStore.removedIds.push(id);
+        }
+        delete st.resources?.[id];
+        remote.delete(id);
+        cfg.servers = mergeServers();
+        saveServerStore();
+        save();
+        gpus = gpus.filter((g) => g.host !== id);
+        return send(200, { ok: true, id });
+      }
+      if (action === 'probe') {
+        const target = cfg.servers.find((x) => x.id === id);
+        if (!target) return send(404, { ok: false, error: '등록된 원격 서버를 찾을 수 없습니다.' });
+        await probeServer(target);
+        await probe();
+        return send(200, { ok: true, id, reachable: !remote.get(id)?.list[0]?.error, error: remote.get(id)?.list[0]?.error || null });
+      }
+      const ssh = String(b.ssh || '').trim();
+      if (!ssh || /\s|["'`$&;|<>]/.test(ssh)) {
+        return send(400, { ok: false, error: 'SSH 대상은 공백 없이 user@host 형식으로 입력하세요.' });
+      }
+      if (!id) {
+        const hostSeed = (ssh.includes('@') ? ssh.split('@')[1] : ssh).split(':')[0];
+        const rawSlug = String(b.name || hostSeed || 'gpu').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || `srv-${Date.now().toString(36).slice(-5)}`;
+        const baseId = rawSlug === 'local' ? 'remote-pc' : rawSlug;
+        const used = new Set(cfg.servers.map((x) => x.id));
+        id = baseId;
+        let n = 2;
+        while (used.has(id)) { id = `${baseId.slice(0, 27)}-${n++}`; }
+      } else if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || id.toLowerCase() === 'local') {
+        return send(400, { ok: false, error: '서버 ID는 영문/숫자/_/- 1~32자로 입력하세요 (local 제외).' });
+      }
+      const portNum = b.port ? Number(b.port) : null;
+      if (portNum !== null && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+        return send(400, { ok: false, error: 'SSH 포트는 1~65535 범위여야 합니다.' });
+      }
+      const prevEntry = cfg.servers.find((x) => x.id === id) || {};
+      const nextPassword = b.clearPassword ? '' : (typeof b.password === 'string' && b.password !== '' ? b.password : (prevEntry.password || ''));
+      const rawRemotePaths = Array.isArray(b.remotePaths)
+        ? b.remotePaths
+        : (typeof b.remotePaths === 'string' ? b.remotePaths.split(/\r?\n/) : (Array.isArray(prevEntry.remotePaths) ? prevEntry.remotePaths : []));
+      const remotePaths = [...new Set(rawRemotePaths.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 20);
+      const remoteExtraPath = typeof b.remoteExtraPath === 'string' ? b.remoteExtraPath.trim() : (prevEntry.remoteExtraPath || '');
+      const remoteCliEnabled = typeof b.remoteCliEnabled === 'boolean' ? b.remoteCliEnabled : (prevEntry.remoteCliEnabled !== false);
+      const syncVault = typeof b.syncVault === 'boolean' ? b.syncVault : (prevEntry.syncVault !== false);
+      const entry = {
+        id,
+        name: String(b.name || (ssh.includes('@') ? ssh.split('@')[1] : ssh)).trim().slice(0, 60) || id,
+        ssh,
+        ...(portNum ? { port: portNum } : {}),
+        ...(String(b.key || '').trim() ? { key: String(b.key).trim() } : {}),
+        ...(nextPassword ? { password: nextPassword } : {}),
+        ...(String(b.workdir || '').trim() ? { workdir: String(b.workdir).trim() } : {}),
+        ...(String(b.python || '').trim() ? { python: String(b.python).trim() } : {}),
+        ...(b.auto ? { auto: true } : {}),
+        ...(remotePaths.length ? { remotePaths } : {}),
+        ...(remoteCliEnabled === false ? { remoteCliEnabled: false } : {}),
+        ...(remoteExtraPath ? { remoteExtraPath } : {}),
+        ...(syncVault === false ? { syncVault: false } : {}),
+      };
+      serverStore.removedIds = (serverStore.removedIds || []).filter((x) => x !== id);
+      const idx = (serverStore.servers || []).findIndex((x) => x.id === id);
+      if (idx >= 0) serverStore.servers[idx] = entry;
+      else serverStore.servers.push(entry);
+      cfg.servers = mergeServers();
+      saveServerStore();
+      remote.delete(id);
+      await probeServer(entry);
+      await probe();
+      const r = remote.get(id);
+      return send(200, { ok: true, id, reachable: !r?.list[0]?.error, error: r?.list[0]?.error || null });
+    }
     if (p === '/api/gpu/toggle' && req.method === 'POST') {
       const b = await body();
       if (!b.key) return send(400, { error: 'key required' });
@@ -597,7 +944,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     if (p === '/api/gpu/remote') {
       const s = cfg.servers.find((x) => x.id === url.searchParams.get('host'));
       const node = s?.slurm ? gpus.find((g) => g.key === url.searchParams.get('key'))?.node || null : null;
-      return s ? send(200, { id: s.id, ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
+      return s ? send(200, { id: s.id, canLaunch: true, authMode: passwordOnly(s) ? 'password' : 'key', ssh: s.ssh, port: s.port || null, key: s.key || null, workdir: s.workdir || null, python: s.python || null, envs: s.envs || {}, pathMap: s.pathMap || {},
         ...(s.slurm ? { slurm: { ...s.slurm, node } } : {}) }) : send(404, { error: 'no such server' });
     }
     if (p === '/api/gpu/ticket') {
@@ -609,26 +956,34 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const memMB = b.exclusive ? 0 : parseMem(b.mem);
       if (Number.isNaN(memMB)) return send(400, { error: 'mem 형식: 20G, 8000M' });
+      if (b.heartbeat && !b.exclusive && !(memMB > 0)) return send(400, { error: 'Specify peak VRAM with --mem, or use --exclusive' });
       const ramMB = parseMem(b.ram);
       if (Number.isNaN(ramMB)) return send(400, { error: 'ram 형식: 40G, 8000M' });
-      if (ramMB && ramMB > sysRam().totalMB - cfg.ramMarginMB) return send(400, { error: `--ram ${ramMB}MB는 시스템 RAM(${sysRam().totalMB}MB)보다 큽니다` });
       // "0" → local:0 · "spp" → any GPU on server spp · "spp:1" → that GPU · "auto" → local or auto servers · default: any local GPU
-      const gpuKey = !b.gpu || b.gpu === 'any' ? 'any' : b.gpu === 'auto' ? 'auto' : /^\d+$/.test(String(b.gpu)) ? `local:${b.gpu}` : String(b.gpu).includes(':') ? String(b.gpu) : `${b.gpu}:*`;
+      const gpuKey = !b.gpu || b.gpu === 'any' ? 'any' : b.gpu === 'auto' ? 'auto' : /^(?:0|[1-9]\d*)$/.test(String(b.gpu)) ? `local:${b.gpu}` : String(b.gpu).includes(':') ? String(b.gpu) : `${b.gpu}:*`;
+      const host = gpuKey.split(':')[0];
+      const passwordSsh = b.passwordSsh === true;
+      if (b.heartbeat && passwordOnly(serverCfg(host)) && !passwordSsh) return send(400, { error: 'Run password-based GPU jobs from an updated ccd on the Hub PC' });
+      if (ramMB && ['any', 'local'].includes(host) && ramMB > sysRam().totalMB - cfg.ramMarginMB) return send(400, { error: `--ram ${ramMB}MB는 시스템 RAM(${sysRam().totalMB}MB)보다 큽니다` });
       // the request must fit at least one GPU it may run on (else it would wait forever)
-      const total = Math.max(0, ...gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).map((g) => g.totalMB || 0));
-      const slurmOnly = gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey }, g)).every((g) => serverCfg(g.host)?.slurm);
+      const candidates = gpus.filter((g) => g.index >= 0 && targets({ gpu: gpuKey, passwordSsh }, g));
+      const total = Math.max(0, ...candidates.map((g) => g.totalMB || 0));
+      const slurmOnly = candidates.every((g) => serverCfg(g.host)?.slurm);
       if (!b.exclusive && total && memMB > total - (slurmOnly ? 0 : cfg.idleMB)) {
         const big = cfg.servers.filter((s) => s.auto).map((s) => s.id);
-        return send(400, { error: `요청 ${memMB}MB는 대상 GPU(최대 ${total}MB)에서 기본 사용량을 뺀 것보다 큽니다${big.length && gpuKey === 'any' ? ` — 대용량 서버를 쓰려면 --gpu ${big[0]} 또는 --gpu auto --sync <폴더>` : ''}` });
+        const syncArg = require('./i18n').language() === 'en' ? '<dir>' : '<폴더>';
+        return send(400, { error: `요청 ${memMB}MB는 대상 GPU(최대 ${total}MB)에서 기본 사용량을 뺀 것보다 큽니다${big.length && gpuKey === 'any' ? ` — 대용량 서버를 쓰려면 --gpu ${big[0]} 또는 --gpu auto --sync ${syncArg}` : ''}` });
       }
       const holderPid = Number(b.holderPid) || null;
       const t = {
         id: `g${++st.seq}-${crypto.randomBytes(2).toString('hex')}`, status: 'waiting', createdAt: Date.now(),
-        gpu: gpuKey,
+        gpu: gpuKey, passwordSsh,
         memMB, ramMB: ramMB || null, exclusive: !!b.exclusive, label: String(b.label || '').slice(0, 80), estMin: parseEst(b.estMin ?? b.est),
         holderPid, heartbeat: !!b.heartbeat, heartbeatAt: Date.now(),
         requester: (() => {
           const pid = Number(b.sessionPid) || holderPid;
+          const term = b.termId && describeTerm?.(String(b.termId));
+          if (term) return { ...term, cwd: b.cwd || term.cwd || null };
           const d = describePid ? describePid(pid) : {};
           return { ...d, title: (consoleTitleOf && consoleTitleOf([pid])) || d.title, cwd: b.cwd || null };
         })(),
@@ -641,27 +996,62 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id);
       if (!t) return send(404, { error: 'no such ticket' });
+      if (t.status !== 'granted') return send(200, { status: t.status });
       t.heartbeatAt = Date.now();
       if (b.childPid) t.childPid = b.childPid;
       if (b.log) t.log = b.log;
       if (b.detached !== undefined) t.detachedJob = !!b.detached;
       if (b.remoteJob && /^\d+$/.test(String(b.remoteJob.pid)) && /^[\w./-]+$/.test(String(b.remoteJob.dir))) {
         t.remoteJob = { pid: Number(b.remoteJob.pid), dir: String(b.remoteJob.dir), state: 'run', ...(b.remoteJob.slurm ? { slurmId: Number(b.remoteJob.pid) } : {}) };
+        t.phase = 'running';
+        t.startedAt ||= Date.now();
       }
+      if (b.phase === 'staging' && b.transfer && !t.transfer) {
+        try { t.transfer = planFor(t, b.transfer, serverCfg(t.gpu.split(':')[0]), gpus.find(g => g.key === t.gpu)); }
+        catch (error) { return send(400, { error: error.message }); }
+        t.phase = 'staging';
+      }
+      if (b.phase === 'launching' && !t.remoteJob) t.phase = 'launching';
+      if (b.phase === 'fetching' && t.remoteJob && Number.isInteger(b.processExit)) {
+        t.phase = 'fetching'; t.exitCode = b.processExit;
+        t.remoteJob.state = 'exit'; t.remoteJob.exitCode = b.processExit;
+      }
+      if (b.phase || b.remoteJob) save();
       return send(200, { status: t.status });
+    }
+    if (p === '/api/gpu/fetch' && req.method === 'POST') {
+      const b = await body();
+      const t = st.tickets.find(x => x.id === b.id);
+      if (!t) return send(404, { error: 'no such ticket' });
+      try { return send(200, transfers.retry(t, b)); }
+      catch (error) { return send(409, { error: error.message }); }
     }
     if (p === '/api/gpu/release' && req.method === 'POST') {
       const b = await body();
       const t = st.tickets.find((x) => x.id === b.id);
       if (!t) return send(404, { error: 'no such ticket' });
-      if (t.status === 'granted' || t.status === 'waiting') {
+      const finishingReleased = t.status === 'released' && t.releasedPhase && !b.byUser && Number.isInteger(b.exitCode);
+      if (t.status === 'granted' || t.status === 'waiting' || finishingReleased) {
+        const unconfirmed = b.byUser && t.transfer;
+        if (finishingReleased) {
+          t.phase = t.releasedPhase;
+          delete t.releasedPhase;
+        }
+        if (unconfirmed) t.releasedPhase = t.phase;
         t.status = t.status === 'granted' ? 'released' : 'cancelled';
+        if (finishingReleased) t.status = 'released';
         t.endedAt = Date.now(); t.endReason = b.reason || (b.byUser ? '대시보드에서 해제' : t.status === 'cancelled' ? '취소됨' : '작업 종료');
         if (typeof b.exitCode === 'number') t.exitCode = b.exitCode;
+        finishTransfer(t, t.exitCode, b.fetchError, t.endedAt, b.byUser || t.exitCode === 130 || t.exitCode === 254);
+        if (unconfirmed) {
+          t.cleanupStatus = t.transfer?.temporary ? 'unconfirmed' : 'unmanaged';
+          t.fetchStatus = t.transfer?.dirs.length ? 'skipped' : undefined;
+        }
         if (t.status === 'released' && !b.byUser) recordDuration(t);
         // releasing an auto-registered job only un-registers it (it keeps running); don't re-adopt it
         if (t.adopted) st.ignoredPids = [...(st.ignoredPids || []), ...(t.holderPids || [])].slice(-200);
         schedule(Date.now()); save();
+        transfers.sweep(st.tickets, Date.now());
       }
       return send(200, { ok: true, status: t.status });
     }
@@ -676,5 +1066,5 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
     return false;
   }
 
-  return { start, stop, handle, snapshot: () => ({ gpus, active: active(), waiting: waiting() }) };
+  return { start, stop, handle, snapshot: () => ({ gpus, active: active(), waiting: waiting(), error: probeError }) };
 };

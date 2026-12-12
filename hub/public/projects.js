@@ -1,0 +1,1292 @@
+let projectId = '', projectTab = 'board';
+const projectRecentPlan = new Map();
+const subChatSeenKey = (projectId, taskId, chatId) => `ach.subchat-seen:${projectId}:${taskId}:${chatId}`;
+const projectStages = [['planned', '대기'], ['doing', '진행'], ['review', '검토'], ['merge', '병합'], ['done', '완료']];
+const projectTaskKinds = [['plan', '설계·기획'], ['dev', '개발·구현'], ['test', '테스트·검증'], ['review', '교차 리뷰·감사'], ['ops', '배포·문서']];
+const projectViews = [
+  ['design', '작업 설계', '목표와 작업을 정의하고 편집합니다.'],
+  ['board', '칸반 보드', '작업을 상태별로 보고 옮깁니다.'],
+  ['flow', '작업 흐름', '선행 작업과 의존성을 확인합니다.'],
+  ['refs', '산출물', '이 프로젝트의 산출물과 레퍼런스를 확인합니다.'],
+  ['versions', '버전 이력', '작업 파일을 버전으로 저장하고 이전 버전에서 이어 작업합니다.'],
+  ['floorplan', '코드 구조', '코드 구성과 주요 연결을 확인합니다.'],
+  ['git', 'Git 현황', '브랜치 노선도와 변경분(Diff)을 읽기 전용으로 확인합니다.'],
+  ['resources', '리소스 · 서버', '이 프로젝트가 사용하는 서버 · 데이터 · 프로그램 · 활성 세션과 GPU 작업을 묶어서 확인합니다.'],
+  ['terms', '터미널 모아보기', '이 프로젝트에서 열린 터미널을 확인합니다.'],
+];
+const newTaskId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+
+function taskKindOf(t) {
+  if (t?.kind && projectTaskKinds.some(([k]) => k === t.kind)) return t.kind;
+  const title = String(t?.title || '').trim();
+  const detail = String(t?.detail || '').trim();
+  if (/리뷰|교차\s*검토|코드\s*감사|아키텍처\s*감사|cross[\s-]*review|code[\s-]*audit|review|audit/i.test(title)) return 'review';
+  if (/테스트|검증|점검|QA|벤치마크|단위\s*테스트|통합\s*테스트|E2E|회귀|test|verif|validat|assert|qa|benchmark/i.test(title)) return 'test';
+  if (/배포|문서|가이드|매뉴얼|릴리스|패키징|CI\/CD|도커|운영|README|deploy|release|doc|readme|docker|publish|ops/i.test(title)) return 'ops';
+  if (/설계|기획|정의|범위|요구\s*사항|아키텍처|스키마\s*정의|구조|분석|조사|초안|명세|plan|design|spec|architect|requir|scope|analy|research/i.test(title)) return 'plan';
+  if (/개발|구현|작성|추가|연동|적용|생성|빌드|컴포넌트|API|UI|화면|기능|모듈|수정|개선|implement|build|create|add|develop|feature|integrate|code/i.test(title)) return 'dev';
+  if (/테스트\s*실행|검증\s*절차|통과\s*여부\s*확인|unit\s*test|integration\s*test/i.test(detail)) return 'test';
+  return 'dev';
+}
+
+function kindBadgeHTML(t) {
+  const k = taskKindOf(t);
+  const label = projectTaskKinds.find(([id]) => id === k)?.[1] || '개발·구현';
+  const kindTip = `작업 종류: ${label}`;
+  return `<span class="badge kind-${esc(k)}" title="${esc(kindTip)}">${esc(label)}</span>`;
+}
+
+function projectDraft({ scope, ...draft }) {
+  if (!scope) return draft;
+  const edited = new Map(draft.tasks.map((task) => [task.id, { ...task, version: scope.number }]));
+  const removed = new Set(scope.allTasks.filter((task) => (task.version || '') === scope.number && !edited.has(task.id)).map((task) => task.id));
+  draft.tasks = scope.allTasks.filter((task) => !removed.has(task.id)).map((task) => {
+    const next = edited.get(task.id) || task;
+    edited.delete(task.id);
+    if (!removed.size) return next;
+    return { ...next, parentId: removed.has(next.parentId) ? '' : next.parentId, after: next.after.filter((id) => !removed.has(id)) };
+  }).concat([...edited.values()]);
+  return draft;
+}
+
+async function saveProject(p, tab, version, onSaved) {
+  const gen = viewGen;
+  const r = await api('/api/projects', { method: 'POST', body: projectDraft(p) });
+  if (r.error) throw new Error(r.error);
+  onSaved?.(r.project);
+  if (Array.isArray(r.autoStarted) && r.autoStarted.length) {
+    toast(`자동 진행: 후속 작업 ${r.autoStarted.length}개 터미널을 시작했습니다.`);
+    if (typeof refreshOverview === 'function') refreshOverview();
+  }
+  if (typeof refreshProjects === 'function') await refreshProjects();
+  if (gen === viewGen) openProject(r.project.id, tab || (p.id ? projectTab : 'board'), version);
+}
+
+function projectVersionPreference(id, version) {
+  if (!id) return '';
+  const key = `ach.project-version:${id}`;
+  try {
+    if (version !== undefined) localStorage.setItem(key, version);
+    return localStorage.getItem(key) || '';
+  } catch { return ''; }
+}
+
+function openProject(id = projectId, tab = projectTab, version) {
+  version = version ?? (state.sel.kind === 'projects' && state.sel.id === id ? state.sel.version || '' : projectVersionPreference(id));
+  if (typeof preserveProjectLeaderFocus === 'function') preserveProjectLeaderFocus(id);
+  return select({ kind: 'projects', id, ...(version ? { version } : {}) }, tab);
+}
+
+function scopedProject(p, number) {
+  const version = p.versions?.find((entry) => entry.number === number);
+  return { ...p, tasks: p.tasks.filter((task) => (task.version || '') === (version?.number || '')),
+    scope: { number: version?.number || '', version, allTasks: p.tasks } };
+}
+
+function projectTokenTotals(p) {
+  if (!p.scope || !p.versions?.length) return p.tokens || {};
+  return p.tokens?.byVersion?.[p.scope.number] || {};
+}
+
+function stageBadgeHTML(stage) {
+  const label = projectStages.find((x) => x[0] === stage)?.[1] || stage;
+  return `<span class="badge st-${esc(stage)}">${esc(label)}</span>`;
+}
+
+function tokFmt(n) {
+  return typeof fmtTok === 'function' ? fmtTok(n) : String(n || 0);
+}
+
+// Compute hierarchical rollup token data for any task (own tokens + all descendant subtasks' tokens rolled up to top!)
+function taskTokenRollupOf(p, taskId) {
+  const pre = p?.tokens?.rollupByTask?.[taskId];
+  if (pre) return pre;
+  const byTask = p?.tokens?.byTask || {};
+  const tasks = p?.tasks || [];
+  const desc = typeof taskDescendants === 'function' ? taskDescendants(tasks, taskId) : new Set([taskId]);
+  const empty = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
+  const add = (dst, src) => {
+    if (!src) return dst;
+    dst.input += Number(src.input) || 0;
+    dst.output += Number(src.output) || 0;
+    dst.cacheRead += Number(src.cacheRead) || 0;
+    dst.cacheWrite += Number(src.cacheWrite) || 0;
+    dst.total += Number(src.total) || 0;
+    return dst;
+  };
+  const total = empty(), ownTotal = empty(), subTotal = empty();
+  const byAgent = {};
+  let sessions = 0, subSessions = 0;
+  for (const id of desc) {
+    const entry = byTask[id];
+    if (!entry) continue;
+    add(total, entry.total);
+    if (id === taskId) add(ownTotal, entry.total);
+    else { add(subTotal, entry.total); subSessions += entry.sessions || 0; }
+    sessions += entry.sessions || 0;
+    for (const [ag, v] of Object.entries(entry.byAgent || {})) add(byAgent[ag] ||= empty(), v);
+  }
+  return { total, ownTotal, subTotal, byAgent, sessions, subSessions, subtaskCount: Math.max(0, desc.size - 1) };
+}
+window.taskTokenRollupOf = taskTokenRollupOf;
+
+function taskTokenBadgeHTML(p, task, compact = false) {
+  const roll = taskTokenRollupOf(p, task.id);
+  const tot = roll.total?.total || 0;
+  if (compact && tot === 0) return '';
+  const own = roll.ownTotal?.total || 0;
+  const sub = roll.subTotal?.total || 0;
+  const hasSubs = (roll.subtaskCount || 0) > 0;
+  const tipParts = [
+    `누적 토큰: ${tot.toLocaleString()} (입력 ${(roll.total?.input || 0).toLocaleString()} · 출력 ${(roll.total?.output || 0).toLocaleString()})`,
+    hasSubs ? `최상위 태스크 합산 — 본 작업 ${own.toLocaleString()} + 하위 서브태스크(${roll.subtaskCount}개) ${sub.toLocaleString()}` : '',
+    roll.sessions ? `집계 세션 ${roll.sessions}개` : '아직 실행된 CLI 토큰 기록 없음',
+  ].filter(Boolean);
+  const label = compact
+    ? `${tokFmt(tot)} tok`
+    : `토큰 ${tokFmt(tot)}${hasSubs && sub > 0 ? ` (서브 +${tokFmt(sub)})` : ''}`;
+  return `<span class="badge tok-badge${tot > 0 ? ' active' : ''}" title="${esc(tipParts.join(' · '))}">${esc(label)}</span>`;
+}
+window.taskTokenBadgeHTML = taskTokenBadgeHTML;
+
+function openProjectTokensDrawer(p) {
+  const tk = projectTokenTotals(p);
+  const t = tk.total || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const agEntries = Object.entries(tk.byAgent || {}).filter(([, v]) => (v?.total || 0) > 0).sort((a, b) => (b[1].total || 0) - (a[1].total || 0));
+  const allIds = new Set((p.tasks || []).map((x) => x.id));
+  const topTasks = (p.tasks || []).filter((x) => !(x.parentId && allIds.has(x.parentId)));
+  const agRows = agEntries.map(([ag, v]) => `<div class="drw-kv">
+    <span class="row" style="gap:7px">${typeof agentIcon === 'function' ? agentIcon(ag) : ''}${esc(providerName(ag))}</span>
+    <b>${tokFmt(v.total)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">(입력 ${tokFmt(v.input)} · 출력 ${tokFmt(v.output)}${v.cacheRead ? ` · 캐시 ${tokFmt(v.cacheRead)}` : ''})</span></b>
+  </div>`).join('') || '<div class="empty" style="padding:0">아직 집계된 CLI 토큰 기록이 없습니다.</div>';
+
+  const taskRows = topTasks.map((task) => {
+    const roll = taskTokenRollupOf(p, task.id);
+    const subs = (p.tasks || []).filter((x) => x.parentId === task.id);
+    const chips = Object.entries(roll.byAgent || {}).filter(([, v]) => (v?.total || 0) > 0)
+      .map(([ag, v]) => `<span class="badge">${esc(providerName(ag))} ${tokFmt(v.total)}</span>`).join('');
+    const subBreakdown = subs.length
+      ? `<div style="margin-top:4px;padding-left:10px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)">
+          <div>본 작업: <b class="mono">${tokFmt(roll.ownTotal.total)}</b> · 하위 서브 합산(${subs.length}개): <b class="mono">${tokFmt(roll.subTotal.total)}</b></div>
+          ${subs.map((st) => {
+            const stRoll = taskTokenRollupOf(p, st.id);
+            return `<div class="row" style="justify-content:space-between"><span>↳ ${esc(st.title)}</span><span class="mono">${tokFmt(stRoll.total.total)}</span></div>`;
+          }).join('')}
+        </div>`
+      : '';
+    return `<div style="padding:9px 0;border-top:1px solid var(--line)">
+      <div class="row" style="justify-content:space-between"><span class="row" style="gap:6px">${kindBadgeHTML(task)}<b>${esc(task.title)}</b>${subs.length ? `<span class="badge">서브 ${subs.length}</span>` : ''}</span><b class="mono">${tokFmt(roll.total.total)}</b></div>
+      ${chips ? `<div class="pj-tok-sub">${chips}</div>` : ''}
+      ${subBreakdown}
+    </div>`;
+  }).join('') || '<div class="empty" style="padding:0">등록된 작업이 없습니다.</div>';
+
+  const body = `
+    <div class="drw-sec">
+      <div class="drw-lbl">누적 토큰 합계 (CLI 변경·서브 개발·하위 태스크 전체 합산)</div>
+      <div class="drw-kv"><span>총 토큰</span><b class="mono" style="font-size:15px">${tokFmt(t.total)}</b></div>
+      <div class="drw-kv"><span>입력 / 출력</span><b class="mono">${tokFmt(t.input)} / ${tokFmt(t.output)}</b></div>
+      <div class="drw-kv"><span>캐시 읽기 / 쓰기</span><b class="mono">${tokFmt(t.cacheRead)} / ${tokFmt(t.cacheWrite)}</b></div>
+      <div class="drw-kv"><span>집계 세션 수</span><b>${tk.sessions || 0}개</b></div>
+    </div>
+    <div class="drw-sec">
+      <div class="drw-lbl">CLI별 누적 사용량</div>
+      <div>${agRows}</div>
+    </div>
+    <div class="drw-sec">
+      <div class="drw-lbl">최상위 태스크별 누적 사용량 (하위 서브태스크 롤업 합산)</div>
+      <div>${taskRows}</div>
+    </div>
+    <div class="ums">하위 서브태스크 및 서브 개발 채팅에서 사용한 토큰은 모두 상위(최상위) 태스크로 자동 롤업되어 합산됩니다.</div>`;
+  const scope = p.versions?.length && p.scope ? ` · ${p.scope.number ? `v${p.scope.number}` : '기본 작업'}` : '';
+  openDrawer({ title: `${p.name}${scope} · 누적 토큰`, bodyHTML: body, footerHTML: '<button data-drw-close>닫기</button>', width: 500 });
+}
+
+function projectFileRunLinksHTML(p, taskId) {
+  const runs = (p.fileRuns || []).filter((run) => run.taskId === taskId && run.startedAt).reverse();
+  if (!runs.length) return '';
+  return `<div class="drw-sec"><div class="drw-lbl">파일 스냅샷</div>${runs.map((run) => `<div class="row">
+    <button type="button" class="btn-sm" data-drw-file-run="${esc(run.id)}" data-phase="start">시작 스냅샷</button>
+    ${run.finishedAt ? `<button type="button" class="btn-sm" data-drw-file-run="${esc(run.id)}" data-phase="finish">완료 스냅샷</button>` : ''}
+    <span class="ums">${new Date(run.startedAt).toLocaleString()}</span>
+    ${run.error ? `<span class="ums">${esc(run.error)}</span>` : ''}
+  </div>`).join('')}</div>`;
+}
+
+// Unified Right Detail Drawer for any Project Task (includes embedded Chat-Based Sub-Development Workspace!)
+function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat) {
+  if (!task) return;
+  const ico = window.UI_ICO || {};
+  const deps = task.after.map((id) => p.tasks.find((x) => x.id === id)).filter(Boolean);
+  const parent = task.parentId ? p.tasks.find((x) => x.id === task.parentId) : null;
+  const subs = p.tasks.filter((x) => x.parentId === task.id);
+  const term = projectTaskTerm(p, task);
+  const cfg = effectiveTaskConfig(p, task);
+  const ag = term?.agent || cfg.agent;
+  const taskRoll = taskTokenRollupOf(p, task.id);
+  const taskTokChips = Object.entries(taskRoll.byAgent || {}).filter(([, v]) => (v?.total || 0) > 0)
+    .map(([a, v]) => `<span class="badge">${esc(providerName(a))} ${tokFmt(v.total)}</span>`).join('');
+  const stageSeg = projectStages.map(([st, lbl]) =>
+    `<button type="button" data-drw-stage="${st}" class="${task.stage === st ? 'on' : ''}">${lbl}</button>`
+  ).join('');
+  const subRowsHTML = subs.map((st) => {
+    const sTerm = projectTaskTerm(p, st);
+    const sCfg = effectiveTaskConfig(p, st);
+    const sRoll = taskTokenRollupOf(p, st.id);
+    return `<div class="pj-drw-sub-item">
+      <div class="pj-drw-sub-main" data-drw-open-sub="${esc(st.id)}">
+        <div class="pj-drw-sub-title">${kindBadgeHTML(st)} ${esc(st.title)}</div>
+        <div class="pj-drw-sub-meta">${stageBadgeHTML(st.stage)}<span>${esc([providerName(sCfg.agent), sCfg.model, sCfg.effort].filter(Boolean).join(' · '))}</span>${projectLastRunHTML(st)}<span class="badge tok-badge${sRoll.total.total > 0 ? ' active' : ''}">토큰 ${tokFmt(sRoll.total.total)}</span></div>
+      </div>
+      <button type="button" class="btn-sm${sTerm ? ' primary' : ''}" data-drw-start-sub="${esc(st.id)}">${sTerm ? '열기 ↗' : '시작'}</button>
+    </div>`;
+  }).join('');
+  const cliLine = (task.apiExecution ? [projectApiName(task.apiExecution.agent), task.apiExecution.model, task.apiExecution.effort]
+    : [providerName(ag), term?.account?.label || (cfg.account || ''), cfg.model || '', cfg.effort ? `추론 ${cfg.effort}` : '']).filter(Boolean).join(' · ');
+  const body = `
+    ${projectReplyHTML()}
+    ${task.lastRun || task.launchBlock ? `<div class="drw-sec"><div class="row">${projectLastRunHTML(task)}</div></div>` : ''}
+    <div data-project-run-history></div>
+    <div data-drw-file-runs>${projectFileRunLinksHTML(p, task.id)}</div>
+    ${parent ? `<div class="drw-sec"><div class="drw-lbl">상위 작업</div><button type="button" class="ghost btn-sm" data-drw-open-sub="${esc(parent.id)}">↳ ${esc(parent.title)}</button></div>` : ''}
+    <div class="drw-sec">
+      <div class="row" style="justify-content:space-between">
+        <div class="row" style="gap:6px"><span class="drw-lbl" style="margin:0">작업 종류 · 진행 단계</span>${kindBadgeHTML(task)}
+          <span aria-live="polite" data-handoff-task="${esc(task.id)}" data-handoff-revision="${esc(p.revision)}">${projectHandoffBadgeHTML(task)}</span>
+        </div>
+      </div>
+      <div class="seg" role="tablist" aria-label="작업 단계 선택">${stageSeg}</div>
+    </div>
+    ${(task.reviewStatus || task.reviewPaused || task.reviewNote || task.retryCount || task.lastOutput || ['doing', 'review'].includes(task.stage) || task.worktreePath) ? `<div class="drw-sec">
+      <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between">
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <span class="drw-lbl" style="margin:0">진행 · 검토 상태 및 사유</span>
+          ${typeof projectLiveStatusBadgeHTML === 'function' ? projectLiveStatusBadgeHTML(p, task) : ''}
+          ${projectReviewBadgeHTML(task, false)}
+        </div>
+        ${projectStageActionHTML(task, p)}
+      </div>
+      ${typeof projectReviewNoteHTML === 'function' ? projectReviewNoteHTML(task, false) : ''}
+      ${task.lastOutput ? `<details class="pj-last-out"><summary>에이전트 최종 출력 요약 보기</summary><pre>${esc(task.lastOutput)}</pre></details>` : ''}
+    </div>` : ''}
+    <div class="drw-sec">
+      <div class="drw-lbl">작업 지시 · 완료 기준</div>
+      ${task.detail ? `<div class="pj-task-instructions">${projectTaskTextHTML(task.detail)}</div>` : '<div class="ums">아직 작성된 작업 지시가 없습니다. 아래 수정 버튼으로 추가할 수 있습니다.</div>'}
+    </div>
+    <div class="drw-sec" data-task-verification></div>
+    <div class="drw-sec" data-project-task-result></div>
+    ${!['review', 'merge'].includes(task.stage) && (!p.scope?.version?.snapshotId || p.scope.version.workspace) ? projectImprovementHTML(p, task) : ''}
+    <section class="drw-sec pj-subchat-section" aria-labelledby="subChatTitle">
+      <div class="pj-subchat-heading">
+        <h3 id="subChatTitle">${ico.chat || ''} 서브 개발 채팅</h3>
+        <select id="scAgentPick" class="btn-sm" aria-label="서브 개발 CLI 선택">
+          ${['codex', 'claude', 'agy'].map((id) => `<option value="${id}" ${(cfg.agent === id || (cfg.agent === 'cursor' && id === 'codex')) ? 'selected' : ''}>${esc(providerName(id))}</option>`).join('')}
+        </select>
+      </div>
+      <div class="pj-subchat" id="subChatHost">
+        <div class="pj-subchat-search" id="subChatSearch" hidden>
+          <input type="search" aria-label="서브 개발 채팅 검색" placeholder="채팅 이름·메시지 검색">
+        </div>
+        <div class="pj-subchat-hd" id="subChatHead" hidden></div>
+        <div class="pj-subchat-msgs" id="subChatMsgs" hidden></div>
+        <form class="pj-subchat-bar" id="subChatForm">
+          <textarea id="subChatIn" rows="1" aria-label="서브 개발 메시지" aria-describedby="subChatKeys" placeholder="질문 또는 수정 요청"></textarea>
+          <button type="submit" class="primary" id="subChatSend">전송</button>
+        </form>
+      </div>
+      <p class="ums pj-subchat-keys" id="subChatKeys">Enter 전송 · Shift+Enter 줄바꿈</p>
+      <div class="row" data-sc-recovery hidden>
+        <span class="ums" role="status"></span>
+        <button type="button" class="btn-sm" data-sc-check>다시 확인</button>
+        <button type="button" class="btn-sm" data-sc-resend hidden>같은 요청 다시 보내기</button>
+      </div>
+    </section>
+    <details class="drw-sec pj-subchat-vault">
+      <summary class="drw-lbl">Vault 적용 기록</summary>
+      <div data-vault-runs class="ums">적용 기록을 불러오는 중…</div>
+    </details>
+    <div class="drw-sec">
+      <div class="drw-lbl">담당 CLI · 모델 · 추론 성능</div>
+      <div class="row" style="justify-content:space-between">
+        <span class="row" style="gap:8px">${typeof agentIcon === 'function' ? agentIcon(ag) : ''}<b>${esc(cliLine)}</b></span>
+        ${task.lastRun?.apiChatId ? `<button type="button" class="btn-sm" data-drw-api-chat>작업 대화 열기</button>` : ''}
+        <button type="button" class="btn-sm" data-drw-assign>실행 설정</button>
+      </div>
+    </div>
+    ${!parent ? `<div class="drw-sec">
+      <div class="row" style="justify-content:space-between">
+        <div class="drw-lbl" style="margin:0">하위 서브태스크 (${subs.length})</div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn-sm" data-drw-ai-sub title="선택한 CLI로 이 작업을 2~6개 서브 개발 단계로 자동 분해">${ico.spark || ''} AI 서브 분해</button>
+          <button type="button" class="btn-sm" data-drw-add-sub>${ico.plus || ''} 서브 추가</button>
+        </div>
+      </div>
+      <div data-sub-progress></div>
+      <div style="display:flex;flex-direction:column;gap:6px">${subRowsHTML || '<div class="empty" style="padding:4px 0">필요하면 큰 작업을 하위 서브태스크로 쪼개서 관리할 수도 있습니다.</div>'}</div>
+    </div>` : ''}
+    <div class="drw-sec">
+      <div class="drw-lbl">태스크 누적 토큰 (본 작업 + 하위 서브태스크·서브 개발 최상위 합산)</div>
+      <div class="drw-kv"><span>최상위 합산 총 토큰</span><b class="mono">${tokFmt(taskRoll.total.total)} 토큰 <span style="font-weight:400;color:var(--muted);font-size:11.5px">(입력 ${tokFmt(taskRoll.total.input)} · 출력 ${tokFmt(taskRoll.total.output)} · 세션 ${taskRoll.sessions || 0}개)</span></b></div>
+      ${subs.length ? `<div class="drw-kv"><span>본 작업 / 하위 서브태스크(${subs.length}개)</span><b class="mono">${tokFmt(taskRoll.ownTotal.total)} / ${tokFmt(taskRoll.subTotal.total)}</b></div>` : ''}
+      ${taskTokChips ? `<div class="pj-tok-sub">${taskTokChips}</div>` : ''}
+    </div>
+    ${deps.length ? `<div class="drw-sec">
+      <div class="drw-lbl">선행 작업 (${deps.length})</div>
+      <div class="row" style="gap:6px">${deps.map((dep) => `<span class="badge st-${esc(dep.stage)}">${esc(dep.title)}</span>`).join('')}</div>
+    </div>` : ''}`;
+  const foot = `
+    <button type="button" class="danger ghost" data-drw-del>${ico.trash || ''} 삭제</button>
+    <span class="sp"></span>
+    <button type="button" data-drw-edit>${ico.edit || ''} 수정</button>
+    <button type="button" class="primary" data-drw-start>${term ? '메인 터미널 열기 ↗' : '메인 터미널 시작'}</button>`;
+  const d = openDrawer({ title: task.title, bodyHTML: body, footerHTML: foot, width: 600 });
+  mountProjectRunHistory($('[data-project-run-history]', d), p, task);
+  mountProjectReply(d, p.id, task.id);
+  mountProjectImprovement(d, p, task);
+  mountProjectTaskResult(d, p, task);
+  if (typeof mountTaskVerification === 'function') mountTaskVerification($('[data-task-verification]', d), p.id, task.id);
+
+  d.addEventListener('click', async (e) => {
+    const snapshot = e.target.closest('[data-drw-file-run]');
+    if (snapshot) {
+      d.close();
+      await openProject(p.id, 'versions', '');
+      const row = document.querySelector(`[data-file-run="${snapshot.dataset.drwFileRun}"] [data-file-run-phase="${snapshot.dataset.phase}"]`);
+      row?.scrollIntoView({ block: 'center' });
+      row?.querySelector('[data-file-run-view]')?.focus({ preventScroll: true });
+      return;
+    }
+    const action = e.target.closest('[data-start-task]');
+    if (action) {
+      if (task.stage === 'review' || task.stage === 'merge') return requestProjectReview(p, task, action, d);
+      d.close();
+      return startProjectTask(p, task, action, { retry: true });
+    }
+    const stBtn = e.target.closest('[data-drw-stage]');
+    if (stBtn) {
+      const nextStage = stBtn.dataset.drwStage;
+      if (nextStage === task.stage) return;
+      d.close();
+      saveProject({ ...p, tasks: p.tasks.map((t) => (t.id === task.id ? { ...t, stage: nextStage } : t)) }).catch((er) => toast(er.message, 5000, 'danger'));
+      return;
+    }
+    const openSub = e.target.closest('[data-drw-open-sub]');
+    if (openSub) {
+      const target = p.tasks.find((x) => x.id === openSub.dataset.drwOpenSub);
+      if (target) { d.close(); openProjectTaskDrawer(p, target); }
+      return;
+    }
+    const startSub = e.target.closest('[data-drw-start-sub]');
+    if (startSub) {
+      const target = p.tasks.find((x) => x.id === startSub.dataset.drwStartSub);
+      if (target) { d.close(); runProjectCardAction(p, target, startSub); }
+      return;
+    }
+    if (e.target.closest('[data-drw-add-sub]')) { d.close(); return taskForm(p, null, false, task.id); }
+    const aiSubBtn = e.target.closest('[data-drw-ai-sub]');
+    if (aiSubBtn) {
+      const progHost = d.querySelector('[data-sub-progress]');
+      aiSubBtn.disabled = true;
+      try {
+        const cliName = providerName(cfg.agent);
+        const { r } = await runPlanWithProgress(
+          progHost,
+          cliName,
+          () => api('/api/projects/subtasks', {
+            method: 'POST',
+            body: { projectId: p.id, taskId: task.id, agent: cfg.agent, account: cfg.account, model: cfg.model, effort: cfg.effort },
+          }),
+          '서브 개발 단계 분해 중…',
+        );
+        if (!Array.isArray(r.tasks) || !r.tasks.length) throw new Error(r.error || '서브 작업을 생성하지 못했습니다.');
+        const saved = await api('/api/projects', { method: 'POST', body: projectDraft({ ...p, tasks: [...p.tasks, ...r.tasks] }) });
+        if (saved.error) throw new Error(saved.error);
+        if (typeof refreshProjects === 'function') await refreshProjects();
+        toast(`서브 개발 작업 ${r.tasks.length}개를 추가했습니다`);
+        d.close();
+        openProject(saved.project.id, projectTab);
+        const freshTask = saved.project.tasks.find((x) => x.id === task.id);
+        if (freshTask) openProjectTaskDrawer(scopedProject(saved.project, freshTask.version), freshTask);
+      } catch (er) {
+        if (progHost) progHost.textContent = '';
+        toast(er.message, 6000, 'danger');
+      } finally {
+        if (aiSubBtn.isConnected) aiSubBtn.disabled = false;
+      }
+      return;
+    }
+    if (e.target.closest('[data-drw-assign]')) { d.close(); return taskForm(p, task, true); }
+    if (e.target.closest('[data-drw-api-chat]')) { d.close(); return select({ kind: 'structured', id: task.lastRun.apiChatId }); }
+    if (e.target.closest('[data-drw-edit]')) { d.close(); return taskForm(p, task); }
+    if (e.target.closest('[data-drw-del]')) {
+      const subCnt = typeof taskDescendants === 'function' ? taskDescendants(p.tasks, task.id).size - 1 : 0;
+      const msg = subCnt > 0
+        ? `이 작업과 하위 서브 작업 ${subCnt}개를 함께 삭제할까요?`
+        : '이 작업을 삭제하고 다른 카드에 연결된 선행 작업에서도 제거할까요?';
+      if (!confirm(msg)) return;
+      d.close();
+      const tasks = typeof removeTaskCascade === 'function'
+        ? removeTaskCascade(p, task.id)
+        : p.tasks.filter((t) => t.id !== task.id).map((t) => ({ ...t, after: t.after.filter((id) => id !== task.id) }));
+      saveProject({ ...p, tasks }).catch((er) => toast(er.message, 5000, 'danger'));
+      return;
+    }
+    const startBtn = e.target.closest('[data-drw-start]');
+    if (startBtn) {
+      d.close();
+      startProjectTask(p, task, startBtn, { openTerminal: true });
+    }
+  });
+  mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat);
+}
+
+function paintTaskVaultRuns(host, runs) {
+  const areas = { terminal: '터미널', plan: '작업 설계', subchat: '서브 채팅', review: '자동 검토' };
+  const reasons = {
+    missing: '자원 파일 없음', empty: '내용 없음', disabled: '자원 비활성화',
+    'unsupported-target': 'CLI 적용 대상에서 제외', 'unsupported-cli': '지원되지 않는 CLI 실행 환경',
+    'autoload-disabled': 'Vault 자동 적용 꺼짐', 'sync-failed': 'CLI 설정 동기화 실패',
+    'mcp-missing': 'MCP가 Vault에 등록되지 않음', 'mcp-invalid': 'MCP 실행 명령 또는 URL 누락',
+    'mcp-unsupported': 'CLI 또는 스킬의 적용 대상에서 제외됨',
+    'mcp-disabled': 'MCP 자동 활성화가 허용되지 않음', 'mcp-activation-failed': 'MCP 구성 활성화 실패',
+    'mcp-unreachable': 'MCP 초기 연결에 실패함', 'mcp-config-changed': '확인 중 MCP 설정이 변경됨',
+  };
+  host.innerHTML = runs.slice().sort((a, b) => b.at - a.at).map((run) => `
+    <details>
+      <summary>${esc(areas[run.area] || run.area)} · ${esc(providerName(run.agent))} · ${esc(new Date(run.at).toLocaleString())}</summary>
+      <div>${run.applied.length ? `<span>적용 자원</span> · ${run.applied.map(esc).join(', ')}` : '적용된 자원 없음'}</div>
+      ${run.omitted.length ? `<ul>${run.omitted.map(({ id, reason }) => `<li>${esc(id)} · ${esc(reasons[reason] || reason)}</li>`).join('')}</ul>` : ''}
+      ${run.error ? `<div>${esc(reasons[run.error] || run.error)}</div>` : ''}
+    </details>`).join('') || '기록된 실행이 없습니다.';
+}
+
+function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
+  const ico = window.UI_ICO || {};
+  const headEl = $('#subChatHead', d);
+  const msgsEl = $('#subChatMsgs', d);
+  const formEl = $('#subChatForm', d);
+  const inEl = $('#subChatIn', d);
+  const sendBtn = $('#subChatSend', d);
+  const agPick = $('#scAgentPick', d);
+  const search = $('#subChatSearch input', d);
+  const recovery = $('[data-sc-recovery]', d);
+  const recoveryStatus = $('[role=status]', recovery);
+  const resend = $('[data-sc-resend]', recovery);
+  const vaultHost = d.querySelector('[data-vault-runs]');
+  if (!headEl || !msgsEl || !formEl || !inEl) return;
+
+  let chats = Array.isArray(p.subChats?.[task.id]) ? [...p.subChats[task.id]] : [];
+  const viewKey = `ach.subchat:${p.id}:${task.id}`;
+  let savedView;
+  try { savedView = JSON.parse(sessionStorage.getItem(viewKey)); } catch {}
+  let activeChatId = savedView?.id === '' || chats.some(chat => chat.id === savedView?.id)
+    ? savedView.id : chats[chats.length - 1]?.id ?? null;
+  if (preferredChat) activeChatId = preferredChat;
+  let activeTurn = null;
+  let submission = null;
+  let pending = savedView?.pending || null;
+  let pendingMissing = false;
+  let requestReceipts = false;
+  let pollTimer = null;
+  let syncing = false;
+  let branching = false;
+  let messageActions = false;
+  let isolatedBranches = false;
+  let managedWorkspaces = false;
+  let confirmTurns = false;
+  let chatRevision = 0;
+  let vaultRunCount = -1;
+  let lastHeader = '', lastMessages = '';
+  const drafts = new Map(Object.entries(savedView?.drafts || {}).filter(([, value]) => typeof value === 'string'));
+  const saveView = () => {
+    if (!d.isConnected || activeChatId === null) return;
+    if (inEl.value) drafts.set(activeChatId, inEl.value);
+    else drafts.delete(activeChatId);
+    try { sessionStorage.setItem(viewKey, JSON.stringify({ id: activeChatId, drafts: Object.fromEntries(drafts), pending })); } catch {}
+  };
+  const progress = document.createElement('div');
+  progress.className = 'pj-sc-msg assistant';
+
+  const curChat = () => chats.find((c) => c.id === activeChatId) || null;
+  const renderMsgHTML = (txt) => (typeof md === 'function' ? md(String(txt || '')) : esc(String(txt || '')));
+  const resizeInput = () => {
+    inEl.style.height = '';
+    if (inEl.value) inEl.style.height = `${inEl.scrollHeight + inEl.offsetHeight - inEl.clientHeight}px`;
+  };
+
+  const paint = (follow = false) => {
+    if (!d.isConnected) return;
+    const cur = curChat();
+    const reply = cur?.messages?.at(-1);
+    if (reply?.role === 'assistant' && !reply.error && reply.ts) {
+      try { localStorage.setItem(subChatSeenKey(p.id, task.id, cur.id), reply.ts); } catch {}
+    }
+    const pendingHere = submission && submission.chatId === activeChatId;
+    const turn = (activeTurn?.chatId && (activeTurn.chatId === activeChatId || (pendingHere && !activeChatId)))
+      ? activeTurn : pendingHere ? submission : null;
+    sendBtn.disabled = !!(submission || activeTurn || branching || pending || cur?.isolation?.closed);
+    recovery.hidden = !pending || !!submission;
+    const recoveryText = pendingMissing ? '서버에 접수 기록이 없습니다.' : '요청의 접수 상태를 확인해야 합니다.';
+    if (recoveryStatus.textContent !== recoveryText) recoveryStatus.textContent = recoveryText;
+    resend.hidden = !pendingMissing;
+    resend.disabled = !!activeTurn;
+    if (cur && agPick) agPick.value = cur.agent || cfg.agent || 'codex';
+    if (agPick) agPick.disabled = !!cur || !!pendingHere;
+    const query = search.value.trim().toLocaleLowerCase();
+    search.parentElement.hidden = chats.length < 2;
+    const tabsHTML = chats.map((c, idx) => !query || c.title.toLocaleLowerCase().includes(query) ||
+      (c.messages || []).some(m => m.text.toLocaleLowerCase().includes(query)) ?
+      `<button type="button" class="pj-subchat-tab${c.id === activeChatId ? ' on' : ''}" aria-pressed="${c.id === activeChatId}" data-sc-tab="${esc(c.id)}" title="${esc(c.title)}">#${idx + 1} ${esc(c.title)}</button>`
+      : '').join('');
+    const header = `<div class="pj-subchat-tabs">
+        ${tabsHTML || (query ? '<span class="ums" role="status">일치하는 채팅이 없습니다.</span>' : '')}
+        <button type="button" class="ghost btn-sm" data-sc-new="1" aria-pressed="${activeChatId === ''}" title="이 태스크 안에 새 서브 개발 채팅 시작">${ico.plus || ''} 새 채팅</button>
+      </div>
+      <div class="row" style="gap:4px">
+        ${cur?.isolation ? `<span class="badge">${cur.isolation.closed ? '정리된 격리 폴더' : '격리 작업 폴더'}</span>` : ''}
+        ${cur?.isolation && isolatedBranches && !cur.isolation.closed ? `
+          ${cur.isolation.kind !== 'copy' ? `<button type="button" class="ghost btn-sm" data-sc-apply-branch${turn || branching ? ' disabled' : ''}>커밋을 원본에 적용</button>` : ''}
+          ${managedWorkspaces ? `<button type="button" class="ghost btn-sm" data-sc-close-workspace${turn || branching ? ' disabled' : ''}>격리 폴더 정리</button>` : ''}` : ''}
+        ${cur?.isolation && (!cur.isolation.closed || cur.isolation.archivedPath) ? '<button type="button" class="ghost btn-sm" data-sc-copy-workspace>폴더 경로 복사</button>' : ''}
+        ${cur?.sessionId && !cur?.isolation?.closed ? `<button type="button" class="ghost btn-sm" data-sc-open-term="${esc(cur.sessionId)}" data-sc-open-ag="${esc(cur.agent)}"${turn ? ' disabled' : ''} title="이 대화를 대화형 터미널에서 이어서 열기">${ico.external || ''} 터미널로</button>` : ''}
+        ${cur && messageActions ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-rename aria-label="채팅 이름 변경" title="채팅 이름 변경"${turn ? ' disabled' : ''}>${ico.edit || '이름 변경'}</button>` : ''}
+        ${cur ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-del="${esc(cur.id)}"${turn ? ' disabled' : ''} title="이 서브 채팅 삭제" aria-label="서브 채팅 삭제">${ico.close || '✕'}</button>` : ''}
+      </div>`;
+    if (header !== lastHeader) {
+      const focusedTab = headEl.contains(document.activeElement) ? document.activeElement.dataset.scTab : '';
+      headEl.innerHTML = lastHeader = header;
+      if (focusedTab) [...headEl.querySelectorAll('[data-sc-tab]')].find(button => button.dataset.scTab === focusedTab)?.focus({ preventScroll: true });
+    }
+    headEl.hidden = !chats.length;
+
+    const msgs = cur?.messages || [];
+    const lastUser = msgs.findLast(msg => msg.role === 'user');
+    const optimistic = pendingHere && (!lastUser || lastUser.text !== submission.prompt || lastUser.ts === submission.lastTs);
+    const rows = (optimistic ? [...msgs, { role: 'user', text: submission.prompt }] : msgs).map((m, index) => {
+      if (m.error) return `<div class="pj-sc-msg assistant pj-sc-error">
+        <b>실행 실패</b><span>${esc(m.error)}</span>
+        ${index === msgs.length - 1 && !submission && !activeTurn ? `<button type="button" class="btn-sm" data-sc-retry="${esc(m.ts)}">다시 시도</button>` : ''}
+      </div>`;
+      const actions = index < msgs.length && m.text ? `<div class="pj-sc-actions">
+        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="copy" aria-label="${esc('메시지 복사')} #${index + 1}" title="메시지 복사">${ico.copy || '복사'}</button>
+        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="quote" aria-label="${esc('이 메시지 참조')} #${index + 1}" title="${esc('이 메시지 참조')}"${submission ? ' disabled' : ''}>${ico.reply || '참조'}</button>
+        ${messageActions ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="branch" aria-label="${esc('이 메시지에서 분기')} #${index + 1}" title="${esc('이 메시지에서 분기')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.branch || '분기'}</button>` : ''}
+        ${isolatedBranches ? `<button type="button" class="ghost btn-sm" data-sc-message="${index}" data-sc-action="isolate"${submission || activeTurn || branching ? ' disabled' : ''}>격리 분기</button>` : ''}
+        ${messageActions && m.role === 'user' ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="edit" aria-label="${esc('수정 후 재실행')} #${index + 1}" title="${esc('수정 후 재실행')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.edit || '수정'}</button>` : ''}
+      </div>` : '';
+      if (m.role === 'user') {
+        const uncertain = m.turn?.state === 'unconfirmed'
+          ? (cur?.sessionId ? '응답 확인 불가 · 기존 세션에서 실행 결과를 확인하세요.' : '응답 확인 불가 · CLI 실행 여부를 확인할 수 없습니다.') : '';
+        return `<div class="pj-sc-msg user"><div>${esc(m.text)}</div>
+          ${uncertain ? `<p class="pj-sc-unconfirmed">${esc(uncertain)}</p>` : ''}
+          ${uncertain && confirmTurns ? `<button type="button" class="btn-sm" data-sc-confirm-turn="${esc(m.turn.id)}">실행 종료 확인</button>` : ''}
+          ${actions}</div>`;
+      }
+      const agName = providerName(cur?.agent || agPick?.value || cfg.agent);
+      return `<div class="pj-sc-msg assistant">
+        <div class="pj-sc-meta">${typeof agentIcon === 'function' ? agentIcon(cur?.agent || cfg.agent) : ''}<b>${esc(agName)}</b>${actions}</div>
+        <div>${renderMsgHTML(m.text)}</div>
+      </div>`;
+    });
+
+    const messages = rows.join('');
+    const previousScroll = msgsEl.scrollTop;
+    const atBottom = msgsEl.scrollHeight - previousScroll - msgsEl.clientHeight < 36;
+    if (messages !== lastMessages) msgsEl.innerHTML = lastMessages = messages;
+    if (turn) {
+      const sec = Math.max(0, Math.floor((turn.elapsedMs || 0) / 1000));
+      const logs = (turn.logs || []).map((l) => `<div>${esc(l)}</div>`).join('');
+      progress.innerHTML = `<div class="pj-sc-meta"><span class="dot busy"></span><b>${esc(providerName(turn.agent || cfg.agent))}</b> · ${esc(turn.stage || '작업 중…')} (${sec}초)</div>
+        ${turn.reply ? `<div class="pj-sc-partial">${esc(turn.reply)}</div>` : ''}
+        ${logs ? `<div class="pj-plan-log" style="margin-top:4px">${logs}</div>` : ''}`;
+      if (progress.parentNode !== msgsEl) msgsEl.append(progress);
+    } else progress.remove();
+    msgsEl.hidden = !rows.length && !turn;
+    msgsEl.scrollTop = follow || atBottom ? msgsEl.scrollHeight : previousScroll;
+  };
+
+  msgsEl.addEventListener('click', event => {
+    const confirmTurn = event.target.closest('[data-sc-confirm-turn]');
+    if (confirmTurn) {
+      const chatId = curChat()?.id;
+      const turnId = confirmTurn.dataset.scConfirmTurn;
+      projectDialog('이전 실행 종료 확인', '<p>기존 CLI에서 작업이 끝났는지 확인한 경우에만 계속하세요.</p>', async () => {
+        const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+          projectId: p.id, taskId: task.id, chatId, confirmTurn: turnId,
+        } });
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        paint();
+      }, '', '종료 확인');
+      return;
+    }
+    const retry = event.target.closest('[data-sc-retry]');
+    if (retry) { void submitMsg(retry.dataset.scRetry); return; }
+    const button = event.target.closest('[data-sc-message]');
+    if (!button) return;
+    const index = Number(button.dataset.scMessage);
+    const message = curChat()?.messages?.[index];
+    if (!message?.text) return;
+    if (button.dataset.scAction === 'copy') { void copyText(message.text); return; }
+    if (button.dataset.scAction === 'isolate') {
+      const note = managedWorkspaces ? 'Git 폴더는 현재 커밋에서, 일반 폴더는 파일 복사본에서 격리 작업을 시작합니다.'
+        : '격리 분기는 Git 작업 폴더에서 사용할 수 있습니다.';
+      projectDialog('격리 분기', `<p>${esc(note)}</p>`,
+        async () => { if (!await branchChat(index, message, false, true)) return false; }, '', '격리 분기 만들기');
+      return;
+    }
+    if (['branch', 'edit'].includes(button.dataset.scAction)) {
+      void branchChat(index, message, button.dataset.scAction === 'edit');
+      return;
+    }
+    if (inEl.disabled) return;
+    const quote = window.messageQuote.normalize(message.text);
+    inEl.value = `${window.messageQuote.block({ ...quote, index: index + 1 })}\n\n${inEl.value}`;
+    resizeInput();
+    inEl.focus();
+    inEl.setSelectionRange(inEl.value.length, inEl.value.length);
+    if (quote.truncated) toast('긴 메시지의 처음 2,400자를 인용했습니다.');
+  });
+
+  const syncFromServer = async () => {
+    if (!d.isConnected) { clearTimeout(pollTimer); return; }
+    if (syncing) return;
+    syncing = true;
+    const revision = chatRevision;
+    try {
+      const query = new URLSearchParams({ projectId: p.id, taskId: task.id, ...(pending && { requestId: pending.requestId }) });
+      const r = await api('/api/projects/task-chat?' + query, { requireOk: true });
+      if (!d.isConnected || revision !== chatRevision) return;
+      if (Array.isArray(r.vaultRuns) && vaultRunCount !== r.vaultRuns.length) {
+        vaultRunCount = r.vaultRuns.length;
+        paintTaskVaultRuns(vaultHost, r.vaultRuns);
+      }
+      if (Array.isArray(r.chats)) {
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        if (activeChatId === null) {
+          activeChatId = chats.some(chat => chat.id === savedView?.id) ? savedView.id : chats[chats.length - 1]?.id ?? '';
+          inEl.value = drafts.get(activeChatId) || '';
+          resizeInput();
+        }
+      }
+      activeTurn = r.active || null;
+      messageActions = r.messageActions === true;
+      isolatedBranches = r.isolatedBranches === true;
+      managedWorkspaces = r.managedWorkspaces === true;
+      confirmTurns = r.confirmTurns === true;
+      requestReceipts = r.requestReceipts === true;
+      if (pending && !submission && requestReceipts && Array.isArray(r.chats)) {
+        const found = chats.find(chat => chat.id === r.receipt?.chatId || chat.messages.some(message => message.turn?.id === pending.requestId));
+        if (found || r.receipt) {
+          const previousId = pending.chatId;
+          pending = null;
+          pendingMissing = false;
+          if (found && activeChatId === previousId && previousId !== found.id) moveToChat(found.id);
+          else saveView();
+        } else pendingMissing = true;
+      }
+      paint();
+    } catch {
+      if (vaultRunCount < 0) vaultHost.textContent = 'Vault 적용 기록을 불러오지 못했습니다.';
+    } finally {
+      syncing = false;
+      clearTimeout(pollTimer);
+      if (d.isConnected && (submission || activeTurn)) pollTimer = setTimeout(syncFromServer, 900);
+    }
+  };
+
+  const moveToChat = (id) => {
+    drafts.set(activeChatId, inEl.value);
+    activeChatId = id;
+    inEl.value = drafts.get(id) || '';
+    resizeInput();
+    saveView();
+    paint(true);
+  };
+  const branchChat = async (index, message, edit, isolated = false) => {
+    if (submission || activeTurn || branching) return false;
+    const sourceId = activeChatId;
+    branching = true;
+    paint();
+    try {
+      const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+        projectId: p.id, taskId: task.id, chatId: sourceId, branchFrom: { index, ts: message.ts, edit, isolated },
+      } });
+      chatRevision++;
+      chats = r.chats;
+      if (p.subChats) p.subChats[task.id] = chats;
+      if (edit) drafts.set(r.chat.id, message.text);
+      if (d.isConnected && activeChatId === sourceId) {
+        moveToChat(r.chat.id);
+        inEl.focus();
+      }
+      return true;
+    } catch (error) {
+      if (isolated) throw error;
+      toast(error.message, 5000, 'danger');
+      return false;
+    }
+    finally { branching = false; paint(); }
+  };
+  headEl.onclick = async (e) => {
+    const tabBtn = e.target.closest('[data-sc-tab]');
+    if (tabBtn) { moveToChat(tabBtn.dataset.scTab); return; }
+    if (e.target.closest('[data-sc-new]')) {
+      search.value = '';
+      moveToChat('');
+      inEl.focus();
+      return;
+    }
+    if (e.target.closest('[data-sc-apply-branch]')) {
+      const chat = curChat();
+      if (!chat?.isolation) return;
+      projectDialog('격리 분기 커밋 적용', '<p>원본에서 이어지는 분기 커밋을 적용합니다. 원본과 분기의 변경을 먼저 커밋하고, 적용할 내용을 확인하세요.</p>', async () => {
+        const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+          projectId: p.id, taskId: task.id, chatId: chat.id, applyBranch: true,
+        } });
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        paint();
+        toast('격리 분기 커밋을 원본에 적용했습니다.');
+      }, '', '커밋 적용');
+      return;
+    }
+    if (e.target.closest('[data-sc-copy-workspace]')) {
+      const chat = curChat();
+      if (chat?.isolation) void copyText(chat.isolation.archivedPath || chat.cwd);
+      return;
+    }
+    if (e.target.closest('[data-sc-close-workspace]')) {
+      const chat = curChat();
+      if (!chat?.isolation) return;
+      const note = chat.isolation.kind === 'copy'
+        ? '파일을 보관 폴더로 옮깁니다. 같은 폴더를 사용하는 모든 채팅의 기록은 남습니다.'
+        : '미반영 변경이 없는 Git 작업 폴더를 정리합니다. 같은 폴더를 사용하는 모든 채팅의 기록은 남습니다.';
+      projectDialog('격리 폴더 정리', `<p>${esc(note)}</p>`, async () => {
+        const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+          projectId: p.id, taskId: task.id, chatId: chat.id, closeWorkspace: true,
+        } });
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        paint();
+      }, '', '폴더 정리');
+      return;
+    }
+    if (e.target.closest('[data-sc-rename]')) {
+      const chat = curChat();
+      if (!chat) return;
+      projectDialog('채팅 이름 변경', `<label>채팅 이름<input name="title" required maxlength="120" value="${esc(chat.title)}" autofocus></label>`, async form => {
+        const r = await api('/api/projects/task-chat', { method: 'PATCH', requireOk: true, body: {
+          projectId: p.id, taskId: task.id, chatId: chat.id, title: form.get('title'),
+        } });
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        search.value = '';
+        paint();
+      });
+      return;
+    }
+    const delBtn = e.target.closest('[data-sc-del]');
+    if (delBtn) {
+      const cid = delBtn.dataset.scDel;
+      const r = await api('/api/projects/task-chat', { method: 'DELETE', body: { projectId: p.id, taskId: task.id, chatId: cid } });
+      if (r.error) return toast(r.error, 5000, 'danger');
+      if (Array.isArray(r.chats)) {
+        chatRevision++;
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+        if (activeChatId === cid) moveToChat(chats[chats.length - 1]?.id || '');
+        drafts.delete(cid);
+        saveView();
+        paint();
+      }
+      return;
+    }
+    const termBtn = e.target.closest('[data-sc-open-term]');
+    if (termBtn) {
+      const sid = termBtn.dataset.scOpenTerm;
+      const ag = termBtn.dataset.scOpenAg || cfg.agent || 'codex';
+      const chat = curChat();
+      termBtn.disabled = true;
+      const t = await api('/api/term/new', { method: 'POST', body: { kind: ag, resume: sid,
+        cwd: chat?.cwd || p.scope?.version?.workspace || task.worktreePath || p.cwd, ...(chat?.account ? { account: chat.account } : {}), skipPermissions: true } });
+      termBtn.disabled = false;
+      if (t.error) return toast(t.error, 5000, 'danger');
+      d.close();
+      await refreshOverview();
+      select({ kind: 'term', id: t.id, project: p.id, projectVersion: task.version || '', projectTab });
+    }
+  };
+
+  const submitMsg = async (retryTs = '', resendRequest = null) => {
+    const prompt = resendRequest?.prompt ?? (retryTs ? curChat()?.messages?.at(-2)?.text : inEl.value.trim());
+    if (!prompt || submission || activeTurn || branching || (pending && !resendRequest) || curChat()?.isolation?.closed) return;
+    const chosenAgent = resendRequest?.agent || (agPick ? agPick.value : (cfg.agent || 'codex'));
+    const current = curChat();
+    if (!resendRequest && current && current.agent !== chosenAgent) return toast('다른 CLI로 작업하려면 새 채팅을 시작하세요.', 4000, 'danger');
+    const chatId = resendRequest ? resendRequest.chatId : (activeChatId = current?.id || '');
+    const request = resendRequest || {
+      requestId: newTaskId(), chatId, prompt, ...(retryTs ? { retryTs } : {}), agent: chosenAgent,
+      ...(!chatId && chosenAgent === cfg.agent ? { account: cfg.account, model: cfg.model, effort: cfg.effort } : {}),
+    };
+    let completedChatId = chatId;
+    submission = { chatId, prompt, lastTs: current?.messages?.findLast(msg => msg.role === 'user')?.ts, agent: chosenAgent, stage: 'CLI 실행 준비 중…' };
+    if (requestReceipts) pending = request;
+    pendingMissing = false;
+    if (!retryTs && !resendRequest) {
+      drafts.delete(chatId);
+      inEl.value = '';
+      resizeInput();
+    }
+    saveView();
+    inEl.disabled = true;
+    paint(true);
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(syncFromServer, 900);
+
+    let responseReceived = false;
+    try {
+      const r = await api('/api/projects/task-chat', {
+        method: 'POST',
+        body: { projectId: p.id, taskId: task.id, ...request },
+      });
+      responseReceived = true;
+      if (r.error && !r.chat) throw new Error(r.error);
+      chatRevision++;
+      submission = activeTurn = null;
+      pending = null;
+      if (Array.isArray(r.chats)) {
+        chats = r.chats;
+        if (p.subChats) p.subChats[task.id] = chats;
+      }
+      completedChatId = r.chat?.id || chatId;
+      if (activeChatId === chatId) activeChatId = completedChatId;
+      saveView();
+      if (r.tokens) {
+        p.tokens = r.tokens;
+      }
+      paint();
+      void syncFromServer();
+      if (r.error) toast(r.error, 5000, 'danger');
+      if (typeof refreshProjects === 'function') refreshProjects();
+    } catch (er) {
+      chatRevision++;
+      submission = activeTurn = null;
+      if (responseReceived) pending = null;
+      if (d.isConnected && !pending && !retryTs) {
+        if (activeChatId === chatId) {
+          inEl.value = prompt;
+          resizeInput();
+        }
+        else drafts.set(chatId, prompt);
+        saveView();
+      }
+      if (responseReceived && retryTs) saveView();
+      void syncFromServer();
+      toast(er.message, 5000, 'danger');
+    } finally {
+      if (d.isConnected) {
+        inEl.disabled = false;
+        paint();
+        if (activeChatId === completedChatId) inEl.focus();
+      }
+    }
+  };
+
+  formEl.onsubmit = (e) => { e.preventDefault(); submitMsg(); };
+  $('[data-sc-check]', recovery).onclick = () => void syncFromServer();
+  resend.onclick = () => { if (pendingMissing && pending) void submitMsg(pending.retryTs || '', pending); };
+  inEl.addEventListener('input', () => { resizeInput(); saveView(); });
+  search.addEventListener('input', () => paint());
+  inEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      submitMsg();
+    }
+  });
+
+  inEl.value = drafts.get(activeChatId) || '';
+  resizeInput();
+  paint();
+  syncFromServer();
+  d.addEventListener('close', () => clearTimeout(pollTimer), { once: true });
+  if (focusSubChat) setTimeout(() => inEl.focus(), 60);
+}
+
+function projectResourcesView(p) {
+  const host = $('#projectContent');
+  if (!host) return;
+  const ROLE_LABEL = { dataset: '데이터셋', workspace: '작업 폴더', model: '모델 · 가중치', server: '웹 · API 서버', program: '프로그램 · 도구', other: '기타 리소스' };
+  const servers = Array.isArray(state.gpu?.servers) ? state.gpu.servers : [];
+  const srvMap = new Map(servers.map((s) => [s.id, s]));
+  const resources = Array.isArray(p.resources) ? [...p.resources] : [];
+  const linkedHostIds = new Set(resources.map((r) => r.hostId).filter((id) => id && id !== 'local'));
+
+  const normPath = (s) => String(s || '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  const pCwd = normPath(p.cwd);
+  const matchTerms = (state.terms || []).filter((t) => {
+    if (t.exited !== null) return false;
+    if (t.meta?.projectTask?.projectId === p.id) return true;
+    const tc = normPath(t.cwd);
+    if (pCwd && tc && (tc === pCwd || tc.startsWith(`${pCwd}/`))) return true;
+    const title = String(t.title || '');
+    for (const hid of linkedHostIds) {
+      const s = srvMap.get(hid);
+      if (title.includes(`☁ ${s?.name || hid}`)) return true;
+    }
+    return false;
+  });
+
+  const gpuJobs = [...(state.gpu?.active || []), ...(state.gpu?.waiting || [])].filter((j) => {
+    const jc = normPath(j.cwd);
+    if (pCwd && jc && (jc === pCwd || jc.startsWith(`${pCwd}/`))) return true;
+    const gHost = String(j.gpu || j.asked || '').split(':')[0];
+    return gHost && linkedHostIds.has(gHost);
+  });
+
+  const serverLabel = (hid) => {
+    if (!hid || hid === 'local') return '이 PC (로컬)';
+    const s = srvMap.get(hid);
+    return s ? `${s.name || s.id} (${s.ssh || s.id})` : hid;
+  };
+  const serverBadge = (hid) => {
+    if (!hid || hid === 'local') return '<span class="badge c">로컬</span>';
+    const s = srvMap.get(hid);
+    if (!s) return `<span class="badge">${esc(hid)}</span>`;
+    const dot = s.reachable === true ? 'ok' : s.reachable === false ? 'lim' : '';
+    return `<button type="button" class="badge ${dot}" data-pj-go-srv="${esc(s.id)}" style="cursor:pointer" title="서버 상세 보기">${esc(s.name || s.id)} · ${s.reachable ? '온라인' : s.reachable === false ? '오프라인' : '확인 중'} ↗</button>`;
+  };
+
+  const resRows = resources.length
+    ? resources.map((r) => `<div class="m-row" style="cursor:default;align-items:center">
+        <div class="m-row-main" style="min-width:0">
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+            <span class="badge">${esc(ROLE_LABEL[r.role] || r.role)}</span>
+            ${serverBadge(r.hostId)}
+            ${r.path ? `<code style="font-size:12px;word-break:break-all">${esc(r.path)}</code>` : ''}
+          </div>
+          ${r.note ? `<div class="m-row-s" style="margin-top:2px">${esc(r.note)}</div>` : ''}
+        </div>
+        <button type="button" class="danger ghost btn-sm" data-pj-del-res="${esc(r.id)}">삭제</button>
+      </div>`).join('')
+    : '<div class="empty" style="padding:14px">연결된 서버·데이터·프로그램 리소스가 없습니다. 우측 버튼으로 추가하세요.</div>';
+
+  const termRows = matchTerms.length
+    ? matchTerms.map((t) => `<div class="m-row" data-pj-go-term="${esc(t.id)}" role="button" tabindex="0">
+        <span class="dot ${termStateOf(t) === 'busy' ? 'busy' : 'idle'}"></span>
+        <div class="m-row-main"><div class="m-row-t">${esc(termLabel(t))}</div><div class="m-row-s">${esc(t.cwd || '')}</div></div>
+        <span class="badge">${esc(t.agent || 'term')}</span>
+      </div>`).join('')
+    : '<div class="empty" style="padding:12px">이 프로젝트에 실행 중인 활성 세션이 없습니다.</div>';
+
+  const jobRows = gpuJobs.length
+    ? gpuJobs.map((j) => `<div class="m-row" style="cursor:default">
+        <span class="dot ${j.status === 'active' ? 'busy' : 'idle'}"></span>
+        <div class="m-row-main"><div class="m-row-t">${esc(j.label || j.id)}</div><div class="m-row-s">${esc(j.gpu || j.asked || 'auto')} · ${j.memMB ? `${j.memMB}MB` : 'VRAM 자동'}</div></div>
+        <span class="badge">${j.status === 'active' ? '실행 중' : '대기'}</span>
+      </div>`).join('')
+    : '<div class="empty" style="padding:12px">이 프로젝트와 연결된 GPU 작업이 없습니다.</div>';
+
+  host.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px;padding-bottom:24px">
+    <section class="sheet">
+      <div class="sheet-hd">
+        <h2>연결된 서버 · 데이터 · 프로그램 <span class="badge">${resources.length}</span></h2>
+        <button type="button" class="primary btn-sm" id="pjAddRes">+ 리소스 연결</button>
+      </div>
+      <div>${resRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2>활성 세션 <span class="badge">${matchTerms.length}</span></h2></div>
+      <div>${termRows}</div>
+    </section>
+    <section class="sheet">
+      <div class="sheet-hd"><h2>GPU 점유 · 대기 작업 <span class="badge">${gpuJobs.length}</span></h2></div>
+      <div>${jobRows}</div>
+    </section>
+  </div>`;
+
+  host.querySelectorAll('[data-pj-go-srv]').forEach((b) => {
+    b.onclick = () => { state.gpuTab = 'devices'; state.gpuHostTab = b.dataset.pjGoSrv; select({ kind: 'gpu' }); };
+  });
+  host.querySelectorAll('[data-pj-go-term]').forEach((b) => {
+    b.onclick = () => select({ kind: 'term', id: b.dataset.pjGoTerm });
+  });
+  host.querySelectorAll('[data-pj-del-res]').forEach((b) => {
+    b.onclick = async () => {
+      const next = resources.filter((x) => x.id !== b.dataset.pjDelRes);
+      const r = await api('/api/projects/resources', { method: 'POST', requireOk: true, body: { projectId: p.id, resources: next } }).catch((e) => ({ error: e.message }));
+      if (r.error) return toast(r.error, 5000, 'danger');
+      p.resources = r.resources;
+      projectResourcesView(p);
+    };
+  });
+  $('#pjAddRes', host)?.addEventListener('click', () => {
+    const srvOpts = `<option value="local">이 PC (로컬)</option>${servers.map((s) => `<option value="${esc(s.id)}">${esc(serverLabel(s.id))}</option>`).join('')}`;
+    const roleOpts = Object.entries(ROLE_LABEL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+    const d = openDrawer({
+      title: `리소스 · 서버 연결 · ${p.name}`,
+      width: 440,
+      focus: true,
+      bodyHTML: `<form id="pjResForm" style="display:flex;flex-direction:column;gap:10px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">종류
+          <select id="pjResRole">${roleOpts}</select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">호스트 / 서버
+          <select id="pjResHost">${srvOpts}</select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">경로 · 프로그램명 · 주소
+          <input id="pjResPath" type="text" required placeholder="예: /data/replica-3dgs, Blender 4.2, http://localhost:3001">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">메모 (선택)
+          <input id="pjResNote" type="text" placeholder="예: 학습용 원본 데이터셋 / 전처리 도구">
+        </label>
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+          <button type="button" data-drw-close>취소</button>
+          <button type="submit" class="primary">연결 추가</button>
+        </div>
+      </form>`,
+    });
+    const form = $('#pjResForm', d);
+    if (form) {
+      form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const item = {
+          id: `res-${Date.now().toString(36)}`,
+          role: $('#pjResRole', form).value,
+          hostId: $('#pjResHost', form).value,
+          path: $('#pjResPath', form).value.trim(),
+          note: $('#pjResNote', form).value.trim(),
+        };
+        if (!item.path) return;
+        const r = await api('/api/projects/resources', { method: 'POST', requireOk: true, body: { projectId: p.id, resources: [...resources, item] } }).catch((e) => ({ error: e.message }));
+        if (r.error) return toast(r.error, 5000, 'danger');
+        p.resources = r.resources;
+        d.close();
+        toast('프로젝트 리소스를 연결했습니다');
+        projectResourcesView(p);
+      };
+    }
+  });
+}
+
+let _projectsFetchInflight = null;
+let _projectsLastFetchedAt = 0;
+
+async function viewProjects() {
+  const gen = viewGen;
+  projectTab = projectViews.some(([id]) => id === state.tab) ? state.tab : projectTab;
+  setBar('');
+
+  const renderWithList = (projectList) => {
+    if (gen !== viewGen) return null;
+    const fullProject = projectList.find(x => x.id === (state.sel.id || projectId)) || projectList[0];
+    if (fullProject) { projectId = fullProject.id; state.sel.id = fullProject.id; }
+    if (typeof renderSide === 'function') renderSide();
+    if (!fullProject) {
+      const ico = window.UI_ICO || {};
+      $('#view').innerHTML = `<div class="pj">
+        <div class="pj-top"><div class="pj-top-left"><h3>Project</h3></div><div class="pj-top-right"><button id="projectNew" class="primary">${ico.plus || ''} 새 Project</button></div></div>
+        <div class="pj-empty"><h3>첫 Project를 시작하세요</h3><p>프로젝트를 만든 뒤 메인 채팅에서 작업을 요청할 수 있습니다.</p><button id="firstProject" class="primary">작업 설계 시작</button></div>
+      </div>`;
+      $('#projectNew').onclick = $('#firstProject').onclick = () => projectForm();
+      return null;
+    }
+    const p = scopedProject(fullProject, state.sel.version);
+    const leaderAvailable = typeof mountProjectLeader === 'function';
+    const current = p.scope.version;
+    const unopened = current?.snapshotId && !current.workspace;
+    if (state.sel.version && !current) {
+      projectVersionPreference(p.id, '');
+      openProject(p.id, projectTab, '');
+      return null;
+    }
+    if (current) projectVersionPreference(p.id, current.number);
+    const displayCwd = current?.workspace || (!current ? p.cwd : '');
+    const total = p.tasks.length;
+    const cnt = { planned: 0, doing: 0, review: 0, merge: 0, done: 0 };
+    for (const t of p.tasks) cnt[t.stage] = (cnt[t.stage] || 0) + 1;
+    const completedVersion = current && (current.completedCommit || (total > 0 && cnt.done === total));
+    const pct = total ? Math.round((cnt.done / total) * 100) : 0;
+    const completed = '완료';
+    const progress = `${completed} ${cnt.done}/${total}`;
+    const ico = window.UI_ICO || {};
+    const totalTok = projectTokenTotals(p).total?.total || 0;
+    const directKey = `ach.project-direct:${p.id}`;
+    let showDirect = !leaderAvailable;
+    try { showDirect ||= sessionStorage.getItem(directKey) === '1'; } catch {}
+    $('#view').innerHTML = `<div class="pj">
+      <h1 class="sr-only">${esc(p.name)}</h1>
+      <header class="pj-top">
+        <div class="pj-top-left">
+          <select id="projectPick" class="pj-pick" aria-label="Project 선택">${projectList.map(x => `<option value="${esc(x.id)}" ${x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+          ${p.versions?.length ? `<select id="projectVersionPick" class="pj-version-pick" aria-label="작업 버전">
+            ${[...p.versions].reverse().map((v) => `<option value="${esc(v.number)}"${v === current ? ' selected' : ''}>v${esc(v.number)}</option>`).join('')}
+            <option value=""${!current ? ' selected' : ''}>기본 작업</option>
+          </select>` : ''}
+          ${displayCwd ? `<button type="button" class="ghost pj-cwd" data-copy-cwd="${esc(displayCwd)}" title="${esc(displayCwd)}" aria-label="경로 복사">${ico.folder || ''}${esc(current ? '버전 작업 폴더' : base(displayCwd) || displayCwd)}</button>` : ''}
+          ${total ? `<span class="pj-prog-lbl" role="progressbar" aria-label="작업 진행률" aria-valuenow="${pct}" title="${esc(progress)}">${esc(progress)}</span>` : ''}
+        </div>
+        <div class="pj-top-right">
+          ${leaderAvailable ? '<button type="button" id="projectLeader" class="primary" aria-controls="projectLeaderPanel" aria-expanded="false">메인 채팅</button><button type="button" id="projectCreateVersion" class="btn-sm">새 버전</button>'
+            : '<button type="button" id="projectImprove" class="primary">개선 시작</button>'}
+          ${projectTab === 'versions' ? '' : unopened
+            ? '<button id="projectOpenWorkspace" class="btn-sm">이 버전에서 이어 작업</button>'
+            : `<button id="projectAdd" class="btn-sm">${ico.plus || ''} 작업</button>`}
+          <button id="projectMore" class="ghost icon-btn" aria-label="Project 메뉴" aria-haspopup="menu" aria-expanded="false" title="새 Project · 설계 수정 · 삭제">${ico.more || '⋯'}</button>
+        </div>
+      </header>
+      <div class="pj-toolbar">
+        <div class="tablist" role="tablist" data-keyboard-tabs aria-label="Project 보기">${projectViews.filter(([id]) => id !== 'design').map(([id, label, description]) => `<button type="button" role="tab" id="project-tab-${id}" data-pjtab="${id}" title="${description}" aria-controls="projectContent" aria-selected="${projectTab === id}" tabindex="${projectTab === id || (projectTab === 'design' && id === 'board') ? 0 : -1}" class="${projectTab === id ? 'on' : ''}">${label}</button>`).join('')}</div>
+      </div>
+      ${(() => {
+        const readyN = current ? 0 : p.tasks.filter((t) => t.stage === 'planned' && !t.autoExclude && (t.after || []).every((id) => fullProject.tasks.find((x) => x.id === id)?.stage === 'done')).length;
+        const activity = [['진행', cnt.doing], ['검토', cnt.review], ['병합', cnt.merge]].filter(([, n]) => n);
+        if (!activity.length && !readyN) return '';
+        return `<div class="pj-activity">
+          ${activity.map(([label, count]) => `<span>${label} <b>${count}</b></span>`).join('')}
+          ${readyN ? `<button type="button" class="btn-sm" id="projectKickoff">준비된 작업 ${readyN}개 실행</button>` : ''}
+        </div>`;
+      })()}
+      ${leaderAvailable ? projectLeaderHTML() : ''}
+      ${!unopened ? `<div data-project-direct-request${showDirect ? '' : ' hidden'}>${projectImprovementHTML(p)}</div>` : ''}
+      <div id="projectContent" ${projectTab === 'design' ? `role="region" aria-label="${esc('작업 설계')}"` : `role="tabpanel" aria-labelledby="project-tab-${projectTab}"`} tabindex="0"></div>
+    </div>`;
+    mountProjectImprovement($('#projectContent').closest('.pj'), p);
+    $('#projectPick').onchange = e => openProject(e.target.value);
+    $('[data-copy-cwd]')?.addEventListener('click', (e) => copyText(e.currentTarget.dataset.copyCwd));
+    $('#projectVersionPick')?.addEventListener('change', async (e) => {
+      const nextView = viewGen + 1;
+      projectVersionPreference(p.id, e.target.value);
+      await openProject(p.id, projectTab === 'versions' ? 'board' : projectTab, e.target.value);
+      if (viewGen === nextView && document.activeElement === document.body) $('#projectVersionPick')?.focus();
+    });
+    const tablist = $('.pj-toolbar [role=tablist]');
+    const selectedTab = tablist.querySelector('[aria-selected=true]');
+    if (selectedTab && tablist.scrollWidth > tablist.clientWidth) {
+      const overflow = selectedTab.getBoundingClientRect().right - tablist.getBoundingClientRect().right;
+      if (overflow > 0) tablist.scrollLeft += overflow;
+    }
+    const tabs = [...tablist.querySelectorAll('[data-pjtab]')];
+    tabs.forEach(tab => {
+      tab.onclick = async () => {
+        const nextView = viewGen + 1;
+        await openProject(p.id, tab.dataset.pjtab);
+        if (viewGen === nextView && document.activeElement === document.body) {
+          document.getElementById(tab.id)?.focus();
+        }
+      };
+    });
+    $('#projectKickoff')?.addEventListener('click', () => saveProject({ ...p, autopilot: true }).catch((er) => toast(er.message, 5000, 'danger')));
+    if (leaderAvailable) {
+      mountProjectLeader(p, $('#projectLeader'), $('#projectLeaderPanel'));
+      $('#projectCreateVersion').onclick = async ({ currentTarget: button }) => {
+        button.disabled = true;
+        try {
+          const result = await api('/api/projects', { requireOk: true });
+          if (gen !== viewGen) return;
+          const latest = result.projects.find(project => project.id === p.id);
+          const source = latest?.versions?.find(version => version.number === current?.number);
+          if (!latest || (current && !source)) throw new Error('프로젝트 또는 기준 버전을 찾을 수 없습니다.');
+          projectSnapshotForm(latest, source, null, true);
+        } catch (error) { toast(error.message, 5000, 'danger'); }
+        finally { button.disabled = false; }
+      };
+    } else {
+      $('#projectImprove').onclick = () => projectFollowupForm(fullProject, !!(unopened || completedVersion), current?.number, { prompt: '', quick: true });
+    }
+    $('#projectOpenWorkspace')?.addEventListener('click', (e) => restoreProjectVersion(p, current, e.currentTarget, projectTab));
+    $('#projectAdd')?.addEventListener('click', () => taskForm(p));
+    $('#projectMore').onclick = (e) => {
+      e.stopPropagation();
+      openMoreMenu(e.currentTarget, [
+        !unopened && leaderAvailable ? { label: showDirect ? '직접 작업 요청 접기' : '직접 작업 요청', onClick: () => {
+          const direct = $('[data-project-direct-request]');
+          showDirect = !showDirect;
+          direct.hidden = !showDirect;
+          try { sessionStorage.setItem(directKey, showDirect ? '1' : '0'); } catch {}
+          if (showDirect) {
+            direct.querySelector('details').open = true;
+            direct.querySelector('textarea').focus();
+          }
+        } } : null,
+        { label: '목표 · 설계 수정', icon: ico.edit || '', onClick: () => editProjectScope(p) },
+        { label: '프로젝트 검토 설정', onClick: () => projectReviewSettingsForm(fullProject) },
+        { label: 'Role 하네스', onClick: () => openProjectHarnessDrawer() },
+        { label: `누적 토큰 ${tokFmt(totalTok)}`, onClick: () => openProjectTokensDrawer(p) },
+        !current ? { label: p.autopilot ? '프로젝트 자동 진행 끄기' : '프로젝트 자동 진행 켜기', onClick: () => saveProject({ ...p, autopilot: !p.autopilot }).catch(error => toast(error.message, 5000, 'danger')) } : null,
+        { divider: true },
+        { label: 'Project 삭제', icon: ico.trash || '', tone: 'danger', onClick: () => removeProject(p, $('#projectMore')) },
+      ]);
+    };
+    if (projectTab === 'design') projectDesign(p);
+    else if (projectTab === 'versions') projectVersions(fullProject);
+    else if (projectTab === 'floorplan' && typeof projectFloorplan === 'function') projectFloorplan(p, gen);
+    else if (projectTab === 'git' && typeof projectGitView === 'function') projectGitView(p, gen);
+    else if (projectTab === 'refs' && typeof projectRefsView === 'function') projectRefsView(p, gen);
+    else if (projectTab === 'resources') projectResourcesView(fullProject);
+    else if (projectTab === 'terms') projectTerminals(p, gen);
+    else projectBoard(p);
+    if (state.sel.task) {
+      const task = p.tasks.find(item => item.id === state.sel.task);
+      delete state.sel.task;
+      if (task) openProjectTaskDrawer(p, task);
+    }
+    return fullProject;
+  };
+
+  // Instant SWR render when projects are already loaded (no blank "불러오는 중..." flash!)
+  const cachedList = Array.isArray(state.projects) && state.projects.length ? state.projects : null;
+  let paintedProject = null;
+  if (cachedList) {
+    paintedProject = renderWithList(cachedList);
+    // If fetched very recently (< 15s) and we already have the target project, skip redundant full refetch
+    if (paintedProject && (Date.now() - _projectsLastFetchedAt < 15_000)) return;
+  } else {
+    $('#view').innerHTML = '<div class="pj"><div class="empty">프로젝트를 불러오는 중…</div></div>';
+  }
+
+  try {
+    if (!_projectsFetchInflight) {
+      _projectsFetchInflight = api('/api/projects').finally(() => { _projectsFetchInflight = null; });
+    }
+    const r = await _projectsFetchInflight;
+    if (gen !== viewGen) return;
+    if (r.error) throw new Error(r.error);
+    _projectsLastFetchedAt = Date.now();
+    const projectList = r.projects;
+    const prevIds = (state.projects || []).map((x) => `${x.id}:${x.revision}`).join(',');
+    const nextIds = (projectList || []).map((x) => `${x.id}:${x.revision}`).join(',');
+    state.projects = projectList;
+    if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
+    if (r.harness) state.projectHarness = r.harness;
+    // Only re-render if we didn't paint from cache yet, or if the project data actually changed
+    if (!paintedProject || prevIds !== nextIds) {
+      renderWithList(projectList);
+    }
+  } catch (e) {
+    if (gen !== viewGen || paintedProject) return;
+    $('#view').innerHTML = `<div class="pj"><div class="pj-empty"><p role="alert">${esc(e.message)}</p><button id="projectRetry">다시 불러오기</button></div></div>`;
+    $('#projectRetry').onclick = () => openProject();
+  }
+}
+
+async function removeProject(p, button) {
+  const delMsg = document.documentElement.lang === 'en'
+    ? `Terminate dedicated CLI terminals for “${p.name}” and permanently delete linked CLI conversations? Running CLI jobs will stop; workspace files will be kept.`
+    : `“${p.name}”의 전용 CLI 터미널을 종료하고 Project와 연결된 원본 대화를 영구 삭제할까요? 진행 중인 CLI 작업은 중단됩니다. 작업 파일은 유지됩니다.`;
+  if (!confirm(delMsg)) return;
+  if (button) button.disabled = true;
+  try {
+    const r = await api('/api/projects', { method: 'DELETE', body: { id: p.id, revision: p.revision, stopRunning: true } });
+    if (r.error || !Number.isInteger(r.removed)) throw new Error(r.error || 'Project를 삭제할 수 없습니다.');
+    await Promise.all([refreshRecent(), refreshOverview(), typeof refreshProjects === 'function' ? refreshProjects() : Promise.resolve()]);
+    if (state.sel.kind === 'projects' && projectId === p.id) openProject('', 'design');
+    toast(`Project를 삭제했습니다. 원본 CLI 대화 ${r.removed}개를 삭제했습니다.`);
+  } catch (e) { toast(e.message, 5000, 'danger'); }
+  finally { if (button) button.disabled = false; }
+}

@@ -1,0 +1,237 @@
+'use strict';
+
+let slashPickerId = 0;
+
+function slashDraftToken(input) {
+  const value = input.value;
+  const end = input.selectionStart ?? value.length;
+  if (input.selectionEnd != null && input.selectionEnd !== end) return null;
+  const match = /(?:^|\s)\/([\p{L}\p{N}_.:-]*)$/u.exec(value.slice(0, end));
+  if (!match) return null;
+  const start = end - match[1].length - 1;
+  const inline = !!(value.slice(0, start).trim() || value.slice(end).trim());
+  return { query: match[1].toLowerCase(), start, end, inline };
+}
+
+// onCommand(command, kind): the composer turns a leading slash command into a badge (kind 'Hub' | 'CLI');
+// it is called with no command when the input holds none, so the composer can also handle @mentions.
+// canPick(): false while a command badge is already set, so the menu stays closed.
+function bindSlashPicker(input, getContext, submit, { showButton = true, onCommand = null, canPick = null } = {}) {
+  if (typeof slashCatalog !== 'function' || typeof runHubSlash !== 'function') return null;
+  const row = input.parentElement;
+  row.classList.add('slash-anchor');
+  const button = showButton ? document.createElement('button') : null;
+  if (button) {
+    button.type = 'button';
+    button.className = 'ghost btn-sm slash-trigger';
+    button.textContent = '/';
+    button.title = '명령어 열기';
+    button.setAttribute('aria-label', '명령어 열기');
+    button.setAttribute('aria-haspopup', 'listbox');
+    input.before(button);
+  }
+  const menu = document.createElement('div');
+  menu.className = 'slash-menu';
+  menu.id = `slash-menu-${++slashPickerId}`;
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', '명령어');
+  menu.hidden = true;
+  const controls = button ? [input, button] : [input];
+  for (const el of controls) {
+    el.setAttribute('aria-controls', menu.id);
+    el.setAttribute('aria-expanded', 'false');
+  }
+  input.setAttribute('aria-autocomplete', 'list');
+  row.append(menu);
+
+  let discoveryKey = '', loadedKey = '', discovered = [], choices = [], active = 0, pending = false, requestId = 0;
+  let openedByButton = false, composing = false;
+  const requestQuery = () => {
+    const { agent, term, sid } = getContext();
+    const query = new URLSearchParams({ agent });
+    if (term?.id) query.set('termId', term.id);
+    if (sid) query.set('sid', sid);
+    return String(query);
+  };
+  const catalog = () => slashCatalog(getContext().agent, requestQuery() === loadedKey ? discovered : []);
+  const show = visible => {
+    menu.hidden = !visible;
+    for (const el of controls) el.setAttribute('aria-expanded', String(visible));
+    if (!visible) input.removeAttribute('aria-activedescendant');
+  };
+  const close = () => { discoveryKey = ''; openedByButton = false; show(false); };
+  const setActive = (index, scroll = false) => {
+    active = index;
+    for (const [i, el] of [...menu.querySelectorAll('[role=option]')].entries()) {
+      el.setAttribute('aria-selected', String(i === index));
+    }
+    const selected = menu.querySelector('[aria-selected=true]');
+    if (selected) input.setAttribute('aria-activedescendant', selected.id);
+    else input.removeAttribute('aria-activedescendant');
+    if (scroll) selected?.scrollIntoView({ block: 'nearest' });
+  };
+  const render = () => {
+    const query = openedByButton ? '' : slashDraftToken(input)?.query;
+    if (query === undefined || document.activeElement !== input || composing) return show(false);
+    const pickMode = canPick ? canPick() : true;
+    if (!pickMode) return show(false);
+    const onlyComposable = pickMode === 'composable';
+    const matches = item => (!onlyComposable || (typeof isComposableSlash === 'function' && isComposableSlash(item)))
+      && [item.command.slice(1), ...(item.aliases || []), item.description || '']
+        .some(text => text.toLowerCase().includes(query));
+    choices = catalog().filter(matches).sort((a, b) => {
+      if (a.hub !== b.hub) return a.hub ? -1 : 1;
+      return Number(b.command.slice(1).toLowerCase().startsWith(query)) - Number(a.command.slice(1).toLowerCase().startsWith(query));
+    });
+    if (!choices.length) return show(false);
+    const { agent } = getContext();
+    menu.innerHTML = choices.map((entry, i) => {
+      const heading = i === 0 || choices[i - 1].hub !== entry.hub
+        ? `<div class="slash-group" aria-hidden="true">${entry.hub ? 'Hub' : esc(providerName(agent))}</div>` : '';
+      return `${heading}<div role="option" id="${menu.id}-${i}" data-index="${i}" class="slash-option">
+        <strong>${esc(entry.command)}</strong><span>${esc(entry.description || '')}</span>${entry.tui ? '<small>TUI</small>' : entry.customSnippet ? '<small>스니펫</small>' : ''}
+      </div>`;
+    }).join('');
+    show(true);
+    const exact = choices.findIndex(entry => entry === hubSlashEntry(query) || entry.command.slice(1).toLowerCase() === query);
+    setActive(Math.max(0, exact), exact > 0);
+  };
+  const load = () => {
+    if (!Object.hasOwn(nativeSlashCommands, getContext().agent)) return;
+    const signature = requestQuery();
+    if (signature === discoveryKey) return;
+    discoveryKey = signature;
+    loadedKey = '';
+    const request = ++requestId;
+    api('/api/slash-commands?' + signature, { requireOk: true }).then(result => {
+      if (request !== requestId || signature !== discoveryKey || !input.isConnected) return;
+      loadedKey = signature;
+      discovered = result.commands || [];
+      if (!menu.hidden) render();
+    }).catch(() => { if (request === requestId && signature === discoveryKey) discoveryKey = ''; });
+  };
+  const choose = (index, complete = false) => {
+    const entry = choices[index];
+    if (!entry) return;
+    const token = openedByButton ? null : slashDraftToken(input);
+    close();
+    input.focus();
+    if (entry.command === '/goal' && getContext().agent === 'codex' && onCommand) {
+      const objective = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trim() : input.value.trim();
+      input.value = `/goal ${objective}`;
+      onCommand('/goal', 'CLI');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    if (token?.inline) {
+      const insertText = entry.snippet || entry.command;
+      const space = /\s/.test(input.value.charAt(token.end)) ? '' : ' ';
+      input.setRangeText(insertText + space, token.start, token.end, 'end');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      close();
+      return;
+    }
+    if (entry.snippet) {
+      const rest = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trim() : input.value.trim();
+      input.value = [entry.snippet, rest].filter(Boolean).join(' ');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!complete && !rest) submit();
+      return;
+    }
+    const pickMode = canPick ? canPick() : true;
+    if (pickMode === 'composable' && onCommand && typeof isComposableSlash === 'function' && isComposableSlash(entry)) {
+      const rest = token ? (input.value.slice(0, token.start) + input.value.slice(token.end)).trimStart() : input.value.trimStart();
+      input.value = `${entry.command} ${rest}`;
+      onCommand(entry.command, entry.hub ? 'Hub' : 'CLI');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    input.value = entry.command + (complete || entry.takesArgs ? ' ' : '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!complete && !entry.takesArgs) submit();
+  };
+  input.addEventListener('input', () => {
+    if (composing) return;
+    if (!slashDraftToken(input)) return close();
+    load();
+    openedByButton = false;
+    render();
+  });
+  input.addEventListener('compositionstart', () => { composing = true; show(false); });
+  input.addEventListener('compositionend', () => {
+    composing = false;
+    if (slashDraftToken(input)) { load(); render(); }
+  });
+  input.addEventListener('blur', close);
+  button?.addEventListener('pointerdown', event => event.preventDefault());
+  button?.addEventListener('click', () => {
+    if (!menu.hidden) return close();
+    input.focus();
+    if (!input.value) {
+      input.value = '/';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    openedByButton = true;
+    load();
+    render();
+  });
+  menu.addEventListener('pointerdown', event => event.preventDefault());
+  menu.addEventListener('click', event => {
+    const item = event.target.closest('[data-index]');
+    if (item) choose(Number(item.dataset.index));
+  });
+  input.addEventListener('keydown', event => {
+    if ((composing || event.isComposing || event.keyCode === 229)
+        && event.code === 'Enter' && slashDraftToken(input)) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (menu.hidden || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const { key } = event;
+    if (!['ArrowDown', 'ArrowUp', 'Escape', 'Enter', 'Tab'].includes(key)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat && key === 'Enter') return;
+    if (key === 'Escape') close();
+    else if (key === 'Tab' || key === 'Enter') choose(active, key === 'Tab');
+    else setActive((active + (key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length, true);
+  }, true);
+  return {
+    // called by the composer on input and refresh: report the leading slash command (if any) to onCommand
+    syncCommand() {
+      if (!onCommand || composing) return;
+      const raw = input.value.trimStart();
+      const parsed = /[\r\n\t]/.test(raw.split(/\s/)[0] || '') ? null : slashInput(raw);
+      let command, kind;
+      if (parsed) {
+        const token = raw.split(/\s/)[0];
+        if (hubSlashEntry(parsed.key)) { command = token; kind = 'Hub'; }
+        else if (catalog().some(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key)) { command = token; kind = 'CLI'; }
+      }
+      onCommand(command, kind);
+    },
+    native: value => nativeSlashEntry(value, catalog()),
+    // getValue/clear let the composer pass the full draft (command badge + text) and clear both
+    dispatch(getValue = () => input.value, clear = null) {
+      const value = getValue();
+      const parsed = slashInput(value);
+      const entry = parsed && hubSlashEntry(parsed.key);
+      if (!entry) return false;
+      if (pending) return true;
+      close();
+      pending = true;
+      const current = () => input.isConnected && getValue() === value;
+      const ctx = getContext();
+      Promise.resolve().then(() => {
+        if (current()) return runHubSlash(entry, parsed.args, ctx, current);
+      }).then(() => {
+        if (!current()) return;
+        if (clear) clear(); else input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }).catch(error => toast(error.message, 5000, 'danger')).finally(() => { pending = false; });
+      return true;
+    },
+    close,
+  };
+}

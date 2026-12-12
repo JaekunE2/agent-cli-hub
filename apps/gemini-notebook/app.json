@@ -1,0 +1,24 @@
+{
+  "id": "gemini-notebook",
+  "name": "Gemini Notebook",
+  "version": "1.0.0",
+  "description": "Google 공식 Gemini Notebook MCP(notebook.googleapis.com/mcp)에 연결해 노트북 목록, 소스 현황 및 타입 분포를 한눈에 가시화하고 새 노트북·소스를 추가합니다.",
+  "usage": "내 앱에서 실행하면 OAuth Refresh Token으로 자동 인증해 내 NotebookLM(Gemini Notebook) 목록과 소스를 실시간 조회·가시화합니다.",
+  "type": "url",
+  "sidebar": true,
+  "entryUrl": "http://127.0.0.1:{{GEMINI_NOTEBOOK_PORT}}/",
+  "healthPath": "/health",
+  "requires": { "ccd": ">=1.0.0" },
+  "store": {
+    "category": "에이전트·자동화",
+    "tagline": "공식 Gemini Notebook MCP 연동 · 노트북/소스 가시화"
+  },
+  "settings": [
+    { "key": "GEMINI_NOTEBOOK_PORT", "type": "text", "label": "앱 포트", "default": "4788" },
+    { "key": "GEMINI_NOTEBOOK_PROJECT", "type": "text", "label": "GCP 프로젝트 ID", "default": "cli-hub-515601" }
+  ],
+  "actions": [
+    { "id": "start", "label": "앱 시작", "kind": "command", "cmd": "node launch.js" },
+    { "id": "stop", "label": "앱 중지", "kind": "command", "cmd": "node stop.js" }
+  ]
+}

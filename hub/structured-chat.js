@@ -1,0 +1,345 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { readJsonSafe, writeJsonAtomic } = require('./vault-formats');
+const { providers, agents } = require('./structured-providers');
+const { levels } = require('./local-llm-servers');
+const { normalizeLocalFolders } = require('./structured-local-folders');
+const { imageReferences } = require('./structured-local-images');
+const { formatMessageQuote } = require('./structured-message-quote');
+const { publishStructuredReply } = require('./project-structured-reply');
+const { beginReplyChanges, requestPattern } = require('./project-reply-changes');
+
+const validId = id => typeof id === 'string' && /^chat-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+const busyStatuses = new Set(['working', 'waiting', 'stopping']);
+const visibleTools = tools => tools?.filter((tool, index) => tool.outcome === 'failed' || index >= tools.length - 10);
+
+function createStructuredChat(hub, service = providers(hub)) {
+  const dir = path.join(hub.baseDir, 'data', 'structured-chat');
+  const file = id => path.join(dir, id + '.json');
+  const active = new Map();
+  const listeners = new Map();
+  let summaries;
+  const nativeIds = new Map();
+  const save = chat => {
+    writeJsonAtomic(file(chat.id), chat);
+    summaries?.set(chat.id, summary(chat));
+    if (chat.nativeId) nativeIds.set(chat.id, chat.nativeId);
+  };
+  const load = id => validId(id) ? active.get(id)?.chat || readJsonSafe(file(id), null) : null;
+  const summary = ({ id, title, agent, account, cwd, updatedAt, group, serverId, status, branch, pendingQuestions }) => ({
+    id, title, agent, account, cwd, updatedAt, group, serverId,
+    ...(pendingQuestions?.[0] && { pendingQuestionId: pendingQuestions[0].id }),
+    status: busyStatuses.has(status) && !active.has(id) ? 'uncertain' : status, ...(branch ? { branch } : {}),
+  });
+  const view = chat => ({
+    ...summary(chat), messages: chat.messages, revision: chat.messages.length, messageReferences: true,
+    effort: chat.effort, workspaceDirs: chat.workspaceDirs || [], fullFolderAccess: chat.fullFolderAccess === true, phase: active.get(chat.id)?.phase || '',
+    queue: chat.queue?.map(({ id, text }) => ({ id, text })),
+    tools: visibleTools(active.get(chat.id)?.tools), toolCount: active.get(chat.id)?.tools?.length || 0,
+    toolFinished: active.get(chat.id)?.toolFinished || 0, toolSeq: active.get(chat.id)?.toolSeq || 0,
+    error: chat.error, partial: active.get(chat.id)?.text || '',
+    prompt: active.get(chat.id)?.prompt?.view || (!active.has(chat.id) ? chat.pendingQuestions?.[0] : undefined),
+  });
+  function subscribe(id, listener) {
+    const group = listeners.get(id) || new Set();
+    listeners.set(id, group);
+    group.add(listener);
+    return () => {
+      group.delete(listener);
+      if (!group.size) listeners.delete(id);
+    };
+  }
+  function publish(chat) {
+    for (const listener of listeners.get(chat.id) || []) listener(chat);
+  }
+  function list(agent, group) {
+    if (!summaries) {
+      const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      const saved = names.filter(name => name.endsWith('.json')).map(name => load(name.slice(0, -5))).filter(Boolean);
+      for (const chat of saved) if (chat.nativeId) nativeIds.set(chat.id, chat.nativeId);
+      summaries = new Map(saved.map(chat => [chat.id, summary(chat)]));
+    }
+    return [...summaries.values()].filter(chat => (!agent || chat.agent === agent) && (group == null || chat.group === group))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  function create({ cwd = '', agent, account, group = '', serverId = 'default', effort }, source) {
+    if (agent === 'local' && (typeof serverId !== 'string' || !serverId)) throw new Error('서버와 모델을 확인하세요.');
+    if (!Object.hasOwn(agents, agent) || !service.accounts(agent, serverId).some(entry => entry.id === account)) {
+      throw new Error('실행 계정을 선택하세요.');
+    }
+    if (typeof cwd !== 'string' || (cwd && !path.isAbsolute(cwd))) throw new Error('작업 폴더의 절대 경로를 입력하세요.');
+    if (agent === 'local' && !cwd) throw new Error('로컬 LLM이 작업할 폴더를 선택하세요.');
+    cwd ||= os.homedir();
+    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('작업 폴더를 찾을 수 없습니다.');
+    if (typeof group !== 'string' || group.length > 200) throw new Error('세션 그룹을 확인하세요.');
+    const chat = { id: 'chat-' + randomUUID(), cwd: fs.realpathSync(cwd), agent, account, group,
+      title: source?.title || '', messages: source?.messages || [], status: 'idle',
+      ...(source?.branch ? { branch: source.branch, effort: source.effort, workspaceDirs: source.workspaceDirs, fullFolderAccess: source.fullFolderAccess } : {}), updatedAt: Date.now(),
+      ...(agent === 'local' ? { serverId, ...(effort ? { effort } : {}) } : {}),
+      ...(agent === 'claude' && source?.projectModel ? { model: source.projectModel } : {}),
+      ...(agent === 'claude' && source?.projectEffort ? { effort: source.projectEffort } : {}) };
+    save(chat);
+    return view(chat);
+  }
+  function actions(run) {
+    const { chat } = run;
+    return {
+      nativeId(id) { if (typeof id === 'string' && id && chat.nativeId !== id) { chat.nativeId = id; save(chat); } },
+      delta(text) {
+        if (typeof text !== 'string' || !text || run.text.length >= 300_000) return;
+        run.text += text.slice(0, 300_000 - run.text.length);
+        publish(chat);
+      },
+      fallbackText(text) {
+        if (!run.text && typeof text === 'string') {
+          run.text = text.slice(0, 300_000);
+          publish(chat);
+        }
+      },
+      fileResults(results) { run.fileResults = results; },
+      finishText(text) { run.finalText = text.slice(0, 300_000); },
+      tool(name, outcome, reason, detail) {
+        if (run.stopping) return;
+        run.toolSeq = (run.toolSeq || 0) + 1;
+        run.tools ||= [];
+        if (outcome === 'running') {
+          run.tools.push({ name, outcome });
+        } else if (run.tools.at(-1)?.name === name && run.tools.at(-1)?.outcome === 'running') {
+          run.tools[run.tools.length - 1] = { name, outcome, ...(reason ? { reason } : {}), ...(detail ? { detail } : {}) };
+          run.toolFinished = (run.toolFinished || 0) + 1;
+        }
+        publish(chat);
+      },
+      phase(value) { if (run.phase !== value && !run.stopping) { run.phase = value; publish(chat); } },
+      questions(item) {
+        if (run.stopping || chat.agent !== 'codex' || typeof item.id !== 'string' || !Array.isArray(item.questions)) return;
+        for (const [index, question] of item.questions.slice(0, 10).entries()) {
+          if (typeof question?.title !== 'string' || !question.title.trim()) continue;
+          const id = `codex-question:${item.id.slice(0, 180)}:${index}`;
+          if (chat.pendingQuestions?.some(row => row.id === id) || chat.messages.some(row => row.origin === id)) continue;
+          const suggestions = (Array.isArray(question.options) ? question.options : [])
+            .filter(value => typeof value === 'string' && value.trim()).slice(0, 12)
+            .map(value => ({ label: value.slice(0, 300), value: value.slice(0, 1000) }));
+          chat.pendingQuestions ||= [];
+          chat.pendingQuestions.push({ id, title: question.title.slice(0, 2000), buttons: [], suggestions, persisted: true });
+        }
+        save(chat);
+        publish(chat);
+      },
+      stopped: () => run.stopping,
+      onStop(fn) { run.stop = fn; if (run.stopping) stop(chat); },
+      ask(title, buttons, fallback, suggestions, secret = false) {
+        if (run.stopping || run.prompt || (!buttons.length && !suggestions)) return Promise.resolve(fallback);
+        return new Promise(resolve => {
+          run.prompt = { fallback, resolve, view: { id: randomUUID(), title: String(title || '').slice(0, 2000), buttons,
+            ...(suggestions ? { suggestions, secret } : {}) } };
+          chat.status = 'waiting';
+          publish(chat);
+        });
+      },
+    };
+  }
+  function prepare(chat, { text, effort, imagePaths, quote }) {
+    if (typeof text !== 'string' || text.length > 100_000) throw new Error('1~100,000자의 메시지를 입력하세요.');
+    const images = chat.agent === 'local' ? imageReferences(chat.cwd, hub.baseDir, text, imagePaths) : [];
+    if (!text.trim() && !images.length) throw new Error('1~100,000자의 메시지를 입력하세요.');
+    if (chat.agent === 'local' && effort !== undefined && effort !== 'auto' && !levels.includes(effort)) {
+      throw new Error('모델의 추론 설정을 확인하세요.');
+    }
+    let reference;
+    if (quote != null) {
+      const index = quote.id ? chat.messages.findIndex(message => message.id === quote.id) : quote.index;
+      const source = Number.isSafeInteger(index) && chat.messages[index];
+      if (!source || typeof quote.text !== 'string' || !quote.text.trim() || Array.from(quote.text).length > 2400) {
+        throw new Error('참조할 메시지 또는 선택 범위를 다시 확인하세요.');
+      }
+      reference = { index, text: quote.text, ...(source.id ? { id: source.id } : {}) };
+    }
+    return { text: text.trim() ? text : '첨부한 이미지를 설명해 주세요.', effort, imagePaths: images, ...(reference ? { quote: reference } : {}) };
+  }
+  function send(chat, input, origin) {
+    const { revision } = input;
+    if (active.has(chat.id)) throw new Error('이미 작업 중입니다.');
+    if (!fs.existsSync(file(chat.id))) throw new Error('구조화 채팅을 찾을 수 없습니다.');
+    if (revision !== chat.messages.length) throw new Error('대화가 갱신됐습니다. 다시 확인하세요.');
+    const { text, effort, imagePaths: images, quote } = prepare(chat, input);
+    const prompt = quote ? formatMessageQuote(text, quote) : text;
+    const model = chat.agent === 'local' ? chat.account : undefined;
+    if (chat.agent === 'local' && effort !== undefined) chat.effort = effort;
+    chat.title ||= text.trim().split('\n')[0].slice(0, 100);
+    const message = { id: randomUUID(), role: 'user', text, ...(quote ? { quote } : {}), ...(chat.agent === 'local' ? { ts: Date.now() } : {}),
+      ...(images.length ? { imagePaths: images } : {}), ...(origin ? { origin } : {}) };
+    chat.messages.push(message);
+    Object.assign(chat, { status: 'working', error: '', updatedAt: Date.now() });
+    const run = { chat, text: '', stopping: false };
+    save(chat);
+    active.set(chat.id, run);
+    summaries?.set(chat.id, summary(chat));
+    publish(chat);
+    publishStructuredReply(hub, chat.id, origin, 'accepted');
+    const requestId = origin?.startsWith('card-reply:') && origin.split(':').at(-1);
+    let capture;
+    run.done = Promise.resolve().then(async () => {
+      if (requestPattern.test(requestId || '')) capture = await beginReplyChanges(hub, chat.cwd, requestId);
+      if (run.stopping) return 'stopped';
+      return service.run(chat, prompt, actions(run));
+    }).then(status => {
+      chat.status = status === 'stopped' ? 'stopped' : 'done';
+    }, error => {
+      chat.status = 'failed';
+      chat.error = String(error?.message || '에이전트가 작업을 완료하지 못했습니다.').slice(0, 1200);
+    }).finally(async () => {
+      run.prompt?.resolve(run.prompt.fallback);
+      const text = run.finalText ?? run.text;
+      const modelError = chat.agent === 'local' && chat.status === 'failed' ? chat.error : '';
+      const finalStatus = chat.status;
+      if (capture) chat.status = run.stopping ? 'stopping' : 'working';
+      const changes = finalStatus === 'done' && text?.trim() ? await capture?.finish() : null;
+      capture?.release();
+      chat.status = run.stopping ? 'stopped' : finalStatus;
+      if (text || run.fileResults?.length || run.tools?.length || modelError) chat.messages.push({
+        id: randomUUID(), role: 'assistant', text, ...(chat.agent === 'local' ? { ts: Date.now(), model } : {}),
+        ...(modelError ? { error: modelError } : {}), ...(run.fileResults ? { fileResults: run.fileResults } : {}),
+        ...(origin?.startsWith('schedule:') && { scheduleOutcome: chat.status }),
+        ...(requestId && { cardReply: { origin, sessionId: chat.id, changes } }),
+        ...(run.tools?.length ? { tools: run.tools.map(tool => tool.outcome === 'running' ? { ...tool, outcome: 'stopped' } : tool) } : {}),
+      });
+      chat.updatedAt = Date.now();
+      active.delete(chat.id);
+      const statusOfReply = chat.status === 'done' ? 'accepted' : 'failed';
+      if (statusOfReply === 'failed' && origin?.startsWith('card-reply:')) {
+        message.cardReplyError = chat.error || '실행이 중단됐습니다.';
+      }
+      try {
+        save(chat);
+        if (chat.status === 'done' && chat.queue?.length && !chat.pendingQuestions?.length) startQueued(chat);
+      } finally {
+        publish(chat);
+        publishStructuredReply(hub, chat.id, origin, statusOfReply);
+      }
+    });
+    run.done.catch(() => {});
+    return view(chat);
+  }
+  function startQueued(chat) {
+    if (active.has(chat.id) || !chat.queue?.length) return view(chat);
+    const next = chat.queue.shift();
+    try { return send(chat, { ...next, revision: chat.messages.length }, next.origin); }
+    catch (error) { chat.queue.unshift(next); throw error; }
+  }
+  function queue(id, input, origin) {
+    const chat = load(id);
+    if (chat?.agent !== 'local') throw new Error('로컬 LLM 대화를 찾을 수 없습니다.');
+    chat.queue ||= [];
+    if (input.action === 'queue-remove') {
+      chat.queue = chat.queue.filter(item => item.id !== input.queueId);
+    } else if (input.action === 'queue-resume') {
+      return startQueued(chat);
+    } else {
+      if (!active.has(id) && !chat.queue.length) return send(chat, { ...input, revision: chat.messages.length }, origin);
+      if (chat.queue.length >= 10) throw new Error('대기 메시지는 최대 10개까지 추가할 수 있습니다.');
+      chat.queue.push({ id: randomUUID(), ...prepare(chat, input), ...(origin && { origin }) });
+    }
+    save(chat);
+    publish(chat);
+    publishStructuredReply(hub, chat.id, origin, 'queued');
+    return view(chat);
+  }
+  function fork(chat, { action, index, revision, text }) {
+    if (chat.agent !== 'local') throw new Error('로컬 LLM 대화만 분기할 수 있습니다.');
+    if (revision !== chat.messages.length || !Number.isSafeInteger(index) || index < 0 || index >= revision) {
+      throw new Error('대화가 갱신됐습니다. 분기할 메시지를 다시 선택하세요.');
+    }
+    const edited = action === 'fork-replay';
+    const message = chat.messages[index];
+    if (edited && message.role !== 'user') throw new Error('사용자 메시지를 선택하세요.');
+    const prompt = edited ? prepare(chat, { text, effort: chat.effort, imagePaths: message.imagePaths, quote: message.quote }) : null;
+    const branch = { isBranch: true, parentSessionId: chat.id, rootSessionId: chat.branch?.rootSessionId || chat.id,
+      parentTitle: chat.title, atIndex: index, ...(edited ? { editedText: prompt.text.slice(0, 140) } : {}) };
+    const source = { title: '분기 · ' + (chat.title || '로컬 LLM 대화').slice(0, 90),
+      messages: structuredClone(chat.messages.slice(0, edited ? index : index + 1)), effort: chat.effort, workspaceDirs: chat.workspaceDirs, fullFolderAccess: chat.fullFolderAccess, branch };
+    const result = create(chat, source);
+    if (!edited) return result;
+    try { return send(load(result.id), { ...prompt, revision: index }); }
+    catch (error) { removeLocal(result.id); throw error; }
+  }
+  function configure(id, { revision, serverId, account, effort, workspaceDirs, fullFolderAccess }) {
+    const chat = load(id);
+    if (chat?.agent !== 'local') throw new Error('로컬 LLM 대화를 찾을 수 없습니다.');
+    if (active.has(id)) throw new Error('이미 작업 중입니다.');
+    if (chat.queue?.length) throw new Error('실행 설정을 변경하기 전에 대기 메시지를 처리하거나 취소하세요.');
+    if (revision !== chat.messages.length) throw new Error('대화가 갱신됐습니다. 다시 확인하세요.');
+    if (fullFolderAccess !== undefined && typeof fullFolderAccess !== 'boolean') throw new Error('전체 폴더 접근 설정을 확인하세요.');
+    if (workspaceDirs !== undefined) chat.workspaceDirs = normalizeLocalFolders(workspaceDirs, chat.cwd);
+    Object.assign(chat, { serverId, account, effort, ...(fullFolderAccess !== undefined ? { fullFolderAccess } : {}) });
+    save(chat);
+    return view(chat);
+  }
+  function answer(chat, { promptId, value }) {
+    const run = active.get(chat.id), prompt = run?.prompt;
+    if (typeof promptId === 'string' && promptId.startsWith('codex-question:')) {
+      if (chat.messages.some(message => message.origin === promptId)) return view(chat);
+      if (run) throw new Error('현재 작업이 끝난 뒤 질문에 답할 수 있습니다.');
+      const question = chat.pendingQuestions?.find(row => row.id === promptId);
+      if (!question || typeof value !== 'string' || !value.trim() || value.length > 10_000) {
+        throw new Error('질문 또는 답변을 확인하세요.');
+      }
+      const pending = chat.pendingQuestions;
+      const checkpoint = { messages: [...chat.messages], status: chat.status, error: chat.error, updatedAt: chat.updatedAt };
+      chat.pendingQuestions = pending.filter(row => row.id !== promptId);
+      try {
+        return send(chat, { revision: chat.messages.length, text: `질문: ${question.title}\n답변: ${value.trim()}` }, promptId);
+      } catch (error) {
+        Object.assign(chat, checkpoint, { pendingQuestions: pending });
+        throw error;
+      }
+    }
+    if (!prompt || prompt.view.id !== promptId) throw new Error('이미 처리된 요청입니다.');
+    const { buttons, suggestions } = prompt.view;
+    if (typeof value !== 'string' || value.length > 10_000 ||
+      (buttons.length && !buttons.some(button => button.value === value)) || (!buttons.length && !suggestions)) {
+      throw new Error('답변 값을 확인하세요.');
+    }
+    run.prompt = null;
+    chat.status = 'working';
+    prompt.resolve(value);
+    publish(chat);
+    return view(chat);
+  }
+  function stop(chat) {
+    const run = active.get(chat.id);
+    if (!run) return view(chat);
+    run.stopping = true;
+    chat.status = 'stopping';
+    run.prompt?.resolve(run.prompt.fallback);
+    run.prompt = null;
+    if (run.stop) {
+      const abort = run.stop;
+      run.stop = null;
+      Promise.resolve().then(abort).catch(() => {});
+    }
+    publish(chat);
+    return view(chat);
+  }
+  function removeLocal(id) {
+    const chat = load(id);
+    if (chat?.agent !== 'local') return 'missing';
+    if (active.has(id)) return 'busy';
+    fs.unlinkSync(file(id));
+    summaries?.delete(id);
+    nativeIds.delete(id);
+    return 'removed';
+  }
+  return { create, load, list, view, send, queue, fork, configure, answer, stop, subscribe, removeLocal, accounts: service.accounts, localAvailable: service.localAvailable,
+    activeStates: () => Object.fromEntries([...active].map(([id, run]) => [id, run.chat.status])),
+    completedChats: since => list().filter(chat => chat.updatedAt > since && ['done', 'failed', 'stopped'].includes(chat.status)),
+    activeChats: () => [...active.values()].map(({ chat }) => ({ ...summary(chat), status: chat.status })),
+    wait: id => active.get(id)?.done,
+    nativeIds: () => { if (!summaries) list(); return new Set(nativeIds.values()); } };
+}
+
+module.exports = { createStructuredChat, validId };

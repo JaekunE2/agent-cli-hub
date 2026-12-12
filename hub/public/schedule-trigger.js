@@ -1,0 +1,158 @@
+function scheduleTriggerFields() {
+  const days = [['1', '월'], ['2', '화'], ['3', '수'], ['4', '목'], ['5', '금'], ['6', '토'], ['0', '일']];
+  return `<fieldset><legend>실행 주기</legend>
+    <div class="sch-grid-2">
+      <label>주기 유형 <select name="kind"><option value="interval">간격 반복</option><option value="cron">특정 요일 · 시각 (Cron)</option></select></label>
+      <label>빠른 프리셋 <select name="preset">
+        <option value="">직접 입력</option>
+        <option data-kind="interval" value="5">5분마다</option>
+        <option data-kind="interval" value="15">15분마다</option>
+        <option data-kind="interval" value="30">30분마다</option>
+        <option data-kind="interval" value="60">매시간 (60분)</option>
+        <option data-kind="interval" value="360">6시간마다</option>
+        <option data-kind="interval" value="1440">매일 (24시간마다)</option>
+        <option data-kind="cron" value="0 9 * * *">매일 09:00</option>
+        <option data-kind="cron" value="0 9 * * 1-5">평일 09:00</option>
+        <option data-kind="cron" value="0 9,18 * * 1-5">평일 09:00 · 18:00</option>
+        <option data-kind="cron" value="0 9 * * 0,6">주말 09:00</option>
+        <option data-kind="cron" value="0 18 * * 1-5">평일 18:00</option>
+        <option data-kind="cron" value="0 9 * * 1">매주 월요일 09:00</option>
+        <option data-kind="cron" value="0 9 1 * *">매월 1일 09:00</option>
+      </select></label>
+    </div>
+    <div class="sch-visual-builder" data-sch-cron-builder hidden>
+      <div class="sch-visual-row">
+        <span class="sch-help" style="font-weight:600">간편 설정</span>
+        <label>시 <input name="clockHour" type="number" min="0" max="23" required></label>
+        <label>분 <input name="clockMinute" type="number" min="0" max="59" required></label>
+        <div class="sch-weekdays" role="group" aria-label="실행 요일">
+          ${days.map(([v, l]) => `<button type="button" class="sch-day-chip" data-sch-dow="${v}" aria-pressed="false">${l}</button>`).join('')}
+        </div>
+      </div>
+      <p class="sch-help">시각과 요일을 고르면 아래 Cron 식이 자동으로 채워집니다. 요일을 모두 해제하면 매일 실행됩니다.</p>
+    </div>
+    <input name="everyMinutes" type="hidden">
+    <div class="sch-grid-2" data-sch-interval>
+      <label>반복 간격 (시간) <input name="intervalHours" type="number" min="0" max="168" required></label>
+      <label>반복 간격 (분) <input name="intervalMinutes" type="number" min="0" max="59" required></label>
+    </div>
+    <div class="sch-grid-2">
+      <label>Cron <input name="expression" placeholder="0 9 * * 1-5" required></label>
+      <label>시간대 (IANA) <input name="timeZone" list="schTzList" placeholder="Asia/Seoul" required></label>
+      <datalist id="schTzList">
+        <option value="Asia/Seoul"><option value="UTC"><option value="Asia/Tokyo">
+        <option value="America/New_York"><option value="America/Los_Angeles"><option value="Europe/London">
+      </datalist>
+    </div>
+    <div class="sch-preview-row">
+      <button type="button" class="btn-sm" name="preview">다음 실행 미리보기</button>
+    </div>
+    <div role="status" data-schedule-preview></div>
+  </fieldset>`;
+}
+
+function bindScheduleTrigger(form, existing) {
+  const { kind, everyMinutes, intervalHours, intervalMinutes, clockHour, clockMinute, expression, timeZone, preset, preview } = form.elements;
+  const output = $('[data-schedule-preview]', form);
+  const builder = $('[data-sch-cron-builder]', form);
+  const intervalInputs = $('[data-sch-interval]', form);
+  const dowBtns = [...form.querySelectorAll('[data-sch-dow]')];
+  kind.value = existing?.kind || 'interval';
+  const setIntervalFields = value => {
+    intervalHours.value = Math.floor(value / 60);
+    intervalMinutes.value = value % 60;
+    intervalMinutes.setCustomValidity('');
+    everyMinutes.value = value;
+  };
+  setIntervalFields(existing?.everyMinutes ?? 60);
+  expression.value = existing?.expression ?? '0 9 * * *';
+  timeZone.value = existing?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+  let generation = 0;
+
+  const read = () => kind.value === 'interval'
+    ? { kind: 'interval', everyMinutes: Number(everyMinutes.value) }
+    : { kind: 'cron', expression: expression.value.trim(), timeZone: timeZone.value.trim() };
+
+  const syncBuilderFromCron = () => {
+    const parts = expression.value.trim().split(/\s+/);
+    const simple = parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1]) && parts[2] === '*' && parts[3] === '*'
+      && /^(?:\*|1-5|[0-6](?:,[0-6])*)$/.test(parts[4]);
+    if (builder) builder.hidden = !simple;
+    clockHour.disabled = clockMinute.disabled = !simple;
+    if (!simple) return;
+    clockHour.value = Number(parts[1]);
+    clockMinute.value = Number(parts[0]);
+    const dow = parts[4];
+    const active = new Set();
+    if (dow === '1-5') ['1', '2', '3', '4', '5'].forEach(d => active.add(d));
+    else if (dow !== '*') dow.split(',').forEach(d => active.add(d.trim()));
+    for (const b of dowBtns) {
+      const on = active.has(b.dataset.schDow);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  };
+  const applyBuilderToCron = () => {
+    if (!clockHour.checkValidity() || !clockMinute.checkValidity()) return;
+    const selected = dowBtns.filter(b => b.classList.contains('on')).map(b => b.dataset.schDow);
+    const dowExpr = !selected.length || selected.length === 7 ? '*'
+      : selected.join(',') === '1,2,3,4,5' ? '1-5' : selected.join(',');
+    expression.value = `${clockMinute.valueAsNumber} ${clockHour.valueAsNumber} * * ${dowExpr}`;
+    sync();
+  };
+  clockHour.onchange = clockMinute.onchange = applyBuilderToCron;
+  for (const b of dowBtns) {
+    b.onclick = () => {
+      const next = !b.classList.contains('on');
+      b.classList.toggle('on', next);
+      b.setAttribute('aria-pressed', String(next));
+      applyBuilderToCron();
+    };
+  }
+
+  function sync() {
+    generation++;
+    output.replaceChildren();
+    const interval = kind.value === 'interval';
+    intervalInputs.hidden = !interval;
+    intervalHours.disabled = intervalMinutes.disabled = !interval;
+    if (interval && builder) builder.hidden = clockHour.disabled = clockMinute.disabled = true;
+    for (const input of [expression, timeZone]) {
+      input.disabled = interval;
+      input.closest('label').hidden = input.disabled;
+    }
+    const value = kind.value === 'interval' ? everyMinutes.value : expression.value;
+    preset.value = [...preset.options].some(option => option.dataset.kind === kind.value && option.value === value) ? value : '';
+    if (kind.value === 'cron') syncBuilderFromCron();
+  }
+  kind.onchange = sync;
+  expression.oninput = timeZone.oninput = sync;
+  intervalHours.oninput = intervalMinutes.oninput = () => {
+    const total = intervalHours.valueAsNumber * 60 + intervalMinutes.valueAsNumber;
+    intervalMinutes.setCustomValidity(Number.isFinite(total) && (total < 1 || total > 10080)
+      ? '반복 간격은 1분에서 168시간 사이로 입력하세요.' : '');
+    everyMinutes.value = Number.isFinite(total) ? total : '';
+    sync();
+  };
+  preset.onchange = () => {
+    if (!preset.value) return (kind.value === 'interval' ? intervalHours : expression).focus();
+    const value = preset.value;
+    kind.value = preset.selectedOptions[0].dataset.kind;
+    if (kind.value === 'interval') setIntervalFields(Number(value));
+    else expression.value = value;
+    sync();
+  };
+  preview.onclick = async () => {
+    if (![intervalHours, intervalMinutes, clockHour, clockMinute, expression, timeZone].every(input => input.reportValidity())) return;
+    const current = ++generation;
+    output.textContent = '미리보기 불러오는 중…';
+    try {
+      const result = await scheduleRequest('/preview', { method: 'POST', body: { trigger: read() } });
+      if (current === generation) output.innerHTML = `<ol class="sch-preview-list">${result.nextRunAts.map(value => `<li>${esc(scheduleDate(value))}</li>`).join('')}</ol>`;
+    } catch (cause) {
+      if (current === generation) output.textContent = cause.message;
+    }
+  };
+  sync();
+  return { original: read(), read };
+}

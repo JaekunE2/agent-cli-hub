@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clova Note Vault</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Clova Note Vault</h1>
+        <span id="connBadge" class="badge" role="status"><span class="dot"></span><span>확인 중…</span></span>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="btnCloudUpload" class="btn primary sm" data-tip="녹음 파일을 네이버로 보냅니다.&#10;파일별 전사 진행률을 확인합니다.">오디오 업로드</button>
+        <button type="button" id="btnSync" class="btn sm" data-tip="네이버의 최근 전사를 Vault로 가져옵니다.">동기화</button>
+        <details class="action-menu">
+          <summary class="btn sm" data-tip="원격 노트 선택, 폴더 열기, 로그인 설정을 확인합니다.">관리</summary>
+          <div class="action-menu-items">
+            <button type="button" id="btnRemoteSync" class="btn ghost sm" data-tip="네이버에 있는 노트 중 필요한 것만 가져옵니다.">네이버 노트 선택</button>
+            <button type="button" id="btnVaultOpen" class="btn ghost sm" data-tip="Hub PC의 저장 폴더를 엽니다.&#10;다른 기기에서는 경로를 확인할 수 있습니다.">폴더 열기</button>
+            <button type="button" id="btnBatchSum" class="btn ghost sm" data-tip="요약이 없는 여러 노트를 Hub AI로 정리합니다." hidden>Hub 일괄 요약</button>
+            <button type="button" id="btnLogs" class="btn ghost sm" data-tip="업로드와 동기화 결과 또는 오류를 확인합니다.">작업 로그</button>
+            <button type="button" id="btnSettings" class="btn ghost sm" data-tip="네이버 로그인과 Vault 저장 위치를 설정합니다.">로그인 · 설정</button>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <div id="setupBanner" class="banner" hidden>
+      <div class="banner-body">
+        <strong>네이버 클로바노트 첫 로그인 필요</strong>
+        <span id="setupBannerDesc">설정에서 네이버 계정을 저장한 뒤 <b>첫 로그인 (--seed)</b>으로 보호조치/2FA를 1회 통과하면 이후 브라우저 없이 자동 동기화됩니다.</span>
+      </div>
+      <button type="button" id="btnBannerSetup" class="btn primary sm">로그인 · 설정 열기</button>
+    </div>
+
+    <main class="workspace">
+      <aside class="list-pane" aria-label="저장된 클로바노트 목록">
+        <div class="list-tools">
+          <div class="note-search-tools">
+            <input id="searchInput" type="search" placeholder="노트 검색" aria-label="노트 검색">
+            <button id="btnSelectNotes" type="button" class="btn sm" aria-pressed="false" data-tip="노트를 한 개 또는 여러 개 골라 숨기거나 삭제합니다." hidden>선택</button>
+          </div>
+          <div class="seg" role="tablist" aria-label="노트 필터">
+            <button type="button" class="seg-btn active" data-filter="all" role="tab" aria-selected="true">전체</button>
+            <button type="button" class="seg-btn" data-filter="summary" role="tab" aria-selected="false">요약됨</button>
+            <button type="button" class="seg-btn" data-filter="unsummarized" role="tab" aria-selected="false">미요약</button>
+            <button type="button" class="seg-btn" data-filter="hidden" role="tab" aria-selected="false" hidden>숨긴 노트</button>
+          </div>
+        </div>
+        <div id="listMeta" class="list-meta">불러오는 중…</div>
+        <div id="noteSelection" class="note-selection" hidden>
+          <div class="note-selection-count">
+            <label><input type="checkbox" id="selectVisibleNotes"> 전체 선택</label>
+            <span id="selectedNoteCount" role="status"></span>
+          </div>
+          <div class="note-selection-actions">
+            <button id="btnHideSelected" type="button" class="btn sm" data-tip="선택한 노트를 목록에서 숨깁니다.&#10;파일은 보관되며 숨긴 노트에서 되돌릴 수 있습니다.">숨기기</button>
+            <button id="btnTrashSelected" type="button" class="btn sm" data-tip="선택한 Vault 파일과 요약을 휴지통에 옮깁니다.&#10;네이버 원본과 녹음은 그대로 둡니다.">삭제</button>
+          </div>
+        </div>
+        <div id="noteList" class="note-list" role="group" aria-label="노트 목록"></div>
+      </aside>
+
+      <section class="detail-pane" aria-label="노트 상세">
+        <div id="detailEmpty" class="empty-state">
+          <p class="empty-title">오디오를 업로드하거나 기존 노트를 동기화하세요</p>
+        </div>
+
+        <div id="detailView" class="detail-view" hidden>
+          <button type="button" id="btnBackToNotes" class="btn sm mobile-back">← 노트 목록</button>
+          <div class="detail-head">
+            <div class="detail-title-wrap">
+              <div class="title-edit-row">
+                <h2 id="detailTitle"></h2>
+              </div>
+              <form id="titleEditForm" class="title-edit-form" hidden>
+                <input id="titleEditInput" type="text" placeholder="노트 제목 입력" aria-label="노트 제목">
+                <button type="submit" class="btn primary sm">저장</button>
+                <button type="button" id="btnCancelTitle" class="btn ghost sm">취소</button>
+              </form>
+              <div id="detailMeta" class="detail-meta"></div>
+              <div id="detailKeywords" class="kw-row"></div>
+            </div>
+            <details class="action-menu">
+              <summary class="btn sm" data-tip="제목 수정, 전사 다운로드, 작업 세션 전달을 확인합니다.">더보기</summary>
+              <div class="action-menu-items">
+                <button type="button" id="btnEditTitle" class="btn ghost sm" data-tip="Vault 화면에 표시되는 이름을 바꿉니다.">제목 수정</button>
+                <button type="button" id="btnSendHub" class="btn ghost sm" data-tip="전사나 요약을 Hub 작업 세션에서 사용합니다.">Hub로 전달</button>
+                <button type="button" id="btnCopyMd" class="btn ghost sm" data-tip="전사 원본 Markdown을 클립보드에 복사합니다.">전사 복사</button>
+                <button type="button" id="btnDownloadMd" class="btn ghost sm" data-tip="전사를 Markdown 파일로 내려받습니다.">전사 다운로드</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="tabs" role="tablist" aria-label="노트 보기 전환">
+            <button type="button" class="tab active" data-tab="transcript" role="tab" aria-selected="true">화자별 전사</button>
+            <button type="button" class="tab" data-tab="summary" role="tab" aria-selected="false" data-tip="네이버 또는 Hub AI로 요약을 만들고 읽습니다.">요약</button>
+            <button type="button" class="tab" data-tab="markdown" role="tab" aria-selected="false">원본 Markdown</button>
+          </div>
+          <div id="detailAudioBar" class="audio-bar" hidden>
+            <audio id="detailAudio" controls preload="metadata"></audio>
+            <button type="button" id="btnRetranscribe" class="btn sm">로컬 재전사</button>
+          </div>
+
+          <div id="tabTranscript" class="tab-panel" role="tabpanel"></div>
+          <div id="tabSummary" class="tab-panel" role="tabpanel" hidden>
+            <div class="summary-actions">
+              <select id="summaryProvider" aria-label="요약 서비스" data-tip="기본은 네이버입니다.&#10;Hub에서만 요약하려면 Hub AI를 고르세요." hidden>
+                <option value="naver">네이버 요약</option>
+                <option value="hub">Hub AI 요약</option>
+              </select>
+              <select id="sumCliSelect" aria-label="Hub AI 선택">
+                <option value="codex">Codex</option>
+                <option value="claude">Claude</option>
+                <option value="agy">AGY</option>
+              </select>
+              <button type="button" id="btnSummarize" class="btn primary sm">요약 만들기</button>
+              <button type="button" id="btnDownloadSummary" class="btn sm" data-tip="현재 보고 있는 요약을 Markdown 파일로 내려받습니다." hidden>요약 다운로드</button>
+            </div>
+            <div id="summaryContent"></div>
+          </div>
+          <div id="tabMarkdown" class="tab-panel" role="tabpanel" hidden></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="vaultFolderModal" class="modal" closedby="any" aria-labelledby="vaultFolderTitle">
+    <div class="modal-head">
+      <h1 id="vaultFolderTitle">Vault 폴더</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="field" for="vaultFolderPath">Hub Windows PC의 Vault 경로
+        <input id="vaultFolderPath" type="text" readonly autofocus>
+      </label>
+      <div class="modal-foot">
+        <button type="button" id="btnCopyVaultFolder" class="btn">경로 복사</button>
+        <button type="button" id="btnOpenVaultTrash" class="btn">휴지통 열기</button>
+        <button type="button" id="btnOpenVaultPc" class="btn primary">Windows PC에서 열기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="vaultTrashModal" class="modal" aria-labelledby="vaultTrashTitle" aria-describedby="vaultTrashHelp">
+    <div class="modal-head">
+      <h1 id="vaultTrashTitle">Vault 파일 삭제</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <strong id="vaultTrashName"></strong>
+      <ul id="vaultTrashHelp">
+        <li>선택한 노트와 요약을 Vault 휴지통으로 이동합니다.</li>
+        <li>네이버 노트와 녹음 원본은 유지됩니다.</li>
+      </ul>
+      <div class="modal-foot">
+        <button type="button" data-close-modal class="btn" autofocus>취소</button>
+        <button type="button" id="btnConfirmVaultTrash" class="btn primary">휴지통으로 이동</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="settingsModal" class="modal" closedby="any" aria-labelledby="settingsTitle">
+    <div class="modal-head">
+      <h1 id="settingsTitle">클로바노트 로그인 · Vault 설정</h1>
+      <button type="button" id="btnCloseSettings" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <form id="settingsForm" class="modal-body">
+      <div class="field-group">
+        <div class="group-title">네이버 계정 (로컬 ~/.clovanote/.env 에만 저장)</div>
+        <div class="grid-2">
+          <label class="field">
+            <span>네이버 ID</span>
+            <input id="cfgNaverId" autofocus type="text" autocomplete="username" placeholder="변경 시에만 입력">
+          </label>
+          <label class="field">
+            <span>네이버 비밀번호</span>
+            <input id="cfgNaverPw" type="password" autocomplete="current-password" placeholder="변경 시에만 입력">
+          </label>
+        </div>
+        <div class="auth-row">
+          <button type="button" id="btnSeedLogin" class="btn primary sm">첫 로그인 (--seed · 브라우저 열림)</button>
+          <button type="button" id="btnAutoLogin" class="btn sm">세션 갱신 (--auto)</button>
+          <span id="pwStatus" class="hint"></span>
+        </div>
+        <p class="hint">첫 로그인은 Windows Chrome 창이 열리며 CAPTCHA/2FA를 1회 직접 통과하면 신뢰 프로필이 저장됩니다. 이후에는 브라우저 없이 동기화됩니다.</p>
+      </div>
+
+      <div class="field-group">
+        <div class="group-title">Vault 및 자동 동기화</div>
+        <label class="field">
+          <span>Markdown Vault 저장 폴더</span>
+          <input id="cfgVaultOut" type="text" placeholder="C:\Users\...\notes">
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>자동 동기화 주기 (분, 0=끔)</span>
+            <input id="cfgAutoSync" type="number" min="0" max="1440" step="5" value="0">
+          </label>
+          <label class="field">
+            <span>기본 AI 요약 CLI</span>
+            <select id="cfgSummaryCli">
+              <option value="codex">Codex</option>
+              <option value="claude">Claude</option>
+              <option value="agy">Antigravity (AGY)</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Python 실행 경로</span>
+          <input id="cfgPython" type="text" placeholder="python">
+        </label>
+        <label class="check-field">
+          <input id="cfgAutoSum" type="checkbox">
+          <span>새 노트 동기화 시 자동으로 AI 요약 생성</span>
+        </label>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" id="btnCancelSettings" data-close-modal class="btn ghost">취소</button>
+        <button type="submit" class="btn primary">설정 저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="remoteModal" class="modal modal-lg" closedby="any" aria-labelledby="remoteTitle">
+    <div class="modal-head">
+      <h1 id="remoteTitle">원격 클로바노트 선택 동기화</h1>
+      <button type="button" id="btnCloseRemote" autofocus data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="remote-tools">
+        <button type="button" id="btnSelectUnsynced" class="btn sm">미수집만 선택</button>
+        <label class="check-field"><input id="chkForceRemote" type="checkbox"><span>편집 보호 무시(--force)</span></label>
+        <span id="remoteCount" class="hint" style="margin-left:auto"></span>
+      </div>
+      <div id="remoteList" class="remote-list">불러오는 중…</div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelRemote" data-close-modal class="btn ghost">취소</button>
+        <button type="button" id="btnSyncSelected" class="btn primary">선택 동기화</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="hubModal" class="modal" closedby="any" aria-labelledby="hubTitle">
+    <div class="modal-head">
+      <h1 id="hubTitle">Agent CLI Hub 세션으로 전달</h1>
+      <button type="button" id="btnCloseHub" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <form id="hubForm" class="modal-body">
+      <div class="field-group">
+        <label class="field">
+          <span>전달할 내용</span>
+          <select id="hubModeSelect" autofocus>
+            <option value="summary">AI 요약본 (없으면 전사본)</option>
+            <option value="transcript">전체 화자별 전사본</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>대상 Hub 세션</span>
+          <select id="hubTargetSelect"></select>
+        </label>
+        <label class="field" id="hubNewKindWrap" hidden>
+          <span>새 세션 CLI</span>
+          <select id="hubNewKindSelect">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+            <option value="agy">Antigravity (AGY)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>추가 지시사항</span>
+          <textarea id="hubInstruction" rows="3" placeholder="예: 이 회의 내용을 바탕으로 할 일 목록과 후속 메일 초안을 작성해 주세요."></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="btnCancelHub" data-close-modal class="btn ghost">취소</button>
+        <button type="submit" id="btnSubmitHub" class="btn primary">전달 실행</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="logsModal" class="modal modal-lg" closedby="any" aria-labelledby="logsTitle">
+    <div class="modal-head">
+      <h1 id="logsTitle">동기화 · 요약 실행 로그</h1>
+      <button type="button" id="btnCloseLogs" autofocus data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="logsList" class="logs-list"></div>
+      <div class="modal-foot">
+        <button type="button" id="btnCloseLogsFoot" data-close-modal class="btn">닫기</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="cloudUploadModal" class="modal" aria-labelledby="cloudUploadTitle">
+    <div class="modal-head">
+      <h1 id="cloudUploadTitle">네이버 클로바노트에 오디오 업로드</h1>
+      <button type="button" data-close-modal class="btn ghost sm" aria-label="닫기" title="닫기">✕</button>
+    </div>
+    <form id="cloudUploadForm" class="modal-body" aria-labelledby="cloudUploadTitle">
+      <div id="cloudDropZone" class="field cloud-drop-zone">
+        <label for="cloudAudioFile">오디오 파일</label>
+        <span class="hint cloud-drop-hint">파일을 이 영역에 끌어다 놓으세요.</span>
+        <input id="cloudAudioFile" type="file" accept=".m4a,.mp3,.aac,.amr,.wav" required disabled autofocus aria-describedby="cloudUploadHelp">
+      </div>
+      <p id="cloudUploadHelp" class="hint">M4A, MP3, AAC, AMR, WAV · 파일당 최대 300MB. 전사가 끝나면 파일별 Vault 노트가 생성됩니다.</p>
+      <p id="cloudUploadStatus" class="hint" role="status"></p>
+      <progress id="cloudUploadProgress" max="100" aria-label="현재 업로드 또는 전사 단계의 진행률" hidden></progress>
+      <ul id="cloudUploadJobs" aria-label="파일별 처리 상태" hidden></ul>
+      <div class="modal-foot cloud-upload-actions">
+        <button type="button" class="btn ghost" data-close-modal>닫기</button>
+        <button type="submit" id="btnCloudUploadSubmit" class="btn primary" disabled>네이버로 업로드</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/summary-markdown.js"></script>
+  <script src="/button-help.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

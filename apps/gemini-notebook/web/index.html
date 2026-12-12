@@ -1,0 +1,1624 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gemini Notebook</title>
+<script>
+  (function syncHubTheme() {
+    function detect() {
+      const q = new URLSearchParams(location.search).get('theme');
+      if (q === 'light' || q === 'dark') return q;
+      try {
+        const pt = window.parent && window.parent !== window && window.parent.document?.documentElement?.getAttribute('data-theme');
+        if (pt === 'light' || pt === 'dark') return pt;
+      } catch {}
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', detect());
+    window.addEventListener('message', (ev) => {
+      if (ev?.data?.type === 'hub-theme' && (ev.data.theme === 'light' || ev.data.theme === 'dark')) {
+        document.documentElement.setAttribute('data-theme', ev.data.theme);
+      }
+    });
+  })();
+</script>
+<style>
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --panel-2: #e9ecf2;
+  --line: rgba(15, 23, 42, 0.09);
+  --line-strong: rgba(15, 23, 42, 0.16);
+  --text: #11151c;
+  --muted: #525c6b;
+  --accent: #b24924;
+  --accent-dim: rgba(178, 73, 36, 0.11);
+  --ok: #136f3a;
+  --ok-dim: rgba(19, 111, 58, 0.12);
+  --warn: #925604;
+  --warn-dim: rgba(146, 86, 4, 0.12);
+  --err: #c62821;
+  --err-dim: rgba(198, 40, 33, 0.12);
+  --radius: 12px;
+  --sans: "Pretendard Variable", "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+:root[data-theme="dark"] {
+  --bg: #0c0e13;
+  --panel: #161922;
+  --panel-2: #1f2430;
+  --line: rgba(241, 245, 249, 0.085);
+  --line-strong: rgba(241, 245, 249, 0.16);
+  --text: #eef1f6;
+  --muted: #9ba5b5;
+  --accent: #f08a59;
+  --accent-dim: rgba(240, 138, 89, 0.15);
+  --ok: #4ec47d;
+  --ok-dim: rgba(78, 196, 125, 0.15);
+  --warn: #eab349;
+  --warn-dim: rgba(234, 179, 73, 0.15);
+  --err: #ef645b;
+  --err-dim: rgba(239, 100, 91, 0.15);
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 28%, transparent); border-radius: 999px; }
+*::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--muted) 54%, transparent); }
+*::-webkit-scrollbar-corner { background: transparent; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 13.5px/1.55 var(--sans);
+  letter-spacing: -0.011em;
+  -webkit-font-smoothing: antialiased;
+}
+body { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+button, input, textarea, select { font: inherit; color: inherit; }
+
+.topbar {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  flex-wrap: wrap; max-width: 100%;
+}
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand h1 { margin: 0; font-size: 15.5px; font-weight: 700; white-space: nowrap; }
+.conn-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+}
+.conn-pill.ok { color: var(--ok); background: var(--ok-dim); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.conn-pill.err { color: var(--err); background: var(--err-dim); border-color: color-mix(in srgb, var(--err) 35%, var(--line)); }
+.conn-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.btn {
+  min-height: 32px; padding: 5px 12px; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: var(--panel); color: var(--text);
+  cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 500; transition: border-color .14s, background .14s;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); background: var(--panel-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--accent); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+.btn.sm { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+}
+.badge.ok { background: var(--ok-dim); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.badge.warn { background: var(--warn-dim); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); }
+.badge.err { background: var(--err-dim); color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, var(--line)); }
+.spin {
+  width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid currentColor; border-top-color: transparent;
+  display: inline-block; flex: none; animation: nb-spin .75s linear infinite;
+}
+@keyframes nb-spin { to { transform: rotate(360deg); } }
+.working-banner {
+  display: flex; align-items: center; gap: 8px; padding: 9px 13px;
+  border-radius: 10px; background: var(--accent-dim); border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--text); font-size: 13px; font-weight: 500;
+}
+.qa-msg.thinking {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--accent-dim); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); color: var(--text);
+}
+
+.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
+.mob-nb-bar { display: none; }
+@media (max-width: 820px) {
+  body { height: auto; min-height: 100dvh; overflow-y: auto; }
+  .topbar { padding: 10px 12px; }
+  .mob-nb-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .layout { display: flex; flex-direction: column; }
+  .sidebar { border-right: none !important; border-bottom: 1px solid var(--line); max-height: 50vh; }
+  .sidebar.mob-collapsed { display: none; }
+  .main { padding: 12px; overflow: visible; gap: 12px; }
+}
+
+.sidebar {
+  background: var(--panel); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.sidebar-hd { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; flex: none; }
+.inline-form { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.input {
+  width: 100%; min-height: 36px; padding: 7px 11px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--bg); font-size: 13.5px;
+}
+.input:focus { border-color: var(--accent); outline: none; }
+
+.nb-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
+.nb-item {
+  text-align: left; width: 100%; padding: 11px 12px; border-radius: 10px;
+  border: 1px solid transparent; background: transparent; cursor: pointer;
+  display: flex; flex-direction: column; gap: 3px; transition: background .12s, border-color .12s;
+}
+.nb-item:hover { background: var(--panel-2); }
+.nb-item.active { background: var(--accent-dim); border-color: var(--accent); }
+.nb-title { font-weight: 600; word-break: break-word; font-size: 14px; }
+.nb-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.main { padding: 16px 20px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; max-width: 980px; width: 100%; margin: 0 auto; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+.hero-hd { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.hero-hd h2 { margin: 0 0 6px 0; font-size: 20px; line-height: 1.3; word-break: break-word; }
+.summary-line { font-size: 13.5px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.summary-line strong { color: var(--text); font-weight: 600; }
+
+/* Main section tabs */
+.seg-tabs {
+  display: flex; gap: 4px; padding: 4px; border-radius: 11px;
+  background: var(--panel); border: 1px solid var(--line);
+}
+.seg-tab {
+  flex: 1; min-height: 36px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .12s, color .12s, border-color .12s;
+}
+.seg-tab:hover { color: var(--text); }
+.seg-tab.active { background: var(--accent-dim); color: var(--text); border-color: rgba(91, 147, 255, 0.55); }
+
+.gen-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+@media (max-width: 520px) { .gen-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.opt-group { display: flex; flex-direction: column; gap: 5px; }
+.opt-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.opt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gen-btn {
+  min-height: 38px; padding: 7px 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+  cursor: pointer; font-size: 12.5px; font-weight: 500; text-align: left;
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; transition: border-color .15s, background .15s;
+}
+.gen-btn:hover { border-color: var(--accent); background: var(--accent-dim); }
+.gen-btn.active { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
+
+.preview-box {
+  margin-top: 12px; padding: 16px 18px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--line);
+  word-break: break-word; font-size: 13.5px; line-height: 1.65;
+  max-height: 62vh; overflow-y: auto;
+}
+.md-view p { margin: 0 0 8px; white-space: pre-wrap; }
+.md-view p:last-child, .md-view ul:last-child, .md-view ol:last-child, .md-view pre:last-child { margin-bottom: 0; }
+.md-view h3, .md-view h4, .md-view h5 { margin: 14px 0 6px; font-weight: 700; line-height: 1.35; }
+.md-view h3 { font-size: 16px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.md-view h4 { font-size: 14.5px; color: var(--accent); }
+.md-view h5 { font-size: 13.5px; }
+.md-view h3:first-child, .md-view h4:first-child { margin-top: 0; }
+.md-view hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.md-view ul, .md-view ol { margin: 4px 0 8px; padding-left: 20px; }
+.md-view li { margin: 4px 0; }
+.md-view li.md-chk-item { list-style: none; margin-left: -18px; display: flex; align-items: flex-start; gap: 7px; padding: 4px 8px; border-radius: 7px; }
+.md-view li.md-chk-item.checked { background: var(--ok-dim); color: var(--text); font-weight: 600; }
+.md-view .md-chk-ico { flex: none; font-size: 13px; line-height: 1.5; }
+.md-view code { padding: 1px 5px; border-radius: 4px; background: var(--accent-dim); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.md-view pre { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); overflow-x: auto; font-size: 12px; }
+.md-view pre code { padding: 0; background: transparent; }
+.md-view blockquote { margin: 6px 0; padding: 6px 12px; border-left: 3px solid var(--accent); color: var(--muted); background: var(--panel); border-radius: 0 8px 8px 0; }
+.md-view table, .csv-tbl { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
+.md-view th, .md-view td, .csv-tbl th, .csv-tbl td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; }
+.md-view th, .csv-tbl th { background: var(--panel-2); font-weight: 600; position: sticky; top: 0; }
+.md-view a { color: var(--accent); text-decoration: underline; }
+.mm-tree { display: flex; flex-direction: column; gap: 6px; }
+.mm-node { border-left: 2px solid var(--line-strong); padding-left: 12px; margin-left: 4px; }
+.mm-node.d0 { border-left: 0; padding-left: 0; margin-left: 0; }
+.mm-node > summary { cursor: pointer; font-weight: 600; padding: 4px 8px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.mm-node.d0 > summary { font-size: 15px; background: var(--accent-dim); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.mm-leaf { padding: 4px 9px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); margin: 3px 0; font-size: 13px; }
+.mm-children { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.pdf-frame { width: 100%; height: 68vh; min-height: 420px; border: 1px solid var(--line); border-radius: 10px; margin-top: 12px; background: var(--panel); }
+.quiz-wrap { display: flex; flex-direction: column; gap: 14px; }
+.quiz-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.quiz-card { padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.quiz-q { font-weight: 600; font-size: 13.5px; line-height: 1.5; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.quiz-q-num { color: var(--accent); flex: none; }
+.quiz-q code, .quiz-opt code, .quiz-hint code { padding: 1px 5px; border-radius: 4px; background: var(--accent-dim); font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 500; }
+.quiz-opts { display: flex; flex-direction: column; gap: 6px; }
+.quiz-opts.is-ox { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.quiz-opts.is-ox .quiz-opt { justify-content: center; font-weight: 700; font-size: 15px; padding: 11px 14px; }
+.quiz-opt { text-align: left; width: 100%; padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); cursor: pointer; font-size: 13px; line-height: 1.45; display: flex; align-items: flex-start; gap: 8px; transition: border-color .14s, background .14s; }
+.quiz-opt:hover:not(:disabled) { border-color: var(--accent); background: var(--panel-2); }
+.quiz-opt.is-picked { border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
+.quiz-opt.is-correct { border-color: var(--ok); background: var(--ok-dim); font-weight: 600; }
+.quiz-opt.is-wrong { border-color: var(--err); background: var(--err-dim); }
+.quiz-opt:disabled { opacity: 1; cursor: default; }
+.quiz-hint { font-size: 12.5px; color: var(--muted); padding: 6px 10px; border-radius: 7px; background: var(--panel-2); }
+.nowrap { white-space: nowrap; }
+
+.qa-feed { display: flex; flex-direction: column; gap: 10px; max-height: 440px; overflow-y: auto; margin-bottom: 12px; }
+.qa-msg { padding: 11px 14px; border-radius: 11px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.qa-msg.user { align-self: flex-end; max-width: 85%; background: var(--accent); color: #fff; }
+.qa-msg.ai { align-self: flex-start; max-width: 92%; background: var(--panel-2); border: 1px solid var(--line); }
+
+details.more-info { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+details.more-info > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); list-style: none; display: inline-flex; align-items: center; gap: 5px; user-select: none; }
+details.more-info > summary::-webkit-details-marker { display: none; }
+details.more-info > summary:hover { color: var(--text); }
+.more-body { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+
+.filter-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.chip-btn {
+  min-height: 30px; padding: 4px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+  cursor: pointer; font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.chip-btn:hover { border-color: var(--accent); color: var(--text); }
+.chip-btn.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); font-weight: 600; }
+
+.src-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.src-row {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 12px 14px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line);
+}
+.src-name { font-weight: 600; word-break: break-word; font-size: 14px; }
+.src-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
+.src-sub a { color: var(--accent); text-decoration: underline; }
+.form-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13.5px; }
+
+.toast {
+  position: fixed; right: 18px; bottom: 18px; z-index: 90;
+  padding: 10px 15px; border-radius: 10px; background: var(--panel-2);
+  border: 1px solid var(--accent); color: var(--text); font-size: 13px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.45); max-width: min(360px, calc(100vw - 32px));
+}
+.toast.err { border-color: var(--err); color: var(--err); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>노트북</h1>
+    <span id="connPill" class="conn-pill"><span class="conn-dot"></span><span>확인 중…</span></span>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn" id="btnNewNb">+ 새 노트북</button>
+    <button type="button" class="btn ghost" id="btnRefresh" title="목록 새로고침">새로고침</button>
+  </div>
+</header>
+
+<div class="mob-nb-bar">
+  <button type="button" class="btn sm" id="btnMobToggleList" aria-expanded="false">☰ 다른 노트북 (<span id="mobNbCnt">0</span>)</button>
+  <span id="mobCurNb" class="nb-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;justify-content:flex-end"></span>
+</div>
+
+<div class="layout">
+  <aside class="sidebar mob-collapsed" id="nbSidebar" aria-label="노트북 목록">
+    <div class="sidebar-hd">
+      <form id="newNbForm" class="inline-form" hidden>
+        <input id="newNbName" class="input" type="text" placeholder="새 노트북 이름 입력…" required>
+        <div class="actions">
+          <button type="submit" class="btn primary sm">만들기</button>
+          <button type="button" class="btn sm" id="btnCancelNewNb">취소</button>
+        </div>
+      </form>
+      <input id="nbSearch" class="input" type="search" placeholder="노트북 찾기…" aria-label="노트북 찾기">
+      <div id="nbCount" class="nb-meta">불러오는 중…</div>
+    </div>
+    <div id="nbList" class="nb-list" role="listbox" aria-label="노트북 선택"></div>
+  </aside>
+
+  <main class="main" id="mainView">
+    <div class="card empty">왼쪽에서 노트북을 선택하면 자료 · 결과물 · 질문을 바로 사용할 수 있습니다.</div>
+  </main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const APP_BASE = location.pathname.replace(/\/+$/, '');
+const apiUrl = (p) => `${APP_BASE}${p.startsWith('/') ? p : `/${p}`}`;
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const fmtDate = (iso) => {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+};
+const nbUuid = (name) => String(name || '').replace(/^notebooks\//, '');
+
+function renderMd(raw) {
+  const src = String(raw ?? '').replace(/\r\n?/g, '\n');
+  const cbs = [];
+  const text = src.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_, code) => {
+    cbs.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+    return `\n\x00CB_${cbs.length - 1}\x00\n`;
+  });
+  const fmtIn = (line) => {
+    const ics = [], lks = [];
+    const stash = (arr, h, p) => { arr.push(h); return `\x00${p}_${arr.length - 1}\x00`; };
+    let s = line.replace(/`([^`\n]+)`/g, (_, c) => {
+      const tr = c.trim();
+      if (/^https?:\/\/[^\s<>"']+$/.test(tr)) return stash(lks, `<a href="${esc(tr)}" target="_blank" rel="noopener noreferrer"><code>${esc(tr)}</code></a>`, 'LK');
+      return stash(ics, `<code>${esc(c)}</code>`, 'IC');
+    });
+    s = esc(s)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, l, h) => stash(lks, `<a href="${h}" target="_blank" rel="noopener noreferrer">${l}</a>`, 'LK'))
+      .replace(/(^|[^\w"'=\\/])(https?:\/\/[^\s<>"'\x00]+)/g, (m, pre, u) => `${pre}${stash(lks, `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`, 'LK')}`)
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
+    return s.replace(/\x00LK_(\d+)\x00/g, (_, i) => lks[Number(i)] || '').replace(/\x00IC_(\d+)\x00/g, (_, i) => ics[Number(i)] || '');
+  };
+  const lines = text.split('\n'), out = [];
+  let i = 0;
+  const listRe = /^([ \t]*)(?:([-*+])|(\d+)\.)\s+(.+)$/;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    const cb = l.trim().match(/^\x00CB_(\d+)\x00$/);
+    if (cb) { out.push(cbs[Number(cb[1])] || ''); i++; continue; }
+    const hm = l.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (hm) { const lv = Math.min(5, hm[1].length + 2); out.push(`<h${lv}>${fmtIn(hm[2])}</h${lv}>`); i++; continue; }
+    if (/^\s*>\s?/.test(l)) {
+      const qs = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) { qs.push(fmtIn(lines[i++].replace(/^\s*>\s?/, ''))); }
+      out.push(`<blockquote>${qs.join('<br>')}</blockquote>`); continue;
+    }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*\|.+\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+      const ths = splitRow(l).map((c) => `<th>${fmtIn(c)}</th>`).join('');
+      i += 2;
+      const trs = [];
+      while (i < lines.length && /^\s*\|.+\|\s*$/.test(lines[i])) {
+        trs.push(`<tr>${splitRow(lines[i++]).map((c) => `<td>${fmtIn(c)}</td>`).join('')}</tr>`);
+      }
+      out.push(`<div style="overflow-x:auto"><table><thead><tr>${ths}</tr></thead><tbody>${trs.join('')}</tbody></table></div>`);
+      continue;
+    }
+    if (listRe.test(l)) {
+      const tag = l.match(listRe)[3] ? 'ol' : 'ul';
+      const items = [];
+      while (i < lines.length && listRe.test(lines[i])) {
+        const rawItem = lines[i++].match(listRe)[4];
+        const chk = rawItem.match(/^\[(x|X| )\]\s*(.*)$/);
+        if (chk) {
+          const isOk = chk[1].toLowerCase() === 'x';
+          items.push(`<li class="md-chk-item${isOk ? ' checked' : ''}"><span class="md-chk-ico">${isOk ? '✅' : '⬜'}</span><span>${fmtIn(chk[2])}</span></li>`);
+        } else {
+          items.push(`<li>${fmtIn(rawItem)}</li>`);
+        }
+      }
+      out.push(`<${tag}>${items.join('')}</${tag}>`); continue;
+    }
+    const ps = [];
+    while (i < lines.length && lines[i].trim() && !/^\x00CB_\d+\x00$/.test(lines[i].trim()) && !/^\s*#{1,4}\s+/.test(lines[i]) && !/^\s*>\s?/.test(lines[i]) && !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]) && !listRe.test(lines[i])) {
+      ps.push(fmtIn(lines[i++]));
+    }
+    out.push(`<p>${ps.join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+
+function renderMindMapNode(node, depth = 0) {
+  if (!node || typeof node !== 'object') return '';
+  const name = node.name || node.title || node.label || '(항목)';
+  const children = Array.isArray(node.children) ? node.children : [];
+  if (!children.length) return `<div class="mm-leaf">${esc(name)}</div>`;
+  return `<details class="mm-node d${Math.min(depth, 3)}"${depth < 2 ? ' open' : ''}>
+    <summary>${esc(name)} <span class="badge">${children.length}</span></summary>
+    <div class="mm-children">${children.map((c) => renderMindMapNode(c, depth + 1)).join('')}</div>
+  </details>`;
+}
+
+function renderMindMapHTML(raw) {
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return `<div class="preview-box"><div class="mm-tree">${renderMindMapNode(obj, 0)}</div></div>`;
+  } catch {
+    return `<div class="preview-box md-view">${renderMd(raw)}</div>`;
+  }
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cell = '', inQ = false;
+  const s = String(text || '').replace(/\r\n/g, '\n');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQ) {
+      if (ch === '"' && s[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else cell += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+
+function renderCsvHTML(raw) {
+  const rows = parseCsvRows(raw);
+  if (!rows.length) return '<div class="preview-box"><div class="empty">표 데이터가 비어 있습니다.</div></div>';
+  const [head, ...body] = rows;
+  return `<div class="preview-box" style="padding:0;overflow:auto"><table class="csv-tbl">
+    <thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${body.map((r) => `<tr>${head.map((_, idx) => `<td>${esc(r[idx] || '')}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function fmtQuizInline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+function parseQuizMd(raw) {
+  const src = String(raw || '').replace(/\r\n?/g, '\n');
+  const blocks = src.split(/(?=^##\s+Question\s+\d+)/im).filter((b) => /^##\s+Question\s+\d+/im.test(b.trim()));
+  if (!blocks.length) return null;
+  const qs = [];
+  for (const blk of blocks) {
+    const lines = blk.trim().split('\n');
+    const head = lines.shift().replace(/^##\s+/, '').trim();
+    const stem = [];
+    const opts = [];
+    let hint = '';
+    for (const ln of lines) {
+      const mOpt = ln.match(/^\s*[-*]\s+\[(x|X| )\]\s*(.+)$/);
+      if (mOpt) { opts.push({ text: mOpt[2].trim(), correct: mOpt[1].toLowerCase() === 'x' }); continue; }
+      const mHint = ln.match(/^\s*\*?\*?Hint:?\*?\*?\s*(.+)$/i);
+      if (mHint) { hint = mHint[1].trim(); continue; }
+      if (!opts.length && ln.trim()) stem.push(ln.trim());
+    }
+    if (opts.length) {
+      const correctN = opts.filter((o) => o.correct).length;
+      const isOx = opts.length === 2 && opts.every((o) => /^(?:o|x|true|false|예|아니오|맞다|틀리다)$/i.test(o.text));
+      const mode = correctN > 1 ? 'multi' : isOx ? 'ox' : 'single';
+      qs.push({ head, stem: stem.join(' '), opts, hint, mode, correctN });
+    }
+  }
+  return qs.length ? qs : null;
+}
+
+function renderQuizHTML(pv) {
+  const qs = parseQuizMd(pv.content);
+  if (!qs) return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
+  const ans = pv.answers || {};      // qi -> Set/Array of picked indices
+  const checked = pv.checked || {};  // qi -> boolean (submitted)
+  const revealAll = !!pv.revealAll;
+  let solved = 0, correctN = 0;
+  qs.forEach((q, qi) => {
+    if (!checked[qi]) return;
+    solved++;
+    const picked = new Set(Array.isArray(ans[qi]) ? ans[qi] : []);
+    const allOk = q.opts.every((o, oi) => o.correct === picked.has(oi));
+    if (allOk) correctN++;
+  });
+  return `<div class="preview-box"><div class="quiz-wrap">
+    <div class="quiz-bar">
+      <span class="badge${solved === qs.length ? ' ok' : ''}">진행 ${solved} / ${qs.length}${solved ? ` · 정답 ${correctN}개` : ''}</span>
+      <div class="actions">
+        <button type="button" class="btn sm${revealAll ? ' active' : ''}" id="btnQuizReveal">${revealAll ? '정답 숨기기' : '정답 모두 보기'}</button>
+        ${solved || Object.keys(ans).length ? '<button type="button" class="btn sm ghost" id="btnQuizReset">다시 풀기</button>' : ''}
+      </div>
+    </div>
+    ${qs.map((q, qi) => {
+      const picked = new Set(Array.isArray(ans[qi]) ? ans[qi] : []);
+      const isChecked = !!checked[qi];
+      const modeBadge = q.mode === 'ox' ? 'O / X' : q.mode === 'multi' ? `복수 선택 (${q.correctN}개)` : '단일 선택';
+      return `<div class="quiz-card">
+        <div class="quiz-q">
+          <span class="quiz-q-num">${esc(q.head)}</span>
+          <span class="badge" style="font-size:11px;padding:1px 7px">${modeBadge}</span>
+          <span>${fmtQuizInline(q.stem)}</span>
+        </div>
+        <div class="quiz-opts${q.mode === 'ox' ? ' is-ox' : ''}">
+          ${q.opts.map((o, oi) => {
+            const isPicked = picked.has(oi);
+            const showOk = (isChecked || revealAll) && o.correct;
+            const showWrong = isChecked && isPicked && !o.correct;
+            const cls = showOk ? ' is-correct' : showWrong ? ' is-wrong' : (!isChecked && isPicked ? ' is-picked' : '');
+            const mark = showOk
+              ? '✅'
+              : showWrong
+                ? '❌'
+                : q.mode === 'multi'
+                  ? (isPicked ? '☑' : '☐')
+                  : q.mode === 'ox'
+                    ? ''
+                    : `${oi + 1}.`;
+            return `<button type="button" class="quiz-opt${cls}" data-quiz-q="${qi}" data-quiz-o="${oi}" data-quiz-mode="${q.mode}"${isChecked ? ' disabled' : ''}>${mark ? `<span>${mark}</span>` : ''}<span>${fmtQuizInline(o.text)}</span></button>`;
+          }).join('')}
+        </div>
+        ${q.mode === 'multi' && !isChecked ? `<div class="actions"><button type="button" class="btn sm primary" data-quiz-submit="${qi}"${picked.size ? '' : ' disabled'}>정답 확인 (${picked.size}개 선택)</button></div>` : ''}
+        ${q.hint && (isChecked || revealAll) ? `<div class="quiz-hint">💡 ${fmtQuizInline(q.hint)}</div>` : ''}
+      </div>`;
+    }).join('')}
+  </div></div>`;
+}
+
+function renderPreviewBody(pv) {
+  if (!pv) return '';
+  if (pv.kind === 'audio') return `<audio controls autoplay style="width:100%;margin-top:12px" src="${esc(pv.url)}"></audio>`;
+  if (pv.kind === 'video') return `<video controls style="width:100%;max-height:68vh;border-radius:10px;margin-top:12px;background:#000" src="${esc(pv.url)}"></video>`;
+  if (pv.kind === 'pdf') return `<iframe class="pdf-frame" src="${esc(pv.url)}#view=FitH" title="${esc(pv.title)}"></iframe>`;
+  if (pv.kind === 'image') return `<img src="${esc(pv.url)}" alt="${esc(pv.title)}" style="max-width:100%;border-radius:10px;margin-top:12px">`;
+  if (pv.kind === 'mindmap') return renderMindMapHTML(pv.content);
+  if (pv.kind === 'csv') return renderCsvHTML(pv.content);
+  if (pv.kind === 'quiz') return renderQuizHTML(pv);
+  return `<div class="preview-box md-view">${renderMd(pv.content)}</div>`;
+}
+
+let toastTimer = null;
+function showToast(msg, isErr = false) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.toggle('err', isErr);
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, isErr ? 4500 : 3000);
+}
+
+function mimeLabel(mime) {
+  if (!mime) return '기타';
+  if (mime === 'application/pdf') return 'PDF';
+  if (mime === 'text/markdown') return '문서(MD)';
+  if (mime === 'text/plain') return '텍스트';
+  if (mime === 'text/html') return '웹 페이지';
+  if (mime.startsWith('image/')) return '이미지';
+  if (mime.startsWith('audio/')) return '오디오';
+  return '기타';
+}
+
+function artifactTypeLabel(t) {
+  const k = String(t || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return ({
+    audio: '🎙️ 오디오 요약',
+    'audio-overview': '🎙️ 오디오 요약',
+    report: '📄 요약 보고서',
+    quiz: '❓ 퀴즈',
+    flashcard: '🃏 플래시카드',
+    flashcards: '🃏 플래시카드',
+    'slide-deck': '📊 슬라이드',
+    'mind-map': '🧠 마인드맵',
+    infographic: '🖼️ 인포그래픽',
+    'data-table': '📋 데이터 표',
+    video: '🎬 비디오',
+    'video-overview': '🎬 비디오',
+  })[k] || t || '결과물';
+}
+
+function stateBadge(st) {
+  const s = String(st || '').toUpperCase();
+  if (s === 'ACTIVE' || s === 'COMPLETED' || s === 'READY') return '<span class="badge ok">준비됨</span>';
+  if (s === 'PROCESSING' || s === 'IN_PROGRESS' || s === 'PENDING') return '<span class="badge warn"><span class="spin" aria-hidden="true"></span>만드는 중</span>';
+  if (s === 'FAILED' || s === 'ERROR') return '<span class="badge err">오류</span>';
+  return '<span class="badge">확인 중</span>';
+}
+
+let state = {
+  notebooks: [],
+  selectedId: '',
+  sources: [],
+  artifacts: [],
+  notes: [],
+  cacheByNb: (() => { try { return JSON.parse(localStorage.getItem('nb.detailCache.v1') || '{}') || {}; } catch { return {}; } })(),
+  studioStatus: { installed: true, loggedIn: localStorage.getItem('nb.studioLoggedIn.v1') === '1' },
+  studioStatusChecked: false,
+  studioLoaded: false,
+  studioError: '',
+  activeTab: 'studio', // 'studio' | 'qa' | 'sources'
+  srcFilter: '',
+  srcTypeFilter: 'ALL',
+  showAddSource: false,
+  showRename: false,
+  showGenPanel: false,
+  selectedGenType: '',
+  genOpts: {},
+  showNewNote: false,
+  preview: null, // { title, kind: 'text'|'audio'|'image', content, url }
+  qaByNotebook: {}, // { [id]: [{ from, text }] }
+  qaAsking: false,
+  qaStartedAt: 0,
+  busyBanner: '',
+  projectId: '',
+};
+let studioAutoPollTimer = null;
+let qaElapsedTimer = null;
+
+function syncStudioAutoPoll(id) {
+  if (studioAutoPollTimer) { clearInterval(studioAutoPollTimer); studioAutoPollTimer = null; }
+  const hasWorking = (state.artifacts || []).some((a) => ['PROCESSING', 'IN_PROGRESS', 'PENDING'].includes(String(a.status || a.state || '').toUpperCase()));
+  if (!hasWorking || !state.studioStatus?.loggedIn) return;
+  studioAutoPollTimer = setInterval(async () => {
+    if (document.hidden || state.selectedId !== id) return;
+    const prevWorking = (state.artifacts || []).filter((a) => ['PROCESSING', 'IN_PROGRESS', 'PENDING'].includes(String(a.status || a.state || '').toUpperCase())).length;
+    await loadStudioData(id, true);
+    const nowWorking = (state.artifacts || []).filter((a) => ['PROCESSING', 'IN_PROGRESS', 'PENDING'].includes(String(a.status || a.state || '').toUpperCase())).length;
+    if (prevWorking > nowWorking) showToast('결과물 생성이 완료되었습니다!');
+    if (nowWorking === 0 && studioAutoPollTimer) { clearInterval(studioAutoPollTimer); studioAutoPollTimer = null; }
+  }, 10000);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(apiUrl(url), {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function checkStatus(force = false) {
+  const pill = $('#connPill');
+  const q = force ? '?force=1' : '';
+  try {
+    const [s, st] = await Promise.all([
+      api(`/api/status${q}`),
+      api(`/api/studio/status${q}`).catch(() => ({ installed: false, loggedIn: false })),
+    ]);
+    state.projectId = s.projectId || '';
+    const wasLoggedIn = !!state.studioStatus?.loggedIn;
+    state.studioStatus = st;
+    state.studioStatusChecked = true;
+    try { localStorage.setItem('nb.studioLoggedIn.v1', st.loggedIn ? '1' : '0'); } catch {}
+    pill.className = 'conn-pill ok';
+    pill.innerHTML = '<span class="conn-dot"></span><span>연결됨</span>';
+    if (state.selectedId) {
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
+      if (nb && (wasLoggedIn !== !!st.loggedIn || !state.studioLoaded)) renderMain(nb);
+      if (st.loggedIn && (!wasLoggedIn || !state.studioLoaded)) void loadStudioData(state.selectedId, false);
+    }
+  } catch (err) {
+    pill.className = 'conn-pill err';
+    pill.innerHTML = '<span class="conn-dot"></span><span>연결 확인 필요</span>';
+    pill.title = err.message;
+  }
+}
+
+function renderSidebar() {
+  const q = ($('#nbSearch').value || '').trim().toLowerCase();
+  const filtered = state.notebooks.filter((n) => (n.displayName || '').toLowerCase().includes(q));
+  $('#nbCount').textContent = q ? `검색 결과 ${filtered.length}개` : `내 노트북 ${state.notebooks.length}개`;
+  const mobCnt = $('#mobNbCnt');
+  if (mobCnt) mobCnt.textContent = String(state.notebooks.length);
+  const list = $('#nbList');
+  if (!filtered.length) {
+    list.innerHTML = '<div class="empty">표시할 노트북이 없습니다.</div>';
+    return;
+  }
+  list.innerHTML = filtered.map((n) => {
+    const id = nbUuid(n.name);
+    const active = id === state.selectedId ? 'active' : '';
+    return `<button type="button" class="nb-item ${active}" data-id="${esc(id)}" role="option" aria-selected="${id === state.selectedId}">
+      <div class="nb-title">${esc(n.displayName || '(제목 없음)')}</div>
+      <div class="nb-meta">${esc(fmtDate(n.createTime))}</div>
+    </button>`;
+  }).join('');
+  list.querySelectorAll('.nb-item').forEach((btn) => {
+    btn.onclick = () => selectNotebook(btn.dataset.id);
+  });
+}
+
+async function loadNotebooks(keepSelected = true) {
+  $('#nbCount').textContent = '불러오는 중…';
+  try {
+    const data = await api('/api/notebooks');
+    state.notebooks = data.notebooks || [];
+    if (!keepSelected || !state.notebooks.some((n) => nbUuid(n.name) === state.selectedId)) {
+      state.selectedId = state.notebooks[0] ? nbUuid(state.notebooks[0].name) : '';
+    }
+    renderSidebar();
+    if (state.selectedId) await selectNotebook(state.selectedId);
+    else $('#mainView').innerHTML = '<div class="card empty">아직 노트북이 없습니다. 상단 [+ 새 노트북]을 눌러 시작해 보세요.</div>';
+  } catch (err) {
+    $('#nbCount').textContent = '불러오기 실패';
+    $('#mainView').innerHTML = `<div class="card"><span class="badge err">오류</span> ${esc(err.message)}</div>`;
+  }
+}
+
+function saveNbDetailCache(id, patch) {
+  if (!id) return;
+  const cur = state.cacheByNb[id] || {};
+  state.cacheByNb[id] = { ...cur, ...patch };
+  try {
+    const keys = Object.keys(state.cacheByNb);
+    if (keys.length > 20) delete state.cacheByNb[keys[0]];
+    localStorage.setItem('nb.detailCache.v1', JSON.stringify(state.cacheByNb));
+  } catch {}
+}
+
+async function loadStudioData(id, force = false, retried = false) {
+  if (!state.studioStatus?.loggedIn) return;
+  const cached = state.cacheByNb[id];
+  if (!force && cached?.studioAt && (Date.now() - cached.studioAt < 60_000) && Array.isArray(cached.artifacts)) {
+    if (state.selectedId === id && !state.studioLoaded) {
+      state.artifacts = cached.artifacts;
+      state.notes = cached.notes || [];
+      state.studioLoaded = true;
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+    }
+    return;
+  }
+  try {
+    const r = await api(`/api/notebooks/${encodeURIComponent(id)}/studio${force ? '?force=1' : ''}`);
+    if (state.selectedId !== id) return;
+    if (r.artifactsError && /AUTH_ERROR|Authentication expired|notebooklm login/i.test(String(r.artifactsError))) {
+      state.studioStatus = { installed: true, loggedIn: false };
+      state.studioStatusChecked = true;
+      try { localStorage.setItem('nb.studioLoggedIn.v1', '0'); } catch {}
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+      showToast('Google 로그인 세션이 만료되었습니다. [Google 로그인 창 열기]를 눌러 다시 연결해 주세요.', true);
+      return;
+    }
+    if (r.artifactsError && !(r.artifacts || []).length && !retried) {
+      await new Promise((ok) => setTimeout(ok, 1200));
+      if (state.selectedId === id) return loadStudioData(id, true, true);
+    }
+    const nextArts = r.artifacts || [];
+    const nextNotes = r.notes || [];
+    const changed = !state.studioLoaded
+      || state.artifacts.length !== nextArts.length
+      || state.notes.length !== nextNotes.length
+      || JSON.stringify(state.artifacts.map((a) => [a.id, a.status])) !== JSON.stringify(nextArts.map((a) => [a.id, a.status]));
+    state.artifacts = nextArts;
+    state.notes = nextNotes;
+    state.studioError = r.artifactsError || '';
+    state.studioLoaded = true;
+    if (!r.artifactsError) saveNbDetailCache(id, { artifacts: nextArts, notes: nextNotes, studioAt: Date.now() });
+    syncStudioAutoPoll(id);
+    if (changed) {
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+      if (nb) renderMain(nb);
+    }
+  } catch (err) {
+    if (state.selectedId !== id) return;
+    state.studioError = err.message || '결과물을 불러오지 못했습니다.';
+    state.studioLoaded = true;
+    const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+    if (nb) renderMain(nb);
+  }
+}
+
+async function selectNotebook(id, force = false) {
+  state.selectedId = id;
+  state.showAddSource = false;
+  state.showRename = false;
+  state.showNewNote = false;
+  state.showGenPanel = false;
+  state.selectedGenType = '';
+  state.preview = null;
+  state.srcFilter = '';
+  state.srcTypeFilter = 'ALL';
+  const cached = state.cacheByNb[id] || null;
+  state.sources = Array.isArray(cached?.sources) ? cached.sources : [];
+  state.artifacts = Array.isArray(cached?.artifacts) ? cached.artifacts : [];
+  state.notes = Array.isArray(cached?.notes) ? cached.notes : [];
+  state.studioError = '';
+  state.studioLoaded = Array.isArray(cached?.artifacts);
+  renderSidebar();
+  const main = $('#mainView');
+  const nb = state.notebooks.find((n) => nbUuid(n.name) === id);
+  if (!nb) return;
+  const mobCur = $('#mobCurNb');
+  if (mobCur) mobCur.textContent = nb.displayName || '(제목 없음)';
+  const sb = $('#nbSidebar');
+  if (sb && window.innerWidth <= 820) {
+    sb.classList.add('mob-collapsed');
+    $('#btnMobToggleList')?.setAttribute('aria-expanded', 'false');
+  }
+  renderMain(nb);
+  const srcFresh = !force && cached?.sourcesAt && (Date.now() - cached.sourcesAt < 60_000);
+  const jobs = [loadStudioData(id, force)];
+  if (!srcFresh) {
+    jobs.push((async () => {
+      try {
+        const data = await api(`/api/notebooks/${encodeURIComponent(id)}/sources`);
+        if (state.selectedId !== id) return;
+        const nextSrc = data.sources || [];
+        const changed = state.sources.length !== nextSrc.length
+          || JSON.stringify(state.sources.map((s) => [s.name, s.state])) !== JSON.stringify(nextSrc.map((s) => [s.name, s.state]));
+        state.sources = nextSrc;
+        saveNbDetailCache(id, { sources: nextSrc, sourcesAt: Date.now() });
+        if (changed) renderMain(nb);
+      } catch (err) {
+        if (state.selectedId === id && !state.sources.length) {
+          main.innerHTML = `<div class="card"><span class="badge err">불러오기 실패</span> ${esc(err.message)}</div>`;
+        }
+      }
+    })());
+  }
+  await Promise.all(jobs);
+}
+
+function renderSourceListOnly() {
+  const q = (state.srcFilter || '').trim().toLowerCase();
+  const tf = state.srcTypeFilter;
+  const visible = state.sources.filter((s) => {
+    if (tf !== 'ALL' && mimeLabel(s.mimeType) !== tf) return false;
+    return !q || (s.displayName || '').toLowerCase().includes(q) || mimeLabel(s.mimeType).toLowerCase().includes(q);
+  });
+  const cntEl = $('#srcCountTitle');
+  if (cntEl) cntEl.textContent = `담긴 자료 ${visible.length}개`;
+  const host = $('#srcListHost');
+  if (!host) return;
+  host.innerHTML = visible.length ? visible.map((s) => `
+    <div class="src-row">
+      <div style="min-width:0;flex:1">
+        <div class="src-name">${esc(s.displayName || '(이름 없음)')}</div>
+        <div class="src-sub">${esc(mimeLabel(s.mimeType))} · ${esc(fmtDate(s.createTime))}${s.originalUrl ? ` · <a href="${esc(s.originalUrl)}" target="_blank" rel="noopener noreferrer">원본 보기 ↗</a>` : ''}</div>
+      </div>
+      <div>${stateBadge(s.state)}</div>
+    </div>`).join('') : '<div class="empty">표시할 자료가 없습니다.</div>';
+}
+
+function studioConnectCardHTML() {
+  if (!state.studioStatusChecked) {
+    return `<section class="card"><div class="working-banner"><span class="spin" aria-hidden="true"></span><span>NotebookLM 스튜디오 연결 상태를 확인하고 있습니다…</span></div></section>`;
+  }
+  return `
+    <section class="card">
+      <h3 style="margin:0 0 6px;font-size:16px">결과물 보기 · 만들기 · 질문 기능 연결</h3>
+      <p class="summary-line" style="margin:0 0 14px">
+        오디오 요약 · 보고서 · 퀴즈 · 슬라이드 · 노트를 여기서 바로 보고 만들려면 최초 1회 Google 로그인 연결이 필요합니다.
+        (한 번 연결하면 이후 자동으로 유지됩니다)
+      </p>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btnStudioLogin">Google 로그인 창 열기 (1회)</button>
+        <button type="button" class="btn" id="btnStudioRecheck">로그인 완료 · 연결 확인</button>
+      </div>
+    </section>`;
+}
+
+const LANG_CHOICES = [['ko', '한국어'], ['en', '영어'], ['ja', '일본어']];
+const GEN_SCHEMAS = {
+  audio: [
+    { key: 'format', label: '진행 형식', def: 'deep-dive', items: [['deep-dive', '심층 분석'], ['brief', '핵심 요약'], ['critique', '비평'], ['debate', '토론']] },
+    { key: 'length', label: '길이', def: 'default', items: [['short', '짧게'], ['default', '보통'], ['long', '길게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  report: [
+    { key: 'format', label: '문서 형식', def: 'briefing-doc', items: [['briefing-doc', '브리핑 문서'], ['study-guide', '학습 가이드'], ['blog-post', '블로그 글'], ['custom', '직접 지정']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  quiz: [
+    { key: 'difficulty', label: '난이도', def: 'medium', items: [['easy', '쉬움'], ['medium', '보통'], ['hard', '어려움']] },
+    { key: 'quantity', label: '문항 수', def: 'standard', items: [['fewer', '적게'], ['standard', '보통'], ['more', '많게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  flashcards: [
+    { key: 'difficulty', label: '난이도', def: 'medium', items: [['easy', '쉬움'], ['medium', '보통'], ['hard', '어려움']] },
+    { key: 'quantity', label: '카드 수', def: 'standard', items: [['fewer', '적게'], ['standard', '보통'], ['more', '많게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'slide-deck': [
+    { key: 'format', label: '슬라이드 형식', def: 'detailed', items: [['detailed', '상세 자료'], ['presenter', '발표자용 간결']] },
+    { key: 'length', label: '분량', def: 'default', items: [['default', '보통'], ['short', '짧게']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'mind-map': [
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  infographic: [
+    { key: 'orientation', label: '화면 비율', def: 'landscape', items: [['landscape', '가로형'], ['portrait', '세로형'], ['square', '정사각형']] },
+    { key: 'detail', label: '정보량', def: 'standard', items: [['concise', '간결하게'], ['standard', '보통'], ['detailed', '상세하게']] },
+    { key: 'style', label: '스타일', def: 'auto', items: [['auto', '자동'], ['professional', '비즈니스'], ['bento-grid', '벤토 그리드'], ['editorial', '에디토리얼'], ['sketch-note', '스케치노트'], ['scientific', '학술']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  'data-table': [
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+  video: [
+    { key: 'format', label: '영상 형식', def: 'explainer', items: [['explainer', '설명형'], ['brief', '핵심 요약'], ['short', '쇼츠'], ['cinematic', '시네마틱']] },
+    { key: 'style', label: '비주얼 스타일', def: 'auto', items: [['auto', '자동'], ['classic', '클래식'], ['whiteboard', '화이트보드'], ['anime', '애니메이션'], ['watercolor', '수채화'], ['paper-craft', '페이퍼']] },
+    { key: 'language', label: '언어', def: 'ko', items: LANG_CHOICES },
+  ],
+};
+
+function defaultGenOpts(type) {
+  const out = {};
+  for (const g of (GEN_SCHEMAS[type] || [])) out[g.key] = g.def;
+  return out;
+}
+
+function renderGenOptionsHTML(type) {
+  const groups = GEN_SCHEMAS[type] || [];
+  return groups.map((g) => {
+    if (type === 'video' && g.key === 'style' && ['cinematic', 'short'].includes(state.genOpts.format)) return '';
+    const cur = state.genOpts[g.key] ?? g.def;
+    return `<div class="opt-group">
+      <div class="opt-label">${esc(g.label)}</div>
+      <div class="opt-chips">
+        ${g.items.map(([v, l]) => `<button type="button" class="chip-btn${cur === v ? ' active' : ''}" data-gen-opt="${esc(g.key)}" data-gen-val="${esc(v)}">${esc(l)}</button>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderMain(nb) {
+  const id = nbUuid(nb.name);
+  const sources = state.sources;
+  const procCount = sources.filter((s) => s.state === 'PROCESSING').length;
+  const typeCounts = {};
+  for (const s of sources) {
+    const lbl = mimeLabel(s.mimeType);
+    typeCounts[lbl] = (typeCounts[lbl] || 0) + 1;
+  }
+  const typeEntries = Object.entries(typeCounts);
+  const statusSummary = !sources.length
+    ? '아직 자료가 없습니다'
+    : procCount > 0
+      ? `자료 <strong>${sources.length}개</strong> · ${procCount}개 처리 중`
+      : `자료 <strong>${sources.length}개</strong> · 모두 준비됨`;
+
+  const studioCount = state.artifacts.length + state.notes.length;
+  const qaList = state.qaByNotebook[id] || [];
+
+  let tabContent = '';
+  if (state.activeTab === 'studio') {
+    if (!state.studioStatus?.loggedIn) {
+      tabContent = studioConnectCardHTML();
+    } else {
+      const genItems = [
+        ['audio', '🎙️ 오디오 요약'],
+        ['report', '📄 보고서'],
+        ['quiz', '❓ 퀴즈'],
+        ['flashcards', '🃏 플래시카드'],
+        ['slide-deck', '📊 슬라이드'],
+        ['mind-map', '🧠 마인드맵'],
+        ['infographic', '🖼️ 인포그래픽'],
+        ['data-table', '📋 데이터 표'],
+        ['video', '🎬 비디오'],
+      ];
+      const showGen = state.showGenPanel || (state.studioLoaded && state.artifacts.length === 0);
+      tabContent = `
+        ${state.preview ? `
+        <section class="card">
+          <div class="hero-hd" style="align-items:center">
+            <strong style="font-size:15px">${esc(state.preview.title)}</strong>
+            <div class="actions">
+              ${state.preview.url ? `<a class="btn sm ghost" href="${esc(state.preview.url)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>` : ''}
+              ${state.preview.url ? `<a class="btn sm" href="${esc(state.preview.url)}&download=1">다운로드</a>` : ''}
+              <button type="button" class="btn sm" id="btnClosePreview">닫기 ✕</button>
+            </div>
+          </div>
+          ${renderPreviewBody(state.preview)}
+        </section>` : ''}
+
+        <section class="card">
+          <div class="hero-hd" style="align-items:center">
+            <strong style="font-size:15px">만들어진 결과물 (${state.artifacts.length})</strong>
+            <div class="actions">
+              <button type="button" class="btn sm${showGen ? ' active' : ''}" id="btnToggleGenPanel">+ 새로 만들기</button>
+              <button type="button" class="btn sm" id="btnToggleNewNote">📝 새 노트</button>
+              <button type="button" class="btn sm ghost" id="btnReloadStudio">새로고침</button>
+            </div>
+          </div>
+
+          ${showGen ? `
+          <div class="form-panel">
+            <div class="gen-grid">
+              ${genItems.map(([k, lbl]) => `<button type="button" class="gen-btn${state.selectedGenType === k ? ' active' : ''}" data-gen-pick="${k}">${lbl}</button>`).join('')}
+            </div>
+            ${state.selectedGenType ? `
+            <form style="display:flex;flex-direction:column;gap:10px;margin-top:8px;padding-top:10px;border-top:1px solid var(--line)" id="genForm">
+              ${renderGenOptionsHTML(state.selectedGenType)}
+              <input id="genPrompt" class="input" type="text" placeholder="추가 요청사항 (예: 초보자 눈높이로 핵심만 정리 · 비워두면 기본 생성)">
+              <div class="actions">
+                <button type="submit" class="btn primary">${esc(artifactTypeLabel(state.selectedGenType))} 만들기 요청</button>
+                <button type="button" class="btn" id="btnCancelGen">취소</button>
+              </div>
+            </form>` : ''}
+          </div>` : ''}
+
+          ${state.showNewNote ? `
+          <form class="form-panel" id="newNoteForm">
+            <input id="noteTitle" class="input" type="text" placeholder="노트 제목 (선택)">
+            <textarea id="noteContent" class="input" rows="4" placeholder="노트 내용을 입력하세요…" required></textarea>
+            <div class="actions">
+              <button type="submit" class="btn primary">노트 저장</button>
+              <button type="button" class="btn" id="btnCancelNote">취소</button>
+            </div>
+          </form>` : ''}
+
+          <div class="src-list">
+            ${!state.studioLoaded ? '<div class="empty">결과물을 불러오는 중…</div>' : state.artifacts.length ? state.artifacts.map((a) => {
+              const aid = a.id || a.artifact_id || '';
+              const atype = a.type || a.artifact_type || '';
+              const status = a.status || a.state || 'READY';
+              const ready = ['COMPLETED', 'READY', 'ACTIVE', ''].includes(String(status).toUpperCase());
+              return `<div class="src-row">
+                <div style="min-width:0;flex:1">
+                  <div class="src-name">${esc(a.title || artifactTypeLabel(atype))}</div>
+                  <div class="src-sub">${esc(artifactTypeLabel(atype))}${a.created_at ? ` · <span class="nowrap">${esc(fmtDate(a.created_at))}</span>` : ''}</div>
+                </div>
+                <div class="actions">
+                  ${stateBadge(status)}
+                  ${ready && aid ? `<button type="button" class="btn sm" data-view-art="${esc(aid)}" data-art-type="${esc(atype)}" data-art-title="${esc(a.title || artifactTypeLabel(atype))}">보기</button>` : ''}
+                </div>
+              </div>`;
+            }).join('') : state.studioError ? `<div class="empty">결과물을 일시적으로 불러오지 못했습니다 (${esc(state.studioError)}). 우측 <b>새로고침</b>을 눌러 다시 확인해 주세요.</div>` : '<div class="empty">아직 만들어진 결과물이 없습니다. 위 버튼으로 오디오 요약이나 보고서를 만들어 보세요.</div>'}
+          </div>
+        </section>
+
+        <section class="card">
+          <strong style="font-size:15px">저장된 노트 (${state.notes.length})</strong>
+          <div class="src-list">
+            ${!state.studioLoaded ? '<div class="empty">노트를 불러오는 중…</div>' : state.notes.length ? state.notes.map((n) => {
+              const nid = n.id || n.note_id || '';
+              return `<div class="src-row">
+                <div style="min-width:0;flex:1">
+                  <div class="src-name">📝 ${esc(n.title || '(제목 없는 노트)')}</div>
+                  ${n.preview || n.content ? `<div class="src-sub">${esc(String(n.preview || n.content).slice(0, 100))}</div>` : ''}
+                </div>
+                ${nid ? `<button type="button" class="btn sm" data-view-note="${esc(nid)}" data-note-title="${esc(n.title || '노트')}">열기</button>` : ''}
+              </div>`;
+            }).join('') : '<div class="empty">저장된 노트가 없습니다.</div>'}
+          </div>
+        </section>`;
+    }
+  } else if (state.activeTab === 'qa') {
+    if (!state.studioStatus?.loggedIn) {
+      tabContent = studioConnectCardHTML();
+    } else {
+      tabContent = `
+        <section class="card">
+          <strong style="font-size:15px">이 노트북에 질문하기</strong>
+          <p class="summary-line" style="margin:4px 0 12px">담긴 자료 ${sources.length}개를 근거로 답변합니다.</p>
+          <div class="qa-feed" id="qaFeed">
+            ${qaList.length ? qaList.map((m) => `<div class="qa-msg ${m.from}${m.from === 'ai' ? ' md-view' : ''}">${m.from === 'ai' ? renderMd(m.text) : esc(m.text)}</div>`).join('') : '<div class="empty">궁금한 내용을 입력해 보세요. 예: "핵심 내용 5줄로 요약해 줘"</div>'}
+            ${state.qaAsking ? `<div class="qa-msg ai thinking" id="qaThinking"><span class="spin" aria-hidden="true"></span><span id="qaThinkingTxt">자료를 분석해 답변을 만들고 있습니다… ${Math.max(0, Math.floor((Date.now() - state.qaStartedAt) / 1000))}초</span></div>` : ''}
+          </div>
+          <form id="qaForm" style="display:flex;flex-direction:column;gap:8px">
+            <textarea id="qaInput" class="input" rows="2" placeholder="질문을 입력하세요…" required ${state.qaAsking ? 'disabled' : ''}></textarea>
+            <div class="actions" style="justify-content:space-between">
+              <label style="font-size:12.5px;color:var(--muted);display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="qaSaveNote"> 답변을 노트로 저장</label>
+              <button type="submit" class="btn primary" id="btnAsk" ${state.qaAsking ? 'disabled' : ''}>${state.qaAsking ? '<span class="spin" aria-hidden="true"></span> 답변 생성 중…' : '질문 보내기'}</button>
+            </div>
+          </form>
+        </section>`;
+    }
+  } else {
+    tabContent = `
+      <section class="card" aria-label="담긴 자료">
+        <div class="hero-hd" style="align-items:center">
+          <strong id="srcCountTitle" style="font-size:15px">담긴 자료 ${sources.length}개</strong>
+          <input id="srcFilterInput" class="input" style="max-width:240px" type="search" placeholder="자료 찾기…" aria-label="자료 찾기" value="${esc(state.srcFilter)}">
+        </div>
+        ${typeEntries.length > 1 ? `
+        <div class="filter-chips" id="srcTypeChips" role="group" aria-label="자료 종류">
+          <button type="button" class="chip-btn${state.srcTypeFilter === 'ALL' ? ' active' : ''}" data-type="ALL">전체 ${sources.length}</button>
+          ${typeEntries.map(([lbl, cnt]) => `<button type="button" class="chip-btn${state.srcTypeFilter === lbl ? ' active' : ''}" data-type="${esc(lbl)}">${esc(lbl)} ${cnt}</button>`).join('')}
+        </div>` : ''}
+        <div class="src-list" id="srcListHost"></div>
+      </section>`;
+  }
+
+  $('#mainView').innerHTML = `
+    <section class="card">
+      <div class="hero-hd">
+        <div style="flex:1 1 220px;min-width:0">
+          <h2>${esc(nb.displayName || '(제목 없음)')}</h2>
+          <div class="summary-line">
+            <span>${statusSummary}</span>
+            <span>· 만든 날 ${esc(fmtDate(nb.createTime))}</span>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn primary" id="btnToggleAddSrc">+ 자료 추가</button>
+          <a class="btn" href="https://notebooklm.google.com/notebook/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer">NotebookLM 열기 ↗</a>
+        </div>
+      </div>
+
+      ${state.showAddSource ? `
+      <form class="form-panel" id="addSourceForm">
+        <div class="actions">
+          <label><input type="radio" name="srcKind" value="web" checked> 웹 링크</label>
+          <label><input type="radio" name="srcKind" value="text"> 글 붙여넣기</label>
+          <label><input type="radio" name="srcKind" value="file"> 파일 올리기 (PDF·문서·이미지·오디오)</label>
+        </div>
+        <input id="srcTitle" class="input" type="text" placeholder="자료 이름 (비워두면 자동 설정)">
+        <input id="srcUrl" class="input" type="url" placeholder="https:// 로 시작하는 웹 주소" required>
+        <textarea id="srcText" class="input" rows="4" placeholder="노트북에 넣을 글이나 메모를 붙여넣으세요" hidden></textarea>
+        <input id="srcFile" class="input" type="file" hidden accept=".pdf,.txt,.md,.docx,.pptx,.png,.jpg,.jpeg,.webp,.mp3,.m4a,.wav">
+        <div class="actions">
+          <button type="submit" class="btn primary">추가하기</button>
+          <button type="button" class="btn" id="btnCancelSrc">취소</button>
+          <span id="srcFormMsg" class="nb-meta"></span>
+        </div>
+      </form>` : ''}
+
+      ${state.showRename ? `
+      <form class="form-panel" id="renameNbForm">
+        <input id="renameNbInput" class="input" type="text" value="${esc(nb.displayName || '')}" placeholder="새 노트북 이름" required>
+        <div class="actions">
+          <button type="submit" class="btn primary sm">저장</button>
+          <button type="button" class="btn sm" id="btnCancelRename">취소</button>
+        </div>
+      </form>` : ''}
+
+      <details class="more-info">
+        <summary>더보기 (이름 바꾸기 · 상세 정보) ▾</summary>
+        <div class="more-body">
+          <button type="button" class="btn sm" id="btnRenameNb">이름 바꾸기</button>
+          <button type="button" class="btn sm" id="btnCopyNbId">노트북 ID 복사</button>
+          ${procCount ? '<button type="button" class="btn sm" id="btnReloadSources">처리 상태 다시 확인</button>' : ''}
+          ${state.studioStatus?.loggedIn ? '<button type="button" class="btn sm" id="btnStudioLoginMore">결과물 계정 다시 연결</button>' : ''}
+        </div>
+      </details>
+    </section>
+
+    <div class="seg-tabs" role="tablist">
+      <button type="button" class="seg-tab${state.activeTab === 'studio' ? ' active' : ''}" data-tab="studio" role="tab">결과물${studioCount ? ` (${studioCount})` : ''}</button>
+      <button type="button" class="seg-tab${state.activeTab === 'qa' ? ' active' : ''}" data-tab="qa" role="tab">질문</button>
+      <button type="button" class="seg-tab${state.activeTab === 'sources' ? ' active' : ''}" data-tab="sources" role="tab">자료 (${sources.length})</button>
+    </div>
+
+    ${state.busyBanner ? `<div class="working-banner" role="status"><span class="spin" aria-hidden="true"></span><span>${esc(state.busyBanner)}</span></div>` : ''}
+    ${tabContent}
+  `;
+
+  if (state.activeTab === 'sources') renderSourceListOnly();
+
+  // Tab switching
+  $('#mainView').querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeTab = btn.dataset.tab;
+      renderMain(nb);
+      if ((state.activeTab === 'studio' || state.activeTab === 'qa') && !state.studioLoaded && state.studioStatus?.loggedIn) {
+        void loadStudioData(id);
+      }
+    };
+  });
+
+  // Studio login / recheck
+  const doLogin = async () => {
+    try {
+      await api('/api/studio/login', { method: 'POST', body: {} });
+      showToast('브라우저 로그인 창을 열었습니다. 로그인 후 [연결 확인]을 눌러주세요.');
+    } catch (err) { showToast(`로그인 창 열기 실패: ${err.message}`, true); }
+  };
+  $('#btnStudioLogin')?.addEventListener('click', doLogin);
+  $('#btnStudioLoginMore')?.addEventListener('click', doLogin);
+  $('#btnStudioRecheck')?.addEventListener('click', async () => {
+    await checkStatus(true);
+    if (state.studioStatus?.loggedIn) {
+      showToast('결과물 · 질문 기능이 연결되었습니다!');
+      renderMain(nb);
+      await loadStudioData(id, true);
+    } else {
+      showToast('아직 로그인이 완료되지 않았습니다. 열린 창에서 Google 로그인을 마쳐주세요.', true);
+    }
+  });
+
+  // Toggle generate panel & pick type
+  $('#btnToggleGenPanel')?.addEventListener('click', () => {
+    state.showGenPanel = !state.showGenPanel;
+    state.showNewNote = false;
+    if (!state.showGenPanel) state.selectedGenType = '';
+    renderMain(nb);
+  });
+  $('#mainView').querySelectorAll('[data-gen-pick]').forEach((btn) => {
+    btn.onclick = () => {
+      const next = state.selectedGenType === btn.dataset.genPick ? '' : btn.dataset.genPick;
+      state.selectedGenType = next;
+      state.genOpts = next ? defaultGenOpts(next) : {};
+      state.showNewNote = false;
+      renderMain(nb);
+      if (state.selectedGenType) $('#genPrompt')?.focus();
+    };
+  });
+  $('#mainView').querySelectorAll('[data-gen-opt]').forEach((btn) => {
+    btn.onclick = () => {
+      state.genOpts[btn.dataset.genOpt] = btn.dataset.genVal;
+      renderMain(nb);
+    };
+  });
+  $('#btnCancelGen')?.addEventListener('click', () => { state.selectedGenType = ''; state.genOpts = {}; renderMain(nb); });
+  $('#genForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const t = state.selectedGenType;
+    const instructions = $('#genPrompt')?.value.trim() || '';
+    const options = { ...state.genOpts };
+    state.busyBanner = `${artifactTypeLabel(t)} 생성 요청을 보내는 중입니다…`;
+    renderMain(nb);
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}/generate`, { method: 'POST', body: { type: t, instructions, options } });
+      state.selectedGenType = '';
+      state.genOpts = {};
+      state.busyBanner = '';
+      showToast(`${artifactTypeLabel(t)} 만들기를 시작했습니다! 완료되면 자동으로 표시됩니다.`);
+      await loadStudioData(id, true);
+    } catch (err) {
+      state.busyBanner = '';
+      renderMain(nb);
+      showToast(`생성 요청 실패: ${err.message}`, true);
+    }
+  });
+
+  // New note
+  $('#btnToggleNewNote')?.addEventListener('click', () => {
+    state.showNewNote = !state.showNewNote;
+    state.selectedGenType = '';
+    renderMain(nb);
+    if (state.showNewNote) $('#noteContent')?.focus();
+  });
+  $('#btnCancelNote')?.addEventListener('click', () => { state.showNewNote = false; renderMain(nb); });
+  $('#newNoteForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}/notes`, {
+        method: 'POST',
+        body: { title: $('#noteTitle').value.trim(), content: $('#noteContent').value.trim() },
+      });
+      state.showNewNote = false;
+      showToast('노트를 저장했습니다.');
+      await loadStudioData(id);
+    } catch (err) { showToast(`노트 저장 실패: ${err.message}`, true); }
+  });
+
+  $('#btnReloadStudio')?.addEventListener('click', () => loadStudioData(id, true));
+  $('#btnClosePreview')?.addEventListener('click', () => { state.preview = null; renderMain(nb); });
+  $('#btnQuizReveal')?.addEventListener('click', () => {
+    if (!state.preview) return;
+    state.preview.revealAll = !state.preview.revealAll;
+    renderMain(nb);
+  });
+  $('#btnQuizReset')?.addEventListener('click', () => {
+    if (!state.preview) return;
+    state.preview.answers = {};
+    state.preview.checked = {};
+    state.preview.revealAll = false;
+    renderMain(nb);
+  });
+  $('#mainView').querySelectorAll('[data-quiz-q]').forEach((b) => {
+    b.onclick = () => {
+      if (!state.preview) return;
+      const qi = Number(b.dataset.quizQ);
+      const oi = Number(b.dataset.quizO);
+      const mode = b.dataset.quizMode || 'single';
+      state.preview.answers = state.preview.answers || {};
+      state.preview.checked = state.preview.checked || {};
+      if (state.preview.checked[qi]) return;
+      if (mode === 'multi') {
+        const cur = new Set(Array.isArray(state.preview.answers[qi]) ? state.preview.answers[qi] : []);
+        if (cur.has(oi)) cur.delete(oi); else cur.add(oi);
+        state.preview.answers[qi] = [...cur];
+      } else {
+        state.preview.answers[qi] = [oi];
+        state.preview.checked[qi] = true;
+      }
+      renderMain(nb);
+    };
+  });
+  $('#mainView').querySelectorAll('[data-quiz-submit]').forEach((b) => {
+    b.onclick = () => {
+      if (!state.preview) return;
+      const qi = Number(b.dataset.quizSubmit);
+      state.preview.checked = state.preview.checked || {};
+      state.preview.checked[qi] = true;
+      renderMain(nb);
+    };
+  });
+
+  // View artifact
+  $('#mainView').querySelectorAll('[data-view-art]').forEach((btn) => {
+    btn.onclick = async () => {
+      const aid = btn.dataset.viewArt;
+      const atype = String(btn.dataset.artType || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+      const title = btn.dataset.artTitle || '결과물';
+      const url = apiUrl(`/api/notebooks/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(aid)}/view?type=${encodeURIComponent(atype)}`);
+      if (atype === 'slide-deck' || atype === 'slides') {
+        state.preview = { title, kind: 'pdf', url };
+        renderMain(nb);
+        return;
+      }
+      if (atype === 'video' || atype === 'video-overview') {
+        state.preview = { title, kind: 'video', url };
+        renderMain(nb);
+        return;
+      }
+      if (atype === 'audio' || atype === 'audio-overview') {
+        state.preview = { title, kind: 'audio', url };
+        renderMain(nb);
+        return;
+      }
+      if (atype === 'infographic') {
+        state.preview = { title, kind: 'image', url };
+        renderMain(nb);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try { const j = await res.json(); if (j?.error) detail = j.error; } catch {}
+          throw new Error(detail);
+        }
+        const text = await res.text();
+        const kind = (atype === 'mind-map' || atype === 'mindmap')
+          ? 'mindmap'
+          : (atype === 'data-table' || atype === 'table')
+            ? 'csv'
+            : atype === 'quiz'
+              ? 'quiz'
+              : 'text';
+        state.preview = { title, kind, content: text, url, answers: {}, revealAll: false };
+        renderMain(nb);
+      } catch (err) {
+        showToast(`결과물 불러오기 실패: ${err.message}`, true);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  // View note
+  $('#mainView').querySelectorAll('[data-view-note]').forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/notebooks/${encodeURIComponent(id)}/notes/${encodeURIComponent(btn.dataset.viewNote)}`);
+        const n = r.note || {};
+        state.preview = { title: n.title || btn.dataset.noteTitle || '노트', kind: 'text', content: n.content || n.raw || JSON.stringify(n, null, 2) };
+        renderMain(nb);
+      } catch (err) {
+        showToast(`노트 열기 실패: ${err.message}`, true);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  // Q&A form
+  $('#qaForm')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (state.qaAsking) return;
+    const inp = $('#qaInput');
+    const q = inp.value.trim();
+    if (!q) return;
+    const saveAsNote = !!$('#qaSaveNote')?.checked;
+    const list = state.qaByNotebook[id] || (state.qaByNotebook[id] = []);
+    list.push({ from: 'user', text: q });
+    inp.value = '';
+    state.qaAsking = true;
+    state.qaStartedAt = Date.now();
+    renderMain(nb);
+    const feed = $('#qaFeed');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    clearInterval(qaElapsedTimer);
+    qaElapsedTimer = setInterval(() => {
+      const el = $('#qaThinkingTxt');
+      if (el && state.qaAsking) el.textContent = `자료를 분석해 답변을 만들고 있습니다… ${Math.floor((Date.now() - state.qaStartedAt) / 1000)}초`;
+    }, 1000);
+    try {
+      const r = await api(`/api/notebooks/${encodeURIComponent(id)}/ask`, { method: 'POST', body: { question: q, saveAsNote } });
+      const ans = r.answer?.answer || r.answer?.text || r.answer?.response || r.answer?.raw || JSON.stringify(r.answer || {});
+      list.push({ from: 'ai', text: String(ans) });
+      if (saveAsNote) void loadStudioData(id, true);
+    } catch (err) {
+      list.push({ from: 'ai', text: `오류: ${err.message}` });
+    } finally {
+      clearInterval(qaElapsedTimer);
+      state.qaAsking = false;
+      renderMain(nb);
+      const f2 = $('#qaFeed');
+      if (f2) f2.scrollTop = f2.scrollHeight;
+    }
+  });
+
+  // Standard notebook actions
+  $('#btnCopyNbId').onclick = async () => {
+    try { await navigator.clipboard.writeText(id); showToast('노트북 ID를 복사했습니다.'); }
+    catch { showToast('복사에 실패했습니다.', true); }
+  };
+  $('#btnRenameNb').onclick = () => {
+    state.showRename = !state.showRename;
+    state.showAddSource = false;
+    renderMain(nb);
+    if (state.showRename) $('#renameNbInput')?.focus();
+  };
+  const renameForm = $('#renameNbForm');
+  if (renameForm) {
+    $('#btnCancelRename', renameForm).onclick = () => { state.showRename = false; renderMain(nb); };
+    renameForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const nextName = $('#renameNbInput', renameForm).value.trim();
+      if (!nextName) return;
+      try {
+        await api(`/api/notebooks/${encodeURIComponent(id)}`, { method: 'PATCH', body: { displayName: nextName } });
+        state.showRename = false;
+        showToast('노트북 이름을 바꿨습니다.');
+        await loadNotebooks(true);
+      } catch (err) { showToast(`변경 실패: ${err.message}`, true); }
+    };
+  }
+  $('#btnToggleAddSrc').onclick = () => {
+    state.showAddSource = !state.showAddSource;
+    state.showRename = false;
+    renderMain(nb);
+    if (state.showAddSource) $('#srcUrl')?.focus();
+  };
+  $('#btnReloadSources')?.addEventListener('click', () => selectNotebook(id));
+  $('#srcFilterInput')?.addEventListener('input', (e) => {
+    state.srcFilter = e.target.value;
+    renderSourceListOnly();
+  });
+  $('#srcTypeChips')?.querySelectorAll('[data-type]').forEach((btn) => {
+    btn.onclick = () => {
+      state.srcTypeFilter = btn.dataset.type;
+      $('#srcTypeChips').querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderSourceListOnly();
+    };
+  });
+
+  const form = $('#addSourceForm');
+  if (form) {
+    const urlIn = $('#srcUrl', form);
+    const txtIn = $('#srcText', form);
+    const fileIn = $('#srcFile', form);
+    form.querySelectorAll('input[name="srcKind"]').forEach((r) => {
+      r.onchange = () => {
+        const k = form.querySelector('input[name="srcKind"]:checked')?.value || 'web';
+        urlIn.hidden = k !== 'web'; urlIn.required = k === 'web';
+        txtIn.hidden = k !== 'text'; txtIn.required = k === 'text';
+        fileIn.hidden = k !== 'file'; fileIn.required = k === 'file';
+      };
+    });
+    $('#btnCancelSrc', form).onclick = () => { state.showAddSource = false; renderMain(nb); };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const kind = form.querySelector('input[name="srcKind"]:checked')?.value || 'web';
+      const msgEl = $('#srcFormMsg', form);
+      msgEl.textContent = '올리는 중…';
+      try {
+        if (kind === 'file') {
+          const f = fileIn.files?.[0];
+          if (!f) throw new Error('파일을 선택하세요.');
+          const buf = await f.arrayBuffer();
+          let bin = '';
+          const bytes = new Uint8Array(buf);
+          for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          await api(`/api/notebooks/${encodeURIComponent(id)}/upload`, {
+            method: 'POST',
+            body: {
+              displayName: $('#srcTitle', form).value.trim() || f.name,
+              mimeType: f.type || 'application/octet-stream',
+              content: btoa(bin),
+            },
+          });
+        } else {
+          await api(`/api/notebooks/${encodeURIComponent(id)}/sources`, {
+            method: 'POST',
+            body: {
+              kind,
+              displayName: $('#srcTitle', form).value.trim(),
+              url: urlIn.value.trim(),
+              content: txtIn.value.trim(),
+            },
+          });
+        }
+        state.showAddSource = false;
+        showToast('자료를 추가했습니다.');
+        await selectNotebook(id);
+      } catch (err) {
+        msgEl.textContent = `오류: ${err.message}`;
+        showToast(`추가 실패: ${err.message}`, true);
+      }
+    };
+  }
+}
+
+$('#nbSearch').oninput = renderSidebar;
+$('#btnMobToggleList')?.addEventListener('click', () => {
+  const sb = $('#nbSidebar');
+  if (!sb) return;
+  const open = sb.classList.toggle('mob-collapsed') === false;
+  $('#btnMobToggleList')?.setAttribute('aria-expanded', String(open));
+});
+$('#btnRefresh').onclick = () => { checkStatus(true); loadNotebooks(true); };
+
+const newNbForm = $('#newNbForm');
+$('#btnNewNb').onclick = () => {
+  const sb = $('#nbSidebar');
+  if (sb && window.innerWidth <= 820) {
+    sb.classList.remove('mob-collapsed');
+    $('#btnMobToggleList')?.setAttribute('aria-expanded', 'true');
+  }
+  newNbForm.hidden = !newNbForm.hidden;
+  if (!newNbForm.hidden) $('#newNbName').focus();
+};
+$('#btnCancelNewNb').onclick = () => { newNbForm.hidden = true; };
+newNbForm.onsubmit = async (ev) => {
+  ev.preventDefault();
+  const name = $('#newNbName').value.trim();
+  if (!name) return;
+  try {
+    const r = await api('/api/notebooks', { method: 'POST', body: { displayName: name } });
+    const newId = nbUuid(r.notebook?.name);
+    newNbForm.reset();
+    newNbForm.hidden = true;
+    showToast('새 노트북을 만들었습니다.');
+    await loadNotebooks(false);
+    if (newId) await selectNotebook(newId);
+  } catch (err) { showToast(`만들기 실패: ${err.message}`, true); }
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (!newNbForm.hidden) { newNbForm.hidden = true; return; }
+    if (state.showAddSource || state.showRename || state.selectedGenType || state.showNewNote || state.preview) {
+      state.showAddSource = false;
+      state.showRename = false;
+      state.selectedGenType = '';
+      state.showNewNote = false;
+      state.preview = null;
+      const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
+      if (nb) renderMain(nb);
+    }
+  }
+});
+
+// Instant hydration from last cached notebooks + parallel boot (no serial status blocking)
+try {
+  const cached = JSON.parse(localStorage.getItem('nb.cache.v1') || 'null');
+  if (Array.isArray(cached?.notebooks) && cached.notebooks.length) {
+    state.notebooks = cached.notebooks;
+    state.selectedId = cached.selectedId || nbUuid(cached.notebooks[0].name);
+    state.sources = Array.isArray(cached.sources) ? cached.sources : [];
+    renderSidebar();
+    const nb = state.notebooks.find((n) => nbUuid(n.name) === state.selectedId);
+    if (nb) renderMain(nb);
+  }
+} catch {}
+const _origRenderMain = renderMain;
+renderMain = function(nb) {
+  _origRenderMain(nb);
+  try {
+    localStorage.setItem('nb.cache.v1', JSON.stringify({
+      notebooks: state.notebooks.slice(0, 30),
+      selectedId: state.selectedId,
+      sources: state.sources.slice(0, 60),
+    }));
+  } catch {}
+};
+void checkStatus(false);
+void loadNotebooks(true);
+</script>
+</body>
+</html>
