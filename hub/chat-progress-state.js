@@ -38,12 +38,18 @@ function transition(row, status, info = {}) {
     if (info.wait) status = info.wait;
     else if (info.failed) status = 'failed';
     else if (row.status === 'waiting' || row.status === 'approval') return false;
-    else if (!info.final || info.unresolved) status = 'unverified';
+    else if (!info.final || info.unresolved) {
+      status = 'unverified';
+      row.reason = info.unresolved ? 'checks' : 'reply';
+    }
     else if (row.candidate) {
       row.message = row.candidate;
       row.percent = 100;
       record(row);
-    } else status = row.history.length ? 'unverified' : 'no-report';
+    } else {
+      status = row.history.length ? 'unverified' : 'no-report';
+      if (row.history.length) row.reason = 'report';
+    }
   }
   row.status = status;
   if (settled(row)) {

@@ -4,12 +4,16 @@ function createHubEvents() {
   const clients = new Set();
   function broadcast(frame) {
     for (const res of clients) {
-      if (res.destroyed || res.writableEnded || res.closed) clients.delete(res);
-      else if (res.writableLength > 256 * 1024) {
-        // A single index flush can publish again before 'close' fires.
+      try {
+        if (res.destroyed || res.writableEnded || res.closed) clients.delete(res);
+        else if (res.writableLength > 256 * 1024) {
+          clients.delete(res);
+          res.end();
+        } else res.write(frame);
+      } catch {
         clients.delete(res);
-        res.end();
-      } else res.write(frame);
+        res.destroy?.();
+      }
     }
   }
   function publish(type, data) {

@@ -21,7 +21,7 @@ for(const reason of ['planned','lost','limit'])test('isolated Hub supervision '+
     const js=fs.readFileSync(path.join(__dirname,'..',file),'utf8');
     fs.writeFileSync(path.join(dir,file),js.replaceAll('7777',String(p)));
   }
-  fs.writeFileSync(path.join(dir,'server.js'),"require('fs').appendFileSync('boot','1')");
+  fs.writeFileSync(path.join(dir,'server.js'),"require('fs').appendFileSync('boot',process.env.CCD_RECOVERY_FROM || 'missing')");
   const command=`
     const stop=require('./hub-supervisor')(${p},tag=>{
       if(tag!=='supervisor-ready')return;
@@ -39,5 +39,10 @@ for(const reason of ['planned','lost','limit'])test('isolated Hub supervision '+
     {planned:'planned-stop',lost:'restarted pid=',limit:'restart-limit'}[reason]));
   if(reason==='lost')await wait(()=>fs.existsSync(boot));
   await delay(100);
-  assert.equal(fs.existsSync(boot)?fs.readFileSync(boot,'utf8'):'',reason==='lost'?'1':'');
+  if(reason==='lost'){
+    const fields=fs.readFileSync(boot,'utf8').split(',');
+    assert.equal(fields.length,2);
+    assert.equal(Number(fields[0]),child.pid);
+    assert.ok(Math.abs(Date.now()-Number(fields[1]))<60000);
+  }else assert.equal(fs.existsSync(boot),false);
 });

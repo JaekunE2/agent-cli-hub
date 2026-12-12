@@ -35,6 +35,8 @@
 [data-status=done] > [aria-expanded=false] ~ .smart-note { display:none; }
 .smart-log { max-height:min(24dvh,220px); overflow:auto; padding-block:var(--sp-2); overscroll-behavior:contain; }
 .smart-log select { max-width:100%; }
+.smart-log summary { cursor:pointer; color:var(--muted); padding-block:var(--sp-2); }
+.smart-log ul { margin:0; padding-inline-start:var(--sp-2); }
 .smart-log ol { list-style:none; margin:0; padding:0; }
 .smart-log li { display:flex; gap:var(--sp-2); padding:var(--sp-1) 0; overflow-wrap:anywhere; }
 .smart-log time { flex:none; white-space:nowrap; color:var(--muted); }

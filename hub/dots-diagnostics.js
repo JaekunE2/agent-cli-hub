@@ -40,6 +40,8 @@ module.exports=async function diagnose(hub,fetcher=fetch) {
   return {
     dots:dots?.ok && Array.isArray(dots.messages) ? '메시지 '+dots.messages.length+'건 조회' : '조회 실패 · 기본 계정 로그인과 Dot 확인',
     ...(status?.offline && {lastSaved:lastSaved(hub)}),
-    pickle, relay:issue, paused:status?.threads?.filter(t=>t.paused).length||0
+    pickle, relay:issue, paused:status?.threads?.filter(t=>t.paused).length||0,
+    userPaused:status?.threads?.filter(t=>t.state==='paused_user').length||0,
+    uncertain:status?.threads?.filter(t=>t.state==='paused_delivery').length||0
   };
 };

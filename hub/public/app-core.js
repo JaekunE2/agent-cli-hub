@@ -258,6 +258,30 @@ function openHubConnect() {
     } finally { submit.disabled = false; }
   };
 }
+function serverRecoveryRows(info) {
+  const r=info?.recovery;
+  if (!r) return '';
+  const time=at=>at ? new Date(at).toLocaleString(uiLocale()) : '확인 중';
+  const row=(name,value)=>`<div class="srv-row"><span>${esc(name)}</span><span>${esc(value)}</span></div>`;
+  const last=info.lastError;
+  const hint={
+    ENOSPC:'디스크 여유 공간 확인',
+    EACCES:'실행 계정과 파일 권한 확인',EPERM:'파일 잠금 및 권한 확인',
+    EMFILE:'열린 파일 수 확인',ENFILE:'열린 파일 수 확인',
+    EADDRINUSE:'같은 포트를 사용하는 프로세스 확인',
+    ENOMEM:'메모리 여유 확인',ENOBUFS:'네트워크 버퍼 사용량 확인',
+    ERR_STREAM_WRITE_AFTER_END:'응답 종료 후 중복 쓰기 확인'
+  }[last?.code];
+  return (r.lostAt ? row('예기치 않은 연결 종료',time(r.lostAt))+
+    row('이전 프로세스 종료 코드',r.exitCode || '확인되지 않음')+
+    (r.readyAt ? row('API·터미널 복구',((r.readyAt-r.lostAt)/1000).toFixed(1)+' s') : '') : '') +
+    row('Hub 기동',time(Number(r.build)))+
+    row('첫 API 응답',time(r.apiAt))+
+    row(r.disconnectedAt?'터미널 연결 끊김':'터미널 연결 확인',time(r.disconnectedAt||r.ptyAt))+
+    row('Node · Hub / PTY',r.node+' / '+(r.ptyNode || '미확인'))+
+    (last ? row('최근 오류 · '+last.tag+' × '+last.count,time(last.at)) : '')+
+    (hint ? row(last.code,hint) : '');
+}
 function paintServerStatusPopover(pop) {
   const { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk, agyOk } = computeHubHealth();
   const srv = state.services || {};
@@ -289,6 +313,7 @@ function paintServerStatusPopover(pop) {
       <div class="srv-row">허브 서버 · ${esc(location.port || location.protocol)}<span>${hubOk ? '정상' : '끊김'}</span></div>
       <div class="srv-row">터미널 호스트${srv.ptyHost?.pid ? ` · PID ${esc(srv.ptyHost.pid)}` : ''}<span>${ptyOk ? '정상' : '재연결 대기 중'}</span></div>
       <div class="srv-row">AI 사용량 서버 · 4777<span>${usageOk ? '정상' : usageOffline ? '꺼짐' : esc(usageLabel)}</span></div>
+      ${serverRecoveryRows(srv.hub)}
     </details>
     ${srv.hub?.uiIssue ? `<div class="srv-row" role="status"><div><b>화면 업데이트 보류</b><div class="srv-row-sub">${esc(srv.hub.uiIssue)}</div></div></div>`
       : uiUpdateAvailable ? '<div class="srv-row"><span>새 화면을 적용할 수 있습니다.</span><button type="button" class="btn-sm" data-refresh-ui>지금 새로고침</button></div>' : ''}

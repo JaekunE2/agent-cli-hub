@@ -864,7 +864,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     socket.onmessage = (m) => {
       if (!current() || socket !== ws) return;
       const msg = JSON.parse(m.data);
-      if (!receivedSnapshot && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
+      if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
       if (msg.type === 'data' && !receivedSnapshot) {
         receivedSnapshot = true;
         detectedResume ||= detectResumeFromText(msg.data);

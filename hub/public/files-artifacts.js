@@ -1344,9 +1344,9 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
     if (active?.id) document.getElementById(active.id)?.focus({preventScroll:true});
     if (active?.dataset.artScope) $('[data-art-scope][aria-selected=true]',host)?.focus();
     host.querySelectorAll('[data-art-scope]').forEach((b) => (b.onclick = () => { artShowAll = b.dataset.artScope === 'all'; paint(); }));
-    const add = (find = '') => addArtifactDialog(sid, () => paint(true), '', {termId, find});
+    const add = item => addArtifactDialog(sid, () => paint(true), '', {termId, find:item?.name,replacePin:item?.pinId});
     host.querySelectorAll('#artAdd,#artEmptyAdd').forEach(b => b.onclick = () => add());
-    host.querySelectorAll('[data-art-find]').forEach(b => b.onclick = () => add(missing[Number(b.dataset.artFind)].name));
+    host.querySelectorAll('[data-art-find]').forEach(b => b.onclick = () => add(missing[Number(b.dataset.artFind)]));
     const hideArtifactItem = async (item, btn = null) => {
       if (!item) return;
       if (btn) btn.disabled = true;
@@ -1481,8 +1481,8 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
   return tryUpload();
 }
 
-function addArtifactDialog(sid, done, initialPath = '', {termId, find} = {}) {
-  const term = termId || (state.sel.kind === 'term' ? state.sel.id : '');
+function addArtifactDialog(sid, done, initialPath = '', {termId, find,replacePin} = {}) {
+  const term = termId ?? (state.sel.kind === 'term' ? state.sel.id : '');
   const body = `${initialPath ? '<p>경로를 확인하고 이 세션의 산출물에 등록하면 파일을 미리 볼 수 있습니다.</p>' : ''}
     <label for="apPath">파일 경로</label>
     <div class="art-line"><input id="apPath" placeholder="파일을 선택하거나 여기에 끌어놓으세요"><button id="apPick">파일 찾기</button></div>
@@ -1491,6 +1491,10 @@ function addArtifactDialog(sid, done, initialPath = '', {termId, find} = {}) {
   let timer;
   const d = openDrawer({ title: '산출물 지정', bodyHTML: body, footerHTML: `<button data-drw-close>취소</button><button class="primary" id="apOk" disabled>${initialPath ? '등록 후 미리보기' : '추가'}</button>`, width: 440, onClose:()=>clearTimeout(timer) });
   const input = $('#apPath', d), button = $('#apOk',d), status = $('#apSummary',d);
+  if(replacePin) {
+    button.textContent='다시 연결';
+    input.placeholder=find || input.placeholder;
+  }
   const change = (file) => {
     clearTimeout(timer);
     if (file !== input.value) input.value = file;
@@ -1517,7 +1521,7 @@ function addArtifactDialog(sid, done, initialPath = '', {termId, find} = {}) {
   attachFileInput($('.drw-body', d), null, null, { onPaths: ([path]) => change(path) });
   const pick = $('#apPick',d);
   pick.onclick = () => {
-    const cwd = recentSession(sid)?.cwd || currentViewCwd() || fileSearchWorkspaces()[0];
+    const cwd = recentSession(sid)?.cwd || (!replacePin && (currentViewCwd() || fileSearchWorkspaces()[0]));
     const search = fileCwd => openCommandPalette(find || '', {fileOnly:true, fileCwd, openFile:(file,line,folder) => {
       const sep = folder.includes('\\') ? '\\' : '/';
       change(/^(?:[a-z]:[\\/]|[\\/])/i.test(file) ? file : folder.replace(/[\\/]$/,'') + sep + file.replace(/[\\/]/g,sep));
@@ -1533,9 +1537,9 @@ function addArtifactDialog(sid, done, initialPath = '', {termId, find} = {}) {
     button.disabled = true;
     input.disabled = pick.disabled = true;
     try {
-      const r = await api('/api/artifacts/add', { method:'POST', requireOk:true, body: { session: sid, term, path:input.value.trim(), title:$('#apTitle',d).value.trim() || undefined } });
+      const r = await api('/api/artifacts/add', { method:'POST', requireOk:true, body: { session: sid, term, replacePin, path:input.value.trim(), title:$('#apTitle',d).value.trim() || undefined } });
       if (r.error) throw new Error(r.error);
-      d.close(); toast('산출물로 지정했습니다'); await done?.(r.path);
+      d.close(); toast(replacePin?'산출물을 다시 연결했습니다.':'산출물로 지정했습니다'); await done?.(r.path);
     } catch (er) { status.textContent = er.message; }
     finally { input.disabled = button.disabled = pick.disabled = false; }
   };

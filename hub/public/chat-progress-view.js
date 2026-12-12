@@ -17,7 +17,8 @@ window.createProgressView = host => {
     <strong></strong><span class="smart-value"></span><time></time>${ICO.chevDown}</button>
     <div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률"><i></i></div>
     <div class="smart-note" aria-live="polite"></div>
-    <div class="smart-log" tabindex="0" role="region" aria-label="진행 기록" hidden><select aria-label="요청별 진행 기록"></select><ol></ol></div>`;
+    <div class="smart-log" tabindex="0" role="region" aria-label="진행 기록" hidden><select aria-label="요청별 진행 기록"></select>
+      <details hidden><summary></summary><ul></ul></details><ol></ol></div>`;
   const get = sel => $(sel,host);
   const button=get('button'), meter=get('.smart-meter'), note=get('.smart-note');
   const log=get('.smart-log'), select=get('select'), list=get('ol');
@@ -47,6 +48,19 @@ window.createProgressView = host => {
     }
     if (selected) select.value=selected.requestId;
     select.hidden=recent.length<2;
+    const attempts=selected?.previousAttempts || [];
+    const earlier=get('details');
+    earlier.hidden=!attempts.length;
+    if(earlier.dataset.id!==selected?.requestId) {
+      earlier.open=false;
+      earlier.dataset.id=selected?.requestId || '';
+      earlier.querySelector('summary').textContent='이전 시도 · '+attempts.length;
+      earlier.querySelector('ul').replaceChildren(...attempts.map(attempt=>{
+        const li=document.createElement('li');
+        li.textContent=clock(attempt.startedAt)+' · '+progressLabels[attempt.status];
+        return li;
+      }));
+    }
     const items=selected?.history || [];
     if (!items.length) { list.innerHTML='<li>진행 기록이 없습니다.</li>'; return; }
     if (list.dataset.id!==selected.requestId) {
@@ -94,6 +108,12 @@ window.createProgressView = host => {
     note.textContent = note.title = row?.message || (unknown?'Cursor 응답을 식별할 수 없어 진행률을 확인 중입니다.':status==='running'?'AI가 작업 내용을 확인하고 있습니다.':label);
     delete note.dataset.stamp;
     note.hidden=!row || (!row.message && status!=='running');
+    if(status==='unverified'){
+      note.hidden=false;
+      note.textContent=note.title=({checks:'확인되지 않은 도구 실행이 있습니다. 실행 결과를 확인하세요.',
+        reply:'최종 답변을 확인하지 못했습니다. 대화 기록을 확인하세요.',
+        report:'답변은 도착했지만 완료 신호가 없습니다.'})[row.reason] || '대화와 검증 결과를 확인하세요.';
+    }
     tick();
     if (row?.requestId!==last?.requestId) select.value='';
     const storage='ach-progress-history:'+data.key;

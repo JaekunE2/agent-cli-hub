@@ -65,7 +65,7 @@ const server = http.createServer(async (req, res) => {
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
   const p = url.pathname;
   try {
-    if (p === '/info') return send(res, 200, { pid: process.pid, startedAt, snapshot: true, hibernation: true, terms: [...terms.values()].map(info) });
+    if (p === '/info') return send(res, 200, { pid: process.pid, node:process.version, startedAt, snapshot: true, hibernation: true, terms: [...terms.values()].map(info) });
     if (p === '/buf') { const t = terms.get(url.searchParams.get('id')); return t ? send(res, 200, { buf: t.buf, revision: t.revision, lastWriteAt: t.lastWriteAt }) : send(res, 404, { error: 'no such terminal' }); }
     if (req.method !== 'POST') return send(res, 404, { error: 'unknown' });
     const b = await body(req);
@@ -142,6 +142,7 @@ server.on('upgrade', (req, sock, head) => {
       ws.send(JSON.stringify({ type: 'snapshot-ready' }));
     }
     subscribers.add(ws);
+    ws.on('error', () => subscribers.delete(ws));
     ws.on('close', () => subscribers.delete(ws));
   });
 });

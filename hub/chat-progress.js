@@ -5,6 +5,25 @@ const { sessionRule } = require('./chat-progress-session');
 const { newRequest, settled, transition } = require('./chat-progress-state');
 const { eligible, context, resolve } = require('./chat-progress-context');
 
+// Newest first. Preserve the underlying attempts for transcript reconciliation.
+function requests(rows) {
+  const visible=[], latest=new Map();
+  for(const {candidate,source,...row} of rows) {
+    if(row.channel==='terminal' && typeof source==='string' && source) {
+      const key=row.agent+'\n'+source;
+      const next=latest.get(key);
+      if(next && row.status==='failed') {
+        (next.previousAttempts ||= []).unshift({startedAt:row.startedAt,status:row.status});
+        continue;
+      }
+      latest.set(key,row);
+    }
+    if(candidate && !settled(row))row.confirming=true;
+    visible.push(row);
+  }
+  return visible;
+}
+
 function createChatProgress(hub) {
   const store = progressStore(hub);
   function view(input, enabled) {
@@ -19,8 +38,7 @@ function createChatProgress(hub) {
       try { store.save(book,true); }
       catch (error) { book.enabled = !enabled; throw error; }
     }
-    const recent = book?.enabled ? book.recent.map(({candidate, source, ...item}) =>
-      candidate && !settled(item) ? {...item, confirming:true} : item) : [];
+    const recent = book?.enabled ? requests(book.recent) : [];
     return {available:true, key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
   }
   function start({sessionId, term, agent, channel, source, continuation = false, chat}) {

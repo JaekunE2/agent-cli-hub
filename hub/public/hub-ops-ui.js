@@ -290,7 +290,7 @@
         if(run)linked.set(run,r);
         return !run;
       });
-      const failed = r => ['error','failed','interrupted','timed_out','timeout','uncertain'].includes(r.state)
+      const failed = r => ['error','failed','interrupted','timed_out','timeout','uncertain','missing','unavailable'].includes(r.state)
         || ['fail','unknown'].includes(r.check);
       const filter = el('source').value, q = el('query').value.trim().toLowerCase();
       const shown = rows.filter(r => (!filter || r.kind === filter || filter === 'result' && r.result
@@ -303,13 +303,33 @@
       timeline.innerHTML = shown.slice(0,limit).map((r,i)=>workRow(r,i,failed(r),linked.get(r))).join('')
         || '<div class="empty">해당 기간에 표시할 기록이 없습니다.</div>';
       if (shown.length>limit) timeline.insertAdjacentHTML('beforeend','<button type="button" data-more>더 보기</button>');
-      timeline.onclick = event => {
+      timeline.onclick = async event => {
         if (event.target.closest('[data-more]')) { limit+=40; paint(); return; }
         const link=event.target.closest('[data-work-session]');
         if(link){drw.close();return select({kind:'recent',id:link.dataset.workSession},'chat');}
         const row = event.target.closest('[data-work]');
         if (!row) return;
-        const {kind,id,task,version} = shown[Number(row.dataset.work)];
+        const {kind,id,task,version,pinId} = shown[Number(row.dataset.work)];
+        if(kind==='recent' && pinId){
+          if(row.disabled)return;
+          row.disabled=true;
+          row.setAttribute('aria-busy','true');
+          try {
+            const result=await api('/api/artifacts?'+new URLSearchParams({session:id,details:'1',fresh:'1'}),{requireOk:true});
+            if(!row.isConnected)return;
+            const item=result.items.find(it=>it.pinId===pinId);
+            if(item){
+              drw.close();
+              return await openArtifact(id,item,artUrl(id,item.path),{kind:'recent',id});
+            }
+            const lost=result.missing?.find(it=>it.pinId===pinId);
+            if(!lost){toast('고정 내역이 변경됐습니다.');return load();}
+            drw.close();
+            return addArtifactDialog(id,()=>select({kind:'recent',id},'files'),'',{termId:'',replacePin:pinId,find:lost.name});
+          }catch{toast('산출물을 불러오지 못했습니다. 연결을 확인하세요.');}
+          finally{row.disabled=false;row.removeAttribute('aria-busy');}
+          return;
+        }
         drw.close();
         if (kind==='sessions') return select({kind:'recent',id}, 'chat');
         select({kind,id,task,version}, kind==='recent' ? 'files' : '');
@@ -364,6 +384,7 @@
     const stateLabel = { succeeded:'실행 성공', ok:'실행 성공', done:'응답 완료', failed:'실패', timeout:'시간 초과',
       timed_out:'시간 초과', error:'실패', interrupted:'중단', skipped:'건너뜀', cancelled:'취소', running:'실행 중',
       queued:'대기 중', starting:'시작 중', uncertain:'확인 필요', waiting:'입력 대기', pinned:'고정 산출물',
+      missing:'파일 없음 · 다시 연결', unavailable:'경로 확인 필요',
       projectUpdated:'프로젝트 변경', versionCreated:'버전 생성',
       record:'실행 기록', exited:'종료', started:'시작 요청', updated:'최근 대화', deployed:'배포 확인' }[r.state] || '확인 필요';
     const check = {pass:'검증 통과', fail:'검증 실패', unknown:'검증 확인 필요'}[r.check];

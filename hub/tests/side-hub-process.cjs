@@ -16,8 +16,10 @@ if(require.main===module){
   require(file);
 }
 
-module.exports=async function setup(){
+module.exports=async function setup({testGap=false}={}){
   const f=fixture();
+  if(testGap)require('node:fs').appendFileSync(path.join(f.cwd,'ptyhost.js'),
+    "\nprocess.on('message',m=>{if(m==='gap'){for(const ws of subscribers)ws.terminate();process.send('gap');}});\n");
   const hub=await port(),pty=await port();
   assert.notEqual(hub,pty);
   Object.assign(f.env,{CCD_PORT:String(hub),CCD_PTY_PORT:String(pty)});
@@ -42,7 +44,12 @@ module.exports=async function setup(){
     s.disconnect();
     await done;
   };
-  return {...f,api,host,url:'http://127.0.0.1:'+hub,stop,async boot(){
+  return {...f,api,host,url:'http://127.0.0.1:'+hub,stop,async interruptTestStream(){
+    assert.ok(testGap);
+    const ack=once(p,'message',{signal:AbortSignal.timeout(3000)});
+    p.send('gap');
+    assert.equal((await ack)[0],'gap');
+  },async boot(){
     s=await start('server.js');
     return wait(async()=>{
       const o=await api('overview').catch(()=>null);

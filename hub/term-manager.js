@@ -1379,6 +1379,13 @@ function createTermManager(hub) {
     s.on('error', () => ok(false));
   });
   async function connectPtyHost() {
+    try { await attachPtyHost(); }
+    catch (error) {
+      console.error('[pty] attach failed, retrying',error.code || error.name);
+      if (!ptyHostPid) setTimeout(connectPtyHost,5000);
+    }
+  }
+  async function attachPtyHost() {
     let inf = await ptyCall('/info').catch(() => null);
     let fresh = false;
     // A pty host that is alive but slow (paged out under memory pressure: one /info took 15-30 s on 11-06)
@@ -1392,13 +1399,18 @@ function createTermManager(hub) {
     if (!inf && (await portInUse(PTY_PORT))) { console.error('[pty] host holds the port but does not answer; retrying in 10 s'); return setTimeout(connectPtyHost, 10000); }
     if (!inf) {
       const log = fs.openSync(path.join(baseDir, 'ptyhost.log'), 'a');
-      spawn(process.execPath, [path.join(baseDir, 'ptyhost.js')], {
-        cwd: baseDir, detached: true, windowsHide: true, stdio: ['ignore', log, log],
-        env: { ...cleanEnv(), CCD_PTY_PORT: String(PTY_PORT) },
-      }).unref();
+      let child;
+      try {
+        child=spawn(process.execPath, [path.join(baseDir, 'ptyhost.js')], {
+          cwd: baseDir, detached: true, windowsHide: true, stdio: ['ignore', log, log],
+          env: { ...cleanEnv(), CCD_PTY_PORT: String(PTY_PORT) },
+        });
+        child.on('error',error=>console.error('[pty] launch failed',error.code));
+        child.unref();
+      } finally { fs.closeSync(log); }
       for (let i = 0; i < 40 && !inf; i++) { await sleep(250); inf = await ptyCall('/info').catch(() => null); }
       if (!inf) { console.error('[pty] host did not start; see ptyhost.log'); return setTimeout(connectPtyHost, 5000); }
-      fresh = true;
+      fresh = inf.pid === child.pid && !inf.terms.length;
     }
     let savedState;
     try { savedState = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); } catch {}
@@ -1406,11 +1418,9 @@ function createTermManager(hub) {
     const restore = (x, buf) => {
       const existing = terms.get(x.id);
       if (existing) {
+        if (existing.ptyStartedAt && existing.ptyStartedAt !== x.startedAt) return;
         applyPtyIdentity(existing, x);
-        if (x.exited === 0 && x.meta?.hibernation) {
-          existing.exited = x.exited;
-          existing.meta.hibernation = x.meta.hibernation;
-        }
+        require('./pty-resync')(existing, x, buf, recordAttempt);
         return;
       }
       const t = makeMirror(x);
@@ -1435,12 +1445,8 @@ function createTermManager(hub) {
     };
     if (!inf.snapshot) {
       for (const x of inf.terms) {
-        if (terms.has(x.id)) {
-          restore(x);
-          continue;
-        }
         const { buf } = await ptyCall(`/buf?id=${encodeURIComponent(x.id)}`).catch(() => ({}));
-        restore(x, buf);
+        restore(x, buf?.slice(-TERM_OUTPUT_LIMIT));
       }
     }
     const WebSocketClient = require('ws');
@@ -1450,7 +1456,16 @@ function createTermManager(hub) {
     const ev = new WebSocketClient(eventUrl, { handshakeTimeout: 5000 });
     let attached;
     const ready = new Promise((resolve) => { attached = resolve; });
-    const markReady = () => { ptyHostPid = inf.pid; ptyHibernation = inf.hibernation === true; attached(true); };
+    // An open socket without a snapshot cannot receive input reliably.
+    const deadline=setTimeout(()=>ev.terminate(),60000);
+    const markReady = () => {
+      clearTimeout(deadline);
+      ptyHostPid = inf.pid;
+      ptyHibernation = inf.hibernation === true;
+      attached(true);
+      hub.recovery?.attached(inf);
+      hub.overviewStale?.();
+    };
     ev.on('open', () => { if (!inf.snapshot) markReady(); });
     ev.on('message', (m) => {
       let e; try { e = JSON.parse(m); } catch { return; }
@@ -1472,11 +1487,14 @@ function createTermManager(hub) {
       }
     });
     ev.on('close', () => {
+      clearTimeout(deadline);
       ptyHostPid = 0;
       ptyHibernation = false;
       attached(false);
       console.error('[pty] event stream closed; reconnecting');
       setTimeout(connectPtyHost, 2000);
+      hub.recovery?.detached();
+      hub.overviewStale?.();
     });
     ev.on('error', () => {});
     if (!await ready) return;

@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const os = require('os');
+const pins = require('./artifact-pins');
 
 const IMAGE_EXT = 'png|apng|jpe?g|gif|webp|avif|bmp|ico|svg';
 const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|cs|csproj|sln|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwp|zip|7z|tar|gz|tgz|exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war`;
@@ -357,7 +358,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       const k = wp.toLowerCase();
       if (!seen.has(k) && !siblingClaimed.has(k)) seen.set(k, { path: wp, source: 'workspace', msg: null, role: 'assistant' });
     }
-    for (const x of e.pinned) seen.set(x.path.toLowerCase(), { path: x.path, source: 'pinned', title: x.title, msg: null, addedAt: x.addedAt });
+    for (const x of e.pinned) seen.set(x.path.toLowerCase(), { path: x.path, pinId:pins.pinId(storeKey,x), source: 'pinned', title: x.title, msg: null, addedAt: x.addedAt });
     const hidden = new Set(e.hidden.map((h) => h.toLowerCase()));
     const items = [], missing = [];
     for (const [k, it] of seen) {
@@ -383,8 +384,9 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     }
     items.sort((a, b) => (b.source === 'pinned') - (a.source === 'pinned') || b.mtime - a.mtime);
     if (opts.missing) opts.missing.push(...missing);
-    cache.set(storeKey, { at: Date.now(), size: dOffset, missing, items: items.slice(0, 300), pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
-    return items.slice(0, 300);
+    const listed=items.filter((it,i)=>i<300 || it.source==='pinned');
+    cache.set(storeKey, { at: Date.now(), size: dOffset, missing, items:listed, pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
+    return listed;
   }
 
   async function handle(p, url, req, res, body, send) {
@@ -409,6 +411,22 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       if (p === '/api/artifacts/check') return send(200, { ok: true, name: path.basename(file), path: file, size: stat.size });
       const key = artifactKey(b.session, b.term);
       const e = entry(key);
+      if (b.replacePin !== undefined) {
+        const old=e.pinned.find(pin=>pins.pinId(key,pin)===b.replacePin);
+        if (!path.isAbsolute(file) || !old || !pins.visible(e,old) || await pins.status(old.path)!=='missing'
+            || store[key]!==e || !e.pinned.includes(old) || !pins.visible(e,old)) {
+          return send(409,{error:'기존 파일 상태가 바뀌었습니다. 새로고침 후 확인하세요.'});
+        }
+        if (e.pinned.some(pin=>pin.path.toLowerCase()===file.toLowerCase())) return send(409,{error:'이미 고정된 파일입니다.'});
+        const linked={...old,path:file,title:b.title||old.title};
+        const updated={...e,pinned:e.pinned.map(pin=>pin===old?linked:pin),
+          hidden:e.hidden.filter(h=>h.toLowerCase()!==file.toLowerCase())};
+        try { require('./vault-formats').writeJsonAtomic(STORE,{...store,[key]:updated}); }
+        catch { return send(500,{error:'산출물 연결을 저장하지 못했습니다.'}); }
+        store[key]=updated;
+        cache.delete(key);
+        return send(200,{ok:true,path:file,pinId:pins.pinId(key,linked)});
+      }
       e.pinned = e.pinned.filter((x) => x.path.toLowerCase() !== file.toLowerCase());
       e.pinned.unshift({ path: file, title: b.title || null, addedAt: Date.now() });
       e.hidden = e.hidden.filter((h) => h.toLowerCase() !== file.toLowerCase());
@@ -477,10 +495,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
   // The summary never scans user folders or sends absolute file paths.
   function pinned() {
     return Object.entries(store).flatMap(([id, item]) => id.startsWith('term:') ? [] :
-      (item.pinned || []).filter(p => p.path && !item.hidden?.some(h => h.toLowerCase() === p.path.toLowerCase()))
-        .map(p => ({ id, title:path.basename(p.path), at:p.addedAt })));
+      (item.pinned || []).filter(p => pins.visible(item,p))
+        .map(p => ({ id, pinId:pins.pinId(id,p), title:path.basename(p.path), at:p.addedAt })));
   }
-  return { list, handle, pinFile, pinned };
+  return { list, handle, pinFile, pinned, inspectPins:rows=>pins.inspect(store,rows) };
 };
 module.exports.serve = serve;
 module.exports.kindOf = kindOf;

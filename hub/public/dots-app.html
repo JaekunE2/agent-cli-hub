@@ -1506,7 +1506,9 @@
       try {
         const r=await relayApi('/api/diagnose',{});
         result.textContent=new Date().toLocaleTimeString()+' 기준 · Dots '+r.dots+' / Pickle '+r.pickle+' / 릴레이 '+r.relay+
-          (r.paused?' · 중지된 작업 '+r.paused+'건':'')+' · 메시지 전송 없이 점검했습니다.';
+          (r.paused?' · 중지된 작업 '+r.paused+'건':'')+
+          (r.userPaused?' · 직접 대화로 일시정지 '+r.userPaused+'건':'')+
+          (r.uncertain?' · 전달 확인 필요 '+r.uncertain+'건':'')+' · 메시지 전송 없이 점검했습니다.';
         if(r.lastSaved){
           const last=r.lastSaved;
           result.textContent+=' 마지막 저장 '+new Date(last.at).toLocaleString()+
@@ -1561,7 +1563,7 @@
         btnAll.dataset.paused = s.paused ? '1' : '0';
         const maxIn = document.getElementById('relayMaxTurns');
         if (document.activeElement !== maxIn) maxIn.value = s.maxTurns ?? 50;
-        const stLbl = { waiting_pickle: 'Pickle 대기', waiting_dots: 'Dots 대기', paused_user: '사용자 개입 정지', paused_target: '수신 대상 변경으로 정지', paused_limit: '상한 도달 정지', paused_delivery: '전달 확인 필요', paused_manual: '수동 정지', finished: '마무리됨' };
+        const stLbl = { waiting_pickle: 'Pickle 대기', waiting_dots: 'Dots 대기', paused_user: '직접 대화로 자동 중계 일시정지 · 피클에서 @dots로 재개', paused_target: '수신 대상 변경으로 정지', paused_limit: '상한 도달 정지', paused_delivery: '전달 확인 필요 · 재개 전 양쪽 대화를 확인하세요', paused_manual: '수동 정지', finished: '마무리됨' };
         thHost.innerHTML = (s.threads && s.threads.length)
           ? s.threads.map((t) => `<div class="step"><span><b>${esc(t.taskId)}</b> · 왕복 ${t.round ?? t.turn ?? 0}/${s.maxTurns} (${esc(stLbl[t.state] || t.state || '활성')})</span><div class="row" style="gap:4px"><button type="button" data-r-toggle="${esc(t.taskId)}">${t.paused ? '재개' : '정지'}</button><button type="button" data-r-reset="${esc(t.taskId)}">초기화</button></div></div>`).join('')
           : '<div class="muted">연동된 Pickle 작업이 아직 없습니다 (hub-pickle 또는 @dots로 시작).</div>';
@@ -1570,7 +1572,9 @@
             b.disabled = true;
             const id = b.dataset.rToggle || b.dataset.rReset;
             try {
-              await relayApi('/api/thread/' + encodeURIComponent(id) + (b.dataset.rToggle ? '/toggle' : '/reset'), {});
+              const t=s.threads.find(item=>item.taskId===id);
+              if (t?.state==='paused_delivery' && !confirm('전달 여부가 불분명합니다. 양쪽 대화를 확인하고 중계를 재개할까요?')) return;
+              await relayApi('/api/thread/' + encodeURIComponent(id) + (b.dataset.rToggle ? '/toggle' : '/reset'), b.dataset.rToggle ? {paused:!t.paused} : {});
               await refreshRelayPanel();
             } catch (e) { toast(e.message); } finally { b.disabled = false; }
           };

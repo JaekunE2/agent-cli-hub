@@ -47,22 +47,25 @@ function watch(port,pid){
   process.once('disconnect',async()=>{
     clearInterval(timer);
     if(planned)return note('planned-stop');
-    const times=recent(process.env.CCD_RESTART_TIMES,Date.now());
+    const lostAt=Date.now();
+    const times=recent(process.env.CCD_RESTART_TIMES,lostAt);
     if(times.length>=3)return note('restart-limit');
     const seconds=[5,15,45][times.length];
     note('lost retry-in='+seconds+'s');
     await delay(seconds*1000);
     if(!await vacant(port))return note('port-busy');
-    const log=fs.openSync(file,'a');
+    let log;
     try{
+      log=fs.openSync(file,'a');
       const child=spawn(process.execPath,['--use-system-ca',path.join(__dirname,'server.js')],{
         cwd:__dirname,windowsHide:true,detached:true,stdio:['ignore',log,log],
-        env:{...process.env,CCD_PORT:String(port),CCD_RESTART_TIMES:[...times,Date.now()].join(',')}
+        env:{...process.env,CCD_PORT:String(port),CCD_RECOVERY_FROM:pid+','+lostAt,CCD_RESTART_TIMES:[...times,Date.now()].join(',')}
       });
       child.on('error',err=>note('start-failed '+err.code));
       child.once('spawn',()=>note('restarted pid='+child.pid));
       child.unref();
-    }finally{fs.closeSync(log);}
+    }catch(error){note('start-failed '+error.code);}
+    finally{if(log!=null)fs.closeSync(log);}
   });
   process.send('ready',()=>{});
 }

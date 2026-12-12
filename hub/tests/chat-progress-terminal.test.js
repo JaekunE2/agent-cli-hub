@@ -11,6 +11,24 @@ function setup(t) {
   const p=createChatProgress(hub), a={sessionId:'a'}, ref={termId:'1'};
   return {p,term,a,ref,hub};
 }
+test('group only failed attempts of one delivery, including saved records',t=>{
+  const {p,ref,term,hub}=setup(t);
+  p.view(ref,true);
+  const submit=source=>p.prepare(term,'같은 질문','codex',{source});
+  submit('other-id').state('failed');
+  submit('same-id').state('failed');
+  submit('same-id').state('failed');
+  const done=submit('same-id');
+  p.change(p.view(ref).key,done.id,'report',{percent:100,message:'확인'});
+  done.state('done',{final:true});
+  const saved=createChatProgress(hub).view(ref);
+  assert.deepEqual(saved.recent.map(r=>r.status),['done','failed']);
+  assert.equal(saved.recent[0].previousAttempts.length,2);
+  assert.equal(saved.currentId,done.id);
+  assert.doesNotMatch(JSON.stringify(saved),/same-id|other-id/);
+  submit('new-id').state('done',{final:true,unresolved:true});
+  assert.equal(p.view(ref).recent[0].reason,'checks');
+});
 test('미확정 입력만 같은 요청 ID로 재시도하며, 완료된 요청과 새 요청을 분리한다',t=>{
   const {p,term,a,ref}=setup(t);
   term.meta.sessionId='a';

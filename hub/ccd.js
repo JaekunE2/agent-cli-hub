@@ -148,7 +148,9 @@ async function ensureUp(start) {
   const log = fs.openSync(path.join(DIR, 'server.log'), 'a');
   // --use-system-ca: trust the Windows certificate store too (networks that re-sign TLS with their own root
   // would otherwise break Google Calendar sync with SELF_SIGNED_CERT_IN_CHAIN)
-  spawn(process.execPath, ['--use-system-ca', path.join(DIR, 'server.js')], { cwd: DIR, detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
+  try {
+    spawn(process.execPath, ['--use-system-ca', path.join(DIR, 'server.js')], { cwd: DIR, detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
+  } finally { fs.closeSync(log); }
   for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 500)); if (await alive()) return true; }
   die('server did not come up; see server.log');
 }

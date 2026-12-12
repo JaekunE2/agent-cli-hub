@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {wait}=require('./side-hub-fixture.cjs');
 
 (async()=>{
-  const f=await require('./side-hub-process.cjs')();
+  const f=await require('./side-hub-process.cjs')({testGap:true});
   const {api,host,home}=f;
   try{
     const first=await f.boot();
@@ -36,6 +36,15 @@ const {wait}=require('./side-hub-fixture.cjs');
     assert.notEqual(o.uiRevision,first.uiRevision);
     assert.equal(o.terms.length,1);
     const restored=o.terms[0];
+    const info=(await wait(async()=>{
+      const info=(await api('overview')).services.hub.recovery;
+      return info?.apiAt && info?.ptyAt && info;
+    }));
+    assert.equal(info.ptyPid,o.services.ptyHost.pid);
+    assert.equal(info.terminalCount,1);
+    assert.equal(info.build,o.buildId);
+    assert.equal(info.ptyNode,process.version);
+    assert.equal(info.lostAt,undefined);
     assert.equal(restored.pid,live.pid);
     console.log('reattached, timestamp drift (ms)',restored.startedAt-t.startedAt);
     assert.equal(restored.startedAt,t.startedAt);
@@ -48,7 +57,12 @@ const {wait}=require('./side-hub-fixture.cjs');
     assert.equal((await api('term/send',{...send,deliveryId:require('node:crypto').randomUUID()})).ok,true);
     await wait(()=>fs.readFileSync(log,'utf8').trim().split(/\r?\n/).length>=2);
     assert.deepEqual(fs.readFileSync(log,'utf8').trim().split(/\r?\n/),['accepted','accepted']);
-    console.log('PASS reconnect and delivery receipt');
+    assert.ok(info.readyAt);
+    await f.interruptTestStream();
+    await host('/write',{id:t.id,data:'echo gap-output\r'});
+    await wait(async()=> (await api('overview')).services.hub.recovery.ptyAt>info.ptyAt);
+    assert.match((await api('term/stream?id='+t.id+'&hidden=1')).data,/gap-output/);
+    console.log('PASS reconnect, missing output and delivery receipt');
   }finally{
     for(const t of (await host()).terms){
       assert.equal(t.meta.cwd,home);

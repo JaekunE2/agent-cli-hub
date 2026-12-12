@@ -29,7 +29,9 @@ function summary(hub, schedules, local, now = Date.now()) {
   return { rows:rows.slice(0,500), limited:rows.length>500, suggestions, local };
 }
 
-function read(req, hub, schedules) {
-  return summary(hub, schedules || { schedules:[], runs:[] }, localAccess(req));
+async function read(req, hub, schedules) {
+  const view=summary(hub, schedules || { schedules:[], runs:[] }, localAccess(req));
+  if(view.local)await hub.artifacts.inspectPins(view.rows);
+  return view;
 }
 module.exports = { read, summary };

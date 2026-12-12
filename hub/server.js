@@ -7,6 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const CRASH_LOG = path.join(__dirname, 'server.log');
+const errors = require('./hub-error-log')(CRASH_LOG);
+setInterval(()=>errors.flush(),60000).unref();
 const HEALTH_LOG = path.join(__dirname, 'hub-health.log');
 const appendHealthLog = (line) => {
   try {
@@ -41,13 +43,12 @@ const dumpTcpSnapshot = (reason) => {
 };
 let lastServerIncident = 0;
 const logServerError = (tag, err) => {
+  if (!errors.report(tag,err)) return;
   if (!tag.startsWith('schedule')) lastServerIncident = Date.now();
-  const msg = `[${new Date().toISOString()}] [${tag}] ${err?.stack || err?.message || err}\n`;
-  try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
   if (err?.code === 'ENOBUFS' || err?.code === 'EADDRINUSE' || err?.code === 'EMFILE' || err?.code === 'ENFILE') {
     dumpTcpSnapshot(`${tag}:${err.code}`);
   }
-  console.error(msg.trimEnd());
+  if (process.stderr.isTTY) console.error('['+tag+']',err?.code || err?.name || 'Error');
 };
 process.on('uncaughtException', (err) => logServerError('uncaughtException', err));
 process.on('unhandledRejection', (err) => logServerError('unhandledRejection', err));
@@ -55,9 +56,10 @@ let stopSupervisor;
 const logServerLifecycle = (tag, detail) => {
   if (tag === 'shutdown-request' || tag === 'signal') stopSupervisor?.();
   const msg = `[${new Date().toISOString()}] [${tag}] pid=${process.pid} ${detail}\n`;
-  try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
+  errors.write(msg.trimEnd());
 };
 process.on('exit', (code) => {
+  errors.flush(true);
   const rssMB = Math.round(process.memoryUsage().rss / 1048576);
   logServerLifecycle('exit', `code=${code} uptime=${Math.round(process.uptime())}s rss=${rssMB}MB`);
 });
@@ -124,6 +126,9 @@ const DEFAULT_PORT = 7777;
 const PORT = Number(process.env.CCD_PORT || DEFAULT_PORT);
 const HOST = '127.0.0.1';
 const SERVER_BUILD_ID = String(Date.now());
+const recovery = require('./hub-recovery')({root:__dirname, port:PORT, build:SERVER_BUILD_ID,
+  from:process.env.CCD_RECOVERY_FROM, log:appendHealthLog});
+delete process.env.CCD_RECOVERY_FROM;
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const BRANCH_STORE_FILE = path.join(__dirname, '.branches.json');
 const BRANCH_BACKUP_DIR = path.join(__dirname, '.session-backups');
@@ -230,6 +235,7 @@ const dotsBridge = createDotsBridge({ hubDir: __dirname, hubPort: PORT, getToken
 let consoleTitleCache = new Map();
 const hub = {
   logServerLifecycle,
+  recovery, lastError:errors.latest,
   getVaultDir: () => unifiedVault.getVaultDir(),
   remoteCli: createRemoteCliManager({ dir: __dirname, config: CONFIG, getVaultDir: () => unifiedVault.getVaultDir() }),
   chbook: chbookManager,
@@ -873,12 +879,14 @@ const uiRelease = require('./ui-release')({
 });
 
 function send(res, code, obj) {
+  if (res.destroyed || res.writableEnded || res.headersSent) return;
   if (obj && typeof obj === 'object' && I18N.language() === 'en') {
     for (const k of ['error', 'note', 'warning', 'hint']) if (typeof obj[k] === 'string') obj[k] = I18N.msg(obj[k]);
     if (Array.isArray(obj.steps)) obj.steps = obj.steps.map(I18N.msg);
   }
+  const data=JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(obj));
+  res.end(data);
 }
 function body(req) {
   return new Promise((resolve) => {
@@ -915,8 +923,20 @@ hub.watchEventGit = require('./hub-event-sampling').watchHubEvents({
 const { writeInteractiveTerm } = require('./interactive-term-input');
 hub.writeInteractiveTerm = (t, data) => writeInteractiveTerm(hub, t, data);
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+const server = http.createServer((req,res)=>{
+  res.on('error',err=>{
+    if(!['ECONNRESET','EPIPE'].includes(err.code))logServerError('http-response',err);
+  });
+  handleRequest(req,res).catch(err=>{
+    logServerError('http-request',err);
+    if(res.headersSent)res.destroy();
+    else send(res,500,{error:'Request failed'});
+  });
+});
+async function handleRequest(req, res) {
+  let url;
+  try { url=new URL(req.url, `http://${req.headers.host}`); }
+  catch { return send(res,400,{error:'Invalid URL'}); }
   const p = url.pathname;
   if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg') {
     const file = p === '/' ? 'public/index.html' : STATIC[p] || 'public' + p;
@@ -942,12 +962,15 @@ const server = http.createServer(async (req, res) => {
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (p==='/api/overview' && req.method==='GET') res.once('finish',()=>{
+    if(res.statusCode===200)recovery.api();
+  });
   if (p === '/api/events' && req.method === 'GET') return hubEvents.connect(req, res);
   if (req.method === 'POST') hub.overviewStale();
 
   try {
     if (p === '/api/work-summary' && req.method === 'GET') {
-      return send(res, 200, require('./work-summary').read(req, hub, scheduleEngine?.snapshot()));
+      return send(res, 200, await require('./work-summary').read(req, hub, scheduleEngine?.snapshot()));
     }
     if (await hub.plugins.handleApi(p, url, req, res, body, send)) return;
     if (await chatProgressRoutes(p, url, req, res, body, send)) return;
@@ -964,7 +987,7 @@ const server = http.createServer(async (req, res) => {
     if (e instanceof WorkspaceError) return send(res, e.status, workspaceFailure(e, req));
     return send(res, 500, { error: String(e.message || e) });
   }
-});
+}
 
 const wss = new WebSocketServer({ noServer: true });
 wss.on('error', (err) => logServerError('wss', err));
@@ -978,7 +1001,9 @@ const wssHeartbeat = setInterval(() => {
 wssHeartbeat.unref?.();
 server.on('upgrade', (req, sock, head) => {
   sock.on('error', () => {});
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try { url=new URL(req.url, `http://${req.headers.host}`); }
+  catch { return sock.destroy(); }
   if (hookTransport.handleUpgrade(wss, req, sock, head, url, authed)) return;
   if (scheduleTransport.handleUpgrade(req, sock, head, url, authed)) return;
   const t = hub.terms.get(url.searchParams.get('id') || '');
@@ -1114,11 +1139,11 @@ server.keepAliveTimeout = 65_000;
 server.headersTimeout = 70_000;
 server.on('error', (err) => logServerError('http-server', err));
 server.on('clientError', (err, socket) => {
-  if (err?.code === 'ECONNRESET' || !socket?.writable) return;
+  if (err?.code === 'ECONNRESET' || !socket?.writable || socket.writableEnded) return;
   socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
 });
 server.listen(PORT, HOST, () => {
-  logServerLifecycle('startup', `port=${PORT} host=${HOST} build=${SERVER_BUILD_ID}`);
+  logServerLifecycle('startup', `port=${PORT} host=${HOST} build=${SERVER_BUILD_ID} node=${process.version}`);
   if (PORT === DEFAULT_PORT) {
     if (watchdogOn && process.platform === 'win32' && INSTANCE.recover) {
       try { stopSupervisor = require('./hub-supervisor')(PORT,logServerLifecycle); }
@@ -1168,7 +1193,7 @@ server.listen(PORT, HOST, () => {
   }
   const u = `http://${HOST}:${PORT}/?t=${TOKEN}`;
   fs.writeFileSync(path.join(__dirname, 'url.txt'), u + '\n');
-  console.log('Agent CLI Hub:', u);
+  console.log('Agent CLI Hub:', 'http://'+HOST+':'+PORT+'/');
   hub.plugins.start();
   if (INSTANCE.autopilot) {
     setTimeout(()=>hub.projectCandidates.resume().catch(err=>logServerError('candidate-recovery',err)),5000).unref();

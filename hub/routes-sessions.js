@@ -603,7 +603,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }));
     const ptyHostPid = hub.getPtyHostPid();
     const services = {
-      hub: { ok: true, port, pid: process.pid, ...(hub.uiIssue && { uiIssue: hub.uiIssue }) },
+      hub: { ok: true, port, pid: process.pid, ...(hub.uiIssue && { uiIssue: hub.uiIssue }),
+        ...(hub.recovery && {recovery:hub.recovery.view(), lastError:hub.lastError?.()}) },
       ptyHost: { ok: !!ptyHostPid && hub.pidAlive(ptyHostPid), pid: ptyHostPid || null },
       usage: { ok: usageOk, ...hub.usageHealth?.(), url: hub.USAGE_URL, hasLocalServer: hub.localUsage && fs.existsSync(path.join(hub.USAGE_DIR, 'server.js')) },
       agyQuota: hub.agyEnabled === false ? { ok: false, disabled: true } : { ok: !!hub.agyQuota.get(), refreshing: hub.agyQuota.getFast().refreshing, account: hub.agyQuota.get()?.account || null },

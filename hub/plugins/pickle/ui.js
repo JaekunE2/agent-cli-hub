@@ -18,6 +18,9 @@ try { pkSeen = JSON.parse(localStorage.getItem('pickle.seen') || '{}'); } catch 
     + '#pickleChat .pk-item:hover{background:var(--hover,rgba(127,127,127,.12))}#pickleChat .pk-item.sel{background:color-mix(in srgb,var(--accent) 14%,transparent)}'
     + '#pickleChat .pk-item .pk-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}'
     + '#pickleChat .pk-sub{font-size:11px;color:var(--muted)}'
+    + '#pickleChat .pk-head>b{min-width:0;overflow-wrap:anywhere} #pickleChat .pk-head select{min-width:0}'
+    + '[data-pk-relay]:not(:empty){display:block;font-size:inherit;color:var(--muted);overflow-wrap:anywhere}'
+    + '[data-pk-relay].pk-warn{color:var(--warn)}'
     + '#pickleChat .pk-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent,#0969da);margin-left:5px;vertical-align:middle}'
     + '#pickleChat .pk-sec{font-size:11.5px;font-weight:650;color:var(--muted);margin:12px 2px 4px;display:flex;align-items:center;gap:6px}'
     + '#pickleChat .pk-card{border:1px solid var(--line);border-radius:10px;padding:7px 9px;margin-bottom:5px;font-size:12.5px}'
@@ -85,6 +88,45 @@ function pkAttach(ta, btn) {
   ta.addEventListener('drop', (e) => { const fs_ = [...(e.dataTransfer?.files || [])]; if (fs_.length) { e.preventDefault(); add(fs_); } });
 }
 
+function pkRelayProblem(s) {
+  if (!s || s.error || (s.threads!=null && !Array.isArray(s.threads))) return '릴레이 상태 확인 실패';
+  if (s.offline) return '릴레이 꺼짐';
+  if (s.paused) return '전체 일시정지';
+  if (s.connection?.error) return '동기화 실패';
+  if (!s.connection?.at) return '동기화 대기 중';
+  return Date.now()-s.connection.at>90000 ? '동기화 지연' : '';
+}
+function pkRelaySlot(item,detail=false) {
+  if(!item || !['doing','open'].includes(item.status))return '';
+  const tagged=[item,...(item.messages||[])].some(m=>/@dots\b/i.test(m.text));
+  return `<span data-pk-relay="${esc(item.id)}"${detail?' role="status"':''}${tagged?' data-tagged':''}></span>`;
+}
+async function pkRelayPaint(host) {
+  if(!host?.querySelector('[data-pk-relay]'))return;
+  const read=host._relayRead=(host._relayRead||0)+1;
+  const s=await api('/api/dots/relay/status',{requireOk:true,signal:AbortSignal.timeout(6000)}).catch(()=>null);
+  if(!host.isConnected || read!==host._relayRead)return;
+  const threads=new Map((Array.isArray(s?.threads)?s.threads:[]).filter(t=>t?.taskId).map(t=>[t.taskId,t]));
+  const labels={paused_user:'직접 대화로 자동 중계 일시정지',paused_manual:'수동 일시정지',
+    paused_delivery:'전달 확인 필요',paused_target:'수신 대상 변경',paused_limit:'왕복 상한 도달',
+    waiting_dots:'Dots 응답 대기',waiting_pickle:'피클 응답 대기',finished:'중계 완료'};
+  for(const el of host.querySelectorAll('[data-pk-relay]')){
+    const t=threads.get(el.dataset.pkRelay);
+    const issue=pkRelayProblem(s);
+    if(t)el.dataset.tagged='';
+    if(!el.hasAttribute('data-tagged'))continue;
+    const paused=t?.state?.startsWith('paused_');
+    const hint=issue?'Dot 정보에서 연결을 확인하세요.'
+      :t?.state==='paused_user'?'@dots를 붙여 새 요청을 보내면 재개됩니다.'
+      :t?.state==='paused_delivery'?'재전송 전에 양쪽 대화를 확인하세요.'
+      :paused?'Dot 정보에서 작업 상태를 확인하세요.':'';
+    const label=issue || labels[t?.state] || '중계 확인 중';
+    el.classList.toggle('pk-warn',!!(issue||paused));
+    const text=['Dots · '+label,el.hasAttribute('role') && hint].filter(Boolean).join(' · ');
+    if(el.textContent!==text)el.textContent=text;
+  }
+}
+
 // Both composers must check the relay before saving a request that won't be replayed.
 async function pkSubmit(ta,button,cur,post,title='') {
   const draft=ta.value, text=draft.trim();
@@ -93,12 +135,10 @@ async function pkSubmit(ta,button,cur,post,title='') {
   const dots=/@dots\b/i.test(text);
   try {
     if(dots) {
-      const s=await api('/api/dots/relay/status',{requireOk:true}).catch(()=>null);
-      const state=s?.threads?.find(t=>t.taskId===cur?.id)?.state;
-      const why=!s || s.error ? '릴레이 상태 확인 실패' : s.offline ? '릴레이 꺼짐'
-        : s.paused ? '전체 일시정지' : s.connection?.error || (!s.connection?.at ? '동기화 대기 중'
-        : Date.now()-s.connection.at>90000 ? '동기화 지연'
-        : ['paused_limit','paused_delivery','paused_manual','paused_target'].includes(state) ? '작업 중지됨' : '');
+      const s=await api('/api/dots/relay/status',{requireOk:true,signal:AbortSignal.timeout(6000)}).catch(()=>null);
+      const state=Array.isArray(s?.threads) && s.threads.find(t=>t?.taskId===cur?.id)?.state;
+      const why=pkRelayProblem(s) || (state==='paused_delivery'?'전달 확인 필요'
+        : ['paused_limit','paused_manual','paused_target'].includes(state) ? '작업 중지됨' : '');
       if(why) {
         toast(why+' · 전송하지 않았습니다. Dots → Dot 정보에서 연결을 점검하세요.',6000);
         return;
@@ -182,7 +222,7 @@ async function viewPickle(keepScroll = false, polling = false) {
     + (S.mode !== 'off' && !S.shareAll ? `<select id="pkShare" aria-label="피클에게 공유할 세션" class="btn-sm" style="width:100%;margin-top:4px"><option value="">내 세션을 피클에게 공유…</option>${terms.filter((t) => !grants.some((g) => g.term === `t:${t.id}`)).map((t) => `<option value="t:${t.id}">t:${t.id} ${esc((t.title || '').slice(0, 40))}</option>`).join('')}</select>` : '');
   const list = items.map((x) => `<div class="pk-item${x.id === pkSel ? ' sel' : ''}" data-pk="${esc(x.id)}">
       <span class="pk-t">${x.origin === 'pickle' ? '🥒 ' : ''}<b>${esc(x.title)}</b>${pkUnread(x) && x.id !== pkSel ? '<span class="pk-dot"></span>' : ''}</span>
-      <span class="pk-sub">${esc(x.id)} · ${esc(PK_STATUS[x.status] || x.status)} · ${esc(day(x.updatedAt))}</span></div>`).join('');
+      <span class="pk-sub">${esc(x.id)} · ${esc(PK_STATUS[x.status] || x.status)} · ${esc(day(x.updatedAt))}${pkRelaySlot(x)}</span></div>`).join('');
 
   // ----- right: the thread, drawn like a session chat -----
   const meMsg = (text, at, extra = '') => `<div class="msg user"><div class="msg-bubble"><div class="msg-body">${pkLinkFiles(esc(text))}</div></div><div class="msg-meta">${extra}<span>${esc(when(at))}</span></div></div>`;
@@ -212,6 +252,7 @@ async function viewPickle(keepScroll = false, polling = false) {
   const atBottom = !prevScroll || prevScroll.scrollHeight - prevScroll.scrollTop - prevScroll.clientHeight < 40;
   const lastTop = prevScroll?.scrollTop || 0;
   if (polling && prevScroll && $('#pickleChat')?.contains(document.activeElement)) {
+    void pkRelayPaint($('#pickleChat'));
     const feed = $('.chat',prevScroll);
     if (feed && feed._thread !== thread) {
       feed.innerHTML = thread;
@@ -227,7 +268,7 @@ async function viewPickle(keepScroll = false, polling = false) {
   v.innerHTML = `<div id="pkConn" style="display:none"></div><div id="pickleChat">
     <div class="pk-list${keepScroll && $('#pkListMenu')?.getAttribute('aria-expanded') === 'true' ? ' expanded' : ''}"><button class="btn-sm primary" id="pkNew">＋ 새 대화</button><button type="button" class="btn-sm" id="pkListMenu">대화 목록 · 공유 세션 ▾</button>${list || '<div class="empty" style="padding:10px">대화가 없습니다</div>'}${sessBlock}</div>
     <div class="pk-main">
-      <div class="pk-head">${head}</div>
+      <div class="pk-head">${head}${pkRelaySlot(cur,true)}</div>
       <div class="chat-scroll"><div class="chat">${thread}</div></div>
       <div class="chat-reply-bar">
         ${cur ? '' : '<div style="max-width:880px;margin:0 auto 6px"><input id="pkTitle" placeholder="제목 (비우면 첫 줄)" style="width:100%"></div>'}
@@ -235,6 +276,7 @@ async function viewPickle(keepScroll = false, polling = false) {
         <button type="button" class="primary chat-send-btn" id="pkSend" title="보내기 (Enter)">${window.ICO?.send || '✈'}</button></div>
       </div>
     </div></div>`;
+  void pkRelayPaint($('#pickleChat'));
   if (connOpen) pkConnection(r);
   const ta = $('#pkText');
   ta.value = draft;
@@ -495,6 +537,7 @@ HubPlugins.register({
     + '#pkFloat.pkf-left .pkf-panel{right:auto;left:0}#pkFloat.pkf-top .pkf-panel{bottom:auto;top:58px}'
     + '#pkFloat .pkf-hd{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line,#333)}#pkFloat .pkf-hd select{flex:1;min-width:0}'
     + '#pkFloat .pkf-log{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:7px}'
+    + '#pkFloat [data-pk-relay]:not(:empty){padding:var(--sp-2);font-size:12px;overflow-wrap:anywhere}'
     + '#pkFloat .pkf-b{max-width:85%;padding:7px 11px;border-radius:14px;font-size:13px;white-space:pre-wrap;word-break:break-word}'
     + '#pkFloat .pkf-b small{display:block;font-size:10.5px;opacity:.65}#pkFloat .pkf-me{align-self:flex-end;background:color-mix(in srgb,var(--accent,#0969da) 18%,var(--panel,#222));border-bottom-right-radius:4px}'
     + '#pkFloat .pkf-pk{align-self:flex-start;background:var(--panel2,#262730);border-bottom-left-radius:4px}#pkFloat .pkf-sys{align-self:center;font-size:11px;color:var(--muted,#999);text-align:center}'
@@ -653,6 +696,7 @@ HubPlugins.register({
       <button class="btn-sm ghost" data-big title="크게 보기">⤢</button><button class="btn-sm ghost" data-close title="닫기">✕</button></div>
       <div class="pkf-log">${askHtml}${cur ? `<div class="pkf-b ${cur.origin === 'pickle' ? 'pkf-pk' : 'pkf-me'}"><small>${cur.origin === 'pickle' ? '피클' : '나'} · ${esc(tm(cur.createdAt))}</small>${pkLinkFiles(esc(cur.text))}</div>${(cur.messages || []).map(b).join('')}`
         : '<div class="pkf-sys">피클에게 맡길 웹 일을 적으세요. 피클이 다음 확인 때 가져가 답합니다.</div>'}</div>
+      ${pkRelaySlot(cur,true)}
       <div class="pkf-in"><button type="button" class="pk-attach" data-attach title="파일 올리기 (붙여넣기도 됩니다)">📎</button><textarea rows="1" aria-label="피클에 보낼 메시지" placeholder="${cur ? '피클에게 메시지 (Enter)' : '새로 맡길 일 (Enter)'}"></textarea><button class="primary btn-sm" data-send aria-label="보내기">${window.ICO?.send || '보내기'}</button></div>`;
     const keepEntry = !scroll && log && panel.contains(document.activeElement);
     if (keepEntry) {
@@ -662,6 +706,7 @@ HubPlugins.register({
       if (log.innerHTML!==content) log.innerHTML=content;
       log.scrollTop=keep ?? log.scrollHeight;
     } else panel.innerHTML = markup;
+    void pkRelayPaint(panel);
     const lg = panel.querySelector('.pkf-log');
     lg.scrollTop = keep ?? lg.scrollHeight;
     const ta = panel.querySelector('textarea');
