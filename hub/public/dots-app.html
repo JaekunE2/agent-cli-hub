@@ -713,7 +713,7 @@
       feed.querySelectorAll('[data-open-file]').forEach((a) => {
         a.onclick = (ev) => {
           ev.preventDefault();
-          try { window.parent?.openLinkedFile?.(a.dataset.openFile, Number(a.dataset.openLine || 0)); } catch {}
+          try { window.top?.openLinkedFile?.(a.dataset.openFile, Number(a.dataset.openLine || 0)); } catch {}
         };
       });
     }
@@ -1454,6 +1454,7 @@
       else openMentionPopup('attach');
     };
     const msgInput = document.getElementById('msgInput');
+    window.top.bindAssistantLinks?.(document.getElementById('chatFeed'), '.bubble:not(.md)');
     let dialogLink;
     if (getToken()) import('/app-ai-relay/'+encodeURIComponent(getToken())+'/team.js')
       .then(({link}) => {

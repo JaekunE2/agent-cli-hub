@@ -338,6 +338,7 @@ async function viewPickle(keepScroll = false, polling = false) {
       </div>
     </div></div>`;
   void pkRelayPaint($('#pickleChat'));
+  window.bindAssistantLinks?.($('#pickleChat .chat'), '.msg-body');
   if (connOpen) pkConnection(r);
   const ta = $('#pkText');
   ta.value = draft;
@@ -666,6 +667,7 @@ HubPlugins.register({
   box.id = 'pkFloat';
   box.innerHTML = '<div id="pkQuickChat" class="pkf-panel" role="region" aria-label="피클 대화" hidden></div><button type="button" class="pkf-fab" aria-controls="pkQuickChat" aria-label="피클 대화" aria-expanded="false" title="피클 대화 · 끌어 이동, 상단으로 끌어 복귀">🥒<span class="pkf-n" hidden></span></button>';
   const fab = box.querySelector('.pkf-fab'), panel = box.querySelector('.pkf-panel'), badge = box.querySelector('.pkf-n');
+  window.bindAssistantLinks?.(panel, '.pkf-b');
   // Keep the entry point out of the working surface. A saved drag position is
   // available on other views, but never above an editor, composer or dialog.
   const mobile = matchMedia('(max-width:760px)');

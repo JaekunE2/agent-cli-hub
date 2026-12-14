@@ -73,6 +73,10 @@ function pendingMuse(input,text,legacy){
 }
 
 // A peer's final answer belongs in the originating chat, not in its input or provider history.
+function messageText(body){
+  return body?.dataset.originalText??body?.textContent
+}
+
 function peerReplies(dots,peer){
   const feed=document.querySelector(dots?'#chatFeed':'main')
   const selector=dots?'.msg.dot:not([data-peer])':'article:not(.mine,[data-peer])'
@@ -80,7 +84,7 @@ function peerReplies(dots,peer){
   const saved=new Map()
   try{for(const [id,text] of JSON.parse(sessionStorage.getItem(key)||'[]'))saved.set(id,text)}catch{}
   const legacy=new Map()
-  const textOf=row=>row?.querySelector(dots?'.bubble':'span')?.textContent.trim()
+  const textOf=row=>messageText(row?.querySelector(dots?'.bubble':'span'))?.trim()
   const anchor=row=>row.dataset.relayTag||JSON.stringify([
     document.querySelector('#account')?.value,textOf(row.previousElementSibling),textOf(row)])
   const replies=row=>row.dataset.relayTag?saved:legacy
@@ -348,6 +352,7 @@ function commonChat(dots,input,peer){
     // Older running Muse servers cache ui.js until the next launch.
     const log=$('main')
     museLoginPrompt(input,log)
+    window.top.bindAssistantLinks?.(log,'article>span')
     const clean=()=>{
       for(const row of log.querySelectorAll('article:not([data-pending],[data-peer])')){
         const title=row.querySelector('b')
@@ -440,8 +445,8 @@ function commonChat(dots,input,peer){
   const trigger=dots?$('#btnMentionSession'):$('form button[aria-label="Hub 세션 연결"]')
   mentions(input,trigger,window.top.pickleChat?[peer,'피클']:[peer],trigger.onclick)
   inputHistory(input,()=>dots
-    ? [...document.querySelectorAll('#chatFeed .msg.user')].filter(r=>r.querySelector('.msg-meta span')?.textContent.startsWith('나 ·')).map(r=>r.querySelector('.bubble')?.textContent)
-    : [...document.querySelectorAll('main article.mine')].filter(r=>r.querySelector('b')?.textContent==='나').map(r=>r.querySelector('span')?.textContent))
+    ? [...document.querySelectorAll('#chatFeed .msg.user')].filter(r=>r.querySelector('.msg-meta span')?.textContent.startsWith('나 ·')).map(r=>messageText(r.querySelector('.bubble')))
+    : [...document.querySelectorAll('main article.mine')].filter(r=>r.querySelector('b')?.textContent==='나').map(r=>messageText(r.querySelector('span'))))
   input.placeholder='@'+peer+(window.top.pickleChat?' · @피클':'')+' 또는 메시지'
   const css=document.createElement('link')
   css.rel='stylesheet'

@@ -713,6 +713,59 @@
   }
   window.openExternalUrl = openExternalUrl;
 
+  // Assistant frames don't bubble clicks to the desktop shell.
+  window.bindAssistantLinks = (feed, selector) => {
+    if (!feed) return;
+    if (feed.ownerDocument !== document) feed.addEventListener('click', e => {
+      const link = e.target.closest('a[href]');
+      if (!link || e.defaultPrevented || link.hasAttribute('download') || !isTauriHost()) return;
+      if (!/^https?:\/\//i.test(link.getAttribute('href'))) return;
+      e.preventDefault();
+      void openExternalUrl(link.href);
+    });
+    function linkText(node) {
+      const text = node.data;
+      if (!/https?:\/\//i.test(text)) return;
+      const pattern = /\[([^\[\]\n]+)\]\((https?:\/\/(?:[^\s()<>"'`]+|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"'`]+/gi;
+      const fragment = feed.ownerDocument.createDocumentFragment();
+      let start = 0;
+      for (const match of text.matchAll(pattern)) {
+        let url = match[2] || match[0].replace(/[.,;:!?。，、！？”’\]}]+$/u, '');
+        if (!match[2] && url.endsWith(')')) {
+          const extra = url.split(')').length - url.split('(').length;
+          if (extra > 0) url = url.slice(0, -Math.min(extra, url.match(/\)+$/)[0].length));
+        }
+        try { new URL(url); } catch { continue; }
+        const a = feed.ownerDocument.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = match[1] || url;
+        fragment.append(text.slice(start, match.index), a);
+        start = match.index + (match[2] ? match[0].length : url.length);
+      }
+      if (start) {
+        if (node.parentElement.matches('article.mine>span,.msg.user>.bubble')) node.parentElement.dataset.originalText = text;
+        fragment.append(text.slice(start));
+        node.replaceWith(fragment);
+      }
+    }
+    const render = body => {
+      for (const node of [...body.childNodes]) if (node.nodeType === 3) linkText(node);
+    };
+    feed.querySelectorAll(selector).forEach(render);
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 3 && node.parentElement?.matches(selector)) linkText(node);
+          if (node.nodeType !== 1) continue;
+          if (node.matches(selector)) render(node);
+          node.querySelectorAll(selector).forEach(render);
+        }
+      }
+    }).observe(feed, {childList:true, subtree:true});
+  };
+
   document.addEventListener('click', (e) => {
     const a = e.target?.closest?.('a[href]');
     if (!a || a.hasAttribute('download')) return;

@@ -347,6 +347,7 @@ function openPickleChat(){
   if(window.pickExisting)return window.pickExisting()
   const host=parent.pickleChat,choice=$('pkChoice'),input=$('pkInput'),send=$('pkSend')
   const log=$('pkLog'),status=$('pkStatus'),drafts=new Map()
+  window.top.bindAssistantLinks?.(log,'article>span')
   let items=[],selected='',signature,loaded=false,posting=false,revision=0
   const current=()=>items.find(x=>x.id===selected)
   const label=x=>host.status[x.status]||x.status
