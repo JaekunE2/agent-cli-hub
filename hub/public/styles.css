@@ -227,6 +227,7 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
   .brand-sub:has(> .warn) > :nth-child(2) { display: none; }
 }
 @container brand-status (max-width: 158px) {
+  .brand-name:has([data-hub-version]:not(:empty)) .brand-prefix { display: none; }
   .brand-sub > :nth-child(2),
   .brand-sub > .ok:last-child { display: none; }
   .brand-sub { white-space: normal; overflow-wrap: anywhere; }

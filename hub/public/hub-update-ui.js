@@ -22,10 +22,16 @@
   }
 
   function syncBannerState(data) {
-    if (typeof window.state === 'object' && window.state) {
-      window.state.hubUpdateAvailable = data?.pending && data?.available ? data.available : null;
-      if (typeof window.paintHubStatusBanner === 'function') window.paintHubStatusBanner();
+    const model = typeof state === 'object' ? state : window.state;
+    if (!model) return;
+    model.hubUpdateAvailable = data?.pending && data?.available ? data.available : null;
+    if (data?.local?.version) {
+      model.hubDisplayVersion = 'v' + data.local.version;
+      for (const label of document.querySelectorAll('[data-hub-version]')) {
+        label.textContent = model.hubDisplayVersion;
+      }
     }
+    window.paintBrandStatus?.();
   }
 
   function renderStickyNote(note) {

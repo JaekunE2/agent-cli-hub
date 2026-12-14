@@ -302,7 +302,7 @@ function paintServerStatusPopover(pop) {
     : `허브 연결 정상 · 터미널 ${activeTerms}개 중 ${busyTerms}개 실행 중`;
   const focus = pop.contains(document.activeElement) ? document.activeElement : null;
   const markup = `
-    <div class="srv-pop-hd"><span>서버 및 연동 상태</span></div>
+    <div class="srv-pop-hd"><span>서버 및 연동 상태</span>${state.hubDisplayVersion ? `<span class="badge">Hub ${esc(state.hubDisplayVersion)}</span>` : ''}</div>
     <div class="srv-row ${hubOk && ptyOk && usageOk ? '' : 'srv-alert'}" role="status">${esc(summary)}</div>
     ${srv.verification?.warning ? `<div class="srv-row"><div><b>검증 이력 확인 필요</b><div class="srv-row-sub">${esc(srv.verification.warning)}</div></div></div>` : ''}
     ${hubOk && !usageOk ? `<div class="srv-row"><span class="srv-row-sub">${esc(usageNote)}</span>

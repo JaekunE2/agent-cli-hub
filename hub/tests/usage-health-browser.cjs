@@ -2,7 +2,12 @@
 const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 const assert=require('node:assert/strict');
 (async()=>{
-  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
+  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},(url,req,res)=>{
+    if(url.pathname!=='/api/system/update')return false;
+    res.setHeader('content-type','application/json');
+    res.end(JSON.stringify({local:{version:'1.2.3'},available:{tag:'v2.0.0'}}));
+    return true;
+  });
   const browser=await chromium.launch();
   try{
     const page=await browser.newPage();
@@ -10,9 +15,12 @@ const assert=require('node:assert/strict');
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(app.url);
     await page.waitForFunction(()=>booted);
+    await page.evaluate(()=>window.refreshHubUpdateState());
+    assert.deepEqual(await page.locator('[data-hub-version]').allTextContents(),['v1.2.3','v1.2.3']);
     const owner=page.locator('#brandHome');
     await owner.press('Enter');
     assert.ok(await page.evaluate(()=>!!document.activeElement.closest('#srvStatusPop')));
+    assert.equal(await page.locator('#srvStatusPop .srv-pop-hd .badge').innerText(),'Hub v1.2.3');
     await page.keyboard.press('Escape');
     assert.ok(await owner.evaluate(el=>document.activeElement===el));
     await owner.click();
@@ -44,9 +52,11 @@ const assert=require('node:assert/strict');
           state.services={ptyHost:{ok:pty},usage:{ok:false,state:'delayed'}};
           paintBrandStatus();
           const sub=document.getElementById(width>760?'brandSub':'mBrandSub');
-          return [sub.clientWidth,sub.scrollWidth,sub.innerText];
+          const brand=sub.previousElementSibling;
+          return [sub.clientWidth,sub.scrollWidth,sub.innerText,brand.clientWidth,brand.scrollWidth];
         },{width,pty});
         assert.ok(r[0]>0 && r[1]<=r[0]+1);
+        assert.ok(r[3]>0 && r[4]<=r[3]+1);
         assert.ok(r[2].includes(pty?'사용량 응답 지연':'터미널 재연결'));
       }
     }
