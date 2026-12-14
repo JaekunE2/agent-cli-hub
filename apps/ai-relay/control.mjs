@@ -22,8 +22,8 @@ export async function controller(root,inspect=check){
   return async({action,settings,value})=>{
     if(action==='state')return state()
     if(action==='team'){
-      const {id,running,stopping,status,note,log,direct}=team(value)
-      return {id,running,stopping,status,note:!!note,count:log?.length,direct}
+      const {id,running,stopping,status,note,log,direct,retryTag}=team(value)
+      return {id,running,stopping,status,note:!!note,count:log?.length,direct,retryTag}
     }
     if(busy)throw Error('설정 처리 중입니다.')
     busy=true

@@ -77,6 +77,27 @@ function messageText(body){
   return body?.dataset.originalText??body?.textContent
 }
 
+export function retryRequest(text){
+  const value=text.trim().replace(/\s+/g,'').replace(/[.!]+$/,'')
+  if(/^(?:다시|한번더)(?:전달|전송)하면서(?:계속|지속적으로)?(?:고도화|보완|수정|개선|검토|확인)해(?:줘|주세요|봐)(?:계속|지속적으로)?$/.test(value))return true
+  return /^(?:그거|그걸|이거|이걸|그대로)?(?:다시|한번더)?(?:좀)?(?:(?:보내|전해)(?:줘|주세요|봐|라|세요)?|(?:전달|재전송|전송)(?:해|해줘|해주세요|해봐|하세요)?|다시해(?:줘|주세요|봐)?)$/.test(value)
+}
+
+// Only the latest turn in this chat may supply an omitted recipient.
+function retrySource(dots){
+  const feed=document.querySelector(dots?'#chatFeed':'main')
+  const rows=[...feed.querySelectorAll(dots?'.msg':'article')]
+  for(const row of rows.reverse()){
+    if(row.matches('.mine,.user,[data-peer]'))return
+    const tag=row.dataset.relayTag
+    if(!tag)continue
+    const text=messageText(row.querySelector(dots?'.bubble':'span'))?.trim()||''
+    const addressed=dots?/^@(?:muse|뮤즈)(?=$|[\s,:：])/i:/^@(?:dots?|닷츠?|도츠)(?=$|[\s,:：])/i
+    // Legacy Dots answers sometimes copied a closed turn's tag into later messages.
+    return {tag,stale:addressed.test(text)&&rows.some(r=>r!==row&&r.dataset.relayTag===tag)}
+  }
+}
+
 function peerReplies(dots,peer){
   const feed=document.querySelector(dots?'#chatFeed':'main')
   const selector=dots?'.msg.dot:not([data-peer])':'article:not(.mine,[data-peer])'
@@ -145,8 +166,17 @@ export function link(first,input,target,refresh,identify){
   input.closest(dots?'.compose-row':'form').before(box)
   const showReply=peerReplies(dots,peer)
   const key='dialog.'+first
+  const retryKey=key+'.retry'
+  function retry(){
+    if(!retryRequest(input.value))return
+    const row=retrySource(dots)
+    if(!row)return
+    const saved=JSON.parse(sessionStorage.getItem(retryKey)||'null')
+    if(saved?.tag===row.tag)return saved.done?null:saved
+    if(row.stale)return {tag:row.tag,account:target()}
+  }
   let id=sessionStorage.getItem(key),timer,running=false,version=0,count=0,starting=false
-  const update=async value=>{
+  const update=async (value,original=value.goal)=>{
     const seq=++version
     clearTimeout(timer)
     try{
@@ -165,9 +195,10 @@ export function link(first,input,target,refresh,identify){
       if(value.start){
         id=job.id
         sessionStorage.setItem(key,id)
-        sessionStorage.setItem(key+'.goal',value.goal)
+        sessionStorage.setItem(key+'.goal',original)
+        sessionStorage.setItem(key+'.route',JSON.stringify({account:value.account,expected:value.expected}))
         count=0
-        if(input.value.trim()===value.goal)input.value=''
+        if(input.value.trim()===original)input.value=''
       }
       if(value.note&&input.value.trim()===value.note){
         sessionStorage.setItem(key+'.goal',value.note)
@@ -179,10 +210,19 @@ export function link(first,input,target,refresh,identify){
         const goal=sessionStorage.getItem(key+'.goal')
         sessionStorage.removeItem(key+'.goal')
         if(job.status)await refresh()
-        if(/Muse 로그인/.test(job.status)){
+        if(seq!==version)return
+        const route=JSON.parse(sessionStorage.getItem(key+'.route')||'null')
+        const row=retrySource(dots)
+        if(route&&row&&job.count){
+          const missing=job.retryTag?row.tag===job.retryTag:job.count===1&&job.status?.includes('수신자 표시가 없어')
+          sessionStorage.setItem(retryKey,JSON.stringify({...route,tag:row.tag,done:!missing}))
+          if(missing)status.textContent=peer+'에 전달되지 않았습니다. “다시 보내줘”로 새 릴레이를 시작하세요.'
+        }
+        sessionStorage.removeItem(key+'.route')
+        if(!job.count&&/Muse (로그인|실시간 연결)/.test(job.status)){
           if(!input.value&&goal){input.value=goal;input.dispatchEvent(new Event('input'))}
           box.hidden=false
-          status.textContent='Muse 로그인이 필요합니다. 설정 → Muse → 로그인 후 다시 보내세요.'
+          status.textContent=/Muse 로그인/.test(job.status)?'Muse 로그인이 필요합니다. 설정 → Muse → 로그인 후 다시 보내세요.':'Muse 연결을 확인한 뒤 다시 보내세요. 전송하지 않았습니다.'
         }
         if(job.direct&&seq===version){
           box.hidden=showReply(job.direct,goal)
@@ -204,8 +244,9 @@ export function link(first,input,target,refresh,identify){
       status.textContent='피클 작업함에 새 작업 등록 · 다음 확인 때 처리'
       return
     }
-    box.hidden=!directed(first,input.value)
-    status.textContent='Hub에서 '+peer+(dots?' '+target():'')+'에 연결 · 양쪽 기록 및 사용량 적용'
+    const resume=retry()
+    box.hidden=!resume&&!directed(first,input.value)
+    status.textContent=(resume?'새 릴레이로 ':'Hub에서 ')+peer+(dots?' '+target():'')+'에 연결 · 양쪽 기록 및 사용량 적용'
   })
   if(id)update({id})
   return async (blocked,nativePending=false)=>{
@@ -244,9 +285,15 @@ export function link(first,input,target,refresh,identify){
       await update(/^(?:중지|그만|멈춰|stop)$/i.test(note)?{id,stop:true}:{id,note})
       return true
     }
-    if(!directed(first,input.value)){
+    const resume=retry()
+    if(!resume&&!directed(first,input.value)){
       if(!dots&&!nativePending)pendingMuse(input,input.value,true)
       return false
+    }
+    if(resume&&resume.account!==target()){
+      box.hidden=false
+      status.textContent='Muse 계정이 변경되어 전달을 멈췄습니다. 수신자를 다시 지정하세요.'
+      return true
     }
     if(blocked||!target()){
       box.hidden=false
@@ -259,7 +306,9 @@ export function link(first,input,target,refresh,identify){
     try{
       const expected=await identify?.()
       if(goal!==input.value.trim()||account!==target()||dots&&!expected)throw Error()
-      await update({start:true,first,account,goal,expected})
+      if(resume&&(retry()?.tag!==resume.tag||resume.expected&&resume.expected!==expected))throw Error()
+      const next=resume?'@'+peer+' 직전 전달 요청을 이어서 처리하세요. 이전 릴레이 번호를 복사하지 말고 이번 번호로 상대에게 보낼 본문을 작성하세요.\n'+goal:goal
+      await update({start:true,first,account,expected,goal:next},goal)
     }catch{box.hidden=false;status.textContent='대화 대상을 다시 확인하세요.'}
     finally{
       starting=false

@@ -934,7 +934,7 @@
       const refs = (dispatchResults[msgId] ||= []);
       try {
         if (artifact && blk.action === 'search') {
-          const result = await api('/api/dots/artifact', { method: 'POST', body: { action: 'search', groups: blk.groups, name: blk.name } });
+          const result = await api('/api/dots/artifact', { method: 'POST', body: { action: 'search', termId: blk.target, groups: blk.groups, name: blk.name } });
           for (const termId of new Set(result.items.map(item => item.termId))) {
             refs.push({ artifact: true, termId, title: `검색 출처 · t:${termId}` });
           }
@@ -986,12 +986,13 @@
       for (const m of incoming) {
         if (m.from !== 'dot' || !m.id || dispatchedIds.has(m.id)) continue;
         if (/\[AI Relay [a-f0-9]{12}\]/i.test(m.text)) continue;
-        const blocks = parseHubDispatchBlocks(m.text);
-        const readBlocks = parseHubReadBlocks(m.text);
+        const allowed = blk => !!m.hubTarget && typeof blk?.target === 'string' && blk.target.toLowerCase() === m.hubTarget;
+        const blocks = [...parseHubDispatchBlocks(m.text).entries()].filter(([, blk]) => allowed(blk));
+        const readBlocks = parseHubReadBlocks(m.text).filter(allowed);
         const artifactBlocks = [...m.text.matchAll(/^ {0,3}```hub-artifact[ \t]*\r?\n([\s\S]*?)^ {0,3}```[ \t]*\r?$/gim)];
         dispatchedIds.add(m.id);
         try { localStorage.setItem(DISPATCH_STORE_KEY, JSON.stringify([...dispatchedIds].slice(-100))); } catch {}
-        if (!readBlocks.length && !artifactBlocks.length && !blocks.length) continue;
+        if (!m.hubTarget || (!readBlocks.length && !artifactBlocks.length && !blocks.length)) continue;
         const workKey = activityKey(acc, dot);
         dotHubWork.set(workKey, (dotHubWork.get(workKey) || 0) + 1);
         renderActivity();
@@ -1003,17 +1004,17 @@
           for (const [, raw] of artifactBlocks) {
             try {
               const blk = JSON.parse(raw);
-              if (!blk || (!['search', 'compare'].includes(blk.action) && (typeof blk.target !== 'string' || !blk.target.trim()))) {
-                throw new Error('산출물에 대상 세션이 필요합니다.');
-              }
+              if (blk?.action === 'search' && !blk.target) blk.target = m.hubTarget;
+              if (blk?.action === 'compare' ? !Array.isArray(blk.sources) || !blk.sources.every(allowed) : !allowed(blk)) continue;
               results.push({ action: blk.action, ...await runDataBlock(blk, m.id, true) });
             } catch (error) {
               results.push({ action: 'artifact', error: error.message });
             }
           }
-          for (const [i, blk] of blocks.entries()) {
+          for (const [i, blk] of blocks) {
             results.push({ action: 'dispatch', target: blk.target, ...await sendDispatchBlock(blk, dot.name, m.id, { index: i }) });
           }
+          if (!results.length) continue;
           const finishReply = beginReply(acc, dot, workKey === activityKey(currentAccount(), currentDot()) ? serverMessages : incoming);
           try {
             await api('/api/dots/send', {
@@ -1204,7 +1205,7 @@
       const curSession = attachedSession;
       const curFile = attachedFile;
       const key = guideKey(acc, dot);
-      const includeGuide = !hasGuide(key);
+      const includeGuide = !!curSession && !hasGuide(key);
       inp.value = '';
       attachedSession = null;
       attachedFile = null;
@@ -1245,7 +1246,7 @@
             curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
             rawText,
           ].filter(Boolean).join('\n\n');
-          result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload, includeGuide } });
+          result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload, includeHubSessions: false } });
         }
         if (includeGuide && result.guideVersion === guideVersion) rememberGuide(key);
         finishReply(true);

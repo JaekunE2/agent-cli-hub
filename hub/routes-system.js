@@ -500,7 +500,8 @@ function createSystemRoutes(hub) {
       const b = await body(req);
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
       const data = await hub.dots.getMessages(b || {});
-      send(res, data.ok ? 200 : 400, data);
+      const messages = Array.isArray(data.messages) ? require('./dots-session-scope')(data.messages) : data.messages;
+      send(res, data.ok ? 200 : 400, { ...data, messages });
       return true;
     }
     const handedOffDotSessions = (hub._handedOffDotSessions ||= new Set());
@@ -551,10 +552,11 @@ function createSystemRoutes(hub) {
     if (p === '/api/dots/send' && req.method === 'POST') {
       const b = await body(req);
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
-      const sgData = typeof hub.loadSessionGroups === 'function' ? hub.loadSessionGroups() : null;
+      const withSessions = b?.includeHubSessions === true && !b.internal;
+      const sgData = withSessions && typeof hub.loadSessionGroups === 'function' ? hub.loadSessionGroups() : null;
       const sgGroups = new Map((sgData?.groups || []).map((g) => [g.id, g.name || g.id]));
       const sgAssign = sgData?.assignments || {};
-      const liveList = [...(hub.terms?.values?.() || [])]
+      const liveList = withSessions ? [...(hub.terms?.values?.() || [])]
         .map((x) => ({ raw: x, info: typeof hub.termInfo === 'function' ? hub.termInfo(x) : x }))
         .filter(({ info }) => info.exited === null && info.agent && info.agent !== 'shell' && !info.operator)
         .slice(-30)
@@ -566,10 +568,10 @@ function createSystemRoutes(hub) {
           const dispTitle = sTitle && sTitle !== info.title ? `${info.title || '세션'} (${sTitle})` : (info.title || '세션');
           return `- t:${x.id}${gname ? ` | 그룹:${gname}` : ''} | ${dispTitle} | ${info.agent} | ${info.cwd || ''}`;
         })
-        .join('\n');
+        .join('\n') : '';
       const rawMsg = String(b?.message || '').trim();
       let mentionedTails = '';
-      if (rawMsg && b?.internal !== true && b?.includeHubSessions !== false) {
+      if (rawMsg && withSessions) {
         const dsCur = dotsSessions.state([...(hub.terms?.values?.() || [])]);
         const tids = [...new Set([...rawMsg.matchAll(/\bt:(\d+)\b/gi)].map((m) => m[1]))].slice(0, 2);
         const snippets = [];
@@ -588,7 +590,7 @@ function createSystemRoutes(hub) {
         : [
         rawMsg,
         rawMsg && b?.includeGuide === true ? HUB_DOT_GUIDE : '',
-        rawMsg && b?.includeHubSessions !== false && liveList ? `[Hub 현재 열린 세션 목록]\n${liveList}` : '',
+        rawMsg && liveList ? `[Hub 현재 열린 세션 목록]\n${liveList}` : '',
         mentionedTails,
       ].filter(Boolean).join('\n\n');
       const sendPayload = rawMsg ? { ...(b || {}), message: enrichedMsg } : (b || {});
@@ -924,7 +926,7 @@ function createSystemRoutes(hub) {
       if (p === '/api/dots/artifact' && b?.action === 'search') {
         const mode = dotsSessions.state().mode;
         const { status = 200, ...result } = await searchDotArtifacts(
-          hub, liveTerms.filter(t => mode === 'on' || dotsSessions.isGranted(t.id)), b);
+          hub, liveTerms.filter(t => (!rawTid || String(t.id) === rawTid) && (mode === 'on' || dotsSessions.isGranted(t.id))), b);
         send(res, status, { ok: status === 200, ...result });
         return true;
       }

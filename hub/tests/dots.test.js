@@ -66,12 +66,14 @@ test('Dots reads shared sessions and creates reusable artifacts without changing
     await call('sessions/share', { term: 't:240' });
     const found = (await call('artifact', search)).body.items;
     assert.deepEqual(found.map(item => item.target), ['t:200', 't:240']);
+    const scoped = await call('artifact', { ...search, termId: 't:200' });
+    assert.deepEqual(scoped.body.items.map(item => item.target), ['t:200']);
     assert.equal((await call('artifact', { action: 'read', termId: '240', id: found[1].id })).body.content, '다른 보고서');
     await call('send', { message: '첫 요청', includeGuide: true });
     await call('send', { message: '자유로운 대화' });
     await call('send', { message: 'fixture outcome', internal: true });
     assert.match(outbound[0], /hub-artifact/);
-    assert.doesNotMatch(outbound[1], /hub-artifact/);
+    assert.equal(outbound[1], '자유로운 대화');
     assert.equal(outbound[2], '[Hub 자동 작업 결과]\nfixture outcome');
     await call('sessions/share', { term: 't:200', on: false });
     term.recentText = () => { throw new Error('reference should fetch screen on demand'); };

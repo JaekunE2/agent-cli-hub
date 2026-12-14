@@ -22,7 +22,7 @@ export function collaboration(connect=peers){
         const peer=other(name)
         const turnId=randomBytes(6).toString('hex')
         const tag='[AI Relay '+turnId+']'
-        const rule=!j.log.length?'상대에게 직접 지시하거나 말을 거세요.':
+        const rule=!j.log.length?'이번 요청은 @'+peer+'에게 전달할 본문으로 작성하세요. 전송과 수신 확인은 Hub가 처리합니다.':
           name===j.first?'추가 지시나 질문이 필요하면 상대에게 보내세요. 끝났으면 사용자에게 답하세요.':
           '상대에게 답변하거나 질문·지시하세요.'
         const text=tag+' '+rule+' 상대에게 보낼 때는 @'+peer+', 사용자에게만 답할 때는 @나 로 본문을 시작하세요. 도구 실행과 민감 정보 공유 금지. 5000자 이내 한 메시지로 첫 줄은 '+tag+' 마지막 줄은 [/끝]으로 쓰세요.\n\n'+(j.log.at(-1)?.name||'나')+' → '+name+'\n'+body
@@ -47,7 +47,10 @@ export function collaboration(connect=peers){
         }
         const target=peer==='Dots'?/^@(?:dots?|닷츠?|도츠)(?=$|[\s,:：])/i:/^@(?:muse|뮤즈)(?=$|[\s,:：])/i
         if(!target.test(content)){
-          if(name===j.first&&j.log.length===1)throw Error(name+' 답변에 '+peer+' 수신자 표시가 없어 전달하지 않았습니다.')
+          if(name===j.first&&!j.log.some(entry=>entry.name===peer)){
+            j.retryTag=turnId
+            throw Error(name+' 답변에 '+peer+' 수신자 표시가 없어 전달하지 않았습니다.')
+          }
           if(name!==j.first)j.direct={name,replyTo,text:content.replace(/^@나[,:]?\s*/,'')}
           break
         }

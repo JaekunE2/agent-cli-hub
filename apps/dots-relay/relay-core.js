@@ -358,6 +358,7 @@ class RelayEngine {
     const { dispatches, reads, pickles } = parseHubBlocks(msg.text);
 
     for (const [index,blk] of dispatches.entries()) {
+      if (!msg.hubTarget || blk.target?.toLowerCase() !== msg.hubTarget) continue;
       if(this.interrupted?.()) return;
       const isNew = /^(new|새\s*세션)$/i.test(blk.target);
       const tidMatch = /^t:(\d+)$/i.exec(blk.target);
@@ -377,6 +378,7 @@ class RelayEngine {
     }
 
     for (const rblk of reads) {
+      if (!msg.hubTarget || rblk.target?.toLowerCase() !== msg.hubTarget) continue;
       if(this.interrupted?.()) return;
       const tidMatch = /^t:(\d+)$/i.exec(rblk.target);
       const res = await this.hubCall('/api/dots/read-session', {
