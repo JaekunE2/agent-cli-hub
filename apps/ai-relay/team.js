@@ -174,6 +174,11 @@ export function link(first,input,target,refresh,identify){
         const goal=sessionStorage.getItem(key+'.goal')
         sessionStorage.removeItem(key+'.goal')
         if(job.status)await refresh()
+        if(/Muse 로그인/.test(job.status)){
+          if(!input.value&&goal){input.value=goal;input.dispatchEvent(new Event('input'))}
+          box.hidden=false
+          status.textContent='Muse 로그인이 필요합니다. 설정 → Muse → 로그인 후 다시 보내세요.'
+        }
         if(job.direct&&seq===version){
           box.hidden=showReply(job.direct,goal)
           if(!box.hidden)status.textContent=peer+' 답변의 원래 대화를 확인하세요.'
@@ -261,6 +266,39 @@ export function link(first,input,target,refresh,identify){
   }
 }
 
+// Also supports Muse versions that only signal login through the header.
+function museLoginPrompt(input,log){
+  const login=document.querySelector('#login'),state=document.querySelector('#state')
+  const account=document.querySelector('#account')
+  const notice=document.createElement('div')
+  notice.className='muse-login'
+  notice.setAttribute('role','status')
+  const title=document.createElement('b'),message=document.createElement('p'),button=document.createElement('button')
+  title.dataset.assistant='muse'
+  button.type='button'
+  button.textContent='Muse 로그인'
+  button.onclick=()=>login.click()
+  notice.append(title,message,button)
+  function render(){
+    const text=state.textContent
+    const waiting=text.includes('인증 후 로그인')
+    const required=text==='로그인 필요'||text.includes('Chrome에서 로그인')
+    if(!waiting&&!required){notice.remove();return}
+    log.querySelector('#empty')?.remove()
+    title.textContent='Muse · 계정 '+account.value
+    message.textContent=waiting?'Hub PC에 열린 Chrome 창에서 로그인을 마쳐 주세요. 최대 5분 동안 기다립니다.':
+      'Muse에 로그인해 주세요. 아래 버튼을 누르면 Hub PC에서 Chrome 로그인 창이 열립니다.'
+    button.hidden=waiting
+    button.disabled=login.disabled
+    if(!notice.isConnected)log.append(notice)
+    log.scrollTop=log.scrollHeight
+  }
+  const observer=new MutationObserver(render)
+  observer.observe(state,{childList:true})
+  observer.observe(login,{attributes:true,attributeFilter:['disabled','hidden']})
+  render()
+}
+
 function commonChat(dots,input,peer){
   const $=q=>document.querySelector(q)
   const root=document.documentElement
@@ -276,6 +314,7 @@ function commonChat(dots,input,peer){
   if(!dots){
     // Older running Muse servers cache ui.js until the next launch.
     const log=$('main')
+    museLoginPrompt(input,log)
     const clean=()=>{
       for(const row of log.querySelectorAll('article:not([data-pending],[data-peer])')){
         const title=row.querySelector('b')

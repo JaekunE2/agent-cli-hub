@@ -5,7 +5,9 @@ export async function peers(account,stopped,expected,call=raw,pause=delay){
   const config={account}
   const history=()=>call('dots','history',config)
   const [muse,dots]=await Promise.all([call('muse','context',config),history()])
-  if(!muse.context||!dots.relayKey)throw Error('Muse 로그인과 Dots 연결을 확인하세요.')
+  if(muse.ready===false)throw Error('Muse 로그인이 필요합니다.')
+  if(!muse.context)throw Error('Muse 대화 연결을 확인하세요.')
+  if(!dots.relayKey)throw Error('Dots 연결을 확인하세요.')
   if(expected&&dots.relayKey!==expected)throw Error('Dots 기본 계정과 대화 대상을 다시 확인하세요.')
   let context=muse.context
   const seen=new Set(dots.messages.map(m=>m.id))
@@ -19,6 +21,7 @@ export async function peers(account,stopped,expected,call=raw,pause=delay){
     if(name==='Muse'){
       if(stopped())return
       const r=await call('muse','send',{account,context},text).catch(()=>{throw Error('Muse 응답 완료 확인 실패 · 다음 전송 중단')})
+      if(r.ready===false)throw Error('Muse 로그인이 필요합니다.')
       if(!r.context||!r.reply)throw Error('Muse 대화와 승인 요청을 확인하세요.')
       context=r.context
       return r.reply

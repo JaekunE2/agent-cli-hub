@@ -154,7 +154,7 @@ $('gatewayShortcut').onclick=()=>{selectGroup($('prefPickle'));$('prefPickle').f
 async function localStatus(){
   const id=activeGroup().id
   $('pair').textContent=embedded?'Muse 계정 '+(sessionStorage.getItem('relay.muse')||1)+' · 대화창에서 변경':'Hub에서 변경할 수 있습니다.'
-  $('gatewayShortcut').hidden=$('dotSetup').hidden=$('manageRelay').hidden=$('museSetup').hidden=!embedded
+  $('gatewayShortcut').hidden=$('dotSetup').hidden=$('manageRelay').hidden=$('museSetup').hidden=$('museLogin').hidden=!embedded
   if(id==='prefPickle'){
     const host=embedded&&parent.pickleChat
     $('pkSetup').disabled=$('pkPermissions').disabled=!host?.settings
@@ -244,12 +244,30 @@ restartButton.onclick=async()=>{
   }catch{state.textContent='재시작을 확인하지 못했습니다. Hub 앱에서 Muse 버전(0.2.3 이상)과 실행 기록을 확인하세요.'}
   finally{restartButton.disabled=false}
 }
-$('museSetup').onclick=()=>{
+$('museSetup').onclick=()=>openMuse(false)
+$('museLogin').onclick=()=>openMuse(true)
+function openMuse(signIn){
   const compact=query.has('compact')
   if(compact)parent.openRelayFloat('muse')
   else switchTo($('museTab'))
   const frame=compact?parent.document.querySelector('#dotsFloat iframe[title="Muse"]'):$('musePanel').querySelector('iframe')
-  frame?.contentDocument?.getElementById('account')?.focus()
+  if(!frame)return
+  function open(){
+    const doc=frame.contentDocument,login=doc?.getElementById('login')
+    if(!login?.onclick)return false
+    const account=doc.getElementById('account')
+    if(!signIn){account.focus();return true}
+    if(!login.disabled){login.click();return true}
+    if(doc.getElementById('state').textContent!=='불러오는 중')return true
+    const observer=new MutationObserver(()=>{
+      if(login.disabled)return
+      observer.disconnect()
+      if(!login.hidden&&frame.getClientRects().length)login.click()
+    })
+    observer.observe(login,{attributes:true,attributeFilter:['disabled']})
+    return true
+  }
+  if(!open())frame.addEventListener('load',open,{once:true})
 }
 $('dotSetup').onclick=()=>openDotPrefs(true)
 $('manageRelay').onclick=()=>openDotPrefs(false)

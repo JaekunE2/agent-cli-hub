@@ -44,4 +44,24 @@ test('Dots의 마지막 답변은 Muse 대화에 한 번만 복원하고 다른 
   messages=[]
   await page.click('#history')
   await bubble.waitFor({state:'detached'})
+  await t.test('인증 만료 시 초안을 복원하고 사용자가 버튼을 누른 뒤에만 로그인한다',async()=>{
+    let attempts=0
+    await page.route('**/chat',route=>route.fulfill({json:{ready:false}}))
+    await page.route('**/login',route=>{
+      attempts++
+      return route.fulfill({json:{ready:true,messages:[]}})
+    })
+    await input.fill('작성 중인 메시지')
+    await input.press('Enter')
+    const prompt=page.locator('main .muse-login')
+    await prompt.waitFor()
+    assert.equal(await input.inputValue(),'작성 중인 메시지')
+    assert.equal(await page.locator('main article.mine').count(),0)
+    assert.equal(attempts,0)
+    await prompt.getByRole('button',{name:'Muse 로그인'}).click()
+    await prompt.waitFor({state:'detached'})
+    assert.equal(attempts,1)
+    assert.equal(await input.inputValue(),'작성 중인 메시지')
+    assert.equal(await page.locator('#send').isEnabled(),true)
+  })
 })

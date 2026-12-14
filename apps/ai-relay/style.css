@@ -141,6 +141,11 @@ textarea{min-height:6rem;margin:.8rem 0}
 .relay-chat [hidden]{display:none!important}
 .relay-chat .chat-file{width:100%;overflow-wrap:anywhere}
 .relay-chat body>small{display:none}
+.relay-chat .muse-login{padding:var(--gap,.75rem);border-radius:.85rem;background:var(--panel2);overflow-wrap:anywhere}
+.relay-chat .muse-login b{color:var(--text)}
+.relay-chat .muse-login p{margin:.5rem 0 .75rem}
+.relay-chat .muse-login button{background:var(--accent-fill);color:var(--on-accent);font-weight:600;padding-inline:1rem}
+.relay-chat .muse-login button:hover:enabled{background:var(--accent-fill);color:var(--on-accent)}
 .relay-chat .chat-link{font-size:12px;padding:6px 12px;color:var(--muted);overflow-wrap:anywhere}
 .relay-chat .composer .chat-link{padding:0}
 .relay-chat :focus-visible{outline:2px solid var(--accent);outline-offset:1px}

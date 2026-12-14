@@ -64,6 +64,24 @@ async function run(action,data={}){
     if('ready' in r){
       ready=r.ready
       $('#login').hidden=ready
+      if(!ready&&question){
+        question.remove()
+        input.value=data.text
+        input.dispatchEvent(new Event('input'))
+      }
+      if(!ready&&!key){
+        $('#empty')?.remove()
+        $('#loginPrompt')?.remove()
+        const prompt=document.createElement('section')
+        prompt.id='loginPrompt'
+        prompt.setAttribute('role','status')
+        const button=document.createElement('button')
+        button.textContent='Muse 로그인'
+        button.onclick=()=>$('#login').click()
+        prompt.append('계정 '+account.value+' · Hub PC의 Chrome에서 로그인해 주세요.',button)
+        log.append(prompt)
+        log.scrollTop=log.scrollHeight
+      }
     }
     state.textContent=r.notice||(ready?'연결됨 · 현재 대화':'로그인 필요')
     if(r.chats){
