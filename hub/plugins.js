@@ -50,7 +50,10 @@ const ROOTS = [path.join(__dirname, 'plugins'), path.join(__dirname, 'local', 'p
 const API_VERSIONS = [1];                       // plugin API versions this hub supports
 const HOOKS = ['remoteUrls', 'calendarSources', 'gpuRunCheck', 'gpuRunRemote', 'gptFallback'];
 const MAX_FAULTS = 3;
-const HUB_VERSION = (() => { try { return require('./package.json').version; } catch { return '0.0.0'; } })();
+const HUB_VERSION = (() => {
+  try { const v = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim().replace(/^v/i, ''); if (v) return v; } catch {}
+  try { return require('./package.json').version; } catch { return '0.0.0'; }
+})();
 
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
 

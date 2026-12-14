@@ -231,6 +231,46 @@ function createSystemRoutes(hub) {
       spawn(process.execPath, [path.join(baseDir, 'ccd.js'), 'restart'], { cwd: baseDir, detached: true, stdio: 'ignore', windowsHide: true }).unref();
       return true;
     }
+    if (p === '/api/system/update' && req.method === 'GET') {
+      const [state, preflight] = await Promise.all([hub.hubUpdater.getState(), hub.hubUpdater.preflight()]);
+      send(res, 200, { ...state, preflight });
+      return true;
+    }
+    if (p === '/api/system/update/check' && req.method === 'POST') {
+      const state = await hub.hubUpdater.checkLatest({ force: true });
+      const preflight = await hub.hubUpdater.preflight();
+      send(res, 200, { ...state, preflight });
+      return true;
+    }
+    if (p === '/api/system/update/policy' && req.method === 'POST') {
+      const b = await body(req);
+      try { send(res, 200, await hub.hubUpdater.setPolicy(b)); }
+      catch (e) { send(res, e.code || 400, { error: e.message }); }
+      return true;
+    }
+    if (p === '/api/system/update/apply' && req.method === 'POST') {
+      const b = await body(req);
+      try {
+        await hub.hubUpdater.applyUpdate({ stash: Boolean(b.stash), force: Boolean(b.force) });
+        send(res, 202, { ok: true, started: true });
+      } catch (e) {
+        send(res, e.code || 400, { error: e.message, dirtyFiles: e.dirtyFiles, atRisk: e.atRisk });
+      }
+      return true;
+    }
+    if (p === '/api/system/update/rollback' && req.method === 'POST') {
+      try {
+        await hub.hubUpdater.rollbackUpdate();
+        send(res, 202, { ok: true, started: true });
+      } catch (e) {
+        send(res, e.code || 400, { error: e.message, dirtyFiles: e.dirtyFiles });
+      }
+      return true;
+    }
+    if (p === '/api/system/update/dismiss-note' && req.method === 'POST') {
+      send(res, 200, hub.hubUpdater.dismissNote());
+      return true;
+    }
     if (p === '/api/desktop/identity' && req.method === 'GET') {
       if (!localDesktop(req)) send(res, 403, { error: 'Local launcher only.' });
       else send(res, 200, { pid: process.pid, ptyPid: hub.getPtyHostPid(), ptyPort: hub.ptyPort });

@@ -1468,6 +1468,7 @@ function bindPreferenceGroups(view, focus) {
     sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
     sgCHBook: [ICO.chat, '접속 이름과 연결 상태', 'chbook 동기화'],
+    sgHubUpdate: [ICO.refresh || ICO.settings, '릴리즈 버전 확인 · 설치 · 롤백', '허브 업데이트 버전 릴리즈 release update rollback'],
   };
   const groups = [...view.querySelectorAll('.settings-group')];
   const sections = $('.settings-groups', view);
@@ -1475,7 +1476,7 @@ function bindPreferenceGroups(view, focus) {
     const group = $('#'+key, sections)?.closest('.settings-group');
     if (group && group.parentElement === sections) sections.append(group);
   }
-  const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator',chbook:'sgCHBook'}[focus];
+  const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator',chbook:'sgCHBook','hub-update':'sgHubUpdate'}[focus];
   const expanded = preferenceViewState.expanded;
   if (initial) { expanded.add(initial); preferenceViewState.search = ''; }
   const items = groups.map(group => {
@@ -1753,6 +1754,10 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-hd"><h2 id="sgOperator">관제 세션</h2><span id="opStatusBadgeSlot"></span></div>
         <div class="settings-group-body"><div id="operatorSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
       </section>
+      <section class="settings-group" id="settingsHubUpdateGroup" aria-labelledby="sgHubUpdate">
+        <div class="settings-group-hd"><h2 id="sgHubUpdate">허브 업데이트</h2><span id="hubUpdateBadgeSlot" class="badge">확인 중…</span></div>
+        <div class="settings-group-body"><div id="hubUpdateSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
+      </section>
     </section></div></div>`;
   bindPreferenceGroups(view, focusSection);
   mountRemoteAccess($('#remoteSettings',view));
@@ -1763,6 +1768,11 @@ function viewAppearance({ focusSection = '' } = {}) {
   if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
   if(focusSection==='chbook')$('#settingsCHBookGroup',view)?.scrollIntoView({block:'start'});
   if (focusSection === 'local-llm') $('#settingsLocalLlm', view)?.scrollIntoView({ block: 'start' });
+  if (focusSection === 'hub-update') $('#settingsHubUpdateGroup', view)?.scrollIntoView({ block: 'start' });
+  const updSlot = $('#hubUpdateSettingsSlot', view);
+  if (updSlot && typeof window.mountHubUpdateSettings === 'function') {
+    window.mountHubUpdateSettings(updSlot, $('#hubUpdateBadgeSlot', view));
+  }
   const opSlot = $('#operatorSettingsSlot', view);
   if (opSlot && typeof window.mountOperatorSettings === 'function') {
     window.mountOperatorSettings(opSlot).then(() => {

@@ -407,6 +407,15 @@ let research = makeResearch();
 let calendarMod = makeCalendar();
 let driveMod = makeDrive();
 let appsMod = makeApps();
+const hubUpdater = require('./hub-update').createHubUpdater({
+  baseDir: __dirname,
+  repoRoot: path.resolve(__dirname, '..'),
+  updateChecks: Boolean(INSTANCE.main && watchdogOn),
+  getTerms: () => hub.terms,
+  getGpuQ: () => gpuQ,
+  getPtyHostPid: () => hub.getPtyHostPid(),
+  procTable,
+});
 hub.dotsRecovery = require('./dots-recovery')(hub);
 const projectRoutes = createProjectRoutes(hub);
 const hookTransport = createHookTransport(hub);
@@ -598,7 +607,7 @@ Object.assign(hub, {
   localBaseUrl: () => `http://${HOST}:${PORT}`,
   localToken: () => TOKEN,
   readCodexTokens: codexTokenLedger.readTokens,
-  procTable, artifactsMod, gpuQ: () => gpuQ, research: () => research, calendarMod: () => calendarMod, driveMod: () => driveMod, appsMod: () => appsMod,
+  procTable, artifactsMod, gpuQ: () => gpuQ, research: () => research, calendarMod: () => calendarMod, driveMod: () => driveMod, appsMod: () => appsMod, hubUpdater,
 });
 const systemRoutes = createSystemRoutes(hub);
 
@@ -862,6 +871,7 @@ const STATIC = {
   '/candidate-screen.js': 'public/candidate-screen.js',
   '/forge-ui.js': 'public/forge-ui.js',
   '/chbook-ui.js': 'public/chbook-ui.js',
+  '/hub-update-ui.js': 'public/hub-update-ui.js',
   '/plugin-host.js': 'public/plugin-host.js',
   '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png',
 };

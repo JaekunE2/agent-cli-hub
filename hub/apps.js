@@ -17,7 +17,10 @@ const { prune, retention } = require('./schedule-app-storage');
 const switchVersion = require('./app-update-switch');
 const { githubSource } = require('./app-store-github');
 const { localSource, assetFile, unmet } = require('./app-store-local');
-const HUB_VERSION = (() => { try { return require('./package.json').version; } catch { return '0.0.0'; } })();
+const HUB_VERSION = (() => {
+  try { const v = fs.readFileSync(path.join(__dirname, '..', 'VERSION'), 'utf8').trim().replace(/^v/i, ''); if (v) return v; } catch {}
+  try { return require('./package.json').version; } catch { return '0.0.0'; }
+})();
 
 const VALID_TYPES = new Set(['report', 'url', 'command']);
 const VALID_KINDS = new Set(['command', 'agent', 'pipeline', 'local']);

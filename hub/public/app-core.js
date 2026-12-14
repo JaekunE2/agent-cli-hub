@@ -214,11 +214,13 @@ function paintHubStatusBanner() {
   if (state.hubAuthRequired) msgs.push('<button type="button" class="btn-sm" data-hub-connect>접속 인증 필요</button>');
   else if (state.hubDown) msgs.push('⚠ 허브 서버(:7777)와 연결이 끊어졌습니다. 자동 재연결을 시도 중입니다.');
   if (state.disk) msgs.push(`⚠ ${esc(state.disk.drive)} 남은 공간 ${state.disk.freeGB} GB — 디스크가 가득 차면 세션이 멈춥니다.`);
+  if (state.hubUpdateAvailable) msgs.push(`<button type="button" class="btn-sm" data-hub-update-open>새 허브 버전 ${esc(state.hubUpdateAvailable.tag)} · 업데이트</button>`);
   const content = msgs.join(' &nbsp;·&nbsp; ');
   if (content === banner._hubStatusContent) return;
   banner._hubStatusContent = content;
   banner.innerHTML = content;
   banner.querySelector('[data-hub-connect]')?.addEventListener('click', openHubConnect);
+  banner.querySelector('[data-hub-update-open]')?.addEventListener('click', () => select({ kind: 'appearance', focusSection: 'hub-update' }));
 }
 function openHubConnect() {
   const drawer = openDrawer({ title: '허브 접속 인증', focus: true,
