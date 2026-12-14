@@ -8,15 +8,19 @@ async function request(value){
 }
 export function directed(first,value){
   const text=value.trim()
-  const match=first==='Dots'?/(?:뮤즈|muse(?![a-z]))/i:/(?:도츠|닷츠|닷스|dots?(?![a-z]))/i
-  const hit=match.exec(text)
+  const peer=first==='Dots'?'뮤즈|muse':'도츠|닷츠|닷스|닷|dots?'
+  const recipient=new RegExp('(?:^|[\\s,])(@?)(?:'+peer+')(?![\\w.-])','ig')
+  const matches=[...text.matchAll(recipient)]
+  const hit=matches.find(m=>m[1])||matches[0]
   if(!hit)return false
-  if(hit.index===1&&text.startsWith('@'))return true
-  if(hit.index>0&&!/[\s,]/.test(text[hit.index-1]))return false
+  const tagged=!!hit[1]
   const rest=text.slice(hit.index+hit[0].length).replace(/\s+/g,'')
-  if(!/^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(rest))return false
-  if(/지(?:마|말|않)|금지|안돼|대신|방법|기능|하지는마|필요없|해도(?:돼|되)|했다|했어/.test(rest))return false
-  return /물어(?:봐|보|줘)|시켜|맡겨|보내(?:줘|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
+  if(/지(?:마|말|않)|금지|안돼|하지는마|필요없|(?:해|보내|전해)도(?:돼|되)/.test(rest))return false
+  if(tagged&&hit.index===0&&text.startsWith('@'))return true
+  if(/대신|방법|기능|했다|했어/.test(rest))return false
+  if(!/^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(rest)&&
+    !(tagged&&/^(?:전달|전해|보내|물어|요청|부탁)/.test(rest)))return false
+  return /물어(?:봐|보|줘)|시켜|맡겨|(?:보내|전해)(?:줘|주|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
 }
 export const toPickle=text=>/^@(?:피클|pickle)(?:\s|$)/i.test(text.trim())
 export function inputHistory(input,read){

@@ -2,6 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {directed,toPickle} from './team.js'
 
+test('문장 안의 멘션과 전달 요청을 함께 인식한다',()=>{
+  for(const text of [
+    'Muse야 너가 생각하는 한국연예인중 가장 이쁜사람을 @Dots 에게 전달해줘',
+    '결과를 @Dots에게 전해 줘','정리해서 @닷츠한테 보내줘','안부를 @Dots 전달해 주세요'
+  ])assert.equal(directed('Muse',text),true,text)
+  assert.equal(directed('Dots','이 내용을 @Muse 에게 전달해줘'),true)
+  for(const text of ['이건 @Dots 기능이야','이걸 @Dots에게 전달하지 마','이걸 @Dots에게 전달해 주지 마',
+    '메일 user@Dots에게 전달해줘','이걸 @DotsOther 에게 전달해줘','@Dots에게 보내지 마','이걸 @Dots 에게 전달해도 돼?'])
+    assert.equal(directed('Muse',text),false,text)
+})
+
 test('피클은 명시적인 수신자 표시로만 선택한다',()=>{
   for(const text of ['@피클 일정',' @Pickle 확인','@pickle\n조사'])assert.equal(toPickle(text),true)
   for(const text of ['피클 일정','@pickle2','@피클에게','메일@pickle 확인'])assert.equal(toPickle(text),false)
