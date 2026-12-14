@@ -281,7 +281,7 @@ function museLoginPrompt(input,log){
   notice.append(title,message,button)
   function render(){
     const text=state.textContent
-    const waiting=text.includes('인증 후 로그인')
+    const waiting=text.includes('인증 후 로그인')||text.startsWith('Muse 창을 열고')
     const required=text==='로그인 필요'||text.includes('Chrome에서 로그인')
     if(!waiting&&!required){notice.remove();return}
     log.querySelector('#empty')?.remove()

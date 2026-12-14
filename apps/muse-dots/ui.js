@@ -54,7 +54,7 @@ async function run(action,data={}){
   }
   const started=performance.now()
   lock(true)
-  state.textContent=action==='login'?'인증 후 로그인 창이 닫힙니다. 최대 5분 기다립니다.':action==='chat'?'Muse 응답 대기 중':'불러오는 중'
+  state.textContent=action==='login'?'Muse 창을 열고 있습니다. Chrome에서 로그인해 주세요. 최대 5분 기다립니다.':action==='chat'?'Muse 응답 대기 중':'불러오는 중'
   try{
     const response=await fetch('./'+action,{method:'POST',
       headers:{'Content-Type':'application/json','X-Muse-Dots':'1',Accept:action==='chat'?'application/x-ndjson':'application/json'},

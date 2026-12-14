@@ -239,6 +239,7 @@ restartButton.onclick=async()=>{
     }
     if(run?.status==='ok')state.textContent='Muse 서버가 준비됐습니다.'
     else if(run?.stderr?.includes('구버전'))state.textContent='구버전입니다. 기존 Muse 서버를 한 번 직접 종료한 후 이 버튼을 다시 누르세요.'
+    else if(run?.stderr?.includes('전용 Chrome 창'))state.textContent='Muse 전용 Chrome 창을 닫은 뒤 다시 시도하세요.'
     else if(run?.stderr?.includes('작업이 끝난'))state.textContent='Muse 작업이 끝난 뒤 다시 시도하세요.'
     else throw Error()
   }catch{state.textContent='재시작을 확인하지 못했습니다. Hub 앱에서 Muse 버전(0.2.3 이상)과 실행 기록을 확인하세요.'}
@@ -258,11 +259,15 @@ function openMuse(signIn){
     const account=doc.getElementById('account')
     if(!signIn){account.focus();return true}
     if(!login.disabled){login.click();return true}
-    if(doc.getElementById('state').textContent!=='불러오는 중')return true
+    const state=doc.getElementById('state')
+    if(state.textContent!=='불러오는 중'){
+      state.scrollIntoView({block:'nearest'})
+      return true
+    }
     const observer=new MutationObserver(()=>{
       if(login.disabled)return
       observer.disconnect()
-      if(!login.hidden&&frame.getClientRects().length)login.click()
+      if(frame.getClientRects().length)login.click()
     })
     observer.observe(login,{attributes:true,attributeFilter:['disabled']})
     return true
