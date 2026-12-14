@@ -13,7 +13,7 @@ const assets=new Map(['index.html','style.css','ui.js','sessions.js'].map(name=>
     readFileSync(new URL(name,import.meta.url))]
 ]))
 export function app(getDriver=profile,relay=bridge){
-  let busy=false
+  let busy=false,loading
   const server=createServer(async(req,res)=>{
     const host='127.0.0.1:'+req.socket.localPort
     const json=(data,code=200)=>res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data))
@@ -30,12 +30,14 @@ export function app(getDriver=profile,relay=bridge){
     const h=req.headers
     if(req.method!=='POST'||h['x-muse-dots']!=='1'||h['content-type']!=='application/json'||
       (h.origin&&h.origin!=='http://'+host)||h['sec-fetch-site']==='cross-site') return json({},403)
-    if(busy||!server.listening) return json({error:'다른 요청이 처리 중입니다.'},409)
-    busy=true
+    const conflict=()=>json({error:'다른 요청이 처리 중입니다.'},409)
+    if(!server.listening||busy&&path!=='/restore')return conflict()
+    let owner=false
     const action=path.slice(1)
     const local=['sessions','read','draft'].includes(action)
     try{
       if(path==='/restart'){
+        busy=owner=true
         res.setHeader('Connection','close')
         return server.restart?await server.restart(req,json):json({},404)
       }
@@ -47,6 +49,15 @@ export function app(getDriver=profile,relay=bridge){
       }
       let data
       try{data=JSON.parse(raw)}catch{return json({},400)}
+      if(!server.listening)return conflict()
+      if(action==='restore'&&loading&&loading.account===data.account)return json(await loading.result)
+      if(busy)return conflict()
+      busy=owner=true
+      if(action==='restore'){
+        const result=Promise.resolve(getDriver(data.account)).then(driver=>muse(driver,action,data))
+        loading={account:data.account,result}
+        return json(await result)
+      }
       if(action==='chat'&&h.accept==='application/x-ndjson'){
         res.writeHead(200,{'Content-Type':h.accept})
         const emit=data=>{if(!res.destroyed)res.write(JSON.stringify(data)+'\n')}
@@ -61,7 +72,7 @@ export function app(getDriver=profile,relay=bridge){
       json(local?await relay(action,data):await muse(await getDriver(data.account),action,data))
     }catch{
       json({error:local?'Hub 세션 상태를 확인하세요.':'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'},502)
-    }finally{busy=false}
+    }finally{if(owner){busy=false;loading=null}}
   })
   return server
 }

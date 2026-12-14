@@ -2,7 +2,8 @@ import {connect} from './sessions.js'
 const $=s=>document.querySelector(s)
 const state=$('#state'),log=$('main'),input=$('form textarea'),file=$('input')
 const account=$('#account'),threads=$('#threads')
-let ready=false,busy=false,dialogLink
+let ready=false,busy=false,dialogLink,retry,attempt=0
+const auth=new BroadcastChannel('muse-login')
 const key=location.pathname.match(/^\/app-muse-dots\/([a-zA-Z0-9]+)\//)?.[1]
 if(key){
   account.value=sessionStorage.getItem('relay.muse')||'1'
@@ -37,6 +38,8 @@ function append(role,text){
   return content
 }
 function reset(){
+  clearTimeout(retry)
+  attempt=0
   ready=false
   $('#login').hidden=false
   log.innerHTML='<div id="empty"><h2>무엇을 도와드릴까요?</h2>저장된 로그인으로 현재 대화를 불러옵니다.</div>'
@@ -44,6 +47,10 @@ function reset(){
 }
 async function run(action,data={}){
   if(busy)return
+  if(action==='restore'||action==='login'){
+    clearTimeout(retry)
+    $('#retryRestore')?.remove()
+  }
   if(action==='chat'&&dialogLink&&await dialogLink(!!data.file,true))return
   let question
   if(action==='chat'){
@@ -60,9 +67,21 @@ async function run(action,data={}){
       headers:{'Content-Type':'application/json','X-Muse-Dots':'1',Accept:action==='chat'?'application/x-ndjson':'application/json'},
       body:JSON.stringify({...data,account:Number(account.value)})})
     const r=await receive(response,started)
+    if(action==='restore'&&response.status===409){
+      state.textContent='다른 Muse 요청이 끝나면 대화를 다시 불러옵니다.'
+      $('#login').hidden=true
+      retry=setTimeout(()=>{
+        if(document.hidden||!log.getClientRects().length)return
+        if(busy){retry=setTimeout(recover,1000);return}
+        run('restore')
+      },Math.min(10000,500*2**attempt++))
+      return
+    }
+    attempt=0
     if(r.error||!response.ok) throw Error(r.error||'연결을 확인하세요.')
     if('ready' in r){
       ready=r.ready
+      if(ready&&action==='login')auth.postMessage(account.value)
       $('#login').hidden=ready
       if(!ready&&question){
         question.remove()
@@ -110,10 +129,27 @@ async function run(action,data={}){
     if(question){question.remove();input.value=data.text;input.dispatchEvent(new Event('input'))}
     state.textContent=e.message
     $('#login').hidden=false
+    if(action==='restore'){
+      const retryButton=document.createElement('button')
+      retryButton.id='retryRestore'
+      retryButton.textContent='대화 다시 불러오기'
+      retryButton.onclick=()=>run('restore')
+      log.append(retryButton)
+    }
   }
   finally{lock(false)}
 }
 connect($,run,reset,lock)
+function recover(){
+  if(!busy&&(!ready||!log.childElementCount)&&!document.hidden)run('restore')
+}
+auth.onmessage=e=>{if(e.data===account.value)recover()}
+document.addEventListener('visibilitychange',recover)
+let wasHidden=false
+new IntersectionObserver(([entry])=>{
+  if(entry.isIntersecting&&wasHidden)recover()
+  wasHidden=!entry.isIntersecting
+}).observe(log)
 reset()
 run('restore')
 async function receive(response,started){

@@ -16,6 +16,28 @@ test('세션 초안만 허용',async()=>{
   assert.deepEqual(calls,[{id:7,text:'메모',submit:false}])
 })
 
+test('같은 계정의 동시 복원만 공유하고 다른 계정과 전송 요청은 분리한다',async t=>{
+  let reads=0
+  const server=app(id=>({
+    status:async()=>({loggedIn:true}),
+    readChat:async()=>{
+      reads++
+      await new Promise(resolve=>setTimeout(resolve,150))
+      return {messages:[{role:'assistant',text:String(id)}]}
+    }
+  })).listen(0,'127.0.0.1')
+  t.after(()=>server.close())
+  await once(server,'listening')
+  const post=(account,path='restore')=>fetch('http://127.0.0.1:'+server.address().port+'/'+path,{
+    method:'POST',headers:{'x-muse-dots':'1','content-type':'application/json'},body:JSON.stringify({account})
+  })
+  const [a,b,c,d]=await Promise.all([post(1),post(1),post(2),post(1,'chat')])
+  assert.deepEqual([a.status,b.status,c.status,d.status],[200,200,409,409])
+  assert.deepEqual(await a.json(),await b.json())
+  assert.equal(reads,1)
+  assert.equal((await (await post(2)).json()).messages[0].text,'2')
+})
+
 test('Muse',async t=>{
   const accounts=new Set()
   let sent
