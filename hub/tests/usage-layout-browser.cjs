@@ -28,6 +28,8 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       assert.equal(await p.locator('[data-systab]:visible').count(),4);
     }
     const click=s=>p.locator(s).click({timeout:2000});
+    await click('#uMore');
+    await p.getByRole('menuitem',{name:'기존 카드 전체 보기'}).click({timeout:2000});
     assert.equal(await p.locator('[data-usage-card=m0] .usage-window').count(),3);
     await click('#usageAttention');
     assert.equal(await p.locator('[data-usage-card]:visible').count(),2);

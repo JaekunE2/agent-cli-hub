@@ -32,7 +32,7 @@ function renderUsage(accounts, lang = 'ko', agyQuota) {
   const src = fs.readFileSync(path.join(__dirname, '../public/usage-ui.js'), 'utf8');
   const view = {};
   const context = vm.createContext({
-    window: {}, state: { usage: { available: true, accounts }, agyQuota },
+    window: {}, state: { usage: { available: true, accounts }, agyQuota, usageLegacyGrid: true },
     $: selector => selector === '#view' ? view : null, ICO: { chevRight: '' }, agentIcon: () => '', systemTopHTML: () => '',
     replaceTabbedContent: (element, html) => { element.innerHTML = html; },
     esc: value => String(value).replaceAll('<', '&lt;'),

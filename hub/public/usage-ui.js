@@ -830,6 +830,7 @@ function openUsageDetailDrawer(a) {
 }
 function usageKindOf(a) {
   const tag = `${a.type || ''} ${a.provider || ''}`;
+  if (/cursor/i.test(tag)) return 'cursor';
   if (/claude/i.test(tag)) return 'claude';
   if (/codex|chatgpt|openai/i.test(tag)) return 'codex';
   if (/agy|antigravity/i.test(tag)) return 'agy';
@@ -846,7 +847,8 @@ function viewUsage() {
   $('#view').onclick = async (e) => {
     const sysTab = e.target.closest('[data-systab]');
     if (sysTab) return activateSystemTab(sysTab);
-    if (e.target.closest('#uAccounts')) return openAccounts();
+    const connectBtn = e.target.closest('[data-usage-connect]');
+    if (e.target.closest('#uAccounts') || connectBtn) return openAccounts(undefined, connectBtn?.dataset.usageConnect || '');
     if (e.target.closest('[data-usage-retry]')) return refreshUsage(true,true);
     if (e.target.closest('[data-agy-limit]')) return openAgyUsage(e.target.closest('[data-agy-limit]'));
     const more = e.target.closest('#uMore');
@@ -855,9 +857,10 @@ function viewUsage() {
       return openMoreMenu(more, [
         { label:'사용량 대시보드만 새로고침',icon:ICO.refresh,onClick:()=>refreshUsage(true,true) },
         { label:'이 PC의 계정별 토큰 갱신',icon:ICO.chart,onClick:()=>refreshCodexTokenCards() },
+        { label: state.usageLegacyGrid ? '원형 링 요약 보기로 전환' : '기존 카드 전체 보기', icon: ICO.list || ICO.chart, onClick: () => { state.usageLegacyGrid = !state.usageLegacyGrid; paintUsage(); } },
       ]);
     }
-    const rb = e.target.closest('#uRefresh');
+    const rb = e.target.closest('#uRefresh, #uRingRefresh');
     if (rb) {
       rb.disabled = true; rb.textContent = '조회 중…';
       await Promise.all([refreshUsage(true), refreshCodexTokenCards()]);
@@ -877,18 +880,193 @@ function viewUsage() {
       e.stopPropagation();
       return switchAgyAccount(agySwapBtn.dataset.agySwap, agySwapBtn);
     }
-    const card = e.target.closest('[data-usage-card]');
+    const providerBox = e.target.closest('.uring-grp');
+    if (providerBox && e.target.closest('summary')) return;
+    const card = e.target.closest('[data-usage-card]') ||
+      e.target.closest('.uring-subgrp')?.querySelector('[data-usage-card]');
     if (card) {
       const id = card.dataset.usageCard;
-      if (id === 'agy' || id.startsWith('agyswap:')) return openAgyDetailDrawer(id);
+      if (card.closest('.uring-subgrp') || id === 'agy' || id.startsWith('agyswap:')) return openAgyDetailDrawer(id);
       const acc = (state.usage?.accounts || []).find((a) => String(a.id || a.label) === id);
       if (acc) openUsageDetailDrawer(acc);
+    } else if (providerBox && !e.target.closest('button,a,input,select')) {
+      const accounts = providerBox.querySelectorAll('[data-usage-card]');
+      if (providerBox.open && accounts.length === 1) accounts[0].click();
+      else providerBox.open = !providerBox.open;
+    }
+  };
+  $('#view').onkeydown = (e) => {
+    const ring = e.target.closest('.uring-item[data-usage-card]');
+    if (!ring || e.target.closest('button')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      ring.click();
     }
   };
   paintUsage();
   if (!state.usage || !state.agyQuota) void refreshUsage();
   void refreshCodexTokenCards();
 }
+function shortMonthDay(iso) {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function ringArc(r, pct, cls) {
+  const c = +(2 * Math.PI * r).toFixed(2);
+  const clamped = Math.max(0, Math.min(100, pct));
+  const offset = +(c * (1 - clamped / 100)).toFixed(2);
+  return `<circle class="uring-track" cx="50" cy="50" r="${r}" />
+    <circle class="uring-fill ${cls}" cx="50" cy="50" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${offset}" />`;
+}
+
+function dedupeUsageAccounts(accounts) {
+  const byEmail = new Map();
+  for (const a of accounts || []) {
+    const email = String(a.email || '').trim().toLowerCase();
+    const prov = String(a.provider || '').trim().toLowerCase();
+    if (!email || !prov) continue;
+    const key = `${prov}:${email}`;
+    const prev = byEmail.get(key);
+    const isAuto = String(a.id || '').startsWith('auto-');
+    if (!prev || (String(prev.id || '').startsWith('auto-') && !isAuto)) {
+      byEmail.set(key, a);
+    }
+  }
+  return (accounts || []).filter((a) => {
+    const email = String(a.email || '').trim().toLowerCase();
+    const prov = String(a.provider || '').trim().toLowerCase();
+    if (!email || !prov) return true;
+    return byEmail.get(`${prov}:${email}`) === a;
+  });
+}
+
+function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, extraLabel, tone, statusText, connectLabel, selected }) {
+  const outerRem = Number.isFinite(outerUsed) ? usageLeft(outerUsed) : null;
+  const innerRem = Number.isFinite(innerUsed) ? usageLeft(innerUsed) : null;
+  const hasInner = innerRem != null;
+  const mainRem = outerRem != null && innerRem != null ? Math.min(outerRem, innerRem) : (outerRem ?? innerRem);
+  const worstUsed = Math.max(Number.isFinite(outerUsed) ? outerUsed : -1, Number.isFinite(innerUsed) ? innerUsed : -1);
+  const low = limitLow(worstUsed);
+  const cls = low ? 'bad' : worstUsed >= 75 ? 'warn' : (tone || 'ok');
+  const outerLine = statusText || (outerRem != null
+    ? `${tone === 'cursor' ? '잔여' : '주'} ${outerRem}%${outerReset ? ` · ${outerReset}` : ''}`
+    : '한도 수치 없음');
+  const innerLine = hasInner
+    ? `5h ${innerRem}%`
+    : (extraLabel || '');
+  const action = cardId == null ? '' : `data-usage-card="${esc(cardId)}" role="button" tabindex="0" aria-pressed="${!!selected}" title="${esc(title)} 상세 보기"`;
+  return `<div class="uring-item${low ? ' tight' : ''}${selected ? ' selected' : ''}" ${action}>
+    <span class="uring-title">${esc(title)}</span>
+    <span class="uring-svg-wrap">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        ${outerRem != null ? ringArc(43, outerRem, cls) : '<circle class="uring-track" cx="50" cy="50" r="43" />'}
+        ${hasInner ? ringArc(33, innerRem, `${cls} inner`) : ''}
+      </svg>
+      <span class="uring-center">
+        <strong class="${low ? 'bad' : ''}">${mainRem != null ? `${mainRem}%` : statusText === '미연결' ? '—' : '유효'}</strong>
+        <small>${mainRem != null ? (low ? '주의' : '남음') : (statusText === '미연결' ? '로그인' : '상태')}</small>
+      </span>
+    </span>
+    <span class="uring-sub">${esc(outerLine)}</span>
+    ${innerLine ? `<span class="uring-sub uring-sub2">${esc(innerLine)}</span>` : ''}
+    ${connectLabel ? `<button type="button" class="btn-sm uring-connect" data-usage-connect="${esc(tone)}">${esc(connectLabel)}</button>` : ''}
+  </div>`;
+}
+
+function usageAccountRingItem(a) {
+  const meters = a.meters || [];
+  const five = meters.find(m => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(m.name));
+  const weekly = meters.find(m => /주간|weekly/i.test(m.name)) || meters.find(m => m !== five && Number.isFinite(m.usedPercent));
+  const extra = meters.find(m => m !== five && m !== weekly && Number.isFinite(m.usedPercent));
+  const kind = usageKindOf(a);
+  const tone = kind === 'other' ? 'ok' : kind;
+  const cardId = String(a.id || a.label);
+  const hasNumbers = Number.isFinite(weekly?.usedPercent) || Number.isFinite(five?.usedPercent);
+  return usageRingGaugeHTML({
+    title: shortLabel(a),
+    cardId,
+    outerUsed: weekly?.usedPercent,
+    innerUsed: five?.usedPercent,
+    outerReset: shortMonthDay(weekly?.resetsAt),
+    extraLabel: !five && extra ? `${extra.name?.replace(/주간|weekly/gi, '').trim() || '추가'} ${usageLeft(extra.usedPercent)}%` : '',
+    tone,
+    statusText: !a.ok ? '미연결' : (!hasNumbers ? (a.plan || '인증 유효') : ''),
+    connectLabel: !a.ok ? '연결하기' : '',
+    selected: state.selectedUsageCard === cardId,
+  });
+}
+
+function usageOverviewRingsHTML(allAccs, swapAccs, generatedAt, filter, showFallbackAgy) {
+  const agySections = [];
+  if (state.features?.agy !== false) {
+    const agyList = swapAccs.length ? swapAccs : showFallbackAgy && state.agyQuota?.groups?.length
+      ? [{ ...state.agyQuota, id: 'agy', active: true }] : [];
+    for (const sa of agyList) {
+      const cardId = sa.id || 'agy';
+      const q = (sa.active && (state.agyQuota?.groups?.length || 0) > (sa.groups?.length || 0)) ? state.agyQuota : sa;
+      const accTitle = sa.name || sa.email?.replace(/@.*/, '') || q?.account?.replace(/@.*/, '') || 'Antigravity';
+      const badge = sa.active ? '<span class="badge ok">사용 중</span>' : (sa.email ? `<button type="button" class="btn-sm" data-agy-swap="${esc(sa.email)}">전환</button>` : '');
+      const rings = q?.groups?.length
+        ? q.groups.map(g => usageRingGaugeHTML({
+          title: g.name,
+          outerUsed: g.weekly,
+          innerUsed: g.fiveH,
+          outerReset: shortMonthDay(g.weeklyResetAt),
+          tone: 'agy',
+          statusText: (g.weekly == null && g.fiveH == null) ? '조회 필요' : '',
+          selected: state.selectedUsageCard === cardId,
+        })).join('')
+        : usageRingGaugeHTML({
+          title: accTitle,
+          tone: 'agy',
+          statusText: sa.error ? '조회 실패' : '조회 필요',
+          selected: state.selectedUsageCard === cardId,
+        });
+      agySections.push(`<div class="uring-subgrp">
+        <div class="uring-subhd"><button type="button" class="ghost uring-account-open" data-usage-card="${esc(cardId)}" aria-label="${esc(accTitle)} 상세 보기">${esc(accTitle)}</button>${badge}<button type="button" class="ghost btn-sm" data-agy-limit="${esc(cardId)}">조회</button></div>
+        <div class="uring-grid">${rings}</div>
+      </div>`);
+    }
+  }
+
+  const groups = [];
+  const labels = {claude:'Claude',codex:'Codex (ChatGPT)',agy:'Antigravity (AGY)',cursor:'Cursor',other:'기타 / API 키'};
+  for (const [kind,label] of Object.entries(labels)) {
+    const accounts = allAccs.filter(a => usageKindOf(a) === kind);
+    const agy = kind === 'agy' && agySections.length > 0;
+    const populated = agy || accounts.length > 0;
+    if (!populated && ((filter !== 'all' && filter !== kind) || kind === 'other' || (kind === 'agy' && state.features?.agy === false))) continue;
+    const ready = agy || accounts.some(a => a.ok);
+    const previous = $(`[data-ufilt="${filter}"][aria-pressed="true"]`) &&
+      $(`.uring-grp[data-provider="${kind}"][data-ready="${ready}"]`);
+    const open = previous ? previous.open : ready || filter === kind;
+    const content = agy ? `<div class="uring-agy-list">${agySections.join('')}</div>`
+      : populated ? `<div class="uring-grid">${accounts.map(usageAccountRingItem).join('')}</div>`
+      : kind === 'agy' ? agyCardHTML()
+      : `<button type="button" class="btn-sm uring-connect" data-usage-connect="${kind}">${label} 연결하기</button>`;
+    groups.push(`<details class="uring-grp" data-provider="${kind}" data-ready="${ready}" ${open?'open':''}>
+      <summary class="uring-grp-hd">${agentIcon(kind==='other'?'bot':kind)}<span>${label}</span>
+        ${ready?'':'<small class="ums">미연결</small>'}${ICO.chevRight}</summary>
+      ${content}</details>`);
+  }
+
+  if (!groups.length) return '';
+  const stamp = generatedAt ? usageStamp(generatedAt) : '';
+  return `<section class="uring-card" aria-label="AI 사용량 요약">
+    <div class="uring-head">
+      <div>
+        <h2>AI 사용량 요약</h2>
+        <p class="ums">${stamp ? `${esc(stamp)} 업데이트 · ` : ''}외곽 주간 · 내부 5시간 (잔여량 기준 · 클릭 시 상세 보기)</p>
+      </div>
+      <button type="button" class="ghost icon-btn btn-sm" id="uRingRefresh" aria-label="사용량 새로고침" title="사용량 새로고침" ${state.usageLoading ? 'disabled' : ''}>${ICO.refresh}</button>
+    </div>
+    <div class="uring-stack">${groups.join('')}</div>
+  </section>`;
+}
+
 function paintUsage() {
   const u = state.usage;
   const sysActs = `<button class="btn-sm" id="uAccounts">계정 관리</button>
@@ -926,7 +1104,7 @@ function paintUsage() {
     return;
   }
 
-  const allAccs = u.accounts || [];
+  const allAccs = dedupeUsageAccounts(u.accounts || []);
   const swapAccs = state.features?.agy===false ? [] : state.agySwapAccounts || [];
   const swapWorstOf = (sa) => {
     const pcts = (sa?.groups || []).flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null);
@@ -935,9 +1113,9 @@ function paintUsage() {
   const hasAgy = !!(state.agyQuota?.groups?.length);
   const agyAllUsed = hasAgy ? state.agyQuota.groups.flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null) : [];
   const agyWorst = agyAllUsed.length ? Math.max(...agyAllUsed) : null;
-  const agyCount = state.features?.agy===false ? 0 : swapAccs.length || 1;
+  const agyCount = state.features?.agy===false ? 0 : swapAccs.length || Number(hasAgy || !!state.usageLegacyGrid);
 
-  const counts = { all: allAccs.length + agyCount, tight: 0, claude: 0, codex: 0, agy: agyCount, other: 0 };
+  const counts = { all: allAccs.length + agyCount, tight: 0, claude: 0, codex: 0, agy: agyCount, cursor: 0, other: 0 };
   for (const a of allAccs) {
     const k = usageKindOf(a);
     counts[k] = (counts[k] || 0) + 1;
@@ -948,7 +1126,7 @@ function paintUsage() {
     for (const sa of swapAccs) { const w = swapWorstOf(sa); if (limitLow(w)) counts.tight++; }
   } else if (agyCount && limitLow(agyWorst)) counts.tight++;
 
-  const uf = counts[state.usageFilter] ? state.usageFilter : 'all';
+  const uf = counts[state.usageFilter] || state.usageFilter === 'cursor' ? state.usageFilter : 'all';
   const us = state.usageSort || 'headroom-desc';
   const filtered = allAccs.filter((a) => {
     if (uf === 'all') return true;
@@ -966,6 +1144,7 @@ function paintUsage() {
       ${counts.claude ? seg('claude', 'Claude', counts.claude) : ''}
       ${counts.codex ? seg('codex', 'Codex', counts.codex) : ''}
       ${counts.agy ? seg('agy', 'AGY', counts.agy) : ''}
+      ${seg('cursor', 'Cursor', counts.cursor)}
       ${counts.other ? seg('other', '기타', counts.other) : ''}
     </div>
     <select id="uSort" class="btn-sm" aria-label="정렬">
@@ -1033,10 +1212,12 @@ function paintUsage() {
     ${folded ? ICO.chevRight : ICO.chevDown} 확인할 계정 ${count}개</button>` : count ? `확인할 계정 ${count}개 우선 · ` : '';
   const html=cards.map(x=>x.html);
   const grid=grouped ? `<div id="attentionAccounts" ${folded?'hidden':''}>${html.slice(0,count).join('')}</div>${html.slice(count).join('')}` : html.join('');
-  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${notice}${controls}
-    ${cards.length?`<p class="ums">${priority}가장 적게 남은 주기를 기준으로 비교합니다.</p>`:''}
-    <div class="ugrid">${grid}</div>
-    ${cards.length ? '' : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`);
+  const ringsHTML = state.usageLegacyGrid ? '' : usageOverviewRingsHTML(filtered, shownSwapAgy, u.generatedAt || state.agyQuota?.fetchedAt, uf, showFallbackAgy);
+  const bodyBlock = state.usageLegacyGrid
+    ? `${cards.length ? `<p class="ums">${priority}가장 적게 남은 주기를 기준으로 비교합니다.</p>` : ''}<div class="ugrid">${grid}</div>`
+    : '';
+  replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${notice}${controls}${ringsHTML}
+    ${cards.length || ringsHTML ? bodyBlock : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`);
   const sortEl = $('#uSort');
   if (sortEl) sortEl.onchange = (e) => { state.usageSort = e.target.value; paintUsage(); };
 }
@@ -1051,7 +1232,7 @@ const ACCOUNT_TYPES = {
   meshy: { name: 'Meshy API 키', fields: [['apiKey', 'API 키 (msy_…)', 'password'], ['keyPath', '또는 키 파일 경로', 'text'], ['monthlyCredits', '월 제공 크레딧 (선택, 사용률 표시용)', 'number']], help: 'Meshy 3D 생성 API — 잔여 크레딧 표시 (meshy.ai → API 키)' },
   gemini: { name: 'Gemini API 키', fields: [['apiKey', 'API 키', 'password'], ['keyPath', '또는 키 파일 경로', 'text']], help: 'Google은 잔여량 조회를 지원하지 않아 키 유효 여부만 표시' },
 };
-async function openAccounts(onChange) {
+async function openAccounts(onChange, defaultProvider = '') {
   const d = openDrawer({
     title: 'AI 사용량 계정 관리', focus:true,
     bodyHTML: '<div id="acBody">불러오는 중…</div>',
@@ -1082,7 +1263,7 @@ async function openAccounts(onChange) {
       ${swapRows ? `<div class="swlist">${swapRows}</div>` : ''}
       <div class="swlist">${(r.accounts || []).map((a) => `<div class="swrow"><span class="swl">${esc(sessionAccountAlias(a.label || a.id))} <span class="badge">${esc(ACCOUNT_TYPES[a.type]?.name || a.type)}</span></span>
         <button class="danger ghost btn-sm" data-del="${esc(a.id)}">삭제</button></div>`).join('') || (!swapRows ? '<div class="empty">직접 추가한 계정 없음</div>' : '')}</div>
-      <details class="ac-add"${empty?' open':''}><summary>계정 추가</summary>
+      <details class="ac-add"${empty || defaultProvider ? ' open' : ''}><summary>계정 추가</summary>
       <label>제공자<select id="acProvider">${opts}</select></label>
       <label>등록 방식<select id="acType"></select></label>
       <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -1096,6 +1277,9 @@ async function openAccounts(onChange) {
       <div class="empty" style="padding:0">토큰·키는 이 PC의 AI 사용량 대시보드 설정 파일에만 저장되고, 화면에는 가려서 표시됩니다.</div>
       <button type="button" class="primary" id="acAdd">입력한 계정 추가</button></div></details>`;
     const provider = $('#acProvider',d), method = $('#acType',d);
+    if (defaultProvider && provider && [...provider.options].some(o => o.value === defaultProvider)) {
+      provider.value = defaultProvider;
+    }
     const fields = () => {
       const t = ACCOUNT_TYPES[method.value];
       $('#acCodex',d).hidden = method.value!=='codexLogin';

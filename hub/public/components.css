@@ -2113,6 +2113,51 @@ dialog.dlg.artifact-preview { max-width:100%; max-height:100dvh; }
 .usage-reset-steps { margin-block:var(--sp-1); padding-inline-start:20px; line-height:1.6; }
 .usage-stale { padding:var(--sp-2); background:var(--panel2); border-inline-start:3px solid var(--warn); }
 .usage-page .row:has(#uSort) { flex-wrap:wrap; }
+.usage-page .uring-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius-lg); padding:16px; margin-bottom:14px; }
+.usage-page .uring-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:12px; }
+.usage-page .uring-head h2 { margin:0; font-size:15px; font-weight:700; }
+.usage-page .uring-head .ums { margin:2px 0 0; }
+.usage-page .uring-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(146px, 1fr)); gap:10px; }
+.usage-page .uring-stack { display:flex; flex-direction:column; gap:16px; }
+.usage-page .uring-grp { display:flex; flex-direction:column; gap:12px; padding:16px 18px; border-radius:var(--radius-lg); border:1px solid var(--line); background:color-mix(in srgb, var(--panel2) 45%, var(--panel)); }
+.usage-page .uring-grp-hd { display:flex; align-items:center; gap:9px; font-size:15.5px; font-weight:750; color:var(--fg); letter-spacing:-.01em; }
+.usage-page .uring-grp-hd svg { width:18px; height:18px; flex:none; }
+.usage-page .uring-grp-hd { cursor:pointer; list-style:none; }
+.usage-page .uring-grp-hd > svg:last-child { margin-inline-start:auto; }
+.usage-page .uring-grp[open] > summary > svg:last-child { transform:rotate(90deg); }
+.usage-page .uring-grp[open] > summary { margin-block-end:var(--sp-3); }
+.usage-page .uring-grp:not([open]) { padding-block:var(--sp-3); }
+.usage-page .uring-agy-list { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%,280px), 1fr)); gap:12px; }
+.usage-page .uring-subgrp { display:flex; flex-direction:column; gap:8px; padding:10px; border-radius:var(--radius-md); border:1px solid var(--line); background:color-mix(in srgb, var(--panel2) 55%, transparent); }
+.usage-page .uring-subhd { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:650; flex-wrap:wrap; }
+.usage-page .uring-grp { cursor:pointer; }
+.usage-page .uring-subhd > .uring-account-open { margin-inline-end:auto; font:inherit; color:inherit; padding:0; overflow-wrap:anywhere; }
+.usage-page .uring-item { display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 8px; border-radius:var(--radius-md); border:1px solid transparent; background:var(--panel2); color:var(--fg); text-align:center; cursor:pointer; }
+.usage-page .uring-item[data-usage-card]:hover,
+.usage-page .uring-subgrp:is(:hover,:focus-within) { border-color:var(--line-strong); }
+.usage-page .uring-item.selected { border-color:var(--acc); background:color-mix(in srgb, var(--acc) 10%, var(--panel2)); }
+.usage-page .uring-connect { margin-top:4px; min-height:26px; font-size:11px; padding:0 8px; }
+.usage-page .uring-detail { margin-top:12px; }
+.usage-page .uring-item.tight { border-color:color-mix(in srgb, var(--bad) 55%, transparent); }
+.usage-page .uring-title { font-size:12.5px; font-weight:650; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.usage-page .uring-svg-wrap { position:relative; width:104px; height:104px; display:grid; place-items:center; margin:2px 0; }
+.usage-page .uring-svg-wrap svg { width:100%; height:100%; transform:rotate(-90deg); }
+.usage-page .uring-track { fill:none; stroke:var(--line); stroke-width:6.5; }
+.usage-page .uring-fill { fill:none; stroke-width:6.5; stroke-linecap:round; transition:stroke-dashoffset .25s ease; }
+.usage-page .uring-fill.inner { stroke-width:5; opacity:.78; }
+.usage-page .uring-fill.ok { stroke:var(--ok); }
+.usage-page .uring-fill.cursor { stroke:var(--accent); }
+.usage-page .uring-fill.claude { stroke:#e07a5f; }
+.usage-page .uring-fill.codex { stroke:#10b981; }
+.usage-page .uring-fill.agy { stroke:#3b82f6; }
+.usage-page .uring-fill.warn { stroke:var(--warn); }
+.usage-page .uring-fill.bad { stroke:var(--bad); }
+.usage-page .uring-center { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; line-height:1.05; pointer-events:none; }
+.usage-page .uring-center strong { font-size:15.5px; font-weight:750; font-variant-numeric:tabular-nums; }
+.usage-page .uring-center strong.bad { color:var(--bad); }
+.usage-page .uring-center small { font-size:10px; color:var(--muted); margin-top:1px; }
+.usage-page .uring-sub { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.usage-page .uring-sub2 { opacity:.88; }
 .usage-page .seg { width:fit-content; }
 .usage-page .seg button { min-height:34px; }
 
