@@ -1,0 +1,299 @@
+const endpoint=new URL('./api',import.meta.url)
+async function request(value){
+  const r=await fetch(endpoint,{method:'POST',headers:{'x-ai-relay':'1','content-type':'application/json'},
+    body:JSON.stringify({action:'team',value})})
+  const data=await r.json()
+  if(!r.ok)throw Error(data.error||'AI Relay 연결을 확인하세요.')
+  return data
+}
+export function directed(first,value){
+  const text=value.trim()
+  const match=first==='Dots'?/(?:뮤즈|muse(?![a-z]))/i:/(?:도츠|닷츠|닷스|dots?(?![a-z]))/i
+  const hit=match.exec(text)
+  if(!hit)return false
+  if(hit.index===1&&text.startsWith('@'))return true
+  if(hit.index>0&&!/[\s,]/.test(text[hit.index-1]))return false
+  const rest=text.slice(hit.index+hit[0].length).replace(/\s+/g,'')
+  if(!/^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(rest))return false
+  if(/지(?:마|말|않)|금지|안돼|대신|방법|기능|하지는마|필요없|해도(?:돼|되)|했다|했어/.test(rest))return false
+  return /물어(?:봐|보|줘)|시켜|맡겨|보내(?:줘|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
+}
+export const toPickle=text=>/^@(?:피클|pickle)(?:\s|$)/i.test(text.trim())
+export function link(first,input,target,refresh,identify){
+  const dots=first==='Dots'
+  const peer=dots?'Muse':'Dots'
+  try{commonChat(dots,input,peer)}catch{ /* keep native controls available */ }
+  const box=document.createElement('div'),status=document.createElement('span'),stop=document.createElement('button')
+  box.className='chat-link'
+  box.hidden=stop.hidden=true
+  status.role='status'
+  stop.type='button'
+  stop.dataset.relayStop='true'
+  stop.textContent='중지'
+  box.append(status,' ',stop)
+  input.closest(dots?'.compose-row':'form').before(box)
+  const key='dialog.'+first
+  let id=sessionStorage.getItem(key),timer,running=false,version=0,count=0,starting=false
+  const update=async value=>{
+    const seq=++version
+    clearTimeout(timer)
+    try{
+      const job=await request(value)
+      if(seq!==version)return
+      running=job.running
+      stop.hidden=!running||!!job.stopping
+      box.hidden=!job.status
+      status.textContent=job.note?'다음 답변 뒤 추가 지시 전달 예정':job.status||''
+      if(job.direct){
+        const detail=document.createElement('details'),title=document.createElement('summary')
+        title.textContent=job.direct.name+'의 직접 답변 보기'
+        detail.append(title,job.direct.text)
+        status.replaceChildren(detail)
+      }
+      if(value.stop&&/^(?:중지|그만|멈춰|stop)$/i.test(input.value.trim()))input.value=''
+      if(running&&job.count!==count){
+        count=job.count
+        if(dots||job.status.startsWith('Dots'))refresh()
+      }
+      if(value.start){
+        id=job.id
+        sessionStorage.setItem(key,id)
+        count=0
+        if(input.value.trim()===value.goal)input.value=''
+      }
+      if(value.note&&input.value.trim()===value.note)input.value=''
+      if(running)timer=setTimeout(()=>update({id}),1250)
+      else{
+        sessionStorage.removeItem(key)
+        if(job.status)refresh()
+      }
+    }catch(e){
+      box.hidden=false
+      status.textContent=e.message
+      if(running)timer=setTimeout(()=>update({id}),3000)
+    }
+  }
+  stop.onclick=()=>update({id,stop:true})
+  input.addEventListener('input',()=>{
+    if(running)return
+    if(toPickle(input.value)){
+      box.hidden=false
+      status.textContent='피클 작업함에 새 작업 등록 · 다음 확인 때 처리'
+      return
+    }
+    box.hidden=!directed(first,input.value)
+    status.textContent='Hub에서 '+peer+(dots?' '+target():'')+'에 연결 · 양쪽 기록 및 사용량 적용'
+  })
+  if(id)update({id})
+  return async blocked=>{
+    if(starting)return true
+    if(toPickle(input.value)){
+      box.hidden=false
+      if(running||blocked||!window.top.pickleChat){
+        status.textContent='진행 중인 대화와 첨부를 확인하거나 피클 탭을 이용하세요.'
+        return true
+      }
+      const text=input.value.trim().replace(/^@(?:피클|pickle)\s*/i,'')
+      if(!text||/@dots\b/i.test(text)){status.textContent='피클에게 맡길 내용만 입력하세요.';return true}
+      starting=true
+      input.readOnly=true
+      status.textContent='피클 작업함에 등록 중…'
+      try{
+        const item=await window.top.pickleChat.send(input,document.createElement('button'),'',true)
+        if(!item)throw Error()
+        const open=document.createElement('button')
+        open.type='button'
+        open.textContent=item.id+' 보기'
+        open.onclick=()=>{
+          if(parent.showPickleTask)return parent.showPickleTask(item.id)
+          if(parent.openRelayFloat)return parent.openRelayFloat('pickle',item.id)
+          window.top.pickleChat.open(item.id)
+        }
+        status.replaceChildren('피클 확인 대기 · ',open)
+        input.style.height=''
+      }catch{status.textContent='등록 확인 실패 · 재전송 전에 피클 작업함을 확인하세요.'}
+      finally{starting=false;input.readOnly=false}
+      return true
+    }
+    if(running){
+      if(blocked){status.textContent='첨부 없이 같은 대화에서 지시하세요.';return true}
+      const note=input.value.trim()
+      await update(/^(?:중지|그만|멈춰|stop)$/i.test(note)?{id,stop:true}:{id,note})
+      return true
+    }
+    if(!directed(first,input.value))return false
+    if(blocked||!target()){
+      box.hidden=false
+      status.textContent='첨부 없이 기본 Dots와 Muse에서 대화하세요.'
+      return true
+    }
+    starting=true
+    const goal=input.value.trim(),account=target()
+    try{
+      const expected=await identify?.()
+      if(goal!==input.value.trim()||account!==target()||dots&&!expected)throw Error()
+      await update({start:true,first,account,goal,expected})
+    }catch{box.hidden=false;status.textContent='대화 대상을 다시 확인하세요.'}
+    finally{starting=false}
+    return true
+  }
+}
+
+function commonChat(dots,input,peer){
+  const $=q=>document.querySelector(q)
+  const root=document.documentElement
+  const host=window.top.document.documentElement
+  const theme=()=>{
+    const styles=getComputedStyle(host)
+    for(const prop of ['bg','panel','panel2','text','muted','line','line-strong','accent','accent-soft','accent-fill','on-accent']){
+      const value=styles.getPropertyValue('--'+prop)
+      if(value)root.style.setProperty('--'+prop,value)
+    }
+    root.style.colorScheme=styles.colorScheme
+  }
+  const toolbar=dots?$('.topbar'):$('header')
+  const refresh=$(dots?'#btnRefresh':'#history')
+  const tools=document.createElement('button')
+  const extras=dots?document.createElement('div'):$('.tools')
+  const button=(label,action)=>{
+    const b=document.createElement('button')
+    b.type='button'
+    b.textContent=label
+    b.onclick=action
+    return b
+  }
+  if(dots){
+    extras.className='chat-extra'
+    extras.append($('#btnToggleInsights'),$('#btnToggleSettings'))
+    toolbar.after(extras)
+    toolbar.replaceChildren($('#selAccount'),$('#btnLogin'))
+    $('#btnSend').textContent='전송'
+    $('#btnPickFile').title='파일 첨부'
+  }else{
+    toolbar.querySelector('strong').hidden=true
+    const details=$('body>details')
+    extras.after(details)
+    const file=$('form input'),form=$('form'),send=$('#send')
+    const name=button('',()=>{file.value='';name.hidden=true})
+    name.className='chat-file'
+    name.hidden=true
+    const attach=button('',()=>file.click())
+    attach.className='icon-btn'
+    attach.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.19 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>'
+    const session=button('@',()=>{
+      const open=details.hidden||!details.open
+      expand(open)
+      details.open=open
+      if(open)$('#sessions').focus()
+    })
+    session.className='icon-btn'
+    session.title='Hub 세션 연결'
+    session.setAttribute('aria-label',session.title)
+    attach.setAttribute('aria-label','파일 첨부 · 최대 5MB')
+    attach.title='파일 첨부 · 최대 5MB'
+    file.hidden=true
+    form.replaceChildren(name,attach,session,file,input,send)
+    function showName(){
+      if(!input.value)input.style.height=''
+      name.hidden=!file.files.length
+      name.textContent=(file.files[0]?.name||'')+' ×'
+    }
+    file.addEventListener('change',showName)
+    new MutationObserver(showName).observe(file,{attributes:true,attributeFilter:['disabled']})
+    input.rows=1
+    input.addEventListener('input',()=>{input.style.height='auto';input.style.height=input.scrollHeight+2+'px'})
+  }
+  refresh.textContent='새로고침'
+  tools.type='button'
+  tools.textContent='도구'
+  extras.id='chatExtras'
+  tools.setAttribute('aria-controls',extras.id)
+  function expand(open){
+    tools.setAttribute('aria-expanded',String(open))
+    extras.hidden=!open
+    if(!dots)$('body>details').hidden=!open
+    else if(!open){
+      if(!$('#settingsPanel').hidden)$('#btnToggleSettings').click()
+      if(!$('#insightsPanel').hidden)$('#btnToggleInsights').click()
+    }
+  }
+  tools.onclick=()=>expand(extras.hidden)
+  expand(dots&&(!$('#settingsPanel').hidden||!$('#insightsPanel').hidden))
+  toolbar.append(refresh,tools)
+  const trigger=dots?$('#btnMentionSession'):$('form button[aria-label="Hub 세션 연결"]')
+  mentions(input,trigger,window.top.pickleChat?[peer,'피클']:[peer],trigger.onclick)
+  input.placeholder='@'+peer+(window.top.pickleChat?' · @피클':'')+' 또는 메시지'
+  const css=document.createElement('link')
+  css.rel='stylesheet'
+  css.href=new URL('./style.css',import.meta.url)
+  root.classList.add('relay-chat')
+  theme()
+  const observer=new MutationObserver(theme)
+  observer.observe(host,{attributes:true,attributeFilter:['data-theme','style','class']})
+  window.addEventListener('pagehide',()=>observer.disconnect(),{once:true})
+  document.head.append(css)
+}
+
+export function mentions(input,trigger,names,sessions){
+  const menu=document.createElement('div')
+  menu.className='assistant-mentions'
+  menu.id='assistantMentions'
+  menu.setAttribute('role','group')
+  menu.setAttribute('aria-label','비서 호출')
+  trigger.title='비서 호출'+(sessions?' · 세션 참조':'')
+  trigger.setAttribute('aria-label',trigger.title)
+  trigger.setAttribute('aria-controls',menu.id)
+  const row=input.parentElement
+  row.classList.add('mention-anchor')
+  row.append(menu)
+  let index=0
+  function close(){
+    menu.hidden=true
+    trigger.setAttribute('aria-expanded','false')
+  }
+  close()
+  function highlight(i){
+    index=(i+menu.children.length)%menu.children.length
+    Array.from(menu.children).forEach((b,j)=>b.classList.toggle('chosen',j===index))
+  }
+  function show(){
+    if(input.readOnly||input.disabled)return
+    const other=document.getElementById('mentionPop')
+    if(other)other.hidden=true
+    menu.replaceChildren()
+    for(const name of [...names,...(sessions?['']:[])]){
+      const button=document.createElement('button')
+      button.type='button'
+      button.textContent=name?'@'+name:'Hub 세션 참조'
+      button.onclick=e=>{
+        e.stopPropagation()
+        close()
+        const draft=input.value.replace(/@$/,'')
+        input.value=name?'@'+name+' '+draft.replace(/^\s*@(?:dots?|muse|피클|pickle|뮤즈|닷츠?)\s+/i,'').trimStart():draft
+        input.dispatchEvent(new Event('input',{bubbles:true}))
+        input.focus()
+        if(!name)sessions.call(trigger)
+      }
+      menu.append(button)
+    }
+    menu.hidden=false
+    trigger.setAttribute('aria-expanded','true')
+    highlight(0)
+  }
+  trigger.onclick=()=>{if(menu.hidden){input.focus();show()}else close()}
+  input.addEventListener('input',()=>/(?:^|\s)@$/.test(input.value)?show():close())
+  const key=e=>{
+    if(menu.hidden||e.isComposing)return
+    if(!['ArrowDown','ArrowUp','Escape','Enter'].includes(e.key)||e.shiftKey)return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if(e.key==='Escape'){close();input.focus()}
+    else if(e.key==='Enter')(menu.contains(e.target)?e.target:menu.children[index]).click()
+    else {highlight(index+(e.key==='ArrowDown'?1:-1));menu.children[index].focus()}
+  }
+  input.addEventListener('keydown',key,true)
+  menu.addEventListener('keydown',key,true)
+  for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{
+    if(e.target!==input&&!trigger.contains(e.target)&&!menu.contains(e.target))close()
+  })
+}

@@ -1,0 +1,15 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Relay · 대화</title><link rel="stylesheet" href="./style.css"></head>
+<body><main>
+<header><h1>AI Relay</h1><button id="lock" hidden>잠금</button></header>
+<form id="login"><section>
+<label>접속 암호<input type="password" autocomplete="current-password" required maxlength="128"></label>
+<button class="primary">연결</button></section></form>
+<form id="chat" hidden>
+<header><div role="tablist" aria-label="비서"></div><button type="button" id="refresh">대화 새로고침</button></header>
+<div id="log" role="log"></div>
+<textarea aria-label="메시지" placeholder="메시지 입력" required maxlength="8000"></textarea>
+<footer><button class="primary">전송</button></footer></form>
+<p role="status"></p>
+</main><script type="module" src="./client.js"></script></body></html>

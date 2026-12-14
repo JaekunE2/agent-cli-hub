@@ -1,0 +1,69 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {collaboration} from './team.mjs'
+import {peers} from './peers.mjs'
+import {setImmediate as tick} from 'node:timers/promises'
+
+const start={start:true,first:'Muse',account:2,goal:'성능 검토'}
+const answer=(tag,msg='검토 완료')=>tag+'\n'+msg+'\n[/끝]'
+test('양쪽 대화에서 후속 지시가 이어지고 사용자에게 답하면 종료',async()=>{
+  for(const first of ['Muse','Dots']){
+    const peer=first==='Muse'?'Dots':'Muse'
+    const names=[]
+    const team=collaboration(async account=>(name,text,tag)=>{
+      assert.equal(account,2)
+      const n=names.length
+      names.push(name)
+      if(n)assert.ok(text.endsWith('발언 '+n))
+      return answer(tag,'@'+(n===8?'나':name===first?peer:first)+' 발언 '+(n+1))
+    })
+    const job=team({...start,first,expected:'a'.repeat(24)})
+    assert.throws(()=>team(start))
+    await tick()
+    assert.equal(job.status,'답변 도착')
+    assert.deepEqual(names,[first,peer,first,peer,first,peer,first,peer,first])
+  }
+})
+test('중지, 잘못된 답변, 외부 명령, 승인 오류는 재전송하지 않음',async()=>{
+  for(const mode of ['stop','invalid','command','approval']){
+    let calls=0
+    const team=collaboration(async()=>async(name,text,tag)=>{
+      calls++
+      if(mode==='stop')team({id:job.id,stop:true})
+      if(mode==='approval')throw Error()
+      if(mode==='invalid')return '과거 답변'
+      return answer(tag,'hub-read')
+    })
+    const job=team(start)
+    await tick()
+    assert.equal(calls,1)
+    assert.equal(job.running,false)
+    assert.deepEqual(job.log,[])
+  }
+})
+test('대화 도중 추가 지시와 반복 차단',async()=>{
+  const team=collaboration(async()=>async(name,text,tag)=>answer(tag,'@Dots 확인'))
+  const job=team(start)
+  team({id:job.id,note:'계속'})
+  await tick()
+  assert.equal(job.log.at(-1).text,'계속')
+  assert.match(job.status,/반복/)
+  assert.equal(team({id:'stale'}).log,undefined)
+})
+test('Dots 계정과 사용자 개입 확인, 과거 답변 제외',async()=>{
+  for(const mode of ['ok','changed','input']){
+    let relayKey='A'
+    const messages=[{from:'dot',id:'1',text:'과거'}]
+    const ask=await peers(1,()=>false,'A',async(name,action,c,text)=>{
+      if(name==='muse')return {context:'m'}
+      if(action==='history')return {messages,relayKey}
+      assert.equal(c.relayKey,'A')
+      if(mode==='changed')relayKey='B'
+      messages.push({id:'2',from:'user',text:mode==='input'?'다른 질문':text},
+        {id:'3',from:'dot',text:answer('tag')})
+    },async()=>{})
+    const r=ask('Dots','질문','tag')
+    if(mode==='ok')assert.equal(await r,answer('tag'))
+    else await assert.rejects(r)
+  }
+})

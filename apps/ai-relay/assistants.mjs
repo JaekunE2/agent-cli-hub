@@ -1,0 +1,46 @@
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {local,hub,hubDir} from './config.mjs'
+
+export async function raw(name,action,c,text){
+  const muse=name==='muse', status=action==='status'
+  const route=muse?action==='send'?'chat':action:'api/dots/'+(action==='history'?'messages':action)
+  const headers={'content-type':'application/json'}
+  if(muse)headers['x-muse-dots']='1'
+  else headers['x-token']=readFileSync(join(hubDir,'.token'),'utf8').trim()
+  const body=muse?{account:c.account,text,context:c.context}:action==='send'?{message:text,includeHubSessions:false,relayKey:c.relayKey}:{limit:20,fresh:true}
+  const get=status&&!muse
+  const r=await fetch('http://'+local+':'+(muse?4791:hub)+'/'+route,{
+    headers,method:get?'GET':'POST',body:get?undefined:JSON.stringify(body),redirect:'error',
+    signal:AbortSignal.timeout(status?18000:300000)
+  })
+  if(!r.ok)throw Error()
+  const d=await r.json()
+  if(d.error||d.ok===false)throw Error()
+  return d
+}
+async function request(name,action,c,text){
+  const muse=name==='muse',status=action==='status'
+  const d=await raw(name,action,c,text)
+  if(status)return muse?d.ready:['cli','auth'].every(id=>d.steps?.some(s=>s.id===id&&s.done))
+  if(d.ready===false)throw Error()
+  if(action==='send')return {reply:muse?d.reply:'Dots에 전송했습니다. 잠시 뒤 대화를 새로고침하세요.'}
+  return {messages:d.messages.map(m=>({user:(m.from||m.role)==='user',text:m.text}))}
+}
+
+export async function check(c){
+  const results={}
+  await Promise.all(['muse','dots'].map(async name=>{
+    try{results[name]=await request(name,'status',c)?'준비됨':'로그인 또는 설치 필요'}
+    catch{results[name]='연결 확인 필요'}
+  }))
+  return results
+}
+export async function dispatch(c,{name,action,text},call=request){
+  if(!['muse','dots'].includes(name)||!c[name]||!['send','history'].includes(action))
+    throw Error('허용되지 않은 요청입니다.')
+  if(action==='send'&&(typeof text!=='string'||!text.trim()||text.length>8000))
+    throw Error('질문은 1~8000자로 입력하세요.')
+  try{return await call(name,action,c,text)}
+  catch{throw Error('비서 연결과 로그인 상태를 확인하세요. 재전송 전 대화를 확인하세요.')}
+}

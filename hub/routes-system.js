@@ -180,6 +180,12 @@ function createSystemRoutes(hub) {
       send(res, 200, await hub.switchAccount(await body(req)));
       return true;
     }
+    if (p === '/api/remote/settings' && ['GET','POST'].includes(req.method)) {
+      if(!require('./schedule-api-input').localAccess(req)||req.headers['x-token']!==token||req.headers['tailscale-user-login']||req.headers['x-forwarded-for']){send(res,403,{error:'Hub PC에서 변경하세요.'});return true;}
+      try{send(res,200,await hub.accessSettings(req.method==='POST'?await body(req):null));}
+      catch(e){send(res,409,{error:e.code||e.cmd?'VPN 연결과 포트 사용 상태를 확인하세요.':e.message});}
+      return true;
+    }
     if (p === '/api/remote') {
       await hub.refreshTailnetAccess?.();
       const info = hub.remoteInfo();
@@ -341,6 +347,14 @@ function createSystemRoutes(hub) {
       if (!hub.chbook) { send(res, 503, { ok: false, error: 'CHBook 모듈이 비활성화되어 있습니다.' }); return true; }
       const data = await hub.chbook.ping();
       send(res, data.ok ? 200 : 502, data);
+      return true;
+    }
+    if (p === '/api/dots/relay/funnel' && ['GET','POST'].includes(req.method)) {
+      if(!require('./schedule-api-input').localAccess(req)||req.headers['x-token']!==token||req.headers['tailscale-user-login']||req.headers['x-forwarded-for']){send(res,403,{error:'로컬 Hub에서 확인하세요.'});return true;}
+      try {
+        const action=req.method==='POST'?(await body(req)).action:'status';
+        send(res,200,await require('./relay-funnel')(hub.relayGateway,action));
+      } catch(e){send(res,409,{error:e.publicMessage||'Tailscale 연결 상태와 Funnel 사용 권한을 확인하세요.'});}
       return true;
     }
     if (p === '/api/dots/relay/recovery' && ['GET','POST'].includes(req.method)) {

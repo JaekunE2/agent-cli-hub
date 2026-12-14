@@ -1,0 +1,63 @@
+import {createServer} from 'node:http'
+import {readFileSync} from 'node:fs'
+import {pathToFileURL} from 'node:url'
+import {bridge} from './bridge.mjs'
+import {profile} from './profiles.mjs'
+import {muse} from './muse.mjs'
+
+const assets=new Map(['index.html','style.css','ui.js','sessions.js'].map(name=>[
+  name==='index.html'?'/':'/'+name,
+  [name.endsWith('js')?'text/javascript':name.endsWith('css')?'text/css':'text/html',
+    readFileSync(new URL(name,import.meta.url))]
+]))
+export function app(getDriver=profile,relay=bridge){
+  let busy=false
+  return createServer(async(req,res)=>{
+    const host='127.0.0.1:'+req.socket.localPort
+    const json=(data,code=200)=>res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data))
+    res.setHeader('Cache-Control','no-store')
+    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Content-Security-Policy',"frame-ancestors 'self' http://localhost:7777 http://127.0.0.1:7777")
+    if(req.headers.host!==host) return json({},403)
+    const path=req.url.split('?')[0]
+    if(req.method==='GET'&&assets.has(path)){
+      const [type,data]=assets.get(path)
+      return res.writeHead(200,{'Content-Type':type+';charset=utf-8'}).end(data)
+    }
+    if(path==='/health') return json({ok:true,id:'muse-dots'})
+    const h=req.headers
+    if(req.method!=='POST'||h['x-muse-dots']!=='1'||h['content-type']!=='application/json'||
+      (h.origin&&h.origin!=='http://'+host)||h['sec-fetch-site']==='cross-site') return json({},403)
+    if(busy) return json({error:'다른 요청이 처리 중입니다.'},409)
+    busy=true
+    const action=path.slice(1)
+    const local=['sessions','read','draft'].includes(action)
+    try{
+      let raw=''
+      req.setEncoding('utf8')
+      for await(const chunk of req){
+        raw+=chunk
+        if(raw.length>7100000) return json({error:'파일은 5MB까지 가능합니다.'},413)
+      }
+      let data
+      try{data=JSON.parse(raw)}catch{return json({},400)}
+      if(action==='chat'&&h.accept==='application/x-ndjson'){
+        res.writeHead(200,{'Content-Type':h.accept})
+        const emit=data=>{if(!res.destroyed)res.write(JSON.stringify(data)+'\n')}
+        try{
+          const result=await muse(await getDriver(data.account),action,data,{
+            onDispatched:()=>emit({sending:true}),onPreview:preview=>emit({preview})
+          })
+          emit({result})
+        }catch{emit({result:{error:'Muse 연결을 확인하세요. 재전송 전에 대화를 확인하세요.'}})}
+        return res.end()
+      }
+      json(local?await relay(action,data):await muse(await getDriver(data.account),action,data))
+    }catch{
+      json({error:local?'Hub 세션 상태를 확인하세요.':'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'},502)
+    }finally{busy=false}
+  })
+}
+
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
+  app().listen(4791,'127.0.0.1')

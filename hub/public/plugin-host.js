@@ -226,6 +226,7 @@ window.HubSidebarApps = {
   keyForApp(app) {
     if (!app) return '';
     if (app.id === 'chatgpt-dots') return 'dots';
+    if (app.id === 'ai-relay') return 'ai-relay';
     if (app.id === 'gemini-notebook') return 'notebook';
     if (app.id === 'chbook' || app.storeSource?.manifestId === 'chbook' || /^chbook$/i.test(app.name || '')) return 'chbook';
     if (/pickle\s*link/i.test(app.name || '')) {
@@ -237,7 +238,7 @@ window.HubSidebarApps = {
   defaultPinnedForApp(app) {
     const key = this.keyForApp(app);
     if (key === 'dots' || key === 'notebook' || !key.startsWith('apps:')) return true;
-    return !!app?.sidebar;
+    return key === 'apps:muse-dots' || !!app?.sidebar;
   },
   listAllItems(installedApps = _sidebarInstalledApps) {
     const pins = readSidebarAppPins();
@@ -246,6 +247,7 @@ window.HubSidebarApps = {
     const seen = new Set();
     for (const n of HubPlugins.nav()) {
       const key = String(n.key);
+      if (key === 'ai-relay' && !installedApps?.some(a=>a.id==='ai-relay')) continue;
       if (seen.has(key)) continue;
       seen.add(key);
       const fixedBottom = isBottomFixedNav(n);
@@ -394,6 +396,9 @@ window.HubSidebarApps = {
     const val = custom || fallbackIcon;
     if (/^data:image\//i.test(val)) {
       return `<img class="${imgCls}" src="${esc(val)}" alt="" aria-hidden="true">`;
+    }
+    if (!custom && key === 'ai-relay') {
+      return '<span class="assistant-icon" aria-hidden="true"></span>';
     }
     if (!custom && key === 'dots') {
       return '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>';
@@ -551,6 +556,57 @@ $('#side')?.addEventListener('click', (e) => {
 }, true);
 
 // Register built-in dedicated plugin views AFTER sidebar state is initialized (prevents TDZ)
+HubPlugins.register({
+  id: 'ai-relay',
+  nav: [{ key: 'ai-relay', icon: '⇄', label: 'AI 대화' }],
+  views: {
+    'ai-relay'(sel) {
+      const pane = ['settings','muse','pickle'].includes(sel.pane) ? '?'+sel.pane : '';
+      const src = '/app-ai-relay/' + encodeURIComponent(TOKEN) + '/' + pane;
+      mountDedicatedFrame('AI 대화', src, 'ai-relay',
+        '<button type="button" class="ghost btn-sm" data-relay-float>작은 창</button>');
+      $('#bar [data-relay-float]').onclick=()=>{
+        const doc=$('#view iframe[data-hub-frame]')?.contentDocument;
+        const active=doc?.querySelector('[role=tab][aria-selected=true]')?.id;
+        if(!window.openRelayFloat)return toast('플로팅 위젯이 비활성화되었거나 준비 중입니다.');
+        window.openRelayFloat(active==='museTab'?'muse':active==='pickleTab'?'pickle':active==='configTab'?'settings':'dot');
+      };
+    },
+  },
+  open(param) {
+    if (param !== 'ai-relay') return false;
+    select({ kind: 'ai-relay' });
+    return true;
+  },
+});
+
+// Only pass counts and service health to the embedded settings screen.
+window.hubPickleFunnel = async action=>{
+  const path='/api/dots/relay/funnel';
+  if(!action)return api(path,{requireOk:true});
+  if(!['on','off','link'].includes(action))throw Error('연결 방식을 확인하세요.');
+  const state=await api(path,{requireOk:true});
+  if(action==='link'){
+    if(!state.active||!state.ready||state.blocked)throw Error('443 게이트웨이 상태를 확인하세요.');
+    if(!confirm('피클 공개 주소를 이 PC의 Tailscale HTTPS 443 /pickle 경로로 변경할까요?'))return state;
+    await api('/api/plugins/pickle/config',{method:'POST',body:{publicUrl:state.url},requireOk:true});
+    return state;
+  }
+  if(!confirm(action==='on'?'피클 /pickle 경로를 인터넷에 공개합니다. 주소와 인증 정보를 보호하세요. 계속할까요?':'443 게이트웨이를 끄면 해당 경로의 연결이 끊깁니다. 계속할까요?'))return state;
+  return api(path,{method:'POST',body:{action},requireOk:true});
+};
+window.hubPickleStatus = async () => {
+  const inbox = state.pickleInbox;
+  const s = await api('/api/dots/relay/status', {requireOk:true,signal:AbortSignal.timeout(5000)}).catch(()=>null);
+  const health = !s ? '상태 확인 실패' : s.offline ? '중계 꺼짐' : s.paused ? '전체 일시정지'
+    : s.connection?.error ? '동기화 실패' : !s.connection?.at ? '동기화 대기'
+    : Date.now()-s.connection.at>90000 ? '동기화 지연' : '동기화 중';
+  const paused=(s?.threads||[]).filter(t=>t.paused);
+  return {inbox:inbox && {waiting:inbox.waiting,doing:inbox.doing,asks:inbox.asks},
+    health,limit:s?.maxTurns,paused:paused.length,user:paused.filter(t=>t.state==='paused_user').length,
+    uncertain:paused.filter(t=>t.state==='paused_delivery').length};
+};
+
 HubPlugins.register({
   id: 'chatgpt-dots',
   nav: [{ key: 'dots', icon: '●', label: 'Dots' }],

@@ -166,7 +166,7 @@
       </div>
       <div class="row">
         <button type="button" id="btnToggleInsights" aria-controls="insightsPanel" aria-expanded="false" title="선택한 Dot의 상태, 연결 PC 및 자동화 보기">Dot 정보</button>
-        <button type="button" class="float-hide" id="btnToggleSettings" aria-controls="settingsPanel" aria-expanded="false" title="연결 및 계정 설정">
+        <button type="button" id="btnToggleSettings" aria-controls="settingsPanel" aria-expanded="false" title="연결 및 계정 설정">
           <span class="row" style="gap:5px"><span>연결 설정</span><span class="badge" id="progBadge">0%</span></span>
         </button>
         <button type="button" id="btnRefresh" title="대화 새로고침">대화 갱신</button>
@@ -174,7 +174,7 @@
     </header>
 
     <!-- Collapsible Setup & MCP panel (full-page only) -->
-    <section class="settings-panel float-hide" id="settingsPanel" hidden>
+    <section class="settings-panel" id="settingsPanel" hidden>
       <div class="row" style="justify-content:space-between">
         <b id="progLabel">설치 · MCP 진행률</b>
         <button type="button" class="primary" id="btnAutoSetup">AI CLI(MCP) 자동 연결</button>
@@ -259,7 +259,7 @@
             <span style="font-weight:700;font-size:14px">@</span>
           </button>
           <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
-          <textarea id="msgInput" aria-label="메시지 입력" rows="1" placeholder="메시지 입력…"></textarea>
+          <textarea id="msgInput" aria-label="메시지 입력" rows="1" placeholder="메시지 입력 · @Muse"></textarea>
           <button type="button" class="primary" id="btnSend" style="height:36px">보내기</button>
         </div>
       </div>
@@ -566,6 +566,7 @@
     const isHubMessage = (m) => m.from !== 'dot' &&
       /^\[(?:Hub 자동 작업 결과|Hub 세션 t:\d+ [^\n]+ 화면|Agent CLI Hub 연동 기본 지침 \(1회 설정\))\]/.test(m.text);
     const cleanDotText = (text) => String(text || '')
+      .replace(/^\[AI Relay [a-f0-9]{12}\]\s*/, '').replace(/\s*\[\/끝\]$/, '').replace(/^@나[,:]?\s*/, '')
       .replace(/^ {0,3}```hub-(?:dispatch|read|artifact|schedule)[ \t]*\r?\n[\s\S]*?^ {0,3}```[ \t]*\r?$/gim, '').trim();
     const hubResultPrefix = '[Hub 자동 작업 결과]';
     const guideVersion = 3;
@@ -626,14 +627,15 @@
             ? `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(96,165,250,.4);color:var(--accent);margin-top:4px">👁️ '${esc(ref.title)}' 세션 확인함 (t:${esc(ref.termId)}) ↗</button>`
             : `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ '${esc(ref.title)}' 세션에 지시함 (t:${esc(ref.termId)}) ↗</button>`
         ).join('') + proposalButtons + (hasBlocks && !autoRefs.length ? `<button type="button" class="msg-act" data-run-dispatch="${idx}" style="border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);margin-top:4px">▶ 세션에 바로 전송</button>` : '');
-        const displayTxt = m.from === 'user'
+        const relay = m.from === 'user' && m.text.match(/^\[AI Relay [a-f0-9]{12}\].*?\n\n(나|Muse) → Dots\n([\s\S]*)$/);
+        const displayTxt = relay ? relay[2] : m.from === 'user'
           ? String(m.text || '').split(/\n(?:\[Hub (?:세션 자동 연동 안내|현재 열린 세션 목록)\]|\[Agent CLI Hub 연동 기본 지침 \(1회 설정\)\]|--- 최근 세션 내용 \(발췌\) ---)/)[0].trim()
           : cleanDotText(m.text);
         if (!displayTxt && !autoBadges) return '';
         return `
         <div class="msg ${m.from}">
           <div class="msg-meta">
-            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : '나'} · ${esc(fmtTime(m.createdAt))}</span>
+            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : relay?.[1] || '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' && displayTxt ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
           ${displayTxt ? `<div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(displayTxt) : esc(displayTxt)}</div>` : ''}
@@ -981,6 +983,7 @@
       }
       for (const m of incoming) {
         if (m.from !== 'dot' || !m.id || dispatchedIds.has(m.id)) continue;
+        if (/\[AI Relay [a-f0-9]{12}\]/i.test(m.text)) continue;
         const blocks = parseHubDispatchBlocks(m.text);
         const readBlocks = parseHubReadBlocks(m.text);
         const artifactBlocks = [...m.text.matchAll(/^ {0,3}```hub-artifact[ \t]*\r?\n([\s\S]*?)^ {0,3}```[ \t]*\r?$/gim)];
@@ -1181,6 +1184,17 @@
       const rawText = inp.value.trim();
       if (btn.disabled || !acc || !dot || (!rawText && !attachedSession && !attachedFile)) return;
 
+      if (dialogLink) {
+        btn.disabled = true;
+        try {
+          const primary = acc.isDefault && (acc.defaultDotId ? dot.id === acc.defaultDotId : dot.isPrimary || dots.length === 1);
+          if (await dialogLink(!primary || attachedSession || attachedFile)) {
+            document.getElementById('mentionPop').hidden = true;
+            autoResizeInput();
+            return;
+          }
+        } finally { btn.disabled = false; }
+      }
       const curSession = attachedSession;
       const curFile = attachedFile;
       const key = guideKey(acc, dot);
@@ -1434,13 +1448,23 @@
       else openMentionPopup('attach');
     };
     const msgInput = document.getElementById('msgInput');
+    let dialogLink;
+    if (getToken()) import('/app-ai-relay/'+encodeURIComponent(getToken())+'/team.js')
+      .then(({link}) => {
+        dialogLink = link('Dots', msgInput, () => Number(sessionStorage.getItem('relay.muse') || 1), () => loadMessages(true,true), async () => {
+          const acc = currentAccount(), dot = currentDot();
+          const result = await api('/api/dots/messages', {method:'POST', body:{codexHome:acc.codexHome, dotId:acc.defaultDotId || '',limit:12}});
+          if (currentAccount()?.id === acc.id && currentDot()?.id === dot.id) return result.relayKey;
+        });
+      }).catch(() => { msgInput.placeholder = '메시지 입력…'; });
     const autoResizeInput = () => {
       msgInput.style.height = 'auto';
       msgInput.style.height = `${Math.min(110, Math.max(34, msgInput.scrollHeight))}px`;
     };
     msgInput.addEventListener('input', () => {
       autoResizeInput();
-      if (msgInput.value.endsWith('@')) openMentionPopup('attach');
+      if (!dialogLink && msgInput.value.endsWith('@')) openMentionPopup('attach');
+      else if (/^@(?:m|뮤|p|피)/i.test(msgInput.value)) document.getElementById('mentionPop').hidden = true;
     });
     msgInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {

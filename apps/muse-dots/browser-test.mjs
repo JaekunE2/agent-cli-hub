@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import {chromium} from 'playwright-core'
+export async function check(t,origin){
+  const browser=await chromium.launch({channel:'chrome',args:['--disable-gpu']})
+  t.after(()=>browser.close())
+  const p=await browser.newPage()
+  p.setDefaultTimeout(4000)
+  await p.goto(origin)
+  await p.getByText('로그인 필요').waitFor()
+  await p.click('#login')
+  await p.getByText('지난 답변').waitFor()
+  await p.reload()
+  await p.getByText('지난 답변').waitFor()
+  assert.equal(await p.locator('#login').isVisible(),false)
+  await p.click('#list')
+  await p.selectOption('#threads','0')
+  await p.getByText('지난 답변').waitFor()
+  await p.click('#fresh')
+  await p.locator('#empty').waitFor()
+  for(const width of [1200,320]){
+    await p.setViewportSize({width,height:700})
+    await p.setInputFiles('input',{name:'test.txt',mimeType:'text/plain',buffer:Buffer.from('abc')})
+    await p.fill('form textarea','질문'+width)
+    await p.press('form textarea','Enter')
+    await p.getByText('응답 질문'+width).waitFor()
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  }
+  await p.click('summary')
+  await p.click('#sessions')
+  await p.selectOption('#target','7')
+  await p.click('#draft')
+  assert.equal(await p.inputValue('dialog textarea'),'응답 질문320')
+  await p.keyboard.press('Escape')
+  await p.selectOption('#account','2')
+  await p.getByText('로그인 필요').waitFor()
+  assert.equal(await p.locator('article').count(),0)
+}

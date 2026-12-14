@@ -1,0 +1,109 @@
+<!doctype html><html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 대화</title><link rel="stylesheet" href="./style.css"></head>
+<body class="workspace">
+<nav aria-label="AI 대화">
+<h1>AI 대화</h1>
+<div role="tablist" aria-label="비서 및 설정">
+<button role="tab" id="dotTab" aria-controls="dotPanel">Dot</button>
+<button role="tab" id="museTab" aria-controls="musePanel">Muse</button>
+<button role="tab" id="pickleTab" aria-controls="picklePanel" hidden>피클</button>
+<button role="tab" id="configTab" aria-controls="configPanel" title="대화 및 원격 연결 설정">설정</button>
+</div>
+</nav>
+<div role="tabpanel" id="dotPanel" aria-labelledby="dotTab" hidden>
+<div id="direct"><h2>Dot</h2><p>Hub에서 로그인한 계정으로 Dot 대화를 엽니다.</p>
+<a href="http://127.0.0.1:7777/?open=ai-relay" target="_top">Hub에서 AI 대화 열기 ↗</a></div>
+</div>
+<div role="tabpanel" id="musePanel" aria-labelledby="museTab" hidden></div>
+<div role="tabpanel" id="picklePanel" aria-labelledby="pickleTab" hidden>
+<div class="pk-chat">
+<header><select id="pkChoice" aria-label="피클 작업 선택"><option value="">＋ 새 작업</option></select>
+<button id="pkReload" type="button">새로고침</button>
+<button id="pkTools" type="button" aria-controls="pkActions" aria-expanded="false">도구</button></header>
+<div id="pkActions" hidden><button id="pkFull" type="button">작업함 열기</button>
+<button id="pkNow" type="button" disabled>즉시 확인 요청 복사</button>
+<small>피클 앱 채팅에 붙여 넣고 보내세요. 복사만으로 앱이 실행되지 않습니다.</small>
+<textarea id="pkCopy" readonly hidden aria-label="피클 앱에 보낼 요청문"></textarea></div>
+<div role="status" id="pkStatus">작업함 확인 중</div>
+<div role="log" aria-label="피클 대화" id="pkLog" tabindex="0"></div>
+<div class="pk-compose">
+<button id="pkFile" type="button" aria-label="파일 첨부" title="파일 첨부" disabled><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.19 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+<button id="pkMention" type="button" title="Dot에게 요청" aria-label="Dot에게 요청">@</button>
+<textarea id="pkInput" rows="1" aria-label="피클에 보낼 메시지" placeholder="메시지 입력 · @Dots"></textarea>
+<button id="pkSend" type="button" class="primary" disabled>전송</button>
+</div></div></div>
+<div role="tabpanel" id="configPanel" aria-labelledby="configTab" hidden>
+<main>
+<div role="tablist" id="settingsTabs" aria-label="설정 분류">
+<button type="button" role="tab" id="prefCommon" aria-controls="commonPrefs" aria-selected="true">공통</button>
+<button type="button" role="tab" id="prefDot" aria-controls="dotPrefs" aria-selected="false" tabindex="-1">닷</button>
+<button type="button" role="tab" id="prefMuse" aria-controls="musePrefs" aria-selected="false" tabindex="-1">Muse</button>
+<button type="button" role="tab" id="prefPickle" aria-controls="picklePrefs" aria-selected="false" tabindex="-1">피클</button>
+</div>
+<form>
+<div role="tabpanel" id="commonPrefs" aria-labelledby="prefCommon">
+<header><h2>닷 · Muse 원격 접속</h2><strong id="status">확인 중</strong></header>
+<p id="live">설정 확인 중</p>
+<button type="button" id="off" hidden>닷 · Muse 원격 접속 끄기</button>
+<details id="cert" hidden><summary>HTTPS 인증서 지문 확인</summary>
+<p>접속 기기의 인증서 SHA-256 지문과 일치하는지 확인하세요.</p><code></code></details>
+<details id="remote"><summary>원격 접속 설정</summary>
+<label class="enable"><input id="enabled" type="checkbox"> 외부 연결 활성화</label>
+<small>외부 접속자는 허용한 비서의 대화를 읽고 메시지를 보낼 수 있습니다.</small>
+<p id="scope"></p>
+<small>원격 사용 권한은 닷과 Muse 설정에서 변경하세요. 피클은 별도로 연결합니다.</small>
+<h3>접속 방식과 암호</h3>
+<section>
+<div class="grid">
+<label>연결 방식<select id="mode"><option value="vpn">VPN 직접 연결</option><option value="proxy">로컬 리버스 프록시</option></select></label>
+<label>HTTPS 수신 포트<input aria-describedby="ports" id="port" type="number" min="1" max="65535" required></label>
+</div>
+<label id="nic">네트워크 인터페이스<select id="address"></select></label>
+<small id="note"></small>
+<label>접속 암호<input id="password" type="password" minlength="16" maxlength="128" autocomplete="new-password" placeholder="16자 이상"></label>
+</section>
+<small id="ports"></small><button type="button" id="defaultPort">기본값 9443 사용</button>
+</details>
+<div class="local-row"><div><h3>비서 간 대화</h3><p>대화창에서 상대를 불러 요청합니다.</p></div>
+<button id="pairHelp" type="button" aria-expanded="false" aria-controls="pairNote">사용법</button></div>
+<p id="pairNote" hidden>@Muse 또는 @Dots로 상대를 부르면 양쪽에 대화가 기록됩니다. @피클로 시작한 요청은 피클 작업함에 등록됩니다.</p>
+</div>
+<div role="tabpanel" id="dotPrefs" aria-labelledby="prefDot" hidden>
+<header><h2>닷 연결</h2></header>
+<div class="local-row"><div><h3>계정 및 MCP</h3><p>기본 계정과 CLI 연결을 관리합니다.</p></div><button type="button" id="dotSetup">연결 설정</button></div>
+<div class="local-row"><div><h3>피클과 자동 중계</h3><p id="relaySummary" role="status">Hub에서 확인할 수 있습니다.</p></div>
+<button type="button" id="manageRelay">중계 관리</button></div>
+<p id="issues" hidden></p>
+<div class="local-row"><div><h3>피클 외부 연결</h3><p>Dot 릴레이 · HTTPS 443</p></div>
+<button type="button" id="gatewayShortcut">공개 설정</button></div>
+<section><label><input id="dots" type="checkbox"> 닷 원격 접속 허용</label>
+<small id="ds">기본 닷 대화만 사용하며 Hub 세션은 자동 첨부하지 않습니다.</small></section>
+</div>
+<div role="tabpanel" id="musePrefs" aria-labelledby="prefMuse" hidden>
+<header><h2>Muse 연결</h2></header>
+<div class="local-row"><div><h3>이 Hub의 계정</h3><p id="pair"></p></div><button id="museSetup" type="button">계정 선택</button></div>
+<section><label><input id="muse" type="checkbox"> Muse 원격 접속 허용</label>
+<label>원격에서 사용할 계정<select id="account"><option value="1">계정 1</option><option value="2">계정 2</option><option value="3">계정 3</option></select></label>
+<small id="ms">선택한 계정의 현재 Chrome 대화를 사용합니다.</small></section>
+</div>
+<div role="tabpanel" id="picklePrefs" aria-labelledby="prefPickle" hidden>
+<header><h2>피클 연결</h2><button type="button" id="refreshLocal">상태 갱신</button></header>
+<section id="pkGateway" hidden>
+<h3>Dot 릴레이 · HTTPS 443</h3>
+<p id="pkRoute"></p><p role="status" id="pkGatewayState"></p>
+<button id="pkToggle" type="button" hidden></button>
+<button id="pkLink" type="button" hidden>443 주소 등록</button>
+</section>
+<div class="local-row"><div><h3>휴대폰 연결</h3><p id="pkLinkState">Hub에서 연결 상태를 확인하세요.</p></div>
+<button type="button" id="pkSetup">연결 설정</button></div>
+<div class="local-row"><div><h3>Hub 세션 권한</h3><p id="pkAccess">확인 전</p></div>
+<button type="button" id="pkPermissions">권한 관리</button></div>
+<div class="local-row"><div><h3>피클 작업함</h3><p id="inbox">확인 전</p></div>
+<button type="button" id="openPickle">피클 열기</button></div>
+<small>피클 앱이 다음 확인 때 작업을 가져갑니다. 공통 원격 접속 설정과 별도로 동작합니다.</small>
+</div>
+<footer id="applyRow"><button type="button" id="test">연결 테스트</button><button class="primary">설정 적용</button></footer>
+<p role="status" id="result"></p>
+</form>
+</main></div><script type="module" src="./client.js"></script></body></html>

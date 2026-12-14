@@ -128,8 +128,8 @@ async function pkRelayPaint(host) {
 }
 
 // Both composers must check the relay before saving a request that won't be replayed.
-async function pkSubmit(ta,button,cur,post,title='') {
-  const draft=ta.value, text=draft.trim();
+async function pkSubmit(ta,button,cur,post,title='',direct=false) {
+  const draft=ta.value, text=direct?draft.trim().replace(/^@(?:pickle|피클)(?:\s+|$)/i,'').trim():draft.trim();
   if (!text || button.disabled) return;
   button.disabled=true;
   const dots=/@dots\b/i.test(text);
@@ -158,6 +158,82 @@ async function pkSubmit(ta,button,cur,post,title='') {
   } finally { button.disabled=false; }
 }
 
+// The embedded chat shares the existing inbox refresh. Never forward connection credentials.
+const pkChatListeners = new Set();
+window.pickleChat = {
+  attach:pkAttach,
+  status:PK_STATUS,
+  async mountPrefs(root,section,back){
+    if(!root.closest('#dotsFloat .df-prefs')||root.ownerDocument!==document)return;
+    const r=await pkReadInbox();
+    if(!root.isConnected)return;
+    if(r.error){root.textContent='피클 설정을 불러오지 못했습니다.';return}
+    const $=selector=>root.querySelector(selector.replace('#pk','#dfPk')) || root.querySelector(selector);
+    const scopeIds=()=>{
+      for(const el of root.querySelectorAll('[id^=pk]'))el.id=el.id.replace(/^pk/,'dfPk');
+      for(const label of root.querySelectorAll('label[for]'))label.htmlFor=label.htmlFor.replace(/^pk/,'dfPk');
+    };
+    const refresh=()=>{
+      if(root.isConnected)window.pickleChat.mountPrefs(root,section,back);
+    };
+    if(section==='connection'){
+      root.innerHTML='<div id="pkConn" style="display:none"></div>';
+      pkConnection(r,$,refresh);
+      scopeIds();
+      if($('#pkConnClose'))$('#pkConnClose').onclick=back;
+      const guide=$('#pkGuide');
+      if(guide&&!guide.closest('details')){
+        const details=document.createElement('details');
+        details.innerHTML='<summary>안내문 미리보기 · 외부 공유 금지</summary>';
+        guide.replaceWith(details);
+        details.append(guide);
+      }
+      return;
+    }
+    const {S,sessBlock}=pkSessionFields(r);
+    root.innerHTML=sessBlock;
+    scopeIds();
+    root.querySelectorAll('[data-pk-go]').forEach(a=>a.remove());
+    const post=(p,body)=>api(p,{method:'POST',body}).catch(e=>({error:e.message}));
+    pkBindAccess($,S,post,refresh);
+    root.onclick=e=>pkGrantClick(e,post,refresh);
+  },
+  settings(section){
+    window.pickleChat.target=section;
+    select({kind:'pickle'});
+  },
+  async preferences(){
+    const r=await pkReadInbox();
+    if(r.error)throw Error();
+    let publicPort,viaRelay=false;
+    try{
+      const url=new URL(r.publicUrl);
+      publicPort=Number(url.port||(url.protocol==='https:'?443:80));
+      viaRelay=url.pathname.replace(/\/$/,'')==='/pickle';
+    }catch{}
+    return {listening:r.listening,external:!!r.publicUrl,publicPort,viaRelay,localPort:r.port,
+      mode:PK_MODE[r.sessions?.mode]||'확인 불가',share:!!r.sessions?.shareAll,
+      waiting:r.items.filter(x=>x.status==='open').length,
+      doing:r.items.filter(x=>x.status==='doing').length,
+      asks:(r.sessions?.reqs||[]).filter(x=>x.status==='pending').length};
+  },
+  seen:pkMarkSeen,
+  open(id){pkSel=id||null;select({kind:'pickle'})},
+  subscribe(fn){pkChatListeners.add(fn);return ()=>pkChatListeners.delete(fn)},
+  async read(){
+    const r=await pkReadInbox();
+    if(r.error)throw Error('피클 작업함 연결을 확인하세요.');
+    for(const f of r.files||[])PK_FILES[f.id]=f;
+    return r.items;
+  },
+  async send(input,button,id,direct=false){
+    const post=(p,body)=>api(p,{method:'POST',body});
+    const item=await pkSubmit(input,button,id?{id}:null,post,'',direct);
+    if(item)for(const fn of pkChatListeners)fn(null,item);
+    return item;
+  },
+  files(text){return pkLinkFiles(esc(text))}
+};
 let pkRenderId = 0;
 async function pkReadInbox() {
   const r = await api('/api/plugins/pickle').catch(e => ({ error:e.message }));
@@ -204,22 +280,7 @@ async function viewPickle(keepScroll = false, polling = false) {
     + `<select id="pkFilter" aria-label="처리 상태" class="btn-sm">${[['active', '처리할 것'], ['done', '끝난 것'], ['all', '전체']].map(([k, l]) => `<option value="${k}"${k === pkFilter ? ' selected' : ''}>${l}</option>`).join('')}</select>`
     + `<button class="btn-sm" id="pkFloatBtn" title="다른 화면에서도 피클을 열 수 있습니다">${localStorage.getItem('pickle.float') === 'off' ? '플로팅 켜기' : '플로팅 끄기'}</button>` + `<button class="btn-sm${r.publicUrl ? '' : ' primary'}" id="pkConnBtn">${r.publicUrl ? '피클 연결' : '피클 연결 설정'}</button>`);
 
-  const terms = (state.terms || []).filter((t) => t.exited === null && t.agent);
-  const termOf = (id) => terms.find((x) => `t:${x.id}` === id);
-  const termName = (id) => { const t = termOf(id); return t ? `${id} ${t.title || ''}`.trim() : id; };
-
-  // ----- left: sessions Pickle may use, then the threads -----
-  const S = r.sessions || { mode: 'off', reqs: [], grants: [] };
-  const pend = (S.reqs || []).filter((q) => ['pending', 'approved', 'opening'].includes(q.status));
-  const grants = S.grants || [];
-  const sessBlock = `<div class="pk-sec"><label for="pkMode">🖥 피클 세션</label><span style="flex:1"></span><select id="pkMode" class="btn-sm" title="피클이 관제 세션을 열어 일을 시킬 수 있는지">${Object.entries(PK_MODE).map(([k, l]) => `<option value="${k}"${k === S.mode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`
-    + (S.mode === 'off' ? '<div class="pk-sub" style="padding:0 4px">꺼져 있습니다. 켜면 피클이 세션을 열어 PC 작업을 시킬 수 있습니다.</div>' : '')
-    + pend.map((q) => `<div class="pk-card"><b>${esc(q.id)}</b> ${esc(q.title)}<div class="pk-sub" title="${esc(q.prompt)}" style="white-space:pre-wrap;max-height:4.5em;overflow:hidden">${esc(q.prompt)}</div>
-        ${q.status === 'pending' ? `<div style="display:flex;gap:6px;margin-top:5px"><button class="btn-sm primary" data-allow="${esc(q.id)}">허용</button><button class="btn-sm" data-deny="${esc(q.id)}">거절</button>${q.task ? `<a href="#" class="pk-sub" data-pk-go="${esc(q.task)}" style="margin-left:auto">대화 보기</a>` : ''}</div>` : `<div class="pk-sub">${esc(PK_REQ[q.status] || q.status)}…</div>`}</div>`).join('')
-    + grants.map((g) => { const t = termOf(g.term); return `<div class="pk-item" data-term="${esc(g.term)}"><span class="pk-t">${t ? (t.status === 'busy' ? '⏳ ' : '💬 ') : '⏹ '}${esc(termName(g.term))}</span>
-        <span class="pk-sub">${g.by === 'pickle' ? '피클이 연 세션' : '내가 공유한 세션'}${t ? '' : ' · 종료됨'} · <a href="#" data-unshare="${esc(g.term)}">공유 끊기</a></span></div>`; }).join('')
-    + (S.mode !== 'off' ? `<label class="pk-sub" style="display:flex;gap:6px;align-items:center;margin:6px 2px" title="열려 있는 내 Claude·Codex 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있습니다"><input type="checkbox" id="pkShareAll"${S.shareAll ? ' checked' : ''}> 내 세션 전부 피클에게 공유</label>` : '')
-    + (S.mode !== 'off' && !S.shareAll ? `<select id="pkShare" aria-label="피클에게 공유할 세션" class="btn-sm" style="width:100%;margin-top:4px"><option value="">내 세션을 피클에게 공유…</option>${terms.filter((t) => !grants.some((g) => g.term === `t:${t.id}`)).map((t) => `<option value="t:${t.id}">t:${t.id} ${esc((t.title || '').slice(0, 40))}</option>`).join('')}</select>` : '');
+  const {terms,termOf,termName,pend,sessBlock,S}=pkSessionFields(r);
   const list = items.map((x) => `<div class="pk-item${x.id === pkSel ? ' sel' : ''}" data-pk="${esc(x.id)}">
       <span class="pk-t">${x.origin === 'pickle' ? '🥒 ' : ''}<b>${esc(x.title)}</b>${pkUnread(x) && x.id !== pkSel ? '<span class="pk-dot"></span>' : ''}</span>
       <span class="pk-sub">${esc(x.id)} · ${esc(PK_STATUS[x.status] || x.status)} · ${esc(day(x.updatedAt))}${pkRelaySlot(x)}</span></div>`).join('');
@@ -297,17 +358,7 @@ async function viewPickle(keepScroll = false, polling = false) {
   syncList();
   $('#pkNew').onclick = () => { pkSel = null; viewPickle(); setTimeout(() => $('#pkText')?.focus(), 0); };
   $('#pickleChat .pk-list').onclick = async (e) => {
-    const allow = e.target.closest('[data-allow]'), deny = e.target.closest('[data-deny]');
-    if (allow || deny) {
-      const id = (allow || deny).dataset.allow || (allow || deny).dataset.deny;
-      if (allow && !confirm(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 피클은 이 세션에 입력하고 답을 읽을 수 있습니다. 허용할까요?`)) return;
-      (allow || deny).disabled = true;
-      const x = await post('/api/plugins/pickle/sessions/decide', { id, ok: !!allow });
-      toast(x.error || (allow ? `${id} 허용 — 세션을 엽니다` : `${id} 거절했습니다`), 4000);
-      return viewPickle(true);
-    }
-    const un = e.target.closest('[data-unshare]');
-    if (un) { e.preventDefault(); e.stopPropagation(); const x = await post('/api/plugins/pickle/sessions/share', { term: un.dataset.unshare, on: false }); toast(x.error || `${un.dataset.unshare} 공유를 끊었습니다`, 3000); return viewPickle(true); }
+    if(e.target.closest('[data-allow],[data-deny],[data-unshare]'))return pkGrantClick(e,post,viewPickle);
     const go = e.target.closest('[data-pk-go]');
     if (go) { e.preventDefault(); pkSel = go.dataset.pkGo; return viewPickle(); }
     const tm = e.target.closest('[data-term]');
@@ -315,27 +366,7 @@ async function viewPickle(keepScroll = false, polling = false) {
     const it = e.target.closest('[data-pk]'); if (!it) return;
     pkSel = it.dataset.pk; $('#pkText').value = ''; viewPickle();
   };
-  if ($('#pkMode')) $('#pkMode').onchange = async (e) => {
-    const mode = e.target.value;
-    if (mode === 'on' && !confirm('"바로 열기"는 피클이 허락 없이 세션을 열고 지시할 수 있게 합니다. 바꿀까요?')) { e.target.value = S.mode; return; }
-    const x = await post('/api/plugins/pickle/sessions/mode', { mode });
-    toast(x.error || `피클 세션: ${PK_MODE[mode]}${mode !== 'off' ? ' — 안내문을 다시 보내 주세요(피클 연결)' : ''}`, 4000);
-    viewPickle(true);
-  };
-  if ($('#pkShareAll')) $('#pkShareAll').onchange = async (e) => {
-    const on = e.target.checked;
-    if (on && !confirm('열려 있는 내 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있게 합니다. 켤까요?')) { e.target.checked = false; return; }
-    const x = await post('/api/plugins/pickle/sessions/share', { all: on });
-    toast(x.error || (on ? '내 세션 전부를 피클에게 공유했습니다' : '전부 공유를 껐습니다 (따로 공유한 세션만 남습니다)'), 4000);
-    viewPickle(true);
-  };
-  if ($('#pkShare')) $('#pkShare').onchange = async (e) => {
-    if (!e.target.value) return;
-    if (!confirm(`${e.target.value} 을 피클에게 공유합니다. 피클이 이 세션에 입력하고 대화를 읽을 수 있습니다. 공유할까요?`)) { e.target.value = ''; return; }
-    const x = await post('/api/plugins/pickle/sessions/share', { term: e.target.value, on: true });
-    toast(x.error || `${e.target.value} 을 피클에게 공유했습니다`, 3000);
-    viewPickle(true);
-  };
+  pkBindAccess($,S,post,viewPickle);
   const sendNow = async () => {
     const item=await pkSubmit(ta,$('#pkSend'),cur,post,$('#pkTitle')?.value);
     if(!item || !ta.isConnected || gen!==viewGen) return;
@@ -359,12 +390,71 @@ async function viewPickle(keepScroll = false, polling = false) {
     viewPickle(true);
   };
   $('#pkConnBtn').onclick = () => pkConnection(r);
+  const targetPrefs=window.pickleChat.target;
+  delete window.pickleChat.target;
+  if(targetPrefs==='connection'&&!connOpen)pkConnection(r);
+  if(targetPrefs)$(targetPrefs==='permissions'?'#pkMode':'#pkConnBtn')?.focus();
   $('#pkFloatBtn').onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 상단)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
   // replies arrive while the view is open (never steal focus while typing in the view or connection panel)
   schedulePoll(pend.length ? 5000 : 15000);
 }
 
-function pkConnection(r) {
+function pkSessionFields(r){
+  const terms = (state.terms || []).filter((t) => t.exited === null && t.agent);
+  const termOf = (id) => terms.find((x) => `t:${x.id}` === id);
+  const termName = (id) => { const t = termOf(id); return t ? `${id} ${t.title || ''}`.trim() : id; };
+
+  // ----- left: sessions Pickle may use, then the threads -----
+  const S = r.sessions || { mode: 'off', reqs: [], grants: [] };
+  const pend = (S.reqs || []).filter((q) => ['pending', 'approved', 'opening'].includes(q.status));
+  const grants = S.grants || [];
+  const sessBlock = `<div class="pk-sec"><label for="pkMode">🖥 피클 세션</label><span style="flex:1"></span><select id="pkMode" class="btn-sm" title="피클이 관제 세션을 열어 일을 시킬 수 있는지">${Object.entries(PK_MODE).map(([k, l]) => `<option value="${k}"${k === S.mode ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`
+    + (S.mode === 'off' ? '<div class="pk-sub" style="padding:0 4px">꺼져 있습니다. 켜면 피클이 세션을 열어 PC 작업을 시킬 수 있습니다.</div>' : '')
+    + pend.map((q) => `<div class="pk-card"><b>${esc(q.id)}</b> ${esc(q.title)}<div class="pk-sub" title="${esc(q.prompt)}" style="white-space:pre-wrap;max-height:4.5em;overflow:hidden">${esc(q.prompt)}</div>
+        ${q.status === 'pending' ? `<div style="display:flex;gap:6px;margin-top:5px"><button class="btn-sm primary" data-allow="${esc(q.id)}">허용</button><button class="btn-sm" data-deny="${esc(q.id)}">거절</button>${q.task ? `<a href="#" class="pk-sub" data-pk-go="${esc(q.task)}" style="margin-left:auto">대화 보기</a>` : ''}</div>` : `<div class="pk-sub">${esc(PK_REQ[q.status] || q.status)}…</div>`}</div>`).join('')
+    + grants.map((g) => { const t = termOf(g.term); return `<div class="pk-item" data-term="${esc(g.term)}"><span class="pk-t">${t ? (t.status === 'busy' ? '⏳ ' : '💬 ') : '⏹ '}${esc(termName(g.term))}</span>
+        <span class="pk-sub">${g.by === 'pickle' ? '피클이 연 세션' : '내가 공유한 세션'}${t ? '' : ' · 종료됨'} · <a href="#" data-unshare="${esc(g.term)}">공유 끊기</a></span></div>`; }).join('')
+    + (S.mode !== 'off' ? `<label class="pk-sub" style="display:flex;gap:6px;align-items:center;margin:6px 2px" title="열려 있는 내 Claude·Codex 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있습니다"><input type="checkbox" id="pkShareAll"${S.shareAll ? ' checked' : ''}> 내 세션 전부 피클에게 공유</label>` : '')
+    + (S.mode !== 'off' && !S.shareAll ? `<select id="pkShare" aria-label="피클에게 공유할 세션" class="btn-sm" style="width:100%;margin-top:4px"><option value="">내 세션을 피클에게 공유…</option>${terms.filter((t) => !grants.some((g) => g.term === `t:${t.id}`)).map((t) => `<option value="t:${t.id}">t:${t.id} ${esc((t.title || '').slice(0, 40))}</option>`).join('')}</select>` : '');
+  return {terms,termOf,termName,pend,sessBlock,S};
+}
+async function pkGrantClick(e,post,refresh){
+    const allow = e.target.closest('[data-allow]'), deny = e.target.closest('[data-deny]');
+    if (allow || deny) {
+      const id = (allow || deny).dataset.allow || (allow || deny).dataset.deny;
+      if (allow && !confirm(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 피클은 이 세션에 입력하고 답을 읽을 수 있습니다. 허용할까요?`)) return;
+      (allow || deny).disabled = true;
+      const x = await post('/api/plugins/pickle/sessions/decide', { id, ok: !!allow });
+      toast(x.error || (allow ? `${id} 허용 — 세션을 엽니다` : `${id} 거절했습니다`), 4000);
+      return refresh(true);
+    }
+    const un = e.target.closest('[data-unshare]');
+    if (un) { e.preventDefault(); e.stopPropagation(); const x = await post('/api/plugins/pickle/sessions/share', { term: un.dataset.unshare, on: false }); toast(x.error || `${un.dataset.unshare} 공유를 끊었습니다`, 3000); return refresh(true); }
+}
+function pkBindAccess($,S,post,refresh){
+  if ($('#pkMode')) $('#pkMode').onchange = async (e) => {
+    const mode = e.target.value;
+    if (mode === 'on' && !confirm('"바로 열기"는 피클이 허락 없이 세션을 열고 지시할 수 있게 합니다. 바꿀까요?')) { e.target.value = S.mode; return; }
+    const x = await post('/api/plugins/pickle/sessions/mode', { mode });
+    toast(x.error || `피클 세션: ${PK_MODE[mode]}${mode !== 'off' ? ' — 안내문을 다시 보내 주세요(피클 연결)' : ''}`, 4000);
+    refresh(true);
+  };
+  if ($('#pkShareAll')) $('#pkShareAll').onchange = async (e) => {
+    const on = e.target.checked;
+    if (on && !confirm('열려 있는 내 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있게 합니다. 켤까요?')) { e.target.checked = false; return; }
+    const x = await post('/api/plugins/pickle/sessions/share', { all: on });
+    toast(x.error || (on ? '내 세션 전부를 피클에게 공유했습니다' : '전부 공유를 껐습니다 (따로 공유한 세션만 남습니다)'), 4000);
+    refresh(true);
+  };
+  if ($('#pkShare')) $('#pkShare').onchange = async (e) => {
+    if (!e.target.value) return;
+    if (!confirm(`${e.target.value} 을 피클에게 공유합니다. 피클이 이 세션에 입력하고 대화를 읽을 수 있습니다. 공유할까요?`)) { e.target.value = ''; return; }
+    const x = await post('/api/plugins/pickle/sessions/share', { term: e.target.value, on: true });
+    toast(x.error || `${e.target.value} 을 피클에게 공유했습니다`, 3000);
+    refresh(true);
+  };
+}
+function pkConnection(r,$=selector=>document.querySelector(selector),refresh=viewPickle) {
   const box = $('#pkConn');
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
   const addr = r.address || r.local;
@@ -435,12 +525,12 @@ function pkConnection(r) {
   $('#pkSetLogin').onclick = async () => {
     const x = await post('/api/plugins/pickle/login', { user: $('#pkUser').value.trim(), password: $('#pkPass').value });
     toast(x.error || '로그인 계정을 저장했습니다. 이전 로그인은 모두 끊겼습니다', 4000);
-    if (!x.error) { box.style.display = 'none'; viewPickle(); }
+    if (!x.error) { box.style.display = 'none'; refresh(); }
   };
   $('#pkSetPub').onclick = async () => {
     const x = await post('/api/plugins/pickle/config', { publicUrl: $('#pkPub').value.trim() });
     toast(x.error || '바깥 주소를 저장했습니다. 안내문을 다시 복사해 피클에게 보내 주세요', 4000);
-    if (!x.error) { box.style.display = 'none'; viewPickle(); }
+    if (!x.error) { box.style.display = 'none'; refresh(); }
   };
   const checkFunnel = async (notify = false) => {
     const stEl = $('#pkFunnelStatus');
@@ -467,7 +557,9 @@ function pkConnection(r) {
       if (checkBtn?.isConnected) checkBtn.disabled = false;
     }
   };
-  void checkFunnel(false);
+  if(/\/pickle\/?$/.test(r.publicUrl||'')||box.closest('.df-prefs')){
+    $('#pkFunnelStatus').parentElement.hidden=true;
+  }else void checkFunnel(false);
   $('#pkFunnelCheck').onclick = () => checkFunnel(true);
   $('#pkFunnelOff').onclick = async () => {
     if (!confirm('피클용 Tailscale Funnel 외부 노출을 끌까요?')) return;
@@ -476,7 +568,7 @@ function pkConnection(r) {
     try {
       const x = await post('/api/plugins/pickle/funnel', { action: 'off' });
       toast(x.error || 'Tailscale Funnel을 껐습니다.', 4000, x.error ? 'danger' : 'default');
-      if (!x.error) { box.style.display = 'none'; viewPickle(); }
+      if (!x.error) { box.style.display = 'none'; refresh(); }
     } finally {
       if (btn.isConnected) btn.disabled = false;
     }
@@ -491,7 +583,7 @@ function pkConnection(r) {
       if (x.ok) {
         toast(x.alreadyExisted ? `기존 Tailscale Funnel 연결됨: ${x.publicUrl}` : `Tailscale Funnel 설정 완료: ${x.publicUrl}`, 5000);
         box.style.display = 'none';
-        viewPickle();
+        refresh();
       } else if (x.enableUrl) {
         toast('Tailscale 관리자 페이지에서 Funnel을 먼저 허용해 주세요.', 8000, 'default', {
           label: 'Funnel 허용 열기',
@@ -512,7 +604,7 @@ function pkConnection(r) {
     if (!confirm('주소를 바꾸면 피클에게 알려 둔 예전 비밀 주소는 더 이상 열리지 않습니다. 바꿀까요?')) return;
     const x = await post('/api/plugins/pickle/rotate', {});
     toast(x.error || '새 주소를 만들었습니다. 안내문을 다시 복사해 피클에게 보내 주세요', 5000);
-    if (!x.error) { box.style.display = 'none'; viewPickle(); }
+    if (!x.error) { box.style.display = 'none'; refresh(); }
   };
 }
 HubPlugins.register({
@@ -744,6 +836,7 @@ HubPlugins.register({
     }
     data = r;
     for (const f of r.files || []) PK_FILES[f.id] = f;
+    for(const fn of pkChatListeners)fn(r.items);
     // alerts: Pickle wrote something new since the last look (not on the first load)
     const now = new Map(r.items.map((x) => [x.id, msgsOf(x)]));
     const pend = asks().map((q) => q.id);

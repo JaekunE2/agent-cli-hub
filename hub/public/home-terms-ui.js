@@ -823,6 +823,7 @@ function viewHome() {
       const appId = openApp.dataset.openApp;
       if (appId === 'gemini-notebook' && HubPlugins?.views?.notebook) return select({ kind: 'notebook' });
       if (appId === 'chatgpt-dots' && HubPlugins?.views?.dots) return select({ kind: 'dots' });
+      if (appId === 'ai-relay' && HubPlugins?.views?.['ai-relay']) return select({ kind: 'ai-relay' });
       return select({ kind: 'apps', id: appId });
     }
     const openProj = e.target.closest('[data-open-proj]');

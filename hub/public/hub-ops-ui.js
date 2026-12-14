@@ -736,13 +736,58 @@
     };
   }
 
+  function enableChatResize(panel,wrap,sync) {
+    const grip=panel.querySelector('.df-size');
+    const key='dots.float.size';
+    const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+    const size=(w,h)=>{
+      panel.style.width=clamp(w,340,innerWidth-16)+'px';
+      panel.style.height=clamp(h,360,innerHeight-16)+'px';
+      sync();
+    };
+    function save(){
+      try{localStorage.setItem(key,JSON.stringify([panel.style.width,panel.style.height].map(parseFloat)))}catch{}
+    }
+    function reset(){
+      panel.style.width=panel.style.height='';
+      try{localStorage.removeItem(key)}catch{}
+      sync();
+    }
+    try{
+      const dims=JSON.parse(localStorage.getItem(key));
+      if(Array.isArray(dims)&&dims.length===2&&dims.every(Number.isFinite))size(...dims);
+    }catch{}
+    const axes=()=>[wrap.classList.contains('df-left')?1:-1,wrap.classList.contains('df-top')?1:-1];
+    grip.onpointerdown=e=>{
+      if(e.button!==0)return;
+      const [x,y]=axes();
+      const {width,height}=panel.getBoundingClientRect();
+      grip.setPointerCapture(e.pointerId);
+      grip.onpointermove=m=>size(width+x*(m.clientX-e.clientX),height+y*(m.clientY-e.clientY));
+      grip.onlostpointercapture=()=>{grip.onpointermove=null;save()};
+    };
+    grip.onkeydown=e=>{
+      const [x,y]=axes();
+      const step=e.shiftKey?48:16;
+      const dx={ArrowLeft:-x,ArrowRight:x}[e.key]||0;
+      const dy={ArrowUp:-y,ArrowDown:y}[e.key]||0;
+      if(!dx&&!dy)return;
+      e.preventDefault();
+      size(panel.offsetWidth+dx*step,panel.offsetHeight+dy*step);
+      save();
+    };
+    grip.onclick=e=>{if(e.detail===0)reset()};
+    grip.ondblclick=reset;
+  }
+
   function mountDotsFloat() {
     if (window.__dotsFloatMounted || document.getElementById('dotsFloat')) return;
     window.__dotsFloatMounted = true;
-    api('/api/dots/status').then((st) => {
+    Promise.all([api('/api/dots/status').catch(()=>null),api('/api/apps').catch(()=>null)]).then(([st,apps]) => {
+      const relay = apps?.apps?.some(a=>a.id==='ai-relay');
       const cliReady = !!st?.steps?.[1]?.done;
       const hasAuth = Array.isArray(st?.accounts) && st.accounts.some((a) => a.hasAuth);
-      if (!cliReady || !hasAuth) return;
+      if (!relay && (!cliReady || !hasAuth)) return;
       if (localStorage.getItem('dots.float') === 'off') return;
       if (document.getElementById('dotsFloat')) return;
       const css = document.createElement('style');
@@ -756,15 +801,36 @@
         + '@media (max-width:760px){body.dots-float-open .pkf-fab,body.dots-float-open #dotsFloat .df-fab{opacity:0!important;pointer-events:none!important}#dotsFloat .df-panel{z-index:68}}'
         + '#dotsFloat.df-left .df-panel{right:auto;left:0}#dotsFloat.df-top .df-panel{bottom:auto;top:58px}'
         + '#dotsFloat .df-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line,#333);font-size:13px}'
-        + '#dotsFloat iframe{flex:1;width:100%;border:0;background:var(--bg,#0f1115)}';
+        + '#dotsFloat iframe{flex:1;min-height:0;width:100%;border:0;background:var(--bg)}'
+        + '#dotsFloat [hidden]{display:none!important}#dotsFloat .df-hd{flex-wrap:wrap}'
+        + '#dotsFloat [aria-pressed=true]{color:var(--accent);background:var(--surface);border-color:var(--accent)}'
+        + '#dotsFloat .df-hd button{white-space:nowrap}#dotsFloat .df-hd [role=group]{display:flex;gap:4px}'
+        + '#dotsFloat .df-panel{max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);transition:none}'
+        + '#dotsFloat .df-size{position:absolute;z-index:2;top:0;left:0;width:22px;height:22px;min-height:0;min-width:0;border:0;background:transparent;padding:0;cursor:nwse-resize;touch-action:none;color:var(--muted)}'
+        + '#dotsFloat .df-size:hover,#dotsFloat .df-size:focus-visible{color:var(--accent);outline-offset:-3px}'
+        + '#dotsFloat.df-left .df-size{left:auto;right:0;transform:scaleX(-1);cursor:nesw-resize}'
+        + '#dotsFloat.df-top .df-size{top:auto;bottom:0;transform:scaleY(-1);cursor:nesw-resize}'
+        + '#dotsFloat.df-left.df-top .df-size{transform:scale(-1);cursor:nwse-resize}'
+        + '#dotsFloat .df-hd{padding-inline:20px}@media(max-width:640px){#dotsFloat .df-size{display:none}#dotsFloat .df-hd{padding-inline:8px}}';
+      css.textContent += '#aiChatDock{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;min-height:38px;padding:0;border:1px solid var(--line);border-radius:var(--radius-md);font-size:13px;font-weight:750;color:var(--accent);background:var(--panel);touch-action:none;cursor:grab}'
+        + '#aiChatDock[aria-expanded=true],#aiChatDock:hover{border-color:var(--accent);background:var(--control-hover)}'
+        + '.side-hd.df-tight:has(#aiChatDock){padding-inline:6px;gap:2px}.side-hd.df-tight:has(#aiChatDock) .brand-mark{display:none}'
+        + '.side-hd.df-tight:has(#aiChatDock) .brand-name{font-size:12.5px}.side-hd.df-tight:has(#aiChatDock) .brand{padding-inline:2px}'
+        + '@media(max-width:760px){#aiChatDock{height:40px;width:40px}}';
       document.head.appendChild(css);
       const wrap = document.createElement('div');
       wrap.id = 'dotsFloat';
       wrap.innerHTML = `<div class="df-panel" hidden>
-        <div class="df-hd"><b>● ChatGPT Dots</b><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1">전체 화면 ↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
+        <button type="button" class="df-size" aria-label="창 크기 조절. 방향키로 조절, Enter로 초기화" title="드래그로 크기 조절 · 두 번 클릭하면 기본 크기"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 11L11 3M3 16L16 3" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+        <div class="df-hd"><div role="group" aria-label="AI 대화">
+          <button class="ghost btn-sm" data-pane="dot">Dot</button>
+          <button class="ghost btn-sm" data-pane="muse" ${relay?'':'hidden'}>Muse</button>
+          <button class="ghost btn-sm" data-pane="pickle" ${relay&&window.pickleChat?'':'hidden'}>피클</button>
+          <button class="ghost btn-sm" data-pane="settings" ${relay?'':'hidden'} title="대화 및 원격 연결 설정">설정</button>
+        </div><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1" title="전체 화면" aria-label="전체 화면">↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
         <iframe title="Dots" data-df-frame="1"></iframe>
       </div>
-      <button type="button" class="df-fab" aria-label="ChatGPT Dots 열기" title="ChatGPT Dots 빠른 대화 · 작업 전달 (드래그로 위치 변경)">Dot</button>`;
+      <button type="button" class="df-fab" aria-label="${relay?'AI 대화':'Dot'} 열기" title="빠른 대화 · 드래그로 위치 변경"><span aria-hidden="true" class="assistant-icon ${relay?'':'is-dot'}"></span></button>`;
       document.body.appendChild(wrap);
       const fab = wrap.querySelector('.df-fab');
       const panel = wrap.querySelector('.df-panel');
@@ -775,17 +841,47 @@
           frame.contentWindow?.postMessage({ type: 'dots:float-side', side }, location.origin);
         } catch {}
       };
+      let docked=relay&&localStorage.getItem('dots.float.detached')!=='1';
       const syncPanelDir = () => {
-        const r = wrap.getBoundingClientRect();
+        const pinned=fab.parentElement!==wrap;
+        const r = (pinned?fab:wrap).getBoundingClientRect();
+        if(pinned){
+          wrap.style.left=Math.max(8,r.left)+'px';
+          wrap.style.top=Math.max(0,r.bottom-50)+'px';
+          wrap.style.bottom=wrap.style.right='auto';
+        }
         wrap.classList.toggle('df-left', r.left + r.width / 2 < window.innerWidth / 2);
         wrap.classList.toggle('df-top', r.top + r.height / 2 < window.innerHeight / 2);
+        if (!panel.hidden) {
+          panel.style.translate = '';
+          if (innerWidth > 640) {
+            const box = panel.getBoundingClientRect();
+            let dx = Math.max(8-box.left, Math.min(0, innerWidth-8-box.right));
+            const dy = Math.max(8-box.top, Math.min(0, innerHeight-8-box.bottom));
+            if(dy && r.right+box.width+16<=innerWidth) dx=r.right+8-box.left;
+            else if(dy && r.left>=box.width+16) dx=r.left-8-box.right;
+            panel.style.translate = dx+'px '+dy+'px';
+          }
+        }
         postSideToFrame();
       };
+      enableChatResize(panel,wrap,syncPanelDir);
+      new ResizeObserver(syncPanelDir).observe(panel);
       frame.addEventListener('load', postSideToFrame);
+      let expanded=false, current='dot';
+      const unified=relay && !!window.pickleChat;
+      if(unified){
+        const badge=document.querySelector('#pkFloat .pkf-n');
+        if(badge && localStorage.getItem('pickle.float')!=='off') fab.append(badge);
+        document.body.classList.add('unified-assistant');
+      }
+      const last=localStorage.getItem('dots.float.pane');
+      if(relay && (last==='muse'||(last==='pickle'&&unified)))current=last;
       window.addEventListener('message', (ev) => {
         if (ev.origin !== location.origin || ev.source !== frame.contentWindow) return;
         if (ev.data?.type === 'dots:insights-toggle') {
-          wrap.classList.toggle('df-expanded', !!ev.data.open);
+          expanded=!relay && !!ev.data.open;
+          wrap.classList.toggle('df-expanded', current==='dot' && expanded);
         }
       });
       const applyPos = (x, y) => {
@@ -797,55 +893,179 @@
         wrap.style.bottom = 'auto';
         syncPanelDir();
       };
-      try {
-        const saved = JSON.parse(localStorage.getItem('dots.float.pos') || 'null');
-        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) applyPos(saved.x, saved.y);
-      } catch {}
-      syncPanelDir();
-      window.addEventListener('resize', () => {
-        if (wrap.style.left && wrap.style.top) applyPos(parseFloat(wrap.style.left), parseFloat(wrap.style.top));
-        else syncPanelDir();
-      });
-      let loaded = false;
-      const syncFloatOpen = () => document.body.classList.toggle('dots-float-open', !panel.hidden);
-      const toggle = () => {
+      const placeButton=()=>{
+        const mobile=matchMedia('(max-width:760px)').matches;
+        const anchor=document.getElementById(mobile?'mBtnNew':'btnSideNew');
+        const pin=docked&&anchor&&(mobile||!document.body.classList.contains('side-collapsed'));
+        if(pin){
+          const brand=document.getElementById(mobile?'mBrandHome':'brandHome');
+          if(brand){if(brand.nextElementSibling!==fab)brand.after(fab)}
+          else if(anchor.previousElementSibling!==fab)anchor.before(fab);
+          fab.id='aiChatDock';
+          fab.title='AI 대화 · 드래그해 분리';
+        }else{
+          if(fab.parentElement!==wrap)wrap.append(fab);
+          fab.removeAttribute('id');
+          fab.title='빠른 대화 · 상단으로 끌어 도킹';
+          wrap.style.left=wrap.style.top=wrap.style.bottom=wrap.style.right='';
+          try{
+            const saved=JSON.parse(localStorage.getItem('dots.float.pos'));
+            if(!docked&&Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))applyPos(saved.x,saved.y);
+          }catch{}
+        }
         syncPanelDir();
-        panel.hidden = !panel.hidden;
+      };
+      placeButton();
+      window.addEventListener('resize',placeButton);
+      let collapsed=document.body.classList.contains('side-collapsed');
+      new MutationObserver(()=>{
+        const next=document.body.classList.contains('side-collapsed');
+        if(collapsed!==next){collapsed=next;placeButton()}
+      }).observe(document.body,{attributes:true,attributeFilter:['class']});
+      const heading=document.querySelector('.side-hd');
+      if(heading)new ResizeObserver(()=>{
+        heading.classList.toggle('df-tight',heading.offsetWidth<310);
+        syncPanelDir();
+      }).observe(heading);
+      const panes={dot:frame};
+      let detail;
+      const clearDetail=()=>{
+        detail?.remove();
+        detail=null;
+      };
+      const switchPane = name => {
+        clearDetail();
+        current = relay && ['muse','pickle','settings'].includes(name) ? name : 'dot';
+        if(relay && current!=='settings'){
+          try {localStorage.setItem('dots.float.pane',current)} catch {}
+        }
+        const token=encodeURIComponent(TOKEN);
+        if (!panes[current]) {
+          const child=document.createElement('iframe');
+          child.title=current==='muse'?'Muse':current==='pickle'?'피클':'AI 대화 설정';
+          panes[current]=panel.appendChild(child);
+        }
+        const target=panes[current];
+        if(!target.hasAttribute('src')) target.src={
+          dot:'/api/dots/app?float=1&t='+token,
+          muse:'/app-muse-dots/'+token+'/',
+          pickle:'/app-ai-relay/'+token+'/?pickle&compact=1',
+          settings:'/app-ai-relay/'+token+'/?settings&compact=1'
+        }[current];
+        for(const el of Object.values(panes)) el.hidden=el!==target;
+        if(['settings','pickle'].includes(current))target.contentWindow?.postMessage({type:'relay:'+current+'-visible'},location.origin);
+        for(const btn of panel.querySelectorAll('[data-pane]')) btn.setAttribute('aria-pressed',String(btn.dataset.pane===current));
+        wrap.classList.toggle('df-expanded',current==='dot'&&expanded);
+      };
+      window.openPickleFloatPrefs=(section,restore)=>{
+        if(current!=='settings'||panel.hidden||!['connection','permissions'].includes(section))return;
+        clearDetail();
+        panes.settings.hidden=true;
+        detail=document.createElement('section');
+        detail.className='df-prefs';
+        detail.innerHTML='<button type="button" class="ghost btn-sm">← 피클 설정</button><div>불러오는 중…</div>';
+        panel.append(detail);
+        const back=detail.firstElementChild, root=detail.lastElementChild;
+        back.onclick=()=>{
+          clearDetail();
+          panes.settings.hidden=false;
+          restore();
+        };
+        detail.onkeydown=e=>{
+          if(e.key==='Escape'){e.stopPropagation();back.click()}
+        };
+        back.focus();
+        window.pickleChat.mountPrefs(root,section,back.onclick).catch(()=>{
+          root.textContent='설정을 불러오지 못했습니다. 피클 설정으로 돌아가 다시 시도하세요.';
+        });
+      };
+      const paneButtons=[...panel.querySelectorAll('[data-pane]:not([hidden])')];
+      paneButtons.forEach((btn,i)=>{
+        btn.onclick=()=>switchPane(btn.dataset.pane);
+        btn.onkeydown=e=>{
+          if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+          e.preventDefault();
+          const next=paneButtons[(i+(e.key==='ArrowLeft'?-1:1)+paneButtons.length)%paneButtons.length];
+          next.focus();
+          next.click();
+        };
+      });
+      const syncFloatOpen = () => {
+        if(panel.hidden)clearDetail();
+        document.body.classList.toggle('dots-float-open', !panel.hidden);
+        fab.setAttribute('aria-expanded',String(!panel.hidden));
+      };
+      const toggle = (name) => {
+        panel.hidden = name ? false : !panel.hidden;
+        if(!panel.hidden)switchPane(name||current);
+        syncPanelDir();
         syncFloatOpen();
-        if (!panel.hidden && !loaded) {
-          loaded = true;
-          frame.src = `/api/dots/app?float=1&t=${encodeURIComponent(typeof TOKEN !== 'undefined' ? TOKEN : '')}`;
+      };
+      window.openRelayFloat=(name,id)=>{
+        toggle(name)
+        if(name==='pickle'&&id){
+          const frame=panes.pickle
+          const show=()=>frame.contentWindow.showPickleTask(id)
+          if(frame.contentWindow.showPickleTask)show()
+          else frame.addEventListener('load',show,{once:true})
         }
       };
+      panel.addEventListener('load',e=>{
+        if(e.target.tagName!=='IFRAME')return;
+        e.target.contentDocument?.addEventListener('keydown',key=>{
+          if(key.key==='Escape'&&!key.defaultPrevented&&!key.target.closest('dialog,[role=dialog]')){
+            panel.hidden=true;
+            syncFloatOpen();
+            fab.focus();
+          }
+        });
+      },true);
+      fab.addEventListener('click',ev=>{if(ev.detail===0)toggle()});
       // Drag support with persistent position
       let sx = 0, sy = 0, moved = false;
       fab.addEventListener('pointerdown', (ev) => {
+        if(ev.button!==0)return;
+        fab.setPointerCapture(ev.pointerId);
         sx = ev.clientX; sy = ev.clientY; moved = false;
-        const rect = wrap.getBoundingClientRect();
+        const rect = fab.getBoundingClientRect();
         const ox = ev.clientX - rect.left, oy = ev.clientY - rect.top;
         const onMove = (m) => {
           if (Math.hypot(m.clientX - sx, m.clientY - sy) > 5) moved = true;
           if (!moved) return;
-          applyPos(m.clientX - ox, m.clientY - oy);
+          if(fab.parentElement===wrap)applyPos(m.clientX - ox, m.clientY - oy);
+          else fab.style.translate=(m.clientX-sx)+'px '+(m.clientY-sy)+'px';
         };
-        const onUp = () => {
+        const onUp = (event) => {
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          fab.style.translate='';
+          if(event.type==='pointercancel'){placeButton();return}
           if (moved) {
-            try { localStorage.setItem('dots.float.pos', JSON.stringify({ x: parseFloat(wrap.style.left), y: parseFloat(wrap.style.top) })); } catch {}
+            docked=relay&&event.clientY<80;
+            try{
+              localStorage.setItem('dots.float.detached',docked?'0':'1');
+              if(!docked)localStorage.setItem('dots.float.pos',JSON.stringify({x:event.clientX-ox,y:event.clientY-oy}));
+            }catch{}
+            placeButton();
           } else {
             toggle();
           }
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
       wrap.querySelector('[data-df-close]')?.addEventListener('click', () => { panel.hidden = true; syncFloatOpen(); });
-      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => { panel.hidden = true; syncFloatOpen(); select(window.HubPlugins?.views?.dots ? { kind: 'dots' } : { kind: 'apps', id: 'chatgpt-dots' }); });
+      wrap.querySelector('[data-df-full]')?.addEventListener('click', () => {
+        panel.hidden=true;
+        syncFloatOpen();
+        select(relay ? {kind:'ai-relay',pane:current} : {kind:'dots'});
+      });
       document.addEventListener('keydown', (ev) => {
         if (ev.key === 'Escape' && !panel.hidden) { panel.hidden = true; syncFloatOpen(); }
       });
-    }).catch(() => {});
+    }).catch(() => {}).finally(()=>document.body.classList.add('assistant-ready'));
   }
 
   // Wire sidebar footer buttons once DOM is ready

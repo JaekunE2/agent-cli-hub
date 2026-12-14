@@ -1052,17 +1052,47 @@ server.on('upgrade', (req, sock, head) => {
   });
 });
 
-// ---------- remote access (Tailscale only) ----------
-const remote = new Map();
-const { createTailnetAccess } = require('./tailnet-access');
-const tailnet = createTailnetAccess({
-  hubPort: PORT, servePort: PORT === DEFAULT_PORT ? CONFIG.tailnetHubHttpsPort : undefined,
-});
+// ---------- VPN and private HTTPS ----------
+const remoteFile=path.join(__dirname,'data','remote-'+PORT+'.json');
+let prefs={vpn:CONFIG.remote==='off'?'off':'auto',port:PORT,https:PORT===DEFAULT_PORT?CONFIG.tailnetHubHttpsPort||0:0};
+if(fs.existsSync(remoteFile)){
+  try{Object.assign(prefs,JSON.parse(fs.readFileSync(remoteFile,'utf8')))}
+  catch{prefs={vpn:'off',port:PORT,https:0};logServerError('remote',new Error('remote settings unreadable'))}
+}
+function saveRemote(patch){
+  const next={...prefs,...patch};
+  fs.writeFileSync(remoteFile+'.tmp',JSON.stringify(next),{mode:0o600});
+  fs.renameSync(remoteFile+'.tmp',remoteFile);
+  prefs=next;
+}
+const vpn=require('./vpn-listeners').listeners(server,{vpn:prefs.vpn,port:prefs.port},saveRemote);
+const makeTailnet=()=>require('./tailnet-access').createTailnetAccess({hubPort:PORT,servePort:prefs.https});
+let tailnet=makeTailnet(),changingHttps=false;
+hub.accessSettings=async patch=>{
+  if(patch){
+    if(CONFIG.remote==='off'||PORT!==DEFAULT_PORT)throw Error('이 인스턴스에서는 원격 접속 변경이 제한됩니다.');
+    if(patch.kind==='vpn')await vpn.update(patch);
+    else if(patch.kind==='https'){
+      if(changingHttps)throw Error('변경 중입니다.');
+      changingHttps=true;
+      try{
+        await require('./private-https')(prefs.https,patch.port,PORT,https=>saveRemote({https}));
+        tailnet=makeTailnet();
+      }finally{changingHttps=false}
+      await refreshTailnetAccess();
+    }else throw Error('접속 방식을 확인하세요.');
+  }
+  return {...vpn.state(),https:prefs.https,urls:tailnet.get().urls,local:PORT,locked:CONFIG.remote==='off'||PORT!==DEFAULT_PORT};
+};
 let tailnetGateway;
 async function refreshTailnetAccess() {
-  if (CONFIG.remote === 'off') return;
+  if (CONFIG.remote === 'off' || changingHttps) return;
   await tailnet.refresh();
-  if (PORT !== DEFAULT_PORT || tailnetGateway || !tailnet.get().gateway) return;
+  if (tailnet.get().gateway) await ensureRelayGateway();
+}
+async function ensureRelayGateway() {
+  if (PORT !== DEFAULT_PORT || CONFIG.remote === 'off') return false;
+  if (tailnetGateway) return tailnetGateway.listening;
   try {
     const { createTailscaleGateway } = require('../apps/dots-relay/ts-gateway');
     const proxy = createTailscaleGateway({ hubPort: PORT, log: message => console.error('[tailnet-gateway]', message) });
@@ -1071,43 +1101,26 @@ async function refreshTailnetAccess() {
       tailnetGateway = undefined;
       if (error.code !== 'EADDRINUSE') logServerError('tailnet-gateway', error);
     });
-    proxy.listen(7795, '127.0.0.1', () => console.log('[tailnet-gateway] listening on 127.0.0.1:7795'));
+    await new Promise((resolve,reject)=>{
+      proxy.once('error',reject);
+      proxy.listen(7795,'127.0.0.1',()=>{proxy.off('error',reject);resolve()});
+    });
+    return proxy.listening;
   } catch (error) { logServerError('tailnet-gateway', error); }
 }
+hub.relayGateway = { ensure:ensureRelayGateway, active:()=>!!tailnetGateway?.listening };
 hub.refreshTailnetAccess = refreshTailnetAccess;
-function tailscaleIPs() {
-  const out = [];
-  for (const addrs of Object.values(os.networkInterfaces())) {
-    for (const a of addrs || []) {
-      if (a.internal) continue;
-      const [x, y] = a.address.split('.').map(Number);
-      if (a.family === 'IPv4' && x === 100 && y >= 64 && y <= 127
-        || a.family === 'IPv6' && /^fd7a:115c:a1e0:/i.test(a.address)) out.push(a.address);
-    }
-  }
-  return out.sort((a, b) => a.includes(':') - b.includes(':'));
+function syncRemoteListeners(){
+  if(CONFIG.remote!=='off')void vpn.update();
 }
-const remoteUrl = (ip) => `http://${ip.includes(':') ? `[${ip}]` : ip}:${PORT}/`;
-function syncRemoteListeners() {
-  if (CONFIG.remote === 'off') return;
-  const want = new Set(tailscaleIPs());
-  for (const [ip, s] of remote) if (!want.has(ip)) { s.close(); remote.delete(ip); }
-  for (const ip of want) {
-    if (remote.has(ip)) continue;
-    const s = http.createServer((req, res) => server.emit('request', req, res));
-    s.on('upgrade', (req, sock, head) => server.emit('upgrade', req, sock, head));
-    s.on('error', (e) => { console.error('[remote]', ip, e.message); remote.delete(ip); });
-    s.listen(PORT, ip, () => console.log(`remote (tailscale): ${remoteUrl(ip)}`));
-    remote.set(ip, s);
-  }
-}
+const remoteUrl=ip=>'http://'+(ip.includes(':')?'['+ip+']':ip)+':'+prefs.port+'/';
 function remoteInfo() {
   const { dns, urls: privateHttps } = tailnet.get();
-  const ips = [...remote.keys()];
+  const ips = vpn.state().ips;
   const ipv4 = ips.filter((ip) => !ip.includes(':')).map(remoteUrl);
   const ipv6 = ips.filter((ip) => ip.includes(':')).map(remoteUrl);
-  const urls = [...new Set([...privateHttps, ...hub.plugins.collect('remoteUrls').flat(), ...ipv4, ...(dns ? [remoteUrl(dns)] : []), ...ipv6])];
-  return { enabled: CONFIG.remote !== 'off', listening: ips, urls, tailscaleInstalled: fs.existsSync('C:\\Program Files\\Tailscale\\tailscale.exe') };
+  const urls = [...new Set([...privateHttps, ...hub.plugins.collect('remoteUrls').flat(), ...ipv4, ...(dns && prefs.vpn==='auto' && ips.length ? [remoteUrl(dns)] : []), ...ipv6])];
+  return { enabled: CONFIG.remote !== 'off' && !!urls.length, listening: ips, urls, tailscaleInstalled: fs.existsSync('C:\\Program Files\\Tailscale\\tailscale.exe') };
 }
 hub.remoteInfo = remoteInfo;
 

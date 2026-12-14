@@ -135,6 +135,7 @@ const state = {
   sel: { kind: 'home' }, tab: 'screen', showHidden: false, favs: new Set(), sessionGroups: { version: 1, groups: [], assignments: {}, groupOrders: {} }, showDesktop: (() => { try { return !!localStorage.getItem('ccd-show-desktop'); } catch { return false; } })(),
   live: [], consoles: [], terms: [], recent: [], projects: [], err: null,
   usage: null, research: [], gpu: null, services: null, hubDown: false, hubAuthRequired: false,
+  recentFilter: (() => { try { return localStorage.getItem('ach-session-filter') === 'live' ? 'live' : ''; } catch { return ''; } })(),
   termFilter: '', termsTab: 'active', termsView: 'list', recentQuery: '', sysTab: 'usage',
   usageFilter: 'all', usageSort: 'headroom-desc', gpuTab: 'queue', rActSub: 'timeline',
   filter: '', sideFilter: '', search: { q: '', role: 'all', cwd: '', auto: false, screens: true },

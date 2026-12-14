@@ -1462,6 +1462,7 @@ function bindPreferenceGroups(view, focus) {
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
+    sgRemote: [ICO.server, 'VPN과 비공개 HTTPS 포트', 'tailscale wireguard 원격 네트워크 외부 접속 포트'],
     sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
     sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
@@ -1564,6 +1565,55 @@ function bindPreferenceGroups(view, focus) {
   };
 }
 
+function mountRemoteAccess(box){
+  const vpn=box.querySelector('[data-kind=vpn]'),https=box.querySelector('[data-kind=https]');
+  const badge=document.getElementById('remoteBadge'),msg=box.querySelector('[role=status]');
+  const select=vpn.elements.vpn,enabled=https.elements.enabled;
+  const lock=value=>box.querySelectorAll('input,select,button').forEach(el=>el.disabled=value);
+  function sync(){
+    vpn.elements.port.disabled=select.value==='off';
+    https.elements.port.disabled=!enabled.checked;
+  }
+  select.onchange=enabled.onchange=sync;
+  async function run(form){
+    const kind=form?.dataset.kind;
+    const body=form&&{kind,port:kind==='https'&&!enabled.checked?0:+form.elements.port.value,vpn:select.value};
+    if(form&&!confirm('접속 주소를 변경하면 기존 주소로 다시 연결할 수 없습니다. 적용할까요?'))return;
+    lock(true);
+    msg.textContent=form?'적용 중…':'불러오는 중…';
+    try{
+      const s=await api('/api/remote/settings',{requireOk:true,...(form&&{method:'POST',body})});
+      if(!s.options)throw Error();
+      badge.textContent=s.ips.length||s.urls.length?'연결 가능':'연결 없음';
+      box.querySelector('[data-local]').textContent='이 PC의 Hub 포트 '+s.local+'은 변경되지 않습니다.';
+      if(kind!=='https'){
+        select.replaceChildren(new Option('끄기','off'),new Option('Tailscale 자동','auto'));
+        for(const name of Object.keys(s.options))if(name!=='auto')select.add(new Option(name,name));
+        if(!Object.hasOwn(s.options,s.vpn)&&s.vpn!=='off')select.add(new Option(s.vpn+' (연결 끊김)',s.vpn));
+        select.value=s.vpn;
+        vpn.elements.port.value=s.port;
+      }
+      if(kind!=='vpn'){
+        enabled.checked=!!s.https;
+        https.elements.port.value=s.https||8443;
+      }
+      box.querySelector('[data-vpn]').textContent=s.ips.map(ip=>'http://'+(ip.includes(':')?'['+ip+']':ip)+':'+s.port).join(' · ')||(s.vpn==='off'?'VPN 직접 접속 꺼짐':'VPN 연결 대기');
+      box.querySelector('[data-https]').textContent=s.urls.join(' · ')||(s.https?'비공개 HTTPS 연결 확인 필요':'비공개 HTTPS 꺼짐');
+      msg.textContent=s.locked?'서버 설정에서 변경이 제한됩니다.':s.issue||(form?'적용했습니다.':'');
+      if(!s.locked){lock(false);sync()}
+    }catch(e){
+      if(form){lock(false);sync();msg.textContent=e.message||'적용에 실패했습니다.'}
+      else{
+        badge.textContent='확인 필요';
+        msg.textContent='Hub PC에서 서버 재시작 후 설정을 열어 주세요.';
+        vpn.hidden=https.hidden=true;
+      }
+    }
+  }
+  for(const form of [vpn,https])form.onsubmit=e=>{e.preventDefault();run(form)};
+  run();
+}
+
 function viewAppearance({ focusSection = '' } = {}) {
   setBar('');
   const view = $('#view');
@@ -1610,6 +1660,26 @@ function viewAppearance({ focusSection = '' } = {}) {
           </div>
         </form>
       </section>` : ''}
+      <section class="settings-group" aria-labelledby="sgRemote">
+        <div class="settings-group-hd"><h2 id="sgRemote">Hub 외부 접속</h2><span class="badge" id="remoteBadge">확인 중</span></div>
+        <div class="settings-group-body" id="remoteSettings">
+          <p class="ums" data-local></p>
+          <form data-kind="vpn">
+            <label>VPN 직접 접속<select name="vpn"></select></label>
+            <label>VPN 수신 포트<input name="port" type="number" min="1024" max="65535" required></label>
+            <button class="btn-sm">VPN 적용</button>
+          </form>
+          <small data-vpn></small>
+          <form data-kind="https">
+            <label><input type="checkbox" name="enabled">Tailscale 비공개 HTTPS</label>
+            <label>HTTPS 포트<input name="port" type="number" min="1024" max="65535" required></label>
+            <button class="btn-sm">HTTPS 적용</button>
+          </form>
+          <small data-https></small>
+          <small class="muted">각 연결은 별도로 적용됩니다. 피클 공개 연결은 비서 설정에서 관리하세요.</small>
+          <div role="status"></div>
+        </div>
+      </section>
       <section class="settings-group" id="settingsCHBookGroup" aria-labelledby="sgCHBook">
         <div class="settings-group-hd"><h2 id="sgCHBook">CHBook</h2><span id="chbIdBadge" class="badge">확인 중…</span></div>
         <form class="settings-group-body" id="chbookSettings">
@@ -1684,6 +1754,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       </section>
     </section></div></div>`;
   bindPreferenceGroups(view, focusSection);
+  mountRemoteAccess($('#remoteSettings',view));
   const theme = $('#hubTheme', view);
   theme.value = document.documentElement.dataset.theme || 'system';
   theme.onchange = () => applyTheme(theme.value);

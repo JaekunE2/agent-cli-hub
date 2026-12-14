@@ -82,4 +82,4 @@ function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
   };
 }
 
-module.exports = { inspectTailnet, createTailnetAccess };
+module.exports = { inspectTailnet, createTailnetAccess, runTailscale, loopbackProxy };

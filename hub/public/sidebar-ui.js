@@ -1445,6 +1445,7 @@ $('#side')?.addEventListener('click', async (e) => {
   if (rfBtn) {
     e.stopPropagation();
     state.recentFilter = rfBtn.dataset.rfilt;
+    try { localStorage.setItem('ach-session-filter', state.recentFilter); } catch {}
     renderSide();
     if (state.recentFilter !== 'live') void refreshRecent();
     return;

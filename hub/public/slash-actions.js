@@ -110,12 +110,7 @@ function openSlashChatAction(action, args, barHost, chatHost) {
 async function runSlashDot(rawArgs, ctx = {}) {
   const txt = String(rawArgs || '').trim();
   if (!txt) {
-    const fab = document.querySelector('#dotsFloat .df-fab');
-    const panel = document.querySelector('#dotsFloat .df-panel');
-    if (fab && panel) {
-      if (panel.hidden) fab.dispatchEvent(new PointerEvent('pointerdown', { clientX: 0, clientY: 0, bubbles: true })) || fab.click();
-      return;
-    }
+    if (window.openRelayFloat) return window.openRelayFloat('dot');
     return select({ kind: 'apps', id: 'chatgpt-dots' });
   }
   const withHere = /^--here(\s+|$)/i.test(txt);

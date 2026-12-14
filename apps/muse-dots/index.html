@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse</title>
+<link rel="stylesheet" href="./style.css">
+</head><body>
+<header><strong>Muse</strong>
+<select id="account" aria-label="계정"><option value="1">계정 1</option><option value="2">계정 2</option><option value="3">계정 3</option></select>
+<button id="login">Chrome 로그인</button></header>
+<section class="tools">
+<button id="list" data-auth>대화 목록</button>
+<select id="threads" data-auth aria-label="대화 선택"><option value="">현재 대화</option></select>
+<button id="history" data-auth>새로고침</button>
+<button id="fresh" data-auth>＋ 새 대화</button>
+</section>
+<div id="state" role="status">연결 확인 중</div>
+<main role="log" aria-label="현재 대화"></main>
+<details>
+<summary>Hub 세션 연결</summary>
+<section><button id="sessions">목록 갱신</button>
+<select id="target" aria-label="Hub 세션"><option value="">세션 선택</option></select>
+<button id="read">최근 출력 가져오기</button>
+<button id="draft">답변 전달</button></section>
+<small>가져온 내용은 전송 전에 검토하세요. 답변은 선택한 세션에 초안으로 넣습니다.</small>
+</details>
+<form>
+<textarea aria-label="메시지" placeholder="Muse에 질문하기" maxlength="8000" required></textarea>
+<section><input type="file" aria-label="첨부 파일 최대 5MB">
+<button id="send" data-auth>전송</button></section>
+</form>
+<small>비공식 웹 연동 · 계정 한도 적용 · 파일 1개 최대 5MB</small>
+<dialog><h3>세션에 초안 전달</h3><p></p><textarea aria-label="전달할 답변" maxlength="8000"></textarea>
+<section><button id="cancel">취소</button><button id="confirm">초안 넣기</button></section></dialog>
+<script type="module" src="./ui.js"></script>
+</body></html>

@@ -1,0 +1,115 @@
+import {connect} from './sessions.js'
+const $=s=>document.querySelector(s)
+const state=$('#state'),log=$('main'),input=$('form textarea'),file=$('input')
+const account=$('#account'),threads=$('#threads')
+let ready=false,busy=false,dialogLink
+const key=location.pathname.match(/^\/app-muse-dots\/([a-zA-Z0-9]+)\//)?.[1]
+if(key){
+  account.value=sessionStorage.getItem('relay.muse')||'1'
+  account.addEventListener('change',()=>sessionStorage.setItem('relay.muse',account.value))
+  import('/app-ai-relay/'+key+'/team.js').then(({link})=>{
+    input.placeholder='Muse에 질문하기 · @Dots'
+    dialogLink=link('Muse',input,()=>Number(account.value),()=>run('history'))
+  }).catch(()=>{})
+}
+function lock(value){
+  busy=value
+  for(const el of document.querySelectorAll('button:not([data-relay-stop]),select,input,textarea'))
+    el.disabled=value||(!ready&&el.hasAttribute('data-auth'))
+}
+function append(role,text){
+  $('#empty')?.remove()
+  const item=document.createElement('article')
+  if(role==='user') item.className='mine'
+  const title=document.createElement('b')
+  const relay=role==='user'&&text.match(/^\[AI Relay [a-f0-9]{12}\].*?\n\n(나|Dots) → Muse\n([\s\S]*)$/)
+  if(relay)text=relay[2]
+  if(role==='assistant'&&/^\[AI Relay [a-f0-9]{12}\]/.test(text))
+    text=text.replace(/^\[AI Relay [a-f0-9]{12}\]\s*/,'').replace(/\s*\[\/끝\]$/,'').replace(/^@나[,:]?\s*/,'')
+  title.textContent=role==='user'?relay?.[1]||'나':'Muse'
+  const content=document.createElement('span')
+  content.textContent=text
+  item.append(title,content)
+  log.append(item)
+  log.scrollTop=log.scrollHeight
+  return content
+}
+function reset(){
+  ready=false
+  $('#login').hidden=false
+  log.innerHTML='<div id="empty"><h2>무엇을 도와드릴까요?</h2>저장된 로그인으로 현재 대화를 불러옵니다.</div>'
+  threads.length=1
+}
+async function run(action,data={}){
+  if(busy)return
+  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file))return
+  const started=performance.now()
+  lock(true)
+  state.textContent=action==='login'?'인증 후 로그인 창이 닫힙니다. 최대 5분 기다립니다.':action==='chat'?'Muse 응답 대기 중':'불러오는 중'
+  try{
+    const response=await fetch('./'+action,{method:'POST',
+      headers:{'Content-Type':'application/json','X-Muse-Dots':'1',Accept:action==='chat'?'application/x-ndjson':'application/json'},
+      body:JSON.stringify({...data,account:Number(account.value)})})
+    const r=await receive(response,data,started)
+    if(r.error||!response.ok) throw Error(r.error||'연결을 확인하세요.')
+    if('ready' in r){
+      ready=r.ready
+      $('#login').hidden=ready
+    }
+    state.textContent=r.notice||(ready?'연결됨 · 현재 대화':'로그인 필요')
+    if(r.chats){
+      threads.length=1
+      for(const c of r.chats) threads.add(new Option(c.title,c.index,false,c.active))
+      state.textContent='대화 '+r.chats.length+'개'
+    }
+    if(r.messages){
+      if(action==='new'){reset();ready=true;$('#login').hidden=true}
+      else log.replaceChildren()
+      for(const m of r.messages)append(m.role,m.text)
+      state.textContent=r.truncated?'최근 대화 일부만 표시합니다.':'대화 '+r.messages.length+'건'
+    }
+    if(r.reply){
+      append('user',data.text+(data.file?'\n📎 '+data.file.name:''))
+      append('assistant',r.reply)
+      const t=r.timings
+      if(t){
+        const sec=ms=>(ms/1000).toFixed(1)+'초'
+        state.textContent='전송 준비 '+sec(r.prepared??t.dispatched)+(r.first?' · 첫 표시 '+sec(r.first):'')+' · 전체 '+sec(performance.now()-started)
+      }
+      input.value=file.value=''
+    }
+    return r
+  }catch(e){state.textContent=e.message;$('#login').hidden=false}
+  finally{lock(false)}
+}
+connect($,run,reset,lock)
+reset()
+run('restore')
+async function receive(response,data,started){
+  if(!response.headers.get('content-type')?.includes('ndjson'))return response.json()
+  let partial='',question,answer,prepared,first
+  try{
+    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
+      const lines=(partial+chunk).split('\n')
+      partial=lines.pop()
+      for(const line of lines){
+        const {sending,preview,result}=JSON.parse(line)
+        if(result)return {...result,prepared,first}
+        if(sending){
+          prepared=performance.now()-started
+          question=append('user',data.text+(data.file?'\n📎 '+data.file.name:''))
+          state.textContent='전송 중 · Muse 응답 대기'
+        }
+        if(preview){
+          first??=performance.now()-started
+          state.textContent='Muse 작성 중'
+          answer??=append('assistant','')
+          const bottom=log.scrollHeight-log.scrollTop-log.clientHeight<60
+          answer.textContent=preview
+          if(bottom)log.scrollTop=log.scrollHeight
+        }
+      }
+    }
+  }finally{question?.parentElement.remove();answer?.parentElement.remove()}
+  throw Error('응답이 끊겼습니다. 재전송 전에 대화를 확인하세요.')
+}
