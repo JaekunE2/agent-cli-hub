@@ -1112,6 +1112,17 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
 /* Wait for the shared launcher before showing the legacy Pickle shortcut. */
 body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none!important}
 .df-fab:has(.pkf-n){position:relative}
+:is(.df-fab,.pkf-fab)>.pkf-n:not([hidden]){z-index:1}
+:is(.df-fab,.pkf-fab):has(>.pkf-n:not([hidden]))::after{
+  content:"";position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;
+  box-shadow:inset 0 0 0 2px var(--danger),0 0 12px 3px color-mix(in srgb,var(--danger) 55%,transparent);
+}
+@media (prefers-reduced-motion:no-preference){
+  :is(.df-fab,.pkf-fab):has(>.pkf-n:not([hidden]))::after{
+    animation:assistant-alert 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes assistant-alert{from{opacity:1}to{opacity:.22}}
 .df-fab .pkf-n:not([hidden]){position:absolute;top:-4px;right:-4px;min-width:18px;padding-inline:4px;border-radius:9px;background:var(--danger);color:var(--panel);font-size:11px;line-height:18px;pointer-events:none}
 
 #dotsFloat .df-prefs{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;padding:var(--sp-3);font-size:14px}
