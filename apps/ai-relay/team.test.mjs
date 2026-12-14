@@ -86,5 +86,6 @@ test('Muse에서 닷으로 한 번 전달하며 닷 대화에 실제로 추가�
   for(let i=0;i<7&&job.running;i++)await tick()
   assert.equal(sent,1)
   assert.equal(job.direct.name,'Dots')
+  assert.match(job.direct.replyTo,/^[a-f0-9]{12}$/)
   assert.equal(status.at(-1),'Dots 수신 확인 · 답변 대기 중')
 })

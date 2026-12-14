@@ -15,12 +15,13 @@ export function collaboration(connect=peers){
   async function run(j){
     try{
       const ask=await connect(j.account,()=>j.stopping,j.expected)
-      let name=j.first,body=j.goal
+      let name=j.first,body=j.goal,replyTo
       const seen=new Set()
       while(!j.stopping){
         if(Date.now()-j.ping>60000)throw Error('대화창 연결이 끊겨 멈췄습니다.')
         const peer=other(name)
-        const tag='[AI Relay '+randomBytes(6).toString('hex')+']'
+        const turnId=randomBytes(6).toString('hex')
+        const tag='[AI Relay '+turnId+']'
         const rule=!j.log.length?'상대에게 직접 지시하거나 말을 거세요.':
           name===j.first?'추가 지시나 질문이 필요하면 상대에게 보내세요. 끝났으면 사용자에게 답하세요.':
           '상대에게 답변하거나 질문·지시하세요.'
@@ -47,11 +48,12 @@ export function collaboration(connect=peers){
         const target=peer==='Dots'?/^@(?:dots?|닷츠?|도츠)(?=$|[\s,:：])/i:/^@(?:muse|뮤즈)(?=$|[\s,:：])/i
         if(!target.test(content)){
           if(name===j.first&&j.log.length===1)throw Error(name+' 답변에 '+peer+' 수신자 표시가 없어 전달하지 않았습니다.')
-          if(name!==j.first)j.direct={name,text:content.replace(/^@나[,:]?\s*/,'')}
+          if(name!==j.first)j.direct={name,replyTo,text:content.replace(/^@나[,:]?\s*/,'')}
           break
         }
         body=content.replace(target,'').replace(/^[:：\s,]+/,'')
         check(body)
+        replyTo=turnId
         name=peer
       }
       j.status='답변 도착'

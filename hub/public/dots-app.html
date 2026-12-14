@@ -628,14 +628,15 @@
             : `<button type="button" class="msg-act" data-open-term="${esc(ref.termId)}" style="border:1px solid rgba(52,211,153,.4);color:var(--ok);margin-top:4px">✨ '${esc(ref.title)}' 세션에 지시함 (t:${esc(ref.termId)}) ↗</button>`
         ).join('') + proposalButtons + (hasBlocks && !autoRefs.length ? `<button type="button" class="msg-act" data-run-dispatch="${idx}" style="border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);margin-top:4px">▶ 세션에 바로 전송</button>` : '');
         const relay = m.from === 'user' && m.text.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Muse)\s*→\s*Dots\s+([\s\S]*)$/);
+        const relayTag = m.from === 'dot' && m.text?.match(/^\s*\[AI Relay ([a-f0-9]{12})\]/);
         const displayTxt = relay ? relay[2] : m.from === 'user'
           ? String(m.text || '').split(/\n(?:\[Hub (?:세션 자동 연동 안내|현재 열린 세션 목록)\]|\[Agent CLI Hub 연동 기본 지침 \(1회 설정\)\]|--- 최근 세션 내용 \(발췌\) ---)/)[0].trim()
           : cleanDotText(m.text);
         if (!displayTxt && !autoBadges) return '';
         return `
-        <div class="msg ${m.from}">
+        <div class="msg ${m.from}"${relayTag ? ' data-relay-tag="'+relayTag[1]+'"' : ''}>
           <div class="msg-meta">
-            <span>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : relay?.[1] || '나'} · ${esc(fmtTime(m.createdAt))}</span>
+            <span${m.from === 'dot' ? ' data-assistant="dots"' : relay?.[1] === 'Muse' ? ' data-assistant="muse"' : ''}>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : relay?.[1] || '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' && displayTxt ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
           </div>
           ${displayTxt ? `<div class="bubble${m.from === 'dot' ? ' md' : ''}">${m.from === 'dot' ? renderMarkdown(displayTxt) : esc(displayTxt)}</div>` : ''}

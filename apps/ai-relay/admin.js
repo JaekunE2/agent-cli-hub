@@ -345,6 +345,7 @@ function openPickleChat(){
     for(const m of rows){
       const row=document.createElement('article'),title=document.createElement('small'),body=document.createElement('span')
       if(m.from==='me')row.className='mine'
+      if(m.from==='pickle'||m.from==='pickle-act')title.dataset.assistant='pickle'
       title.textContent=(m.from==='me'?'나':m.from==='pickle'?'피클':m.from==='pickle-act'?'피클 → 세션':'Hub')+
         (m.at?' · '+new Date(m.at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}):'')
       body.innerHTML=host.files(m.text||label(m)||'')

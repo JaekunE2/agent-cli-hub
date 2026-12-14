@@ -159,6 +159,20 @@ textarea{min-height:6rem;margin:.8rem 0}
 }
 .workspace nav h1::before,#settingsTabs #prefCommon::before{background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2036%2036%22%20fill%3D%22white%22%20stroke%3D%22%23161922%22%20stroke-width%3D%221.6%22%20stroke-linejoin%3D%22round%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M6%2014a4%204%200%200%200%200%208m24-8a4%204%200%200%201%200%208%22%2F%3E%3Ccircle%20cx%3D%2218%22%20cy%3D%2217.5%22%20r%3D%2213%22%2F%3E%3Cpath%20stroke%3D%22%2321b8e5%22%20d%3D%22M9.5%2024A10.7%2010.7%200%201%201%2014%2027.4L9%2029Z%22%2F%3E%3Crect%20x%3D%2210.6%22%20y%3D%2212%22%20width%3D%2214.8%22%20height%3D%2211.5%22%20rx%3D%223.4%22%2F%3E%3Cg%20fill%3D%22%23161922%22%20stroke%3D%22none%22%3E%3Ccircle%20cx%3D%2215%22%20cy%3D%2216%22%20r%3D%221.45%22%2F%3E%3Ccircle%20cx%3D%2221%22%20cy%3D%2216%22%20r%3D%221.45%22%2F%3E%3C%2Fg%3E%3Cpath%20d%3D%22M16%2019.6q2%202.3%204%200%22%2F%3E%3Crect%20x%3D%2215.5%22%20y%3D%2229.5%22%20width%3D%225%22%20height%3D%223%22%20rx%3D%221.5%22%2F%3E%3C%2Fsvg%3E") center/contain no-repeat}
 
+[data-assistant="dots"]{--assistant-position:0 0}
+[data-assistant="muse"]{--assistant-position:100% 0}
+[data-assistant="pickle"]{--assistant-position:0 100%}
+[data-assistant]::before,:is(.mine,.user,.relayed) [data-assistant]::after{
+  content:"";display:inline-block;width:24px;height:24px;vertical-align:middle;
+  background:var(--assistant-icons) var(--assistant-position)/200% 200% no-repeat;
+  margin-inline-end:6px
+}
+:is(.mine,.user,.relayed) [data-assistant]::before{content:none}
+:is(.mine,.user,.relayed) [data-assistant]::after{margin-inline:6px 0}
+#log article{width:fit-content;max-width:90%}
+#log :is(.mine,.relayed){margin-left:auto}
+#log :is(.mine,.relayed)>b{display:block;text-align:right}
+#log :is(.mine,.relayed)>br{display:none}
 .mention-anchor{position:relative}
 .mention-anchor .assistant-mentions:not([hidden]){display:flex;flex-direction:column;position:absolute;z-index:20;bottom:100%;left:0;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:5px;min-width:min(200px,100%);max-height:40vh;overflow:auto}
 .mention-anchor .assistant-mentions button{display:flex;width:100%;height:auto;min-height:36px;justify-content:flex-start;align-items:center;padding:6px 12px;background:transparent;color:var(--text);border:1px solid transparent}

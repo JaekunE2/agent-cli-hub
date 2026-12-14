@@ -41,7 +41,9 @@ function append(user,text){
   const entry=document.createElement('article')
   const title=document.createElement('b')
   title.textContent=user?relay?.[1]||'나':name==='dots'?'Dot':'Muse'
-  if(user&&title.textContent==='나')entry.className='mine'
+  if(user)entry.className=title.textContent==='나'?'mine':'relayed'
+  if(!user)title.dataset.assistant=name
+  else if(relay&&relay[1]!=='나')title.dataset.assistant=relay[1].toLowerCase()
   entry.append(title,document.createElement('br'),text)
   log.append(entry)
   log.scrollTop=log.scrollHeight

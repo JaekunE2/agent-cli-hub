@@ -97,6 +97,10 @@ async function mockConversation(p){
     await p.click('#refresh')
     await p.getByText('@Dots 인사해줘',{exact:false}).waitFor()
     assert.doesNotMatch(await p.innerText('#log'),/AI Relay|지시문/)
+    const icons=await p.locator('#log b').evaluateAll(rows=>rows.map(label=>[
+      label.dataset.assistant||'',getComputedStyle(label,'::after').content!=='none'
+    ]))
+    assert.deepEqual(icons,[['',false],['dots',true]])
     await input.fill('초안')
     await input.press('ArrowUp')
     assert.equal(await input.inputValue(),'@Dots 인사해줘')

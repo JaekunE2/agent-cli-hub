@@ -72,6 +72,59 @@ function pendingMuse(input,text,legacy){
   return row
 }
 
+// A peer's final answer belongs in the originating chat, not in its input or provider history.
+function peerReplies(dots,peer){
+  const feed=document.querySelector(dots?'#chatFeed':'main')
+  const selector=dots?'.msg.dot:not([data-peer])':'article:not(.mine,[data-peer])'
+  const key='relay.replies.'+peer
+  const saved=new Map()
+  try{for(const [id,text] of JSON.parse(sessionStorage.getItem(key)||'[]'))saved.set(id,text)}catch{}
+  const legacy=new Map()
+  const textOf=row=>row?.querySelector(dots?'.bubble':'span')?.textContent.trim()
+  const anchor=row=>row.dataset.relayTag||JSON.stringify([
+    document.querySelector('#account')?.value,textOf(row.previousElementSibling),textOf(row)])
+  const replies=row=>row.dataset.relayTag?saved:legacy
+  function render(){
+    const seen=new Set()
+    for(const row of [...feed.querySelectorAll(selector)].reverse()){
+      if(!replies(row).size)continue
+      const id=anchor(row)
+      if(seen.has(id))continue
+      seen.add(id)
+      const answer=replies(row).get(id)
+      if(!answer||row.nextElementSibling?.dataset.peer)continue
+      const bubble=document.createElement(dots?'div':'article')
+      bubble.dataset.peer=peer
+      const title=document.createElement(dots?'div':'b')
+      title.dataset.assistant=peer.toLowerCase()
+      title.textContent=peer
+      const body=document.createElement(dots?'div':'span')
+      body.textContent=answer
+      if(dots){bubble.className='msg dot';title.className='msg-meta';body.className='bubble'}
+      bubble.append(title,body)
+      row.after(bubble)
+      if(!bubble.nextElementSibling)feed.scrollTop=feed.scrollHeight
+    }
+  }
+  new MutationObserver(render).observe(feed,{childList:true})
+  render()
+  return (direct,goal)=>{
+    const rows=[...feed.querySelectorAll(selector)]
+    const exact=direct.replyTo&&rows.find(r=>r.dataset.relayTag===direct.replyTo)
+    const row=exact||rows.at(-1)
+    if(!row||direct.name!==peer||!direct.text||(!exact&&row.nextElementSibling))return false
+    const addressed=dots?/^@(?:muse|뮤즈)/i:/^@(?:dots?|닷츠?|도츠)/i
+    if(!addressed.test(textOf(row)))return false
+    if(!exact&&(direct.replyTo&&row.dataset.relayTag||!goal||textOf(row.previousElementSibling)!==goal))return false
+    const cache=replies(row)
+    cache.set(anchor(row),direct.text)
+    if(cache.size>30)cache.delete(cache.keys().next().value)
+    if(cache===saved)try{sessionStorage.setItem(key,JSON.stringify([...saved]))}catch{}
+    render()
+    return true
+  }
+}
+
 export function link(first,input,target,refresh,identify){
   const dots=first==='Dots'
   const peer=dots?'Muse':'Dots'
@@ -85,6 +138,7 @@ export function link(first,input,target,refresh,identify){
   stop.textContent='중지'
   box.append(status,' ',stop)
   input.closest(dots?'.compose-row':'form').before(box)
+  const showReply=peerReplies(dots,peer)
   const key='dialog.'+first
   let id=sessionStorage.getItem(key),timer,running=false,version=0,count=0,starting=false
   const update=async value=>{
@@ -97,13 +151,7 @@ export function link(first,input,target,refresh,identify){
       stop.hidden=!running||!!job.stopping
       box.hidden=!job.status
       status.textContent=job.note?'다음 답변 뒤 추가 지시 전달 예정':job.status||''
-      if(job.direct){
-        const detail=document.createElement('details'),title=document.createElement('summary')
-        title.textContent=job.direct.name+' 답변 도착'
-        detail.open=true
-        detail.append(title,job.direct.text)
-        status.replaceChildren(detail)
-      }
+
       if(value.stop&&/^(?:중지|그만|멈춰|stop)$/i.test(input.value.trim()))input.value=''
       if(running&&job.count!==count){
         count=job.count
@@ -112,14 +160,24 @@ export function link(first,input,target,refresh,identify){
       if(value.start){
         id=job.id
         sessionStorage.setItem(key,id)
+        sessionStorage.setItem(key+'.goal',value.goal)
         count=0
         if(input.value.trim()===value.goal)input.value=''
       }
-      if(value.note&&input.value.trim()===value.note)input.value=''
+      if(value.note&&input.value.trim()===value.note){
+        sessionStorage.setItem(key+'.goal',value.note)
+        input.value=''
+      }
       if(running)timer=setTimeout(()=>update({id}),1250)
       else{
         sessionStorage.removeItem(key)
-        if(job.status)refresh()
+        const goal=sessionStorage.getItem(key+'.goal')
+        sessionStorage.removeItem(key+'.goal')
+        if(job.status)await refresh()
+        if(job.direct&&seq===version){
+          box.hidden=showReply(job.direct,goal)
+          if(!box.hidden)status.textContent=peer+' 답변의 원래 대화를 확인하세요.'
+        }
       }
     }catch(e){
       box.hidden=false
@@ -219,13 +277,20 @@ function commonChat(dots,input,peer){
     // Older running Muse servers cache ui.js until the next launch.
     const log=$('main')
     const clean=()=>{
-      for(const row of log.querySelectorAll('article.mine:not([data-pending])')){
+      for(const row of log.querySelectorAll('article:not([data-pending],[data-peer])')){
+        const title=row.querySelector('b')
+        if(!title)continue
+        if(!row.classList.contains('mine')){
+          title.dataset.assistant='muse'
+          continue
+        }
         const value=row.querySelector('span')
         const match=value?.textContent.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
         if(match){
-          row.querySelector('b').textContent=match[1]
+          title.textContent=match[1]
           value.textContent=match[2]
         }
+        if(title.textContent==='Dots')title.dataset.assistant='dots'
       }
     }
     clean()

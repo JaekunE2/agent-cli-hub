@@ -9,7 +9,7 @@ export function handler(remote,api){
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Content-Security-Policy',remote?
-      "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'":
+      "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'":
       "frame-ancestors 'self' http://127.0.0.1:7777 http://localhost:7777")
     const h=req.headers,path=req.url.split('?')[0]
     if(!remote&&h.host!=='127.0.0.1:'+req.socket.localPort)return send(403,{})
