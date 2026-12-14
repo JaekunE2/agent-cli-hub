@@ -2,9 +2,11 @@ import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 import {bridge} from './bridge.mjs'
-import {profile} from './profiles.mjs'
+import {profile,releaseProfiles} from './profiles.mjs'
+import {restartControl} from './restart.mjs'
 import {muse} from './muse.mjs'
 
+const version=JSON.parse(readFileSync(new URL('./app.json',import.meta.url),'utf8')).version
 const assets=new Map(['index.html','style.css','ui.js','sessions.js'].map(name=>[
   name==='index.html'?'/':'/'+name,
   [name.endsWith('js')?'text/javascript':name.endsWith('css')?'text/css':'text/html',
@@ -12,7 +14,7 @@ const assets=new Map(['index.html','style.css','ui.js','sessions.js'].map(name=>
 ]))
 export function app(getDriver=profile,relay=bridge){
   let busy=false
-  return createServer(async(req,res)=>{
+  const server=createServer(async(req,res)=>{
     const host='127.0.0.1:'+req.socket.localPort
     const json=(data,code=200)=>res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data))
     res.setHeader('Cache-Control','no-store')
@@ -24,15 +26,19 @@ export function app(getDriver=profile,relay=bridge){
       const [type,data]=assets.get(path)
       return res.writeHead(200,{'Content-Type':type+';charset=utf-8'}).end(data)
     }
-    if(path==='/health') return json({ok:true,id:'muse-dots'})
+    if(path==='/health') return json({ok:true,id:'muse-dots',instance:server.instance,version})
     const h=req.headers
     if(req.method!=='POST'||h['x-muse-dots']!=='1'||h['content-type']!=='application/json'||
       (h.origin&&h.origin!=='http://'+host)||h['sec-fetch-site']==='cross-site') return json({},403)
-    if(busy) return json({error:'다른 요청이 처리 중입니다.'},409)
+    if(busy||!server.listening) return json({error:'다른 요청이 처리 중입니다.'},409)
     busy=true
     const action=path.slice(1)
     const local=['sessions','read','draft'].includes(action)
     try{
+      if(path==='/restart'){
+        res.setHeader('Connection','close')
+        return server.restart?await server.restart(req,json):json({},404)
+      }
       let raw=''
       req.setEncoding('utf8')
       for await(const chunk of req){
@@ -57,7 +63,10 @@ export function app(getDriver=profile,relay=bridge){
       json({error:local?'Hub 세션 상태를 확인하세요.':'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'},502)
     }finally{busy=false}
   })
+  return server
 }
 
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
-  app().listen(4791,'127.0.0.1')
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+  const server=app()
+  server.listen(4791,'127.0.0.1',()=>restartControl(server,releaseProfiles))
+}

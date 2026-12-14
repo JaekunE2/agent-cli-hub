@@ -33,10 +33,15 @@ export function session(background,interactive,stored){
         if(last)await page.waitForFunction(node=>!node.isConnected,last,{timeout:8000})
       }finally{await last?.dispose()}
     },
+    close:()=>background.isRunning()?background.close():undefined,
     readChat:n=>background.readChat(n),
     context:()=>background.relayContext(),
     chat:(text,opts)=>background.chat(text,opts)
   }
+}
+export async function releaseProfiles(){
+  await Promise.all([...profiles.values()].map(session=>session.close()))
+  profiles.clear()
 }
 export async function profile(id){
   if(![1,2,3].includes(id)) throw Error()
