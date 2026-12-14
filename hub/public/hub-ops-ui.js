@@ -842,7 +842,26 @@
         } catch {}
       };
       let docked=relay&&localStorage.getItem('dots.float.detached')!=='1';
+      const header=panel.querySelector('.df-hd');
+      const positionKey='dots.float.panel';
+      let position;
+      try {
+        const saved=JSON.parse(localStorage.getItem(positionKey));
+        if(Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))position=saved;
+      }catch{}
       const syncPanelDir = () => {
+        const free=position && innerWidth>640;
+        panel.classList.toggle('df-free',!!free);
+        if(free){
+          panel.style.translate='';
+          const x=Math.max(8,Math.min(position.x,innerWidth-panel.offsetWidth-8));
+          const y=Math.max(8,Math.min(position.y,innerHeight-panel.offsetHeight-8));
+          panel.style.setProperty('--df-x',x+'px');
+          panel.style.setProperty('--df-y',y+'px');
+          wrap.classList.add('df-left','df-top');
+          postSideToFrame();
+          return;
+        }
         const pinned=fab.parentElement!==wrap;
         const r = (pinned?fab:wrap).getBoundingClientRect();
         if(pinned){
@@ -864,6 +883,34 @@
           }
         }
         postSideToFrame();
+      };
+      const resetPanel=()=>{
+        position=null;
+        try{localStorage.removeItem(positionKey)}catch{}
+        syncPanelDir();
+      };
+      header.title='끌어서 창 이동 · 빈 곳을 두 번 누르면 원래 위치';
+      header.ondblclick=e=>{if(!e.target.closest('button')&&innerWidth>640)resetPanel()};
+      header.onpointerdown=e=>{
+        if(innerWidth<=640||e.button!==0||!e.isPrimary||e.target.closest('button'))return;
+        const {left,top}=panel.getBoundingClientRect();
+        const original=position;
+        header.setPointerCapture(e.pointerId);
+        header.onpointermove=m=>{
+          if(m.pointerId!==e.pointerId)return;
+          const dx=m.clientX-e.clientX,dy=m.clientY-e.clientY;
+          if(position===original&&Math.hypot(dx,dy)<4)return;
+          position={x:left+dx,y:top+dy};
+          syncPanelDir();
+        };
+        header.onpointercancel=()=>{position=original;syncPanelDir()};
+        header.onlostpointercapture=()=>{
+          header.onpointermove=header.onpointercancel=null;
+          if(position===original)return;
+          const {x,y}=panel.getBoundingClientRect();
+          position={x,y};
+          try{localStorage.setItem(positionKey,JSON.stringify(position))}catch{}
+        };
       };
       enableChatResize(panel,wrap,syncPanelDir);
       new ResizeObserver(syncPanelDir).observe(panel);
@@ -1042,6 +1089,7 @@
           fab.style.translate='';
           if(event.type==='pointercancel'){placeButton();return}
           if (moved) {
+            resetPanel();
             docked=relay&&event.clientY<80;
             try{
               localStorage.setItem('dots.float.detached',docked?'0':'1');

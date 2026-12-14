@@ -1121,3 +1121,10 @@ body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none
 .df-prefs .row{display:flex}
 .df-prefs .empty{white-space:normal;text-align:start}
 .df-prefs summary{cursor:pointer}
+
+@media(min-width:641px){
+  #dotsFloat .df-hd{cursor:grab;touch-action:none;user-select:none}
+  #dotsFloat .df-hd:active{cursor:grabbing}
+  #dotsFloat .df-hd button{cursor:pointer}
+  #dotsFloat .df-panel.df-free{position:fixed;inset:var(--df-y) auto auto var(--df-x)!important}
+}
