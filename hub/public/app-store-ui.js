@@ -182,7 +182,10 @@
   function renderHome(box) {
     // every store app is an add-on for this hub: ones whose requirement it does not meet stay out of the lists
     const available = data.entries.filter(e => e.compatible !== false);
-    const all = [...new Map(available.map(e => [e.key,e])).values()];
+    // A release can appear in both a verified registry and GitHub topic discovery.
+    const listed = new Set(available.filter(e => e.verified && e.repo && e.asset).map(e => e.repo.toLowerCase()));
+    const unique = available.filter(e => e.installed || e.asset || e.registry || !listed.has(e.repo?.toLowerCase()));
+    const all = [...new Map(unique.map(e => [e.key,e])).values()];
     const hidden = data.entries.length - available.length;
     const cats = [...new Set(all.map((e) => e.category).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     box.innerHTML = `
