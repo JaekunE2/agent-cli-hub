@@ -1067,6 +1067,40 @@
     });
   }
 
+  document.addEventListener('contextmenu', event => {
+    const row = event.target.closest('.snav-app-row,.app-tile,.m-row[data-open-app],.m-row[data-home-plugin],.ast-card[data-open],.ast-mine-row');
+    if (!row) return;
+    if (row.matches('.ast-card,.ast-mine-row')) {
+      const name = row.querySelector('strong')?.textContent.trim();
+      const buttons = row.matches('.ast-card') ? [row] :
+        [...row.querySelectorAll('button:is([data-m="open"],[data-m="settings"],[data-m="page"])')];
+      return openHubContextMenu(event, buttons[0], [
+        { heading: name },
+        ...buttons.map(btn => ({ label: btn === row ? '자세히 보기' : btn.textContent.trim(), onClick: () => btn.click() })),
+        { label: '앱 이름 복사', icon: ICO.copy, onClick: () => copyText(name) },
+      ]);
+    }
+    const nav = window.HubSidebarApps;
+    const open = row.querySelector('[data-side-app-chip],[data-app-open],.m-row-t');
+    const edit = row.querySelector('[data-app-icon-edit],[data-side-app-edit]');
+    const pin = row.querySelector('[data-app-pin]');
+    const key = pin?.dataset.appPin || open?.dataset.key || row.dataset.homePlugin || 'apps:' + row.dataset.openApp;
+    const item = nav?.listAllItems().find(it => it.key === key);
+    const label = edit?.dataset.appName || edit?.dataset.sideAppDef || item?.label;
+    const name = row.querySelector('.m-row-t')?.textContent.trim() || nav?.displayLabel(key, label) || label;
+    const pinned = pin ? pin.getAttribute('aria-pressed') === 'true' : true;
+    openHubContextMenu(event, open, [
+      { heading: name },
+      { label: '앱 열기', icon: ICO.grid, onClick: () => open.click() },
+      nav && !item?.fixedBottom && !open?.dataset.fixedBottom ? {
+        label: pinned ? '사이드바 고정 해제' : '사이드바에 고정', icon: pinned ? ICO.starFill : ICO.star,
+        onClick: () => pin ? pin.click() : nav.setPinned(key, !pinned),
+      } : null,
+      nav ? { label: '명칭·아이콘 변경', icon: ICO.edit, onClick: () => edit ? edit.click() : nav.openCustomize(key, item?.label || name) } : null,
+      { label: '앱 이름 복사', icon: ICO.copy, onClick: () => copyText(name) },
+    ]);
+  });
+
   window.openAppSlash = async (args, cwd, isCurrent) => {
     const [sub, id, actionId] = args.split(/\s+/);
     if (!sub || /^(?:등록|add)$/i.test(sub)) return showAppFormModal(null, { cwd, fromSlash: true });

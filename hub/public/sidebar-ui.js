@@ -186,6 +186,33 @@ function openNewSessionInGroup(groupId) {
   }, null, group.name, null, groupId);
 }
 
+function sessionGroupDialog(action, name = '') {
+  const deleting = action === '삭제';
+  const title = '세션 그룹 ' + action;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'pj-dialog';
+  dialog.setAttribute('aria-label', title);
+  dialog.innerHTML = `<form method="dialog">
+    <div class="dlg-head"><h3>${title}</h3></div>
+    ${deleting ? `<p>“${esc(name)}” 그룹을 삭제할까요? 포함된 세션은 미분류로 이동하며 삭제되지 않습니다.</p>` :
+      `<label>그룹 이름<input name="groupName" maxlength="60" required autofocus value="${esc(name)}"></label>`}
+    <div class="dlg-foot">
+      <button type="button" class="ghost" ${deleting ? 'autofocus' : ''}>취소</button>
+      <button type="submit" value="apply" class="${deleting ? 'danger' : 'primary'}">${action}</button>
+    </div></form>`;
+  const input = dialog.querySelector('input');
+  dialog.querySelector('.ghost').onclick = () => dialog.close();
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'apply' ? input?.value.trim() ?? true : null);
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    input?.select();
+  });
+}
+
 function openSessionGroupAssignMenu(anchorBtn, dataKey) {
   const keys = sessionKeysForSidebarKey(dataKey);
   if (!keys.length) return;
@@ -222,7 +249,7 @@ function openSessionGroupAssignMenu(anchorBtn, dataKey) {
     label: '새 그룹 만들고 이동…',
     icon: ICO.plus,
     onClick: async () => {
-      const name = prompt('새 세션 그룹 이름을 입력하세요:');
+      const name = await sessionGroupDialog('만들기');
       if (!name || !name.trim()) return;
       try {
         const r = await mutateSessionGroups({ action: 'create', name: name.trim(), keys });
@@ -382,7 +409,7 @@ function openSessionGroupModal(focusGroupId = '') {
         const id = b.dataset.mgrRename;
         const g = getSessionGroupsData().groups.find((x) => x.id === id);
         if (!g) return;
-        const next = prompt('새 그룹 이름:', g.name);
+        const next = await sessionGroupDialog('이름 변경', g.name);
         if (!next || !next.trim() || next.trim() === g.name) return;
         try {
           await mutateSessionGroups({ action: 'rename', id, name: next.trim() });
@@ -395,7 +422,7 @@ function openSessionGroupModal(focusGroupId = '') {
       b.onclick = async () => {
         const id = b.dataset.mgrDel;
         const g = getSessionGroupsData().groups.find((x) => x.id === id);
-        if (!g || !confirm(`“${g.name}” 그룹을 삭제할까요? (포함된 세션은 미분류로 이동되며 삭제되지 않습니다)`)) return;
+        if (!g || !await sessionGroupDialog('삭제', g.name)) return;
         try {
           await mutateSessionGroups({ action: 'delete', id });
           if (expandedGroupId === id) expandedGroupId = '';
@@ -792,7 +819,7 @@ function renderSide(refreshLists = true) {
     const rowTitle = `${p.name}${ver ? ` · v${ver.number}` : ''} (${done}/${total})`;
     return `<div class="srow${isSel ? ' sel' : ''}" data-key="project:${esc(p.id)}" title="${esc(rowTitle)}">
       <span class="${hasBusy ? 'dot busy' : 'pj-dot'}"></span>
-      <div class="srow-main"><div class="srow-t">${esc(p.name)}</div></div>
+      <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(p.name)}</span></button>
       <span class="srow-end">
         <span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>
         ${hasBusy ? `<span class="srow-tag busy">${ver ? `v${esc(ver.number)} · ` : ''}실행 중</span>` : `<span class="srow-meta">${esc(metaLabel)}</span>`}
@@ -1300,14 +1327,36 @@ function sessionHintInfo(row) {
   return {key,name,fields:fields.filter(([,value])=>value),target};
 }
 
+function rowFavoriteAction(row) {
+  const star = row.querySelector('[data-fav]');
+  if (star) return {label:star.classList.contains('on')?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>star.click()};
+  const recent = row.querySelector('[data-recent-actions]');
+  if (!recent) return null;
+  const key = 'sid:' + recent.dataset.recentActions;
+  const on = state.favs.has(key);
+  return {label:on?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>setListedFavorite(key,[key],!on,recent)};
+}
+
 document.addEventListener('contextmenu', (event) => {
+  const project = event.target.closest('#side .srow[data-key^="project:"], #view .m-row[data-open-proj]');
+  if (project) {
+    const anchor = project.querySelector('.srow-open, .m-row-t');
+    const name = anchor?.textContent.trim();
+    return openHubContextMenu(event, anchor, [
+      {heading:name}, {label:'프로젝트 열기',icon:ICO.folder,onClick:()=>anchor.click()},
+      rowFavoriteAction(project),
+      {label:'프로젝트 이름 복사',icon:ICO.copy,onClick:()=>copyText(name)},
+    ]);
+  }
   const row = event.target.closest(sessionRowSelector);
   if (!row) return;
-  const {kind,keyId,term,sid,id,cwd,name}=sessionRowInfo(row);
+  const {kind,keyId,term,con,sid,cwd,name,key}=sessionRowInfo(row);
   const anchor = row.querySelector('.srow-open, button.m-row-t, button') || row;
-  event.preventDefault();
-  openMoreMenu(anchor, [
+  openHubContextMenu(event, anchor, [
     name ? { heading: name } : null,
+    anchor.matches('.srow-open, .m-row-t') ? {label:'열기',icon:ICO.eye,onClick:()=>anchor.click()} : null,
+    rowFavoriteAction(row),
+    row.querySelector('[data-side-group]') ? {label:'그룹 지정…',icon:ICO.folder,onClick:()=>openSessionGroupAssignMenu(anchor,key)} : null,
     (term && !term.operator) || kind === 'recent' ? {
       label: '세션 이름 변경', icon: ICO.edit,
       onClick: () => renameSessionItem({ ...(term ? { termId: keyId } : { sessionId: sid }), currentTitle: name }),
@@ -1329,12 +1378,23 @@ document.addEventListener('contextmenu', (event) => {
 });
 
 $('#side')?.addEventListener('contextmenu', (e) => {
+  const section = e.target.closest('.snav-apps-row, [data-side-favs] .ssec-hd');
+  if (section) {
+    const title = section.querySelector('[data-key]');
+    const fold = section.querySelector('button.ssec-fold');
+    const see = section.querySelector('.side-see:not([hidden])');
+    return openHubContextMenu(e, fold || title, [
+      { label: section.matches('.snav-apps-row') ? '앱 목록 열기' : '즐겨찾기 열기', onClick: () => title.click() },
+      see ? { label: see.textContent, onClick: () => see.click() } : null,
+      fold ? { label: fold.getAttribute('aria-expanded') === 'true' ? '목록 접기' : '목록 펼치기', onClick: () => fold.click() } : null,
+    ]);
+  }
   const header = e.target.closest('[data-sgrp-drag]');
   const button = header?.querySelector('[data-sgrp-new]');
   if (!button) return;
-  e.preventDefault();
   const id = button.dataset.sgrpNew;
-  openMoreMenu(button, [
+  openHubContextMenu(e, button, [
+    { label: '그룹 관리…', icon: ICO.settings, onClick: () => openSessionGroupModal(id) },
     { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
     { label: '그룹 숨기기', onClick: async () => {
       if (await setSessionGroupHidden(id, true)) $('#side [data-session-menu]')?.focus({ preventScroll: true });

@@ -136,16 +136,16 @@
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onScroll);
     window.removeEventListener('scroll', onScroll, true);
-    if (anchor) anchor.setAttribute('aria-expanded', 'false');
+    if (anchor && !activeMenu.point) anchor.setAttribute('aria-expanded', 'false');
     el.remove();
     activeMenu = null;
   }
   window.closeMoreMenu = closeMoreMenu;
 
-  function openMoreMenu(anchorEl, items, extraClass) {
+  function openMoreMenu(anchorEl, items, extraClass, point) {
     const sameAnchor = activeMenu && activeMenu.anchor === anchorEl;
     closeMoreMenu();
-    if (sameAnchor || !anchorEl || !items?.length) return null;
+    if ((sameAnchor && !point) || !anchorEl || !items?.length) return null;
 
     const clean = [];
     for (const it of items) {
@@ -196,7 +196,7 @@
       };
       menu.appendChild(btn);
     }
-    (document.querySelector('main') || document.body).appendChild(menu);
+    (point ? document.body : document.querySelector('main') || document.body).appendChild(menu);
 
     const rect = anchorEl.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
@@ -206,9 +206,13 @@
     if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
     if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
     top = Math.max(8, Math.min(top, window.innerHeight - mh - 8));
+    if (point && (point.clientX || point.clientY)) {
+      left = Math.max(8, Math.min(point.clientX, window.innerWidth - mw - 8));
+      top = Math.max(8, Math.min(point.clientY, window.innerHeight - mh - 8));
+    }
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
-    anchorEl.setAttribute('aria-expanded', 'true');
+    if (!point) anchorEl.setAttribute('aria-expanded', 'true');
 
     const focusables = () => [...menu.querySelectorAll('.mm-item:not(:disabled)')];
     const onDocClick = (e) => {
@@ -245,11 +249,16 @@
       window.addEventListener('scroll', onScroll, true);
     }, 0);
 
-    activeMenu = { el: menu, anchor: anchorEl, onDocClick, onKey, onScroll };
+    activeMenu = { el: menu, anchor: anchorEl, point: !!point, onDocClick, onKey, onScroll };
     focusables()[0]?.focus({ preventScroll: true });
     return menu;
   }
   window.openMoreMenu = openMoreMenu;
+  window.openHubContextMenu = (event, anchor, items) => {
+    if (event.defaultPrevented || !anchor || event.target.closest('input,textarea,select,[contenteditable]')) return;
+    event.preventDefault();
+    openMoreMenu(anchor, items, '', event);
+  };
 
   function keyboardTabs(target) {
     return [...(target.closest('[data-keyboard-tabs]')?.querySelectorAll('[role="tab"]:not(:disabled)') || [])];
