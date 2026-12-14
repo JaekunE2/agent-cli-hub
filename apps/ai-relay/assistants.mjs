@@ -22,6 +22,7 @@ export async function raw(name,action,c,text){
 async function request(name,action,c,text){
   const muse=name==='muse',status=action==='status'
   const d=await raw(name,action,c,text)
+  if(muse&&d.connected===false&&action!=='history')throw Object.assign(Error('Muse 실시간 연결 불가'),{offline:true})
   if(status)return muse?d.ready:['cli','auth'].every(id=>d.steps?.some(s=>s.id===id&&s.done))
   if(d.ready===false)throw Error()
   if(action==='send')return {reply:muse?d.reply:'Dots에 전송했습니다. 잠시 뒤 대화를 새로고침하세요.'}
@@ -32,7 +33,7 @@ export async function check(c){
   const results={}
   await Promise.all(['muse','dots'].map(async name=>{
     try{results[name]=await request(name,'status',c)?'준비됨':'로그인 또는 설치 필요'}
-    catch{results[name]='연결 확인 필요'}
+    catch(e){results[name]=e.offline?'실시간 연결 불가':'연결 확인 필요'}
   }))
   return results
 }
@@ -42,5 +43,8 @@ export async function dispatch(c,{name,action,text},call=request){
   if(action==='send'&&(typeof text!=='string'||!text.trim()||text.length>8000))
     throw Error('질문은 1~8000자로 입력하세요.')
   try{return await call(name,action,c,text)}
-  catch{throw Error('비서 연결과 로그인 상태를 확인하세요. 재전송 전 대화를 확인하세요.')}
+  catch(e){
+    if(e.offline)throw Error('Muse 실시간 연결이 끊겨 전송하지 않았습니다.')
+    throw Error('비서 연결과 로그인 상태를 확인하세요. 재전송 전 대화를 확인하세요.')
+  }
 }

@@ -2,21 +2,46 @@ import {connect} from './sessions.js'
 const $=s=>document.querySelector(s)
 const state=$('#state'),log=$('main'),input=$('form textarea'),file=$('input')
 const account=$('#account'),threads=$('#threads')
-let ready=false,busy=false,dialogLink,retry,attempt=0
+let ready=false,busy=false,dialogLink,toPickle,retry,attempt=0
 const auth=new BroadcastChannel('muse-login')
 const key=location.pathname.match(/^\/app-muse-dots\/([a-zA-Z0-9]+)\//)?.[1]
 if(key){
   account.value=sessionStorage.getItem('relay.muse')||'1'
   account.addEventListener('change',()=>sessionStorage.setItem('relay.muse',account.value))
-  import('/app-ai-relay/'+key+'/team.js').then(({link})=>{
+  import('/app-ai-relay/'+key+'/team.js').then(({link,toPickle:isPickle})=>{
+    toPickle=isPickle
     input.placeholder='Muse에 질문하기 · @Dots'
     dialogLink=link('Muse',input,()=>Number(account.value),()=>run('history'))
   }).catch(()=>{})
 }
+const offline=$('#offline')
+$('#reconnect').onclick=()=>run('reconnect')
+// Only read the local socket state. Never poll Muse or resend a draft.
+function updateSend(){
+  $('#send').disabled=busy||!ready||(!offline.hidden&&!toPickle?.(input.value))
+}
+input.addEventListener('input',updateSend)
+let checking=false
+setInterval(async()=>{
+  if(checking||busy||!ready||document.hidden||!log.getClientRects().length)return
+  const id=account.value
+  checking=true
+  try{
+    const response=await fetch('./connection',{method:'POST',headers:{
+      'Content-Type':'application/json','X-Muse-Dots':'1','X-Muse-Account':id}})
+    const result=await response.json()
+    if(busy||!ready||id!==account.value||typeof result.connected!=='boolean'||offline.hidden===result.connected)return
+    offline.hidden=result.connected
+    $('#offline span').textContent=result.notice||''
+    updateSend()
+    if(result.connected)state.textContent='Muse 실시간 연결 복구 · 작성한 메시지는 직접 전송하세요.'
+  }catch{}finally{checking=false}
+},5000)
 function lock(value){
   busy=value
   for(const el of document.querySelectorAll('button:not([data-relay-stop]),select,input,textarea'))
     el.disabled=value||(!ready&&el.hasAttribute('data-auth'))
+  updateSend()
 }
 function append(role,text){
   $('#empty')?.remove()
@@ -40,6 +65,7 @@ function append(role,text){
 function reset(){
   clearTimeout(retry)
   attempt=0
+  offline.hidden=true
   ready=false
   $('#login').hidden=false
   log.innerHTML='<div id="empty"><h2>무엇을 도와드릴까요?</h2>저장된 로그인으로 현재 대화를 불러옵니다.</div>'
@@ -51,7 +77,7 @@ async function run(action,data={}){
     clearTimeout(retry)
     $('#retryRestore')?.remove()
   }
-  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file,true))return
+  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file,true)){updateSend();return}
   let question
   if(action==='chat'){
     question=append('user',data.text+(data.file?'\n📎 '+data.file.name:'')).parentElement
@@ -89,7 +115,9 @@ async function run(action,data={}){
       ready=r.ready
       if(ready&&action==='login')auth.postMessage(account.value)
       $('#login').hidden=ready
-      if(!ready&&question){
+      offline.hidden=!ready||r.connected!==false
+      $('#offline span').textContent=r.notice||''
+      if((!ready||!offline.hidden)&&question){
         question.remove()
         input.value=data.text
         input.dispatchEvent(new Event('input'))
@@ -108,7 +136,7 @@ async function run(action,data={}){
         log.scrollTop=log.scrollHeight
       }
     }
-    state.textContent=r.notice||(ready?'연결됨 · 현재 대화':'로그인 필요')
+    state.textContent=!ready?'로그인 필요':offline.hidden?'연결됨 · 현재 대화':question?'메시지를 보내지 않았습니다.':'실시간 연결 재시도 중'
     if(r.chats){
       threads.length=1
       for(const c of r.chats) threads.add(new Option(c.title,c.index,false,c.active))

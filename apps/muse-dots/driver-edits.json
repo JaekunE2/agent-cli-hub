@@ -11,6 +11,7 @@
 [699,0,"      this._checkTurn?.dispose()","      this._checkTurn = null"],
 [475,0,"        if (await p.locator(SELECTORS.message).count()) return { ok: true, url: p.url() }","        this.freshPage = { page: p, url: p.url() }"],
 [465,0,"    this.freshPage = null"],
+[322,0,"    monitor(this.page)"],
 [162,1,"        const obs = new MutationObserver(() => {","          if (!t) t = setTimeout(() => { t = null; if (window.__museCapObs === obs) snap() }, 30)","        })"],
-[29,0,"import {watchTurn} from './turn.mjs'"]
+[29,0,"import {watchTurn} from './turn.mjs'","import {monitor} from './connection.mjs'"]
 ]

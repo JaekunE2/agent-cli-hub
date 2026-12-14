@@ -15,6 +15,9 @@ button:enabled,summary{cursor:pointer}
 button:hover:enabled,summary:hover{background:var(--surface)}
 #send:enabled,#confirm{color:var(--bg);background:var(--accent);padding-inline:1.4rem}
 button:disabled,select:disabled{opacity:.55}
+#offline[hidden]{display:none}
+#offline{padding:.65rem .8rem;background:var(--surface);border-radius:.7rem;flex-wrap:wrap}
+#offline span{flex:1 1 10rem;font-size:.85rem;overflow-wrap:anywhere}
 main{flex:1;min-height:8rem;overflow:auto;border-block:1px solid var(--line);padding-block:var(--gap)}
 article{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;border-radius:.8rem;margin-bottom:var(--gap)}
 article.mine{background:var(--surface);margin-left:10%}

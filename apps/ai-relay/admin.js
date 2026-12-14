@@ -49,6 +49,15 @@ async function run(action){
     const s=await r.json()
     if(!r.ok)throw Error(s.error||'요청 실패')
     if(s.results){
+      if(key&&s.results.muse==='준비됨'){
+        try{
+          const res=await fetch(location.origin+'/app-muse-dots/'+key+'/connection',{method:'POST',
+            headers:{'Content-Type':'application/json','X-Muse-Dots':'1','X-Muse-Account':String(settings.account)},
+            signal:AbortSignal.timeout(2500)})
+          const link=await res.json()
+          if(link.connected===false)s.results.muse='실시간 연결 불가 · '+link.reason
+        }catch{}
+      }
       $('ms').textContent=s.results.muse
       $('ds').textContent=s.results.dots
       result.textContent='포트 '+s.port+' · 닷 '+s.results.dots+' · Muse '+s.results.muse

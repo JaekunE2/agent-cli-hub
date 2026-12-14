@@ -30,6 +30,12 @@ export function app(getDriver=profile,relay=bridge){
     const h=req.headers
     if(req.method!=='POST'||h['x-muse-dots']!=='1'||h['content-type']!=='application/json'||
       (h.origin&&h.origin!=='http://'+host)||h['sec-fetch-site']==='cross-site') return json({},403)
+    if(path==='/connection'){
+      req.resume()
+      const id=Number(h['x-muse-account'])
+      if(![1,2,3].includes(id))return json({},400)
+      try{return json(await (await getDriver(id)).connection?.()||{})}catch{return json({},503)}
+    }
     const conflict=()=>json({error:'다른 요청이 처리 중입니다.'},409)
     if(!server.listening||busy&&path!=='/restore')return conflict()
     let owner=false

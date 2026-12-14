@@ -2,7 +2,20 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 export async function muse(driver,action,{text,file,index,title,context},events={}){
   const {loggedIn}=action==='login'?await driver.login(300000):await driver.status()
-  if(action==='status'||!loggedIn) return {ready:loggedIn}
+  if(!loggedIn)return {ready:false}
+  const link=async()=>await driver.connection?.(5000)||{}
+  if(action==='status')return {ready:true,...await link()}
+  if(action==='reconnect'){
+    const status=await link()
+    if(status.connected!==false)return {ready:true,...status}
+    const notice=await driver.reconnect?.()
+    if(notice)return {ready:true,...status,notice}
+    return {ready:true,...await link()}
+  }
+  if(action==='chat'||action==='context'){
+    const state=await link()
+    if(state.connected===false)return {ready:true,...state}
+  }
   if(action==='context')return {context:await driver.context()}
   if(action==='list') return {chats:(await driver.listChats()).chats}
   if(action==='new'){
@@ -30,7 +43,7 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     }
     if(stale())return {error:'대화 전환을 확인하지 못했습니다. 새로고침하세요.'}
     const {messages,truncated}=result
-    return {ready:true,messages:messages.map(({role,text})=>({role,text})),truncated}
+    return {ready:true,...await link(),messages:messages.map(({role,text})=>({role,text})),truncated}
   }
   if(action!=='chat'||typeof text!=='string'||!text.trim()||text.length>8000)
     return {error:'질문을 1~8000자로 입력하세요.'}
@@ -45,7 +58,14 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   const beforeFill=context===undefined?undefined:async()=>{
     if(!context||await driver.context()!==context)throw Error()
   }
-  const r=await driver.chat(text.trim(),{files,...events,beforeFill})
+  const r=await driver.chat(text.trim(),{files,...events,beforeFill:async()=>{
+    if((await driver.connection?.())?.connected===false)throw Error('Muse 연결 끊김')
+    await beforeFill?.()
+  }}).catch(async error=>{
+    if(!error.dispatched&&(await driver.connection?.())?.connected===false)return {offline:true}
+    throw error
+  })
+  if(r.offline)return {ready:true,connected:false,notice:'전송 직전에 Muse 연결이 끊겼습니다.'}
   if(r.needsApproval) return {error:'Chrome에서 승인 요청을 확인하세요.'}
   if(r.rejected){
     const reason=({401:'로그인을 다시 확인하세요.',403:'접근 권한을 확인하세요.',429:'요청 한도에 도달했습니다.'})[r.rejected]

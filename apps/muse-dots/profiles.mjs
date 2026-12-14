@@ -1,6 +1,7 @@
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {existsSync} from 'node:fs'
+import {connection} from './connection.mjs'
 
 const profiles=new Map()
 export function session(background,interactive,stored){
@@ -15,6 +16,18 @@ export function session(background,interactive,stored){
   }
   return {
     status,
+    connection:wait=>connection(active.page,wait),
+    async reconnect(){
+      if(!active.isRunning())return
+      const p=active.page
+      if(active!==background){
+        await p.bringToFront()
+        return '열린 Muse 창에서 작성 중인 내용을 확인한 후 새로고침하세요.'
+      }
+      if(!active._isAppOrigin(p.url())||(await active.composerText()).trim())
+        return '기존 입력을 보호하기 위해 새로고침하지 않았습니다.'
+      await p.reload({waitUntil:'domcontentloaded',timeout:15000})
+    },
     async login(timeout){
       if(background.isRunning())await background.close()
       active=await interactive()
