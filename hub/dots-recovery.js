@@ -12,7 +12,7 @@ module.exports=hub=>{
   }
   function signature() {
     const {app,action}=hub.appsMod().scheduleAction(target());
-    const cmd=app.id==='ai-relay'?'node launch.mjs':'node launch.js';
+    const cmd=require('./relay-app').isUnified(app)?'node launch.mjs':'node launch.js';
     if(action.kind!=='command'||action.cmd!==cmd)throw Error('릴레이 시작 명령을 확인하세요.');
     return createHash('sha256').update(JSON.stringify([app,hub.dots.relayTargetKey()])).digest('hex');
   }

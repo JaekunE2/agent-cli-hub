@@ -50,7 +50,7 @@ function append(role,text){
   const title=document.createElement('b')
   const tag=role==='assistant'&&text.match(/^\s*\[AI Relay ([a-f0-9]{12})\]/)
   if(tag)item.dataset.relayTag=tag[1]
-  const relay=role==='user'&&text.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
+  const relay=role==='user'&&text.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?(?:\[AI Relay [a-f0-9]{12}\]|공동 작업 요청 · )[\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
   if(relay)text=relay[2]
   if(role==='assistant'&&/^\[AI Relay [a-f0-9]{12}\]/.test(text))
     text=text.replace(/^\[AI Relay [a-f0-9]{12}\]\s*/,'').replace(/\s*\[\/끝\]$/,'').replace(/^@나[,:]?\s*/,'')

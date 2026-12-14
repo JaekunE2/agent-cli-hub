@@ -226,7 +226,7 @@ window.HubSidebarApps = {
   keyForApp(app) {
     if (!app) return '';
     if (app.id === 'chatgpt-dots') return 'dots';
-    if (app.id === 'ai-relay') return 'ai-relay';
+    if (app.aiRelay || app.id === 'ai-relay') return 'ai-relay';
     if (app.id === 'gemini-notebook') return 'notebook';
     if (app.id === 'chbook' || app.storeSource?.manifestId === 'chbook' || /^chbook$/i.test(app.name || '')) return 'chbook';
     if (/pickle\s*link/i.test(app.name || '')) {
@@ -247,8 +247,8 @@ window.HubSidebarApps = {
     const seen = new Set();
     for (const n of HubPlugins.nav()) {
       const key = String(n.key);
-      if ((key === 'dots' || key === 'pickle') && installedApps?.some(a=>a.id==='ai-relay')) continue;
-      if (key === 'ai-relay' && !installedApps?.some(a=>a.id==='ai-relay')) continue;
+      if ((key === 'dots' || key === 'pickle') && installedApps?.some(a=>a.aiRelay||a.id==='ai-relay')) continue;
+      if (key === 'ai-relay' && !installedApps?.some(a=>a.aiRelay||a.id==='ai-relay')) continue;
       if (seen.has(key)) continue;
       seen.add(key);
       const fixedBottom = isBottomFixedNav(n);
@@ -613,7 +613,7 @@ HubPlugins.register({
   nav: [{ key: 'dots', icon: '●', label: 'Dots' }],
   views: {
     dots() {
-      if (_sidebarInstalledApps?.some(a=>a.id==='ai-relay')) return select({kind:'ai-relay'});
+      if (_sidebarInstalledApps?.some(a=>a.aiRelay||a.id==='ai-relay')) return select({kind:'ai-relay'});
       const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
       mountDedicatedFrame(
         '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',

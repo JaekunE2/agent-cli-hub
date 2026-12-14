@@ -1,3 +1,4 @@
+import {hub} from './config.mjs'
 import {readFileSync} from 'node:fs'
 export function handler(remote,api){
   const files={'/':remote?'chat.html':'index.html','/style.css':'style.css',
@@ -10,16 +11,16 @@ export function handler(remote,api){
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Content-Security-Policy',remote?
       "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'":
-      "frame-ancestors 'self' http://127.0.0.1:7777 http://localhost:7777")
+      `frame-ancestors 'self' http://127.0.0.1:${hub} http://localhost:${hub}`)
     const h=req.headers,path=req.url.split('?')[0]
     if(!remote&&h.host!=='127.0.0.1:'+req.socket.localPort)return send(403,{})
     try{
       if(req.method==='GET'&&Object.hasOwn(files,path)){
         const type=path==='/'?'text/html':path.endsWith('css')?'text/css':'text/javascript'
         const data=readFileSync(new URL(files[path],import.meta.url))
-        return res.writeHead(200,{'content-type':type+'; charset=utf-8'}).end(data)
+        return res.writeHead(200,{'content-type':type+'; charset=utf-8'}).end(!remote&&path==='/'?data.toString().replace('127.0.0.1:7777','127.0.0.1:'+hub):data)
       }
-      if(!remote&&path==='/health')return send(200,{id:'ai-relay',ok:true,integrated:true})
+      if(!remote&&path==='/health')return send(200,{id:'ai-relay',ok:true,integrated:true,engine:'conversation',hub})
       if(req.method!=='POST'||path!=='/api'||h['x-ai-relay']!=='1'||
         h['content-type']!=='application/json'||h['sec-fetch-site']==='cross-site'||
         (!remote&&h.origin&&h.origin!=='http://'+h.host))return send(403,{})

@@ -3,6 +3,7 @@ import {join} from 'node:path'
 import {defaults,validate,interfaces,hub} from './config.mjs'
 import {gateway,probe} from './gateway.mjs'
 import {check} from './assistants.mjs'
+import {checkpoint} from './checkpoint.mjs'
 import {collaboration} from './team.mjs'
 import {password} from './identity.mjs'
 
@@ -10,7 +11,8 @@ export async function controller(root,inspect=check){
   mkdirSync(root,{recursive:true,mode:0o700})
   const path=join(root,'settings.json')
   let {config=defaults,secret}=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{}
-  const team=collaboration()
+  let team
+  const start=()=>team??=collaboration(undefined,checkpoint(root))
   let live,busy=false,warning=''
   const same=c=>live&&live.config.port===c.port&&live.config.address===c.address
   if(config.enabled&&secret){
@@ -19,11 +21,11 @@ export async function controller(root,inspect=check){
   }
   const state=()=>({config,interfaces:interfaces(),protected:!!secret,active:!!live,hub,
     fingerprint:live?.fingerprint,warning})
-  return async({action,settings,value})=>{
+  const api=async({action,settings,value})=>{
     if(action==='state')return state()
     if(action==='team'){
-      const {id,running,stopping,status,note,log,direct,retryTag}=team(value)
-      return {id,running,stopping,status,note:!!note,count:log?.length,direct,retryTag}
+      const {id,running,stopping,status,note,log,direct,account,count}=start()(value)
+      return {id,running,stopping,status,note:!!note,count:count??log?.length,direct,account}
     }
     if(busy)throw Error('설정 처리 중입니다.')
     busy=true
@@ -54,4 +56,6 @@ export async function controller(root,inspect=check){
       return state()
     }finally{busy=false}
   }
+  api.start=start
+  return api
 }

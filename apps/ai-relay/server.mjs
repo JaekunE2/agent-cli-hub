@@ -22,4 +22,4 @@ const server=createServer((req,res)=>{
 // Keep existing local clients compatible, but start only one worker and one poller.
 await once(muse.listen(4791,local),'listening')
 await once(background.listen(),'listening')
-server.listen(4792,local)
+server.listen(4792,local,api.start)

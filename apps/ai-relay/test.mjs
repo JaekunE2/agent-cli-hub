@@ -7,12 +7,12 @@ import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import net from 'node:net'
 import {controller} from './control.mjs'
-import {defaults,local,validate} from './config.mjs'
+import {defaults,local,validate,hub} from './config.mjs'
 import {dispatch} from './assistants.mjs'
 import {chromium} from './muse/node_modules/playwright-core/index.mjs'
 
 test('허용된 비서, 주소, 포트만 사용',async()=>{
-  for(const port of [7777,4792,-1,65536,1.1])
+  for(const port of [hub,4792,-1,65536,1.1])
     assert.throws(()=>validate({...defaults,port}))
   assert.throws(()=>validate({...defaults,address:'0.0.0.0',enabled:true}))
   await assert.rejects(dispatch(defaults,{name:'pickle',action:'history'}))

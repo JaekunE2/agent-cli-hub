@@ -6,22 +6,32 @@ async function request(value){
   if(!r.ok)throw Error(data.error||'AI Relay 연결을 확인하세요.')
   return data
 }
-export function directed(first,value){
+export const directed=(first,value)=>destination(first,value)===true
+function destination(first,value){
   const text=value.trim()
   const peer=first==='Dots'?'뮤즈|muse':'도츠|닷츠|닷스|닷|dots?'
   const recipient=new RegExp('(?:^|[\\s,])(@?)(?:'+peer+')(?![\\w.-])','ig')
   const matches=[...text.matchAll(recipient)]
-  const hit=matches.find(m=>m[1])||matches[0]
+  const suffix=m=>text.slice(m.index+m[0].length).replace(/\s+/g,'')
+  const hit=matches.find(m=>m[1])||matches.find(m=>
+    m.index===0&&/^(?:야|아|님|[,，:：])/.test(suffix(m))||
+    /^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(suffix(m)))
   if(!hit)return false
   const tagged=!!hit[1]
-  const rest=text.slice(hit.index+hit[0].length).replace(/\s+/g,'')
+  const rest=suffix(hit)
   if(/지(?:마|말|않)|금지|안돼|하지는마|필요없|(?:해|보내|전해)도(?:돼|되)/.test(rest))return false
   if(tagged&&hit.index===0&&text.startsWith('@'))return true
   if(hit.index===0&&/^(?:야|아|님|[,，:：])/.test(rest))return true
-  if(/대신|방법|기능|했다|했어/.test(rest))return false
+  if(/대신|방법|기능|했다|했어|별개|따로|제외|없이|말고|비교|차이|어떻게|(?:작업|대화|논의|연락|검토)한(?:내용|기록|결과)|[?？]$/.test(rest))return false
   if(!/^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(rest)&&
     !(tagged&&/^(?:전달|전해|보내|물어|요청|부탁)/.test(rest)))return false
-  return /물어(?:봐|보|줘)|시켜|맡겨|(?:보내|전해)(?:줘|주|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
+  const together=/^(?:이?랑|와|과|하고)(?!의)/.test(rest)
+  const instruction=/(?:해봐|해라|하세요|주세요|줘요?|하자|부탁해|해주십시오)[.!~]*$/.test(rest)
+  if(together&&instruction)return true
+  if(instruction&&/(?:대화|상의|논의|검토|얘기|이야기)(?:를|을)?하면서/.test(rest))return true
+  const addressed=/물어(?:봐|보|줘)|시켜|맡겨|(?:보내|전해)(?:줘|주|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
+  if(addressed)return true
+  return together||tagged?null:false
 }
 export const toPickle=text=>/^@(?:피클|pickle)(?:\s|$)/i.test(text.trim())
 export function inputHistory(input,read){
@@ -107,7 +117,7 @@ function peerReplies(dots,peer){
   const saved=new Map()
   try{for(const [id,text] of JSON.parse(sessionStorage.getItem(key)||'[]'))saved.set(id,text)}catch{}
   const legacy=new Map()
-  const textOf=row=>messageText(row?.querySelector(dots?'.bubble':'span'))?.trim()
+  const textOf=row=>row?.dataset.relayAnswer||messageText(row?.querySelector(dots?'.bubble':'span'))?.trim()
   const anchor=row=>row.dataset.relayTag||JSON.stringify([
     document.querySelector('#account')?.value,textOf(row.previousElementSibling),textOf(row)])
   const replies=row=>row.dataset.relayTag?saved:legacy
@@ -137,7 +147,10 @@ function peerReplies(dots,peer){
   render()
   return (direct,goal)=>{
     const rows=[...feed.querySelectorAll(selector)]
-    const exact=direct.replyTo&&rows.find(r=>r.dataset.relayTag===direct.replyTo)
+    const ref=direct.replyTo
+    const exact=ref&&[...rows].reverse().find(r=>typeof ref==='string'?r.dataset.relayTag===ref:
+      textOf(r)===ref.answer&&textOf(r.previousElementSibling)===ref.request)
+    if(ref&&typeof ref==='object'&&!exact)return false
     const row=exact||rows.at(-1)
     if(!row||direct.name!==peer||!direct.text||(!exact&&row.nextElementSibling))return false
     const addressed=dots?/^@(?:muse|뮤즈)/i:/^@(?:dots?|닷츠?|도츠)/i
@@ -149,6 +162,55 @@ function peerReplies(dots,peer){
     if(cache===saved)try{sessionStorage.setItem(key,JSON.stringify([...saved]))}catch{}
     render()
     return true
+  }
+}
+
+function relayBar(input,box,first,peer){
+  const bar=document.createElement('div'),label=document.createElement('span'),choose=document.createElement('button')
+  bar.className='relay-bar'
+  label.role='status'
+  choose.type='button'
+  choose.textContent=peer+'와 릴레이'
+  choose.title='입력한 내용 앞에 @'+peer+' 추가'
+  choose.onclick=()=>{
+    if(input.disabled||input.readOnly)return
+    input.value='@'+peer+' '+input.value
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    input.focus()
+  }
+  const only=document.createElement('button')
+  only.type='button'
+  only.textContent=first+'만'
+  only.onclick=()=>{
+    if(input.disabled||input.readOnly)return
+    input.dispatchEvent(new CustomEvent('relay-local'))
+    input.focus()
+  }
+  bar.append(label,only,choose)
+  box.before(bar)
+  const key='dialog.recent'
+  let mode='',timer,selecting=false
+  function paint(){
+    clearTimeout(timer)
+    const [from,phase,at]=(sessionStorage.getItem(key)||'').split('|')
+    const left=Number(at)+12000-Date.now()
+    const live=phase==='진행 중'&&left>0
+    if(live)timer=setTimeout(paint,left+1)
+    const route=from==='Dots'?'Dots ↔ Muse':'Muse ↔ Dots'
+    const recent=from?route+' · '+(live||phase!=='진행 중'?phase:'상태 확인 필요'):'릴레이 대기'
+    const time=at&&Number.isFinite(+at)?new Date(+at).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):''
+    label.textContent=mode||(input.value.trim()?'일반 채팅 · '+first+'만':live||!time?recent:recent+' · '+time)
+    only.hidden=!selecting
+    choose.hidden=only.hidden&&(!!mode||live||/^\s*@/.test(input.value))
+    bar.dataset.active=String(!!mode||live)
+  }
+  window.addEventListener('storage',e=>{if(e.key===key)paint()})
+  paint()
+  return (next,phase,chooseTarget=false)=>{
+    selecting=chooseTarget
+    mode=next
+    if(phase)sessionStorage.setItem(key,[first,phase,Date.now()].join('|'))
+    paint()
   }
 }
 
@@ -166,6 +228,7 @@ export function link(first,input,target,refresh,identify){
   stop.textContent='중지'
   box.append(status,' ',stop)
   input.closest(dots?'.compose-row':'form').before(box)
+  const indicate=relayBar(input,box,first,peer)
   const showReply=peerReplies(dots,peer)
   const key='dialog.'+first
   const retryKey=key+'.retry'
@@ -177,7 +240,17 @@ export function link(first,input,target,refresh,identify){
     if(saved?.tag===row.tag)return saved.done?null:saved
     if(row.stale)return {tag:row.tag,account:target()}
   }
-  let id=sessionStorage.getItem(key),timer,running=false,version=0,count=0,starting=false
+  function routeInput(){
+    const route=destination(first,input.value)
+    if(route!==false||!/^(?:그럼|그거|이거|그대로)?(?:계속|이어서|한번더)(?:진행|검토|보완|고도화|논의|대화|작업|개선|전달)?(?:해|해줘|해봐|해주세요|하자|하세요)?[.!~]*$/.test(input.value.replace(/\s/g,'')))return route
+    const last=document.querySelector(dots?'#chatFeed':'main')?.lastElementChild
+    const fromPeer=last?.dataset.peer===peer||last?.matches(dots?'.msg.dot':'article:not(.mine)')&&
+      (dots?last.previousElementSibling?.querySelector('.msg-meta [data-assistant="muse"]'):
+        last.previousElementSibling?.querySelector('b')?.textContent===peer)
+    return !!fromPeer&&Number(sessionStorage.getItem(key+'.completed'))===target()
+  }
+  let activeAccount
+  let id=localStorage.getItem(key)||sessionStorage.getItem(key),timer,running=false,version=0,count=0,starting=false
   const update=async (value,original=value.goal)=>{
     const seq=++version
     clearTimeout(timer)
@@ -185,9 +258,12 @@ export function link(first,input,target,refresh,identify){
       const job=await request(value)
       if(seq!==version)return
       running=job.running
+      activeAccount=job.account
+      const phase=running?'진행 중':job.status==='답변 도착'?'답변 도착':job.stopping||job.status?.startsWith('중지')?'중지됨':'확인 필요'
+      indicate(running?first+' ↔ '+peer+' · 진행 중':'',phase)
       stop.hidden=!running||!!job.stopping
-      box.hidden=!job.status
-      status.textContent=job.note?'다음 답변 뒤 추가 지시 전달 예정':job.status||''
+      box.hidden=false
+      status.textContent=job.note?'다음 답변 뒤 추가 지시 전달 예정':job.status||'릴레이 기록이 없습니다. 양쪽 대화에서 수신 여부를 확인하세요.'
 
       if(value.stop&&/^(?:중지|그만|멈춰|stop)$/i.test(input.value.trim()))input.value=''
       if(running&&job.count!==count){
@@ -195,12 +271,14 @@ export function link(first,input,target,refresh,identify){
         if(dots||job.status.startsWith('Dots'))refresh()
       }
       if(value.start){
+        sessionStorage.removeItem(key+'.completed')
         id=job.id
-        sessionStorage.setItem(key,id)
+        localStorage.setItem(key,id)
         sessionStorage.setItem(key+'.goal',original)
         sessionStorage.setItem(key+'.route',JSON.stringify({account:value.account,expected:value.expected}))
         count=0
         if(input.value.trim()===original)input.value=''
+        if(!running)indicate('')
       }
       if(value.note&&input.value.trim()===value.note){
         sessionStorage.setItem(key+'.goal',value.note)
@@ -208,12 +286,15 @@ export function link(first,input,target,refresh,identify){
       }
       if(running)timer=setTimeout(()=>update({id}),1250)
       else{
+        if(localStorage.getItem(key)===id)localStorage.removeItem(key)
         sessionStorage.removeItem(key)
         const goal=sessionStorage.getItem(key+'.goal')
         sessionStorage.removeItem(key+'.goal')
         if(job.status)await refresh()
         if(seq!==version)return
         const route=JSON.parse(sessionStorage.getItem(key+'.route')||'null')
+        if(route&&job.status==='답변 도착'&&route.account===job.account)
+          sessionStorage.setItem(key+'.completed',String(job.account))
         const row=retrySource(dots)
         if(route&&row&&job.count){
           const missing=job.retryTag?row.tag===job.retryTag:job.count===1&&job.status?.includes('수신자 표시가 없어')
@@ -226,7 +307,7 @@ export function link(first,input,target,refresh,identify){
           box.hidden=false
           status.textContent=/Muse 로그인/.test(job.status)?'Muse 로그인이 필요합니다. 설정 → Muse → 로그인 후 다시 보내세요.':'Muse 연결을 확인한 뒤 다시 보내세요. 전송하지 않았습니다.'
         }
-        if(job.direct&&seq===version){
+        if(job.direct&&seq===version&&(!activeAccount||activeAccount===target())){
           box.hidden=showReply(job.direct,goal)
           if(box.hidden)notify()
           if(!box.hidden)status.textContent=peer+' 답변의 원래 대화를 확인하세요.'
@@ -235,22 +316,45 @@ export function link(first,input,target,refresh,identify){
     }catch(e){
       box.hidden=false
       status.textContent=e.message
+      indicate(running?'릴레이 상태 재확인 중':'','확인 필요')
       if(running)timer=setTimeout(()=>update({id}),3000)
     }
   }
   stop.onclick=()=>update({id,stop:true})
+  let localDraft
+  input.addEventListener('relay-local',()=>{
+    localDraft=input.value
+    box.hidden=true
+    indicate('')
+  })
+  function chooseDestination(){
+    box.hidden=false
+    status.textContent='대상을 선택한 뒤 전송하세요. 아직 보내지 않았습니다.'
+    indicate('전송 대상 선택',null,true)
+  }
   input.addEventListener('input',()=>{
+    localDraft=undefined
     if(running)return
     if(toPickle(input.value)){
       box.hidden=false
+      indicate(first+' → 피클 · 전송 전')
       status.textContent='피클 작업함에 새 작업 등록 · 다음 확인 때 처리'
       return
     }
     const resume=retry()
-    box.hidden=!resume&&!directed(first,input.value)
+    const route=routeInput()
+    if(!resume&&route===null)return chooseDestination()
+    box.hidden=!resume&&!route
+    indicate(box.hidden?'':first+' → '+peer+' · 전송 전')
     status.textContent=(resume?'새 릴레이로 ':'Hub에서 ')+peer+(dots?' '+target():'')+'에 연결 · 양쪽 기록 및 사용량 적용'
   })
   if(id)update({id})
+  window.addEventListener('storage',e=>{
+    if(e.key===key&&e.newValue&&e.newValue!==id&&!starting){
+      id=e.newValue
+      update({id})
+    }
+  })
   return async (blocked,nativePending=false)=>{
     if(starting)return true
     if(toPickle(input.value)){
@@ -263,6 +367,7 @@ export function link(first,input,target,refresh,identify){
       if(!text||/@dots\b/i.test(text)){status.textContent='피클에게 맡길 내용만 입력하세요.';return true}
       starting=true
       input.readOnly=true
+      indicate(first+' → 피클 · 등록 중')
       status.textContent='피클 작업함에 등록 중…'
       try{
         const item=await window.top.pickleChat.send(input,document.createElement('button'),'',true)
@@ -278,19 +383,30 @@ export function link(first,input,target,refresh,identify){
         status.replaceChildren('피클 확인 대기 · ',open)
         input.style.height=''
       }catch{status.textContent='등록 확인 실패 · 재전송 전에 피클 작업함을 확인하세요.'}
-      finally{starting=false;input.readOnly=false}
+      finally{starting=false;input.readOnly=false;indicate('')}
       return true
     }
     if(running){
       if(blocked){status.textContent='첨부 없이 같은 대화에서 지시하세요.';return true}
+      if(activeAccount&&target()!==activeAccount){
+        status.textContent='진행 중인 Muse 계정 '+activeAccount+'에서 추가 지시를 보내세요.'
+        return true
+      }
       const note=input.value.trim()
       await update(/^(?:중지|그만|멈춰|stop)$/i.test(note)?{id,stop:true}:{id,note})
       return true
     }
     const resume=retry()
-    if(!resume&&!directed(first,input.value)){
+    const route=localDraft===input.value?false:routeInput()
+    if(!resume&&route===null){chooseDestination();return true}
+    if(!resume&&!route){
       if(!dots&&!nativePending)pendingMuse(input,input.value,true)
       return false
+    }
+    if(input.value.trim().toLowerCase()==='@'+peer.toLowerCase()){
+      box.hidden=false
+      status.textContent=peer+'에게 보낼 내용을 입력하세요.'
+      return true
     }
     if(resume&&resume.account!==target()){
       box.hidden=false
@@ -303,15 +419,16 @@ export function link(first,input,target,refresh,identify){
       return true
     }
     starting=true
+    indicate(first+' → '+peer+' · 연결 확인 중')
     const goal=input.value.trim(),account=target()
     const pending=!dots&&pendingMuse(input,goal,false)
     try{
       const expected=await identify?.()
       if(goal!==input.value.trim()||account!==target()||dots&&!expected)throw Error()
       if(resume&&(retry()?.tag!==resume.tag||resume.expected&&resume.expected!==expected))throw Error()
-      const next=resume?'@'+peer+' 직전 전달 요청을 이어서 처리하세요. 이전 릴레이 번호를 복사하지 말고 이번 번호로 상대에게 보낼 본문을 작성하세요.\n'+goal:goal
+      const next=resume?'@'+peer+' 직전 요청을 이어서 상대에게 보낼 본문을 바로 작성하세요.\n'+goal:goal
       await update({start:true,first,account,expected,goal:next},goal)
-    }catch{box.hidden=false;status.textContent='대화 대상을 다시 확인하세요.'}
+    }catch{indicate('','확인 필요');box.hidden=false;status.textContent='대화 대상을 다시 확인하세요.'}
     finally{
       starting=false
       if(pending){
@@ -339,11 +456,13 @@ function museLoginPrompt(input,log){
   function render(){
     const text=state.textContent
     const waiting=text.includes('인증 후 로그인')||text.startsWith('Muse 창을 열고')
-    const required=text==='로그인 필요'||text.includes('Chrome에서 로그인')
+    const required=text==='로그인 필요'
+    if(text.includes('Chrome에서 로그인과 대화 상태를 확인하세요.'))
+      state.textContent='Muse 연결을 확인하지 못했습니다. 먼저 대화를 다시 불러오고, 전송 내역을 확인하세요.'
     if(!waiting&&!required){notice.remove();return}
     log.querySelector('#empty')?.remove()
     title.textContent='Muse · 계정 '+account.value
-    message.textContent=waiting?'Hub PC에 열린 Chrome 창에서 로그인을 마쳐 주세요. 최대 5분 동안 기다립니다.':
+    message.textContent=waiting?'Hub PC에서 Muse 전용 Chrome을 여는 중입니다. 이미 열려 있다면 해당 창을 확인하세요. 최대 5분 기다립니다.':
       'Muse에 로그인해 주세요. 아래 버튼을 누르면 Hub PC에서 Chrome 로그인 창이 열립니다.'
     button.hidden=waiting
     button.disabled=login.disabled
@@ -413,7 +532,7 @@ function commonChat(dots,input,peer){
           continue
         }
         const value=row.querySelector('span')
-        const match=value?.textContent.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
+        const match=value?.textContent.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?(?:\[AI Relay [a-f0-9]{12}\]|공동 작업 요청 · )[\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
         if(match){
           title.textContent=match[1]
           value.textContent=match[2]

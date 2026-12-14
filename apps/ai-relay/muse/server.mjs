@@ -1,3 +1,4 @@
+import {hub} from '../config.mjs'
 import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
 import {bridge} from './bridge.mjs'
@@ -17,7 +18,7 @@ export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,int
     const json=(data,code=200)=>res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data))
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Referrer-Policy','no-referrer')
-    res.setHeader('Content-Security-Policy',"frame-ancestors 'self' http://localhost:7777 http://127.0.0.1:7777")
+    res.setHeader('Content-Security-Policy',`frame-ancestors 'self' http://localhost:${hub} http://127.0.0.1:${hub}`)
     if(req.headers.host!==host) return json({},403)
     const path=req.url.split('?')[0]
     if(req.method==='GET'&&assets.has(path)){
@@ -35,7 +36,8 @@ export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,int
       try{return json(await (await getDriver(id)).connection?.()||{})}catch{return json({},503)}
     }
     const conflict=()=>json({error:'다른 요청이 처리 중입니다.'},409)
-    if(!server.listening||busy&&path!=='/restore')return conflict()
+    const waitForRead=loading&&(path==='/context'||path==='/chat')
+    if(!server.listening||busy&&path!=='/restore'&&!waitForRead)return conflict()
     let owner=false
     const action=path.slice(1)
     const local=['sessions','read','draft'].includes(action)
@@ -56,6 +58,7 @@ export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,int
       }
       let data
       try{data=JSON.parse(raw)}catch{return json({},400)}
+      if(waitForRead)await loading?.result
       if(repair)await repair
       if(!server.listening)return conflict()
       if(action==='restore'&&loading&&loading.account===data.account)return json(await loading.result)
@@ -79,7 +82,8 @@ export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,int
         return res.end()
       }
       json(local?await relay(action,data):await muse(await getDriver(data.account),action,data))
-    }catch{
+    }catch(error){
+      if(error.contextChanged)return json({contextChanged:true})
       json({error:local?'Hub 세션 상태를 확인하세요.':'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'},502)
     }finally{if(owner){busy=false;loading=null}}
   })

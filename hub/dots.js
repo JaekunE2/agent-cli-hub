@@ -485,8 +485,14 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
             from: String(m.account_user_id || '').startsWith('calpico-member-') ? 'dot' : 'user',
             text: String(m.content?.text || m.preview || '').trim(),
             createdAt: m.created_at || '',
+            ...(m.message_metadata?.turn_trigger && m.message_metadata.turn_trigger !== 'chatgpt_messaging' ? {unsolicited:true} : {}),
           }))
           .filter((m) => m.text);
+        let relay = false;
+        for (const m of messages) {
+          if (m.from === 'user') relay = m.text.startsWith('공동 작업 요청 · ');
+          if (relay && m.from === 'dot' && !m.unsolicited) m.relay = true;
+        }
         const out = { ok: true, dotId: String(dotId || ''), relayKey:key, name: raw.name || '', messages };
         _messagesCache.set(ck, { at: Date.now(), data: out });
         return out;

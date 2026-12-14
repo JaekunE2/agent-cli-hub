@@ -44,6 +44,12 @@ test('Dots의 마지막 답변은 Muse 대화에 한 번만 복원하고 다른 
   messages=[]
   await page.click('#history')
   await bubble.waitFor({state:'detached'})
+  await t.test('일반 연결 오류를 인증 만료로 표시하지 않는다',async()=>{
+    await page.route('**/history',route=>route.fulfill({status:502,json:{error:'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'}}),{times:1})
+    await page.click('#history')
+    await page.locator('#state').filter({hasText:'Muse 연결을 확인하지 못했습니다'}).waitFor({state:'attached'})
+    assert.equal(await page.locator('main .muse-login').count(),0)
+  })
   await t.test('인증 만료 시 초안을 복원하고 사용자가 버튼을 누른 뒤에만 로그인한다',async()=>{
     let attempts=0
     await page.route('**/chat',route=>route.fulfill({json:{ready:false}}))

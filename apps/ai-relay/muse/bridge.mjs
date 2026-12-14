@@ -1,10 +1,10 @@
 import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
-const hubDir=process.env.HUB_DIR||resolve(import.meta.dirname,'../../../hub')
+import {hubDir,hub as port} from '../config.mjs'
 
 async function hub(path,body){
   const token=readFileSync(resolve(hubDir,'.token'),'utf8').trim()
-  const res=await fetch('http://127.0.0.1:7777/api/'+path,{
+  const res=await fetch('http://127.0.0.1:'+port+'/api/'+path,{
     headers:{'x-token':token,'content-type':'application/json'},
     method:body?'POST':'GET',body:JSON.stringify(body),redirect:'error',
     signal:AbortSignal.timeout(20000)

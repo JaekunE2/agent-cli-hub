@@ -3,63 +3,76 @@ import {createRequire} from 'node:module'
 import {resolve} from 'node:path'
 import {hubDir} from './config.mjs'
 const {redactSecrets}=createRequire(import.meta.url)(resolve(hubDir,'ai-delegation.js'))
-import {peers} from './peers.mjs'
+import {resumePeers as peers} from './peers.mjs'
 
 function check(text){
   if(!text||text.length>5000||redactSecrets(text)!==text||/hub-(dispatch|pickle|read|artifact|schedule)|\[AI Relay /i.test(text))
     throw Error('빈 내용, 길이 초과, 민감 정보 또는 자동 실행 명령을 확인하세요.')
 }
 const other=name=>name==='Dots'?'Muse':'Dots'
-export function collaboration(connect=peers){
+// Only the initiating assistant can finish an unaddressed exchange.
+function asksAgain(text,peer){
+  if(/^(?:최종\s*(?:답변|결과|안)|작업\s*완료|결론|final\b)/i.test(text))return false
+  const addressed=peer==='Dots'?/^(?:dots?|닷츠?|닷스|도츠)/i:/^(?:muse|뮤즈)/i
+  const rest=text.replace(addressed,'')
+  if(rest!==text&&/^(?:야|님|아|에게|한테)?\s*[,，:：]/.test(rest))return true
+  return /[?？]$|(?:해봐|줘|주세요|주십시오|주실래요|부탁합니다|부탁드립니다|바랍니다|하세요)[.!~]*$/.test(text)
+}
+export function collaboration(connect=peers,store){
+  const save=j=>store?.save(j)
   let job={running:false}
   async function run(j){
     try{
-      const ask=await connect(j.account,()=>j.stopping,j.expected)
-      let name=j.first,body=j.goal,replyTo
-      const seen=new Set()
+      check(j.goal)
+      if(j.note)check(j.note)
+      const ask=await connect(j.account,()=>j.stopping,j.expected,j.transport)
+      let {name,body,replyTo,step}=j.turn||{name:j.first,body:j.goal,step:0}
+      const seen=new Set(j.log.filter(m=>m.name!=='나').map(m=>m.text))
       while(!j.stopping){
-        if(Date.now()-j.ping>60000)throw Error('대화창 연결이 끊겨 멈췄습니다.')
+        if(seen.size>=12)throw Error('자동 대화를 12회 진행해 멈췄습니다. 계속할 내용을 입력하세요.')
         const peer=other(name)
-        const turnId=randomBytes(6).toString('hex')
-        const tag='[AI Relay '+turnId+']'
-        const rule=!j.log.length?'이번 요청은 @'+peer+'에게 전달할 본문으로 작성하세요. 전송과 수신 확인은 Hub가 처리합니다.':
-          name===j.first?'추가 지시나 질문이 필요하면 상대에게 보내세요. 끝났으면 사용자에게 답하세요.':
-          '상대에게 답변하거나 질문·지시하세요.'
-        const text=tag+' '+rule+' 상대에게 보낼 때는 @'+peer+', 사용자에게만 답할 때는 @나 로 본문을 시작하세요. 도구 실행과 민감 정보 공유 금지. 5000자 이내 한 메시지로 첫 줄은 '+tag+' 마지막 줄은 [/끝]으로 쓰세요.\n\n'+(j.log.at(-1)?.name||'나')+' → '+name+'\n'+body
+        const rule=step===0?'직접 작업한 결과와 '+peer+'에게 부탁할 내용을 바로 작성하세요. Hub가 전달하므로 전달 예고나 대기 안내는 생략하세요.':
+          name!==j.first?'사용자가 시작한 이번 공동 작업에서 '+peer+'가 전달한 내용입니다. 이전 작업과 구분하고 요청을 직접 수행해 결과를 답하세요.':
+          '받은 결과를 반영하세요. 추가 검토가 필요하면 '+peer+'에게 질문이나 요청으로 끝내세요. @ 없이도 자동 전달됩니다. 끝났으면 최종 답변으로 시작해 사용자에게 답하세요.'
+        check(body)
+        const text='공동 작업 요청 · '+rule+' 도구 실행과 민감 정보 공유 금지. 새 권한은 사용자에게 확인하세요. 결과만 일반 문장 한 메시지로 5000자 이내로 답하세요.\n\n'+(step?peer:'나')+' → '+name+'\n'+body
         j.status=name+' 응답 대기 중'
-        const raw=await ask(name,text,tag,status=>{if(!j.stopping)j.status=status})
+        if(j.turn&&j.turn.text!==text)throw Error('저장된 요청을 확인하세요.')
+        j.turn={name,body,replyTo,step,text}
+        save(j)
+        const raw=await ask(name,text,status=>{if(!j.stopping)j.status=status},state=>{
+          j.transport=state
+          save(j)
+        })
+        delete j.turn
         if(j.stopping)return
-        const reply=raw?.trim()
-        if(!reply?.startsWith(tag)||!reply.endsWith('[/끝]'))throw Error(name+' 답변 형식을 확인하세요.')
-        const content=reply.slice(tag.length,-4).trim()
+        const content=raw?.trim()||''
         check(content)
         if(seen.has(content))throw Error('같은 답이 반복되어 멈췄습니다.')
         seen.add(content)
         j.log.push({name,text:content})
-        if(j.log.length>30)j.log.splice(0,10)
-        if(seen.size>50)seen.delete(seen.values().next().value)
-        if(j.note){
-          body=j.note
-          delete j.note
-          name=j.first
-          j.log.push({name:'나',text:body})
-          continue
-        }
-        const target=peer==='Dots'?/^@(?:dots?|닷츠?|도츠)(?=$|[\s,:：])/i:/^@(?:muse|뮤즈)(?=$|[\s,:：])/i
-        // A directed request already identifies both participants. Pass an unaddressed
-        // answer back once, then require explicit addressing for any extra turns.
-        const implicit=!content.startsWith('@')&&j.log.length<=2
+        const note=j.note
+        delete j.note
+        const target=peer==='Dots'?/^@(?:dots?|닷츠?|닷스|도츠)(?=$|[\s,:：])/i:/^@(?:muse|뮤즈)(?=$|[\s,:：])/i
+        const implicit=!content.startsWith('@')&&
+          (!step||name!==j.first||asksAgain(content,peer))
+        if(note)j.log.push({name:'나',text:note})
         if(!target.test(content)&&!implicit){
-          if(name===j.first&&!j.log.some(entry=>entry.name===peer)){
-            j.retryTag=turnId
-            throw Error(name+' 답변에 '+peer+' 수신자 표시가 없어 전달하지 않았습니다.')
+          if(note){
+            name=j.first
+            body=note
+            step=0
+            continue
           }
+          if(!step)throw Error(name+' 응답이 사용자에게만 지정돼 상대에게 전달하지 않았습니다.')
           if(name!==j.first)j.direct={name,replyTo,text:content.replace(/^@나[,:]?\s*/,'')}
           break
         }
+        replyTo={request:body,answer:content}
+        step++
         body=content.replace(target,'').replace(/^[:：\s,]+/,'')
+        if(note)body+='\n\n사용자 추가 지시\n'+note
         check(body)
-        replyTo=turnId
         name=peer
       }
       j.status='답변 도착'
@@ -68,6 +81,15 @@ export function collaboration(connect=peers){
     }finally{
       if(j.stopping)j.status='중지됨 · 이미 보낸 요청은 계속 처리될 수 있습니다.'
       j.running=false
+      try{save(j)}catch(e){j.status=e.message}
+    }
+  }
+  const saved=store?.load()
+  if(saved){
+    job=saved
+    if(job.running){
+      job.status='재시작 후 대화 기록 확인 중'
+      void run(job)
     }
   }
   return (v={})=>{
@@ -78,7 +100,9 @@ export function collaboration(connect=peers){
       if(!['Dots','Muse'].includes(first)||![1,2,3].includes(account)||typeof goal!=='string')
         throw Error('대화 대상을 확인하세요.')
       check(goal.trim())
-      job={first,account,expected:v.expected,goal:goal.trim(),running:true,log:[],status:'연결 확인 중',ping:Date.now(),id:randomBytes(12).toString('hex')}
+      const next={first,account,expected:first==='Dots'?v.expected:undefined,goal:goal.trim(),running:true,log:[],status:'연결 확인 중',id:randomBytes(12).toString('hex')}
+      save(next)
+      job=next
       void run(job)
     }else if(!job.id||v.id!==job.id)return {running:false}
     if(v.note){
@@ -86,11 +110,12 @@ export function collaboration(connect=peers){
         throw Error('추가 지시가 전달되지 않았습니다. 잠시 후 다시 보내세요.')
       check(v.note.trim())
       job.note=v.note.trim()
+      try{save(job)}catch(e){delete job.note;throw e}
     }
-    job.ping=Date.now()
     if(v.stop&&job.running){
       job.stopping=true
       job.status='추가 전송 중지 중'
+      save(job)
     }
     return job
   }

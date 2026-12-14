@@ -31,7 +31,7 @@ module.exports = function webAppsPlugin(api) {
       const vals = { APP_DIR: a.cwd || '', HUB_DIR: baseDir };
       for (const st of a.settings || []) vals[st.key] = a.env && a.env[st.key] !== undefined ? a.env[st.key] : st.default;
       const url = String(a.entryUrl).replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (m, k) => (vals[k] !== undefined ? String(vals[k]) : ''));
-      return { id: a.id, label: a.name, icon: '🧩', sub: a.description, url, storeApp: true,
+      return { id: a.id, aiRelay: require('../../relay-app').isUnified(a), label: a.name, icon: '🧩', sub: a.description, url, storeApp: true,
         hint: `${a.name}이(가) 꺼져 있습니다 — Apps에서 시작하세요` };
     }).filter((a) => /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(a.url));
   };
@@ -81,9 +81,22 @@ module.exports = function webAppsPlugin(api) {
   function handlePage(p, url, req, res, send) {
     const am = /^\/app-([a-z0-9-]+)\/([A-Za-z0-9]+)(\/.*)?$/.exec(p);
     if (am) {
-      const ap = allApps().find((x) => x.id === am[1]);
-      if (!ap) { send(res, 404, { error: 'unknown app' }); return true; }
       if (am[2] !== TOKEN || !sameOrigin(req)) { send(res, 401, { error: 'bad token' }); return true; }
+      const apps = allApps();
+      const relay = apps.find(x => x.id === 'ai-relay') || apps.find(x => x.aiRelay);
+      const ap = am[1] === 'ai-relay' ? relay : apps.find(x => x.id === am[1]);
+      if (ap?.aiRelay && am[1] !== 'ai-relay') {
+        res.writeHead(307, { location: `/app-ai-relay/${am[2]}${am[3] || '/'}${url.search}`, 'cache-control': 'no-store' });
+        res.end();
+        return true;
+      }
+      if (!ap && am[1] === 'muse-dots' && relay) {
+        const location = `/app-ai-relay/${am[2]}/muse${am[3] || '/'}${url.search}`;
+        res.writeHead(307, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        res.end();
+        return true;
+      }
+      if (!ap) { send(res, 404, { error: 'unknown app' }); return true; }
       if (!am[3]) { res.writeHead(302, { location: `${p}/${url.search}` }); res.end(); return true; }
       // apps whose page is a local file (e.g. a phone app's llm.html) + a bridge script; the rest goes to ap.url
       if (ap.page && am[3] === '/') {

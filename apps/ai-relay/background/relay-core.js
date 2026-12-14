@@ -354,7 +354,7 @@ class RelayEngine {
   }
 
   async handleDotMessage(msg, { dotId, dotName }) {
-    if (/\[AI Relay [a-f0-9]{12}\]/i.test(msg.text)) return;
+    if (msg.relay || /\[AI Relay [a-f0-9]{12}\]/i.test(msg.text)) return;
     const { dispatches, reads, pickles } = parseHubBlocks(msg.text);
 
     for (const [index,blk] of dispatches.entries()) {

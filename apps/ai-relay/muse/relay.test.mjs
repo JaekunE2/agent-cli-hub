@@ -4,12 +4,12 @@ import {muse} from './muse.mjs'
 import {MuseDriver} from './muse-driver.mjs'
 
 test('Muse 일반 답변은 실제로 같은 질문 다음에 기록된 경우에만 채택',async()=>{
-  const text='[AI Relay 123abc123abc] 질문'
+  const text='질문'
   const driver={status:async()=>({loggedIn:true}),context:async()=>'current',
     chat:async()=>({reply:'수신 확인'}),
     readChat:async()=>({messages:[{role:'user',text},{role:'assistant',text:'수신 확인'}]})}
   const r=await muse(driver,'chat',{text,context:'current'})
-  assert.equal(r.reply,'[AI Relay 123abc123abc]\n수신 확인\n[/끝]')
+  assert.equal(r.reply,'수신 확인')
 })
 
 test('협업 전 대화 변경과 미완성 응답 차단',async()=>{
@@ -45,8 +45,8 @@ test('새 대화 확인은 같은 페이지에서 한 번만 유효',async()=>{
   assert.deepEqual(flags,[true,false,false])
 })
 
-test('늦게 완료된 응답은 현재 요청의 태그와 안정된 대화가 확인될 때만 읽는다',async()=>{
-  const tag='[AI Relay abcdef123456]',text=tag+' 확인',reply=tag+'\n@Dots 안녕\n[/끝]'
+test('늦게 완료된 응답은 현재 요청 원문과 안정된 대화가 확인될 때만 읽는다',async()=>{
+  const text='확인',reply='안녕'
   let sends=0
   const driver={
     status:async()=>({loggedIn:true}),context:async()=>'idle',
@@ -55,4 +55,34 @@ test('늦게 완료된 응답은 현재 요청의 태그와 안정된 대화가 
   }
   assert.equal((await muse(driver,'chat',{text,context:'before'})).reply,reply)
   assert.equal(sends,1)
+})
+test('재시작 후 기록 로딩을 마치고 대화 기준을 잡는다',async()=>{
+  let ready=false
+  const driver={status:async()=>({loggedIn:true}),prepareContext:async()=>{ready=true},
+    context:async()=>ready?'loaded':'empty'}
+  assert.deepEqual(await muse(driver,'context',{}),{context:'loaded'})
+})
+test('이전 기록이 더 로드돼도 동일한 대화는 유지하고 새 발언은 구별한다',async()=>{
+  let count=3,text='검토'
+  const driver={requirePage:async()=>({url:()=>'/chat'}),_isAppOrigin:()=>true,
+    _composerTick:async()=>({text:''}),_readChat:async()=>({threadUrl:'/chat',count,messages:[{role:'assistant',text}]})}
+  const current=()=>MuseDriver.prototype.relayContext.call(driver)
+  const before=await current()
+  count=30
+  assert.equal(await current(),before)
+  text='다른 발언'
+  assert.notEqual(await current(),before)
+})
+test('재시작한 Muse는 직전 기록과 질문이 모두 맞는 완료 답변만 복구한다',async()=>{
+  const pair={previous:'old',messages:[{role:'user',text:'나: 확인'},{role:'assistant',text:'확인 완료'}]}
+  const driver={status:async()=>({loggedIn:true}),context:async()=>'new',recoveryPair:async()=>pair}
+  const get=()=>muse(driver,'recover',{text:'확인',context:'old'})
+  assert.equal((await get()).reply,'확인 완료')
+  pair.previous='other'
+  assert.equal((await get()).contextChanged,true)
+  pair.previous='old'
+  pair.messages[0].text='다른 대화'
+  assert.equal((await get()).contextChanged,true)
+  pair.approval=true
+  assert.equal((await get()).needsApproval,true)
 })

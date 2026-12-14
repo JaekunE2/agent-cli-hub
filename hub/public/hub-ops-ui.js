@@ -784,7 +784,7 @@
     if (window.__dotsFloatMounted || document.getElementById('dotsFloat')) return;
     window.__dotsFloatMounted = true;
     Promise.all([api('/api/dots/status').catch(()=>null),api('/api/apps').catch(()=>null)]).then(([st,apps]) => {
-      const relay = apps?.apps?.some(a=>a.id==='ai-relay');
+      const relay = apps?.apps?.some(a=>a.aiRelay||a.id==='ai-relay');
       const cliReady = !!st?.steps?.[1]?.done;
       const hasAuth = Array.isArray(st?.accounts) && st.accounts.some((a) => a.hasAuth);
       if (!relay && (!cliReady || !hasAuth)) return;
@@ -1020,7 +1020,7 @@
         const target=panes[current];
         if(!target.hasAttribute('src')) target.src={
           dot:'/api/dots/app?float=1&t='+token,
-          muse:relay?'/app-ai-relay/'+token+'/muse/':'/app-muse-dots/'+token+'/',
+          muse:'/app-ai-relay/'+token+'/muse/',
           pickle:'/app-ai-relay/'+token+'/?pickle&compact=1',
           settings:'/app-ai-relay/'+token+'/?settings&compact=1'
         }[current];

@@ -239,7 +239,7 @@ const server = http.createServer(async (req, res) => {
 
 const gatewayServer = createTailscaleGateway({
   hubHost: '127.0.0.1',
-  hubPort: 7777,
+  hubPort: Number(process.env.CCD_PORT)||7777,
   pickleHost: '127.0.0.1',
   picklePort: 7792,
   picklePrefix: '/pickle',

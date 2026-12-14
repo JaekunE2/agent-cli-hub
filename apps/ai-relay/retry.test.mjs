@@ -16,10 +16,10 @@ test('닫힌 번호로 작성된 후속 본문은 새 요청으로 이어지고 
   const browser=await chromium.launch({channel:'chrome',args:['--disable-gpu']})
   t.after(()=>browser.close())
   const page=await browser.newPage(),calls=[]
-  const team=collaboration(async()=>async(name,text,tag)=>{
-    calls.push({name,tag})
+  const team=collaboration(async()=>async(name,text)=>{
+    calls.push({name,text})
     const msg=calls.length===1?'@나 확인':name==='Dots'?'@Muse 검토안':'@나 수신 확인'
-    return tag+'\n'+msg+'\n[/끝]'
+    return msg
   })
   await page.route('**/*',r=>{
     const path=new URL(r.request().url()).pathname
@@ -37,17 +37,44 @@ test('닫힌 번호로 작성된 후속 본문은 새 요청으로 이어지고 
     const row=tag=>'<div class="msg dot" data-relay-tag="'+tag+'"><div class="bubble">@Muse 검토안</div></div>'
     chatFeed.innerHTML=row('123456abcdef')+row('123456abcdef')+'<div class="msg dot">전달 미확인</div>'
     const send=link('Dots',input,()=>1,()=>{},async()=>'a'.repeat(24))
+    window.sendNow=()=>send(false)
     window.go=()=>{input.value='다시해주세요';return send(false)}
-    window.paint=tag=>{chatFeed.innerHTML=row(tag)}
+    window.paint=body=>{
+      chatFeed.innerHTML='<div class="msg user"><div class="bubble"></div></div><div class="msg dot"><div class="bubble">@Muse 검토안</div></div>'
+      chatFeed.querySelector('.bubble').textContent=body
+    }
   })
+  const bar=page.locator('.relay-bar'),input=page.locator('textarea')
+  assert.match(await bar.innerText(),/릴레이 대기/)
+  await input.fill('뮤즈와 이 자료 재구성')
+  assert.equal(await page.evaluate(()=>sendNow()),true)
+  assert.equal(calls.length,0)
+  await bar.getByRole('button',{name:'Dots만'}).click()
+  assert.equal(await page.evaluate(()=>sendNow()),false)
+  await input.fill('뮤즈와 이 자료 재구성 진행')
+  assert.equal(await page.evaluate(()=>sendNow()),true)
+  await bar.getByRole('button',{name:'Muse와 릴레이'}).click()
+  assert.equal(await input.inputValue(),'@Muse 뮤즈와 이 자료 재구성 진행')
+  assert.equal(calls.length,0)
+  await input.fill('검토해줘')
+  assert.match(await bar.innerText(),/일반 채팅 · Dots만/)
+  await bar.getByRole('button',{name:'Muse와 릴레이'}).click()
+  assert.equal(await input.inputValue(),'@Muse 검토해줘')
+  assert.match(await bar.innerText(),/Dots → Muse · 전송 전/)
+  assert.equal(calls.length,0)
   assert.ok(await page.evaluate(()=>go()))
-  const paint=()=>page.evaluate(tag=>paint(tag),calls.at(-1).tag.slice(10,-1))
-  await paint()
-  await page.getByText(/전달되지 않았습니다/).waitFor({timeout:4000})
-  assert.ok(await page.evaluate(()=>go()))
-  await page.evaluate(tag=>paint(tag),calls[1].tag.slice(10,-1))
+  assert.match(await bar.innerText(),/진행 중/)
+  await page.getByText(/사용자에게만 지정돼/).waitFor({timeout:4000})
+  await input.fill('@Muse 검토 요청')
+  await page.evaluate(()=>window.sendNow())
+  await page.evaluate(()=>paint('@Muse 검토 요청'))
   await page.locator('[data-peer=Muse]').waitFor({timeout:4000})
+  assert.match(await bar.innerText(),/답변 도착/)
   assert.deepEqual(calls.map(c=>c.name),['Dots','Dots','Muse'])
-  assert.equal(new Set(calls.map(c=>c.tag)).size,3)
+  for(const c of calls)assert.doesNotMatch(c.text,/AI Relay|번호|끝\]/)
+  await input.fill('계속 고도화해줘')
+  assert.match(await bar.innerText(),/Dots → Muse/)
+  await input.fill('새로운 개인 질문')
+  assert.match(await bar.innerText(),/Dots만/)
   assert.equal(await page.evaluate(()=>go()),false)
 })

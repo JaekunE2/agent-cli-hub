@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {existsSync} from 'node:fs'
@@ -26,12 +27,16 @@ export function session(background,interactive,stored){
     catch{return '작성 중인 내용과 진행 중인 응답을 보호하기 위해 자동 연결을 보류했습니다.'}
     const current=await link()
     if(current.connected||current.opening)return
+    if(active!==background&&await page.evaluate(()=>document.hasFocus()||
+      !!document.querySelector('[role="dialog"],[data-hatch-composer-approval-stack]')||
+      [...document.querySelectorAll('input[type=file]')].some(input=>input.files?.length)))
+      return 'Muse 창에서 작업 중이라 자동 연결을 보류했습니다.'
     await page.reload({waitUntil:'domcontentloaded',timeout:15000})
   })
   return {
     status,
     connection:link,
-    maintain:()=>loggedIn&&active===background&&active.isRunning()?maintain():link(),
+    maintain:()=>loggedIn&&active.isRunning()?maintain():link(),
     async reconnect(){
       if(!active.isRunning())return
       const p=active.page
@@ -48,7 +53,9 @@ export function session(background,interactive,stored){
       active=await interactive()
       if(!active.isRunning())await active.launch()
       await active.page.bringToFront()
-      return active.login(timeout)
+      const result=await active.login(timeout)
+      loggedIn=result.loggedIn
+      return result
     },
     listChats:()=>active.listChats(),
     newChat:()=>active.newChat(),
@@ -62,8 +69,20 @@ export function session(background,interactive,stored){
     },
     visible:()=>active!==background&&active.isRunning(),
     close:()=>background.isRunning()?background.close():undefined,
-    readChat:n=>active.readChat(n),
+    readChat:n=>n===2?active._readChat(2,15000,8000):active.readChat(n),
+    async prepareContext(){
+      // A cold composer can appear several seconds before the transcript.
+      await active.waitForComposer()
+      await active._waitBaseline(active.page,{evaluateCalls:0})
+    },
     context:()=>active.relayContext(),
+    async recoveryPair(){
+      const {threadUrl,messages}=await active._readChat(5,40000,8000)
+      const before=[active._statusCache?.viewerId,threadUrl,messages.slice(0,-2)]
+      const previous=createHash('sha256').update(JSON.stringify(before)).digest('hex')
+      const approval=await active.page.locator('[data-hatch-composer-approval-stack]').first().isVisible()
+      return {previous,approval,messages:messages.slice(-2)}
+    },
     chat:(text,opts)=>active.chat(text,opts)
   }
 }

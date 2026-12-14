@@ -1,5 +1,5 @@
 [
-[1151,0,"  async relayContext() {","    const page = await this.requirePage()","    const tick = await this._composerTick(page, { evaluateCalls: 0 })","    if (tick.text.trim() || tick.stop || !this._isAppOrigin(page.url())) throw Error()","    const snapshot = [this._statusCache?.viewerId, await this._readChat(3)]","    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')","  }",""],
+[1151,0,"  async relayContext() {","    const page = await this.requirePage()","    const tick = await this._composerTick(page, { evaluateCalls: 0 })","    if (tick.text.trim() || tick.stop || !this._isAppOrigin(page.url())) throw Error()","    const {threadUrl,messages} = await this._readChat(3, 24000, 8000)","    const snapshot = [this._statusCache?.viewerId, threadUrl, messages]","    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')","  }",""],
 [1115,0,"    this.freshPage = null"],
 [857,0,"          if (hasAnchor && txt) {","            if (timings.first_text === undefined) mark('first_text')","            onPreview?.(txt)","          }"],
 [832,1,"      const hasAnchor = typeof snap.anchoredIndex === 'number' && snap.anchoredIndex >= before"],

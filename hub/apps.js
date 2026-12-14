@@ -879,6 +879,7 @@ module.exports = function appsModule(deps = {}) {
     const status = appBusy(app.id) ? 'running' : (latestRun?.status === 'error' ? 'error' : 'idle');
     return {
       ...app,
+      ...(require('./relay-app').isUnified(app) ? { aiRelay: true } : {}),
       viewUrl: app.entryUrl ? applyTemplate(app.entryUrl, { ...settingValues(app), ...(app.env || {}) }) : '',
       pluginState: app.hubPlugin ? pluginState(app) : null,
       status,

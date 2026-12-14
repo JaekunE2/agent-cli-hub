@@ -1,5 +1,11 @@
 import {setTimeout as delay} from 'node:timers/promises'
 
+function matches([sent,answer],text){
+  if(sent?.role!=='user'||answer?.role!=='assistant'||!answer.text||sent.truncated||answer.truncated)return false
+  const normal=s=>s.replace(/\s+/g,' ').trim()
+  return normal(sent.text.replace(/^(?:나|You|User message)\s*[:：]\s*/i,''))===normal(text)
+}
+
 export async function muse(driver,action,{text,file,index,title,context},events={}){
   const {loggedIn}=action==='login'?await driver.login(300000):await driver.status()
   if(!loggedIn)return {ready:false}
@@ -16,11 +22,26 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     if(notice)return {ready:true,...status,notice}
     return {ready:true,...await link()}
   }
-  if(action==='chat'||action==='context'){
+  if(action==='chat'||action==='context'||action==='recover'){
     const state=await ensure()
     if(state.connected===false)return {ready:true,...state}
   }
-  if(action==='context')return {context:await driver.context()}
+  if(action==='context'){
+    await driver.prepareContext?.()
+    return {context:await driver.context()}
+  }
+  if(action==='recover'){
+    if(!context||!text||!driver.recoveryPair)throw Error()
+    const current=await driver.context().catch(()=>null)
+    if(!current||current===context)return {pending:true}
+    const {previous,approval,messages}=await driver.recoveryPair()
+    if(approval)return {needsApproval:true}
+    if(messages.at(-1)?.role==='user')return {pending:true}
+    if(previous!==context||!matches(messages,text))return {contextChanged:true}
+    await delay(800)
+    if(current!==await driver.context().catch(()=>null))return {pending:true}
+    return {context:current,reply:messages[1].text.trim()}
+  }
   if(action==='list') return {chats:(await driver.listChats()).chats}
   if(action==='new'){
     if(!(await driver.newChat()).fresh) return {error:'새 대화를 확인하지 못했습니다. Chrome에서 확인하세요.'}
@@ -61,12 +82,13 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     files.push({name,buffer,mimeType:'application/octet-stream'})
   }
   const beforeFill=context===undefined?undefined:async()=>{
-    if(!context||await driver.context()!==context)throw Error()
+    if(!context||await driver.context()!==context)throw Object.assign(Error(),{contextChanged:true})
   }
   const r=await driver.chat(text.trim(),{files,...events,beforeFill:async()=>{
     if((await driver.connection?.())?.connected===false)throw Error('Muse 연결 끊김')
     await beforeFill?.()
   }}).catch(async error=>{
+    if(error.contextChanged)throw error
     if(!error.dispatched&&(await driver.connection?.())?.connected===false)return {offline:true}
     throw error
   })
@@ -80,24 +102,17 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   if(r.timedOut)return {error:'Muse 답변 대기 시간이 지났습니다. 다시 보내기 전에 새로고침으로 대화를 확인하세요.',timedOut:true}
   if(r.error||!r.reply) throw Error()
   if(!context)return {reply:r.reply,timings:r.timings}
-  const tag=text.match(/^\[AI Relay [a-f0-9]{12}\]/)?.[0]
-  const complete=value=>tag&&value?.trim().startsWith(tag)&&value.trim().endsWith('[/끝]')
-  if(!r.settledWhileStreaming&&(!tag||complete(r.reply))){
-    try{return {reply:r.reply,timings:r.timings,context:await driver.context()}}catch{}
-  }
-  if(!tag)throw Error()
+  if(!driver.readChat)throw Error()
   // Read the same completed turn after a late UI update. Never re-submit a prompt.
   for(let i=0;i<8;i++){
-    await delay(400)
+    if(i||r.settledWhileStreaming)await delay(400)
     const current=await driver.context().catch(()=>null)
     if(!current)continue
     const {messages}=await driver.readChat(2)
     const [sent,answer]=messages.slice(-2)
-    if(sent?.role!=='user'||!sent.text.includes(tag)||answer?.role!=='assistant')continue
-    const plain=!r.settledWhileStreaming&&!/\[AI Relay |\[\/끝\]/i.test(r.reply)&&answer.text.trim()===r.reply.trim()
-    if(!plain&&!complete(answer.text))continue
+    if(!matches([sent,answer],text))continue
     if(current===await driver.context().catch(()=>null))
-      return {reply:plain?tag+'\n'+answer.text.trim()+'\n[/끝]':answer.text.trim(),timings:r.timings,context:current}
+      return {reply:answer.text.trim(),timings:r.timings,context:current}
   }
   throw Error()
 }
