@@ -25,11 +25,19 @@ export async function watchTurn(page,sel,prompt){
     return current
   }
   // A local bubble can appear even if the provider rejects the request.
+  const failures=new Map()
   const response=r=>{
     if(r.status()<400||r.request().method()!=='POST')return
     const url=new URL(r.url())
     if(url.origin!==new URL(page.url()).origin||!url.pathname.startsWith('/api/'))return
     if(r.request().postData()?.includes(JSON.stringify(prompt)))check.rejected=r.status()
+    // Streaming retries can omit the prompt. Report a degraded service,
+    // never claim that this specific message was rejected.
+    if(r.status()>=500){
+      const count=(failures.get(url.pathname)||0)+1
+      failures.set(url.pathname,count)
+      if(count>=3)check.serviceError=r.status()
+    }
   }
   page.on('response',response)
   check.dispose=()=>page.off('response',response)

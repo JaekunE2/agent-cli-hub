@@ -8,12 +8,18 @@ import {EventEmitter} from 'node:events'
 test('현재 메시지와 일치하는 서비스 거절만 인식하고 감시를 해제한다',async()=>{
   const page=Object.assign(new EventEmitter(),{evaluate:async()=>null,url:()=>'https://muse.ai/'})
   const watch=await watchTurn(page,SELECTORS,'테스트')
-  const reject=(host,text)=>page.emit('response',{
-    status:()=>429,url:()=>host+'/api/chat',
+  const reject=(host,text,status=429)=>page.emit('response',{
+    status:()=>status,url:()=>host+'/api/chat',
     request:()=>({method:()=>'POST',postData:()=>JSON.stringify({text})})
   })
   reject('https://muse.ai','다른 요청')
   reject('https://example.org','테스트')
+  assert.equal(watch.rejected,undefined)
+  reject('https://muse.ai','다른 요청',500)
+  reject('https://muse.ai','다른 요청',500)
+  assert.equal(watch.serviceError,undefined)
+  reject('https://muse.ai','다른 요청',500)
+  assert.equal(watch.serviceError,500)
   assert.equal(watch.rejected,undefined)
   reject('https://muse.ai','테스트')
   assert.equal(watch.rejected,429)
