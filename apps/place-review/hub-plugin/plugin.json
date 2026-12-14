@@ -1,0 +1,21 @@
+{
+  "id": "place-review",
+  "name": "Naver Place Review CLI",
+  "description": "AI가 네이버 MY플레이스 영수증·사진 첨부, 태그 선택, 리뷰 입력 및 등록을 제어하고 결과 스크린샷을 반환합니다.",
+  "apiVersion": 1,
+  "requires": { "ccd": ">=1.0.0" },
+  "cli": "cli.js",
+  "valueFlags": ["url", "out", "receipt", "photos", "tags", "text", "timeout", "visit-date", "visit-time", "rating", "place"],
+  "help": [
+    "  place-review status [--json]                                  로그인·프로필 상태 확인",
+    "  place-review seed-login [--timeout 240]                       최초 1회 네이버 수동 로그인 (--seed)",
+    "  place-review snapshot [--url URL] [--out PATH] [--headed]     현재 MY플레이스 화면·요소·스크린샷 확인",
+    "  place-review upload-receipt --receipt PATH [--url URL]        영수증 첨부 및 인식 결과 확인",
+    "  place-review upload-photos --photos PATH... [--url URL]       음식 사진 첨부",
+    "  place-review select-tags --tags A,B [--url URL]               태그 선택",
+    "  place-review fill-review --text \"...\" [--url URL]             리뷰 텍스트 입력",
+    "  place-review submit [--url URL]                               리뷰 등록 및 완료 스크린샷 반환",
+    "  place-review view-review [--place 매장명] [--out PATH]        작성된 내 리뷰 카드 캡처",
+    "  place-review run-flow [--receipt P] [--photos P...] [--tags A,B] [--text \"...\"] [--submit] [--url URL]"
+  ]
+}
