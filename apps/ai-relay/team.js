@@ -46,7 +46,8 @@ export function link(first,input,target,refresh,identify){
       status.textContent=job.note?'다음 답변 뒤 추가 지시 전달 예정':job.status||''
       if(job.direct){
         const detail=document.createElement('details'),title=document.createElement('summary')
-        title.textContent=job.direct.name+'의 직접 답변 보기'
+        title.textContent=job.direct.name+' 답변 도착'
+        detail.open=true
         detail.append(title,job.direct.text)
         status.replaceChildren(detail)
       }
@@ -150,6 +151,22 @@ function commonChat(dots,input,peer){
       if(value)root.style.setProperty('--'+prop,value)
     }
     root.style.colorScheme=styles.colorScheme
+  }
+  if(!dots){
+    // Older running Muse servers cache ui.js until the next launch.
+    const log=$('main')
+    const clean=()=>{
+      for(const row of log.querySelectorAll('article.mine')){
+        const value=row.querySelector('span')
+        const match=value?.textContent.match(/^\s*(?:나|You|User message)[:：]\s*\[AI Relay [a-f0-9]{12}\][^\n]*\n+(나|Dots) → Muse\r?\n+([\s\S]*)$/)
+        if(match){
+          row.querySelector('b').textContent=match[1]
+          value.textContent=match[2]
+        }
+      }
+    }
+    clean()
+    new MutationObserver(clean).observe(log,{childList:true})
   }
   const toolbar=dots?$('.topbar'):$('header')
   const refresh=$(dots?'#btnRefresh':'#history')

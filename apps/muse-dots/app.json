@@ -1,5 +1,5 @@
 {
-  "id":"muse-dots","name":"Muse","version":"0.2.1",
+  "id":"muse-dots","name":"Muse","version":"0.2.2",
   "description":"전용 Chrome 프로필로 Muse 웹에 로그인하고 대화합니다. 비공식 연동입니다.",
   "usage":"최초 준비 후 앱 시작을 실행하고 Chrome 로그인을 선택하세요.",
   "type":"url","sidebar":true,"entryUrl":"http://127.0.0.1:4791/",

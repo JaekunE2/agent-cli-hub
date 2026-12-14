@@ -22,7 +22,7 @@ function append(role,text){
   const item=document.createElement('article')
   if(role==='user') item.className='mine'
   const title=document.createElement('b')
-  const relay=role==='user'&&text.match(/^\[AI Relay [a-f0-9]{12}\].*?\n\n(나|Dots) → Muse\n([\s\S]*)$/)
+  const relay=role==='user'&&text.match(/^\s*(?:(?:나|You|User message)[:：]\s*)?\[AI Relay [a-f0-9]{12}\][^\n]*\n+(나|Dots) → Muse\r?\n+([\s\S]*)$/)
   if(relay)text=relay[2]
   if(role==='assistant'&&/^\[AI Relay [a-f0-9]{12}\]/.test(text))
     text=text.replace(/^\[AI Relay [a-f0-9]{12}\]\s*/,'').replace(/\s*\[\/끝\]$/,'').replace(/^@나[,:]?\s*/,'')

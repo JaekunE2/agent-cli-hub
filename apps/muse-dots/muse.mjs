@@ -48,6 +48,23 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   const r=await driver.chat(text.trim(),{files,...events,beforeFill})
   if(r.needsApproval) return {error:'Chrome에서 승인 요청을 확인하세요.'}
   if(r.error||r.timedOut||!r.reply) throw Error()
-  if(context&&r.settledWhileStreaming)throw Error()
-  return {reply:r.reply,timings:r.timings,context:context?await driver.context():undefined}
+  if(!context)return {reply:r.reply,timings:r.timings}
+  const tag=text.match(/^\[AI Relay [a-f0-9]{12}\]/)?.[0]
+  const complete=value=>tag&&value?.trim().startsWith(tag)&&value.trim().endsWith('[/끝]')
+  if(!r.settledWhileStreaming&&(!tag||complete(r.reply))){
+    try{return {reply:r.reply,timings:r.timings,context:await driver.context()}}catch{}
+  }
+  if(!tag)throw Error()
+  // Read the same completed turn after a late UI update. Never re-submit a prompt.
+  for(let i=0;i<8;i++){
+    await delay(400)
+    const current=await driver.context().catch(()=>null)
+    if(!current)continue
+    const {messages}=await driver.readChat(2)
+    const [sent,answer]=messages.slice(-2)
+    if(sent?.role!=='user'||!sent.text.includes(tag)||answer?.role!=='assistant'||!complete(answer.text))continue
+    if(current===await driver.context().catch(()=>null))
+      return {reply:answer.text.trim(),timings:r.timings,context:current}
+  }
+  throw Error()
 }

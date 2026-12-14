@@ -1,5 +1,5 @@
 {
-  "id":"ai-relay","name":"AI Relay","version":"1.0.0",
+  "id":"ai-relay","name":"AI Relay","version":"1.0.1",
   "description":"닷·Muse·피클을 한 창에서 호출하고 닷과 Muse의 원격 접속 범위를 관리합니다.",
   "usage":"앱 시작 후 비서와 접속 범위를 선택하고 연결 테스트를 거쳐 적용하세요.",
   "type":"url","sidebar":true,"entryUrl":"http://127.0.0.1:4792/","healthPath":"/health",

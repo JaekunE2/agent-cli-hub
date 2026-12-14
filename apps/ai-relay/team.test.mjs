@@ -67,3 +67,24 @@ test('Dots 계정과 사용자 개입 확인, 과거 답변 제외',async()=>{
     else await assert.rejects(r)
   }
 })
+
+test('Muse에서 닷으로 한 번 전달하며 닷 대화에 실제로 추가된 뒤 수신으로 표시한다',async()=>{
+  const messages=[],status=[]
+  let sent=0
+  const team=collaboration(async(account,stop,key)=>{
+    const ask=await peers(account,stop,key,async(name,action,c,text)=>{
+      if(action==='history')return {messages,relayKey:'K'}
+      if(action==='context')return {context:'C'}
+      const tag=text.slice(0,text.indexOf(']')+1)
+      if(name==='muse')return {context:'D',reply:answer(tag,'@Dots 안녕이라고 인사해 줘')}
+      sent++
+      messages.push({id:'1',from:'user',text},{id:'2',from:'dot',text:answer(tag,'@나 안녕')})
+    },tick)
+    return (name,text,tag,progress)=>ask(name,text,tag,s=>{status.push(s);progress(s)})
+  })
+  const job=team({...start,goal:'@Dots 인사해 줘'})
+  for(let i=0;i<7&&job.running;i++)await tick()
+  assert.equal(sent,1)
+  assert.equal(job.direct.name,'Dots')
+  assert.equal(status.at(-1),'Dots 수신 확인 · 답변 대기 중')
+})

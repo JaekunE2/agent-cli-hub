@@ -15,17 +15,20 @@ export async function peers(account,stopped,expected,call=raw,pause=delay){
       throw Error('Dots 계정 또는 대화가 변경됐습니다.')
     return next.messages.filter(m=>!seen.has(m.id))
   }
-  return async(name,text,tag)=>{
+  return async(name,text,tag,progress=()=>{})=>{
     if(name==='Muse'){
       if(stopped())return
-      const r=await call('muse','send',{account,context},text)
+      const r=await call('muse','send',{account,context},text).catch(()=>{throw Error('Muse 응답 완료 확인 실패 · 다음 전송 중단')})
       if(!r.context||!r.reply)throw Error('Muse 대화와 승인 요청을 확인하세요.')
       context=r.context
       return r.reply
     }
-    if((await changes()).length)throw Error('Dots에 다른 메시지가 도착했습니다.')
+    progress('Dots 대화 확인 중')
+    if((await changes()).length)throw Error('Dots에 다른 메시지가 도착해 전달을 멈췄습니다.')
     if(stopped())return
-    await call('dots','send',{relayKey:dots.relayKey},text)
+    progress('Dots 전송 중')
+    await call('dots','send',{relayKey:dots.relayKey},text).catch(()=>{throw Error('Dots 전송 결과 불명 · 대화 기록을 먼저 확인하세요.')})
+    progress('Dots 수신 확인 중')
     const until=Date.now()+240000
     while(!stopped()&&Date.now()<until){
       await pause(1500)
@@ -34,6 +37,7 @@ export async function peers(account,stopped,expected,call=raw,pause=delay){
       const own=batch.filter(m=>m.from==='user')
       if(own.length>1||own.some(m=>m.text.replaceAll('\r\n','\n')!==text.replaceAll('\r\n','\n')))
         throw Error('Dots에서 다른 입력을 감지했습니다.')
+      if(own.length)progress('Dots 수신 확인 · 답변 대기 중')
       const replies=batch.filter(m=>m.from==='dot'&&m.text.includes(tag))
       if(own.length&&replies.length===1&&replies[0].text.trim().endsWith('[/끝]')){
         for(const m of batch)seen.add(m.id)

@@ -35,3 +35,15 @@ test('새 대화 확인은 같은 페이지에서 한 번만 유효',async()=>{
   await assert.rejects(d._runBody('test'),/before typing/)
   assert.deepEqual(flags,[true,false,false])
 })
+
+test('늦게 완료된 응답은 현재 요청의 태그와 안정된 대화가 확인될 때만 읽는다',async()=>{
+  const tag='[AI Relay abcdef123456]',text=tag+' 확인',reply=tag+'\n@Dots 안녕\n[/끝]'
+  let sends=0
+  const driver={
+    status:async()=>({loggedIn:true}),context:async()=>'idle',
+    chat:async()=>{sends++;return {reply:'일부',settledWhileStreaming:true}},
+    readChat:async()=>({messages:[{role:'user',text:'나:\n'+text},{role:'assistant',text:reply}]})
+  }
+  assert.equal((await muse(driver,'chat',{text,context:'before'})).reply,reply)
+  assert.equal(sends,1)
+})
