@@ -113,9 +113,15 @@ module.exports = function activity(hub, fetcher) {
     return view();
   }
   function attention() {
-    const list = [...data.inbox,...data.issues].filter(row => row.unread).sort((a,b) => b.at - a.at);
-    return list.length ? [{ kind:'chbook', id:'inbox', event:list[0].id, at:list[0].at,
-      title:'CHBook', reason:'확인할 활동 ' + list.length + '건' }] : [];
+    const inbox = data.inbox.filter(row => row.unread).sort((a,b) => b.at - a.at);
+    const issues = data.issues.filter(row => row.unread && !row.recoveredAt && !row.resolved);
+    const alerts = [];
+    if (inbox.length) alerts.push({ kind:'chbook', id:'inbox', event:inbox[0].id, at:inbox[0].at,
+      title:'CHBook', reason:'확인할 활동 ' + inbox.length + '건' });
+    // Rows are prepended when an incident opens. Retries must not change its alert identity.
+    if (issues.length) alerts.push({ kind:'hub-issue', id:'local', event:issues[0].id, at:issues[0].openedAt,
+      title:'허브 로컬 오류', reason:issues[0].label + ' · ' + issues[0].reason + (issues.length > 1 ? ' 외 ' + (issues.length-1) + '건' : '') });
+    return alerts;
   }
   async function poll() {
     if (data.options.receive || data.options.share) await sync();

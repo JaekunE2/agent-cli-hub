@@ -34,13 +34,17 @@ module.exports = (hub, activity) => {
     activity.record({ kind:'app',target:run.appId + '/' + run.actionId,occurrence:run.runId,
       failed:run.status === 'error',code:run.reason || run.exitCode });
   }
-  let last, misses=0, offlineRun;
+  let last, misses=0, offlineRun, connectionError=false;
   async function inspectRelay(read=require('./dots-relay-proxy')) {
     if (!hub.appsMod) return;
     const s = await read(hub,'/status','GET',{}).catch(()=>null);
     const latest=hub.appsMod().latestRun?.('dots-relay');
     const stopped=latest?.actionId==='stop' && latest.status==='ok';
     const offline=!s || s.offline;
+    // A relay can still report the previous Hub outage during the first startup check.
+    const transient = !offline && !s.paused && !!s.connection?.at && !!s.connection.error;
+    const confirm = transient && !connectionError;
+    connectionError = transient;
     const runId=s?.offline && latest?.status==='ok' && latest.actionId==='start' ? latest.runId : null;
     const repeated=runId && offlineRun===runId;
     offlineRun=runId;
@@ -49,6 +53,7 @@ module.exports = (hub, activity) => {
     } else misses=0;
     if (s?.paused || !offline && !s.connection?.at) return;
     const stalled=!offline && Date.now()-s.connection.at>90000;
+    if (confirm && !stalled && !s.threads?.some(t=>t.state==='paused_delivery')) return;
     const failed=offline ? !stopped : Boolean(stalled || s.connection.error || s.threads?.some(t=>t.state==='paused_delivery'));
     if (repeated) {
       try { await hub.dotsRecovery?.recover(latest); }

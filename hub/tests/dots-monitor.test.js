@@ -2,6 +2,23 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const diagnose=require('../dots-diagnostics');
 
+test('one transient connection error is quiet but persistent failure and recovery are recorded',async()=>{
+  const records=[];
+  const monitor=require('../chbook-monitor')({appsMod:()=>({})},{record:r=>records.push(r)});
+  const tick=error=>monitor.inspectRelay(async()=>({connection:{at:Date.now(),error}}));
+  await tick('startup');
+  assert.equal(records.length,0);
+  await tick('');
+  await tick('failed');
+  assert.equal(records.some(r=>r.failed),false);
+  await tick('failed');
+  await tick('failed');
+  await tick('');
+  assert.deepEqual(records.map(r=>r.failed),[false,true,false]);
+  await monitor.inspectRelay(async()=>({connection:{at:Date.now(),error:'failed'},threads:[{state:'paused_delivery'}]}));
+  assert.equal(records.at(-1).failed,true);
+});
+
 test('relay monitor detects a vanished process after two checks and respects stop',async()=>{
   const run={runId:'a',status:'ok',actionId:'start'};
   const records=[];

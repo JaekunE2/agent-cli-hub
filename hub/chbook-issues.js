@@ -24,7 +24,7 @@ function recordIssue(data, event) {
   if (failed) row.count++;
   else row.recoveredAt = Date.now();
   row.at = Date.now();
-  row.unread = !!failed;
+  if (!failed || row.count === 1) row.unread = !!failed;
   return row;
 }
 

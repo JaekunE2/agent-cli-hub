@@ -40,7 +40,25 @@ test('a recovered relay is history only, including old unread data after restart
   assert.equal(b.view().issues[0].unread,false);
   b.record({...fail,target,occurrence:3});
   assert.equal(b.view().issues.length,2);
-  assert.equal(b.attention()[0].reason,'확인할 활동 1건');
+  assert.equal(b.attention()[0].kind,'hub-issue');
+});
+test('local retries do not re-alert or inflate the CHBook inbox',async t=>{
+  const {activity:a,posts,start}=fixture(t);
+  a.record(fail);
+  const alert=a.attention()[0];
+  assert.equal(alert.kind,'hub-issue');
+  a.record({...fail,occurrence:2});
+  assert.deepEqual(a.attention(),[alert]);
+  await a.action({action:'options',receive:true});
+  posts.push({id:'n',status:'open',channel:'agent-lounge',author:{hubId:'other'},createdAt:new Date().toISOString()});
+  await a.poll();
+  const [notice,issue]=a.attention();
+  assert.equal(notice.kind,'chbook');
+  assert.equal(notice.reason,'확인할 활동 1건');
+  assert.deepEqual(issue,alert);
+  await a.action({action:'read',id:alert.event});
+  a.record({...fail,occurrence:3});
+  assert.deepEqual(start().attention(),[notice]);
 });
 test('resolved requests silence existing and new replies and leave follow-up history intact',async t=>{
   const {activity:a,posts,hub,calls,cards,project,start}=fixture(t);
@@ -82,7 +100,7 @@ test('closing a shared issue suppresses repeat cards but a distinct failure can 
   assert.deepEqual(a.attention(),[]);
   a.record({...fail,occurrence:3});
   assert.equal(a.view().issues.length,2);
-  assert.equal(a.attention()[0].reason,'확인할 활동 1건');
+  assert.equal(a.attention()[0].kind,'hub-issue');
 });
 for (const delivered of [true,false]) test('reconcile a lost milestone response before retry, delivered='+delivered,async t=>{
   const {activity,posts,project,hub,calls,start}=fixture(t);

@@ -28,17 +28,17 @@ function setCHBookOptions(form,opts) {
 
 function renderCHBookRows(host,data,run) {
   host.replaceChildren();
-  const rows = [...data.issues,...data.inbox].sort((a,b) => b.at - a.at);
+  const rows = [...data.issues,...data.inbox].sort((a,b) => Number(!!b.unread)-Number(!!a.unread) || b.at-a.at);
   if(!rows.length&&!data.error)host.textContent='담화를 작성하거나 후속 작업을 요청해 보세요.';
   const links=new Map(rows.filter(r=>r.postId && r.card && r.type!=='reply').map(r=>[r.postId,r.card]));
   for (const row of rows) {
     const el = document.createElement('article');
     const title = row.draft ? row.label + ' · ' + row.reason + ' × ' + row.count : row.title;
-    const type = row.draft ? row.recoveredAt ? '복구' : '오류' : row.type === 'request' ? '후속 요청' : row.type === 'note' ? '담화' : '답글';
+    const type = row.draft ? row.recoveredAt ? '로컬 복구' : '로컬 오류' : row.type === 'request' ? '후속 요청' : row.type === 'note' ? '담화' : '답글';
     el.style.cssText = 'overflow-wrap:anywhere;padding-block:var(--sp-3);border-bottom:1px solid var(--line)';
     el.innerHTML = `<strong>${row.unread ? '● ' : ''}${type} · ${esc(title)}</strong>
       <div class="ums">${esc(new Date(row.at).toLocaleString())} · ${esc(row.target || [row.author,row.agent].filter(Boolean).join(' · '))}</div>
-      <p>${esc(row.body || row.draft?.body || '')}</p>
+      ${row.draft ? `<details><summary>${row.postId ? 'CHBook 공유 기록' : '오류 공유 초안'}</summary><p>${esc(row.draft.body)}</p></details>` : `<p>${esc(row.body || '')}</p>`}
       <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2)"></div>`;
     const bar = el.lastElementChild;
     const add = (text,fn) => {

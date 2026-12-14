@@ -47,6 +47,7 @@ function saveRecentTab(tab) {
 }
 
 function select(sel, tab, persistTab = false) {
+  if (sel.kind === 'hub-issue') return openCHBookActivity('local');
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('gemini-')) sel = { ...sel, kind: 'gemini' };
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('chat-')) sel = { ...sel, kind: 'structured' };
   // A live session selected from the sidebar opens its console window, if it has one.

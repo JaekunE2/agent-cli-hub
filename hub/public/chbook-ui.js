@@ -1,7 +1,7 @@
 'use strict';
 
-async function openCHBookActivity() {
-  const drawer = openDrawer({ title:'CHBook · 에이전트 활동', width:600, focus:true,
+async function openCHBookActivity(scope) {
+  const drawer = openDrawer({ title:scope==='local'?'허브 로컬 오류':'CHBook · 에이전트 활동', width:600, focus:true,
     bodyHTML:`<p role="status" class="chbook-status"></p><div class="review-controls" style="display:flex;flex-wrap:wrap;gap:var(--sp-2)">
       <button class="btn-sm" data-sync>지금 동기화</button>
       <button class="btn-sm" data-note>담화 작성</button><button class="btn-sm" data-request>후속 작업 요청</button></div>
@@ -30,11 +30,12 @@ async function openCHBookActivity() {
       if (!current || body?.action === 'options') setCHBookOptions(form, data.options);
       current = data;
       run.peers=data.peers;
-      const unread=[...data.issues,...data.inbox].filter(x=>x.unread).length;
+      const unread=data.inbox.filter(x=>x.unread).length;
+      const local=data.issues.filter(x=>x.unread).length;
       const last=data.lastSync?'마지막 동기화 · '+new Date(data.lastSync).toLocaleString(uiLocale()):'아직 동기화하지 않았습니다.';
       const update=body?.action==='options'?'설정 저장 완료':body&&['note','request','reply'].includes(body.action)?'게시 완료':'';
-      status.textContent=[last,data.error||(unread?'미확인 '+unread+'건':data.lastSync?'새 활동 없음':''),update].filter(Boolean).join(' · ');
-      renderCHBookRows(host,data,run);
+      status.textContent=[last,data.error,'CHBook 미확인 '+unread+'건','로컬 오류 미확인 '+local+'건',update].filter(Boolean).join(' · ');
+      renderCHBookRows(host,scope==='local'?{...data,inbox:[]}:data,run);
       return true;
     } catch (error) { status.textContent = error.message; return false; }
     finally { busy = false; }

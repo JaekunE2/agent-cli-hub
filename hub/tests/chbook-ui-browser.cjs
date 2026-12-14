@@ -64,6 +64,17 @@ const assert = require('node:assert/strict');
     assert.equal(await page.inputValue('.chbook-compose textarea'),'검토할 사항');
     assert.equal(calls.length,3);
 
+    data.issues.push({id:'local',at:Date.now(),label:'앱 실행',reason:'APP_FAILED',count:1,unread:true,draft:{body:'draft'}});
+    const local=await browser.newPage();
+    local.setDefaultTimeout(4000);
+    await local.goto(app.url);
+    await local.evaluate(()=>select({kind:'hub-issue',id:'local'}));
+    await local.locator('[data-inbox] article').first().waitFor();
+    assert.equal(await local.locator('[data-inbox] article').count(),1);
+    assert.match(await local.locator('.chbook-status').textContent(),/CHBook 미확인 0건.*로컬 오류 미확인 1건/);
+    assert.equal(await local.locator('[data-inbox] details[open]').count(),0);
+    assert.equal(calls.length,3);
+
     console.log('PASS');
   } finally {await browser.close(); await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
