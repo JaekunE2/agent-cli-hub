@@ -29,6 +29,14 @@ const MIME = {
 const kindOf = (p) => (KIND.find(([re]) => re.test(p)) || [null, 'file'])[1];
 const REVIEW_ELEMENT_BRIDGE = `<script data-hub-review-element>
 if (parent !== window) {
+  if (new URLSearchParams(location.search).has('hub_menu')) {
+    document.addEventListener('contextmenu', e => {
+      if (e.defaultPrevented || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
+      e.preventDefault();
+      parent.postMessage({ type: 'hub-preview-menu', x: e.clientX, y: e.clientY }, '*');
+    });
+    document.addEventListener('pointerdown', () => parent.postMessage({ type: 'hub-preview-dismiss' }, '*'));
+  }
   let target, pending = 0;
   const report = () => {
     pending = 0;

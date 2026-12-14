@@ -1091,7 +1091,24 @@ function closeArtifactContextMenu() {
   activeArtCtxMenu.el.remove();
   activeArtCtxMenu = null;
 }
-function openArtifactContextMenu(x, y, entries) {
+// Sandboxed HTML has an opaque origin. Match its window and let the parent
+// choose the artifact and actions, never the embedded document.
+window.addEventListener('message', e => {
+  const info = e.data;
+  if (!['hub-preview-menu', 'hub-preview-dismiss'].includes(info?.type)) return;
+  const frame = [...document.querySelectorAll('.artifact-html-surface iframe')].find(f => f.contentWindow === e.source);
+  if (!frame || frame.closest('[inert]') || !frame.getClientRects().length) return;
+  if (info.type === 'hub-preview-dismiss') return closeArtifactContextMenu();
+  const { x, y } = info;
+  if (![x, y].every(Number.isFinite) || x < 0 || y < 0 || x > frame.clientWidth || y > frame.clientHeight) return;
+  const rect = frame.getBoundingClientRect();
+  frame.dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true, cancelable: true, button: 2,
+    clientX: rect.left + x * rect.width / frame.offsetWidth,
+    clientY: rect.top + y * rect.height / frame.offsetHeight,
+  }));
+});
+function openArtifactContextMenu(x, y, entries, host = document.body) {
   closeArtifactContextMenu();
   const menu = document.createElement('div');
   menu.className = 'art-ctx-menu';
@@ -1099,7 +1116,7 @@ function openArtifactContextMenu(x, y, entries) {
   menu.innerHTML = entries.map((entry, idx) => (entry.divider
     ? '<div class="art-ctx-sep" role="separator"></div>'
     : `<button type="button" class="art-ctx-item${entry.danger ? ' danger' : ''}" role="menuitem" data-ctx-idx="${idx}">${entry.icon ? `<span class="art-ctx-ico">${entry.icon}</span>` : ''}<span>${esc(entry.label)}</span></button>`)).join('');
-  document.body.appendChild(menu);
+  host.appendChild(menu);
   const rect = menu.getBoundingClientRect();
   const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
@@ -1136,7 +1153,7 @@ function openArtifactContextMenu(x, y, entries) {
   };
   menu.querySelector('.art-ctx-item')?.focus();
 }
-function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, onPreview = null, onHide = null } = {}) {
+function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, dialog = null, onPreview = null, onHide = null } = {}) {
   const filePath = item.abs || item.path || '';
   const url = itemUrl || (sid || termId ? artUrl(sid, item.path, termId) : '');
   const canNative = !!(sid || termId) && !!filePath;
@@ -1152,13 +1169,19 @@ function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = ''
       a.click();
       a.remove();
     } }] : []),
-    ...(filePath ? [{ label: '경로 복사', icon: ICO.copy || '', action: () => copy(filePath) }] : []),
+    ...(filePath ? [{ label: '경로 복사', icon: ICO.copy || '', action: () => copyText(filePath) }] : []),
     { divider: true },
-    { label: 'Google Drive에 업로드', icon: ICO.upload || '', action: () => uploadArtifactToDrive(item, { sid, termId }) },
-    ...(filePath ? [{ label: '세션에 보내기', icon: ICO.arrowUpRight || '', action: () => sendPathDialog(filePath) }] : []),
-    ...(target ? [{ label: '이 결과에 질문', icon: ICO.chat || '', action: () => askArtifactQuestion([item], target) }] : []),
+    { label: 'Google Drive에 업로드', icon: ICO.upload || '', action: () => dialog ? $('#avDrive', dialog).click() : uploadArtifactToDrive(item, { sid, termId }) },
+    ...(filePath ? [{ label: '세션에 보내기', icon: ICO.arrowUpRight || '', action: () => dialog ? $('#avSend', dialog).click() : sendPathDialog(filePath) }] : []),
+    ...(target ? [{ label: '이 결과에 질문', icon: ICO.chat || '', action: () => dialog ? $('[data-av-ask]', dialog).click() : askArtifactQuestion([item], target) }] : []),
     ...(onHide ? [{ divider: true }, { label: '목록에서 숨기기', icon: ICO.close || '', danger: true, action: onHide }] : []),
   ];
+}
+function artifactPreviewUrl(url) {
+  const preview = new URL(url, location.href);
+  preview.searchParams.set('hub_menu', '1');
+  if (window.isTauriHost?.()) preview.searchParams.set('hub_ext', '1');
+  return preview.href;
 }
 window.ACH_ARTIFACT_MENU = {
   open: openArtifactContextMenu,
@@ -1677,11 +1700,14 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     (edge === 'start' ? controls.at(-1) : controls[0])?.focus();
   });
   document.body.appendChild(d);
-  d.onclose = () => d.remove();
+  d.onclose = () => {
+    if (d.contains(activeArtCtxMenu?.el || null)) closeArtifactContextMenu();
+    d.remove();
+  };
   box.oncontextmenu = (e) => {
     if (e.target.closest('input, textarea, select')) return;
     e.preventDefault();
-    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target }));
+    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target, dialog: d }), d);
   };
   d.onclick = (e) => {
     if (e.target === d || e.target.closest('#avClose')) d.close();
@@ -1714,7 +1740,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   else if (it.kind === 'audio') body.innerHTML = `<audio controls autoplay src="${url}" style="width:100%"></audio>`;
   else if (it.kind === 'image') body.innerHTML = `<img src="${url}" style="max-width:100%;max-height:74vh;object-fit:contain">`;
   else if (it.kind === 'pdf' || it.kind === 'html') {
-    const frameUrl = it.kind === 'html' && window.isTauriHost?.() ? `${url}${url.includes('?') ? '&' : '?'}hub_ext=1` : url;
+    const frameUrl = it.kind === 'html' ? artifactPreviewUrl(url) : url;
     const frame = `<iframe title="${esc(it.name || base(it.path))}" src="${frameUrl}" style="width:100%;height:74vh;border:0;background:#fff"${it.kind === 'html' ? ' sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"' : ''}></iframe>`;
     body.innerHTML = it.kind === 'html' ? `<div class="artifact-html-surface">${frame}</div>` : frame;
   }

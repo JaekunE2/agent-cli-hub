@@ -285,7 +285,7 @@
     } else if (it.kind === 'image') {
       mountZoomableImage(bodyEl, url, '', it.name || '이미지 미리보기');
     } else if (it.kind === 'html' && mode !== 'source') {
-      const frameUrl = window.isTauriHost?.() ? `${url}${url.includes('?') ? '&' : '?'}hub_ext=1` : url;
+      const frameUrl = window.artifactPreviewUrl(url);
       bodyEl.innerHTML = `<div class="artifact-html-surface"><iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"></iframe></div>`;
     } else if (it.kind === 'pdf') {
       bodyEl.innerHTML = `<iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${url}"></iframe>`;
