@@ -3,13 +3,17 @@
 const progressLabels = {
     sending:'요청 전송 중',running:'작업 진행률',approval:'사용자 승인 대기',waiting:'사용자 답변 대기',
     reconnecting:'연결 복구 중',failed:'작업 실패',stopped:'작업 중단',done:'작업 완료',
-    unverified:'완료 확인 필요','no-report':'진행률 정보 없음',
+    answered:'응답 완료',unverified:'완료 확인 필요','no-report':'진행률 정보 없음',
 };
+// A final reply can end the turn without certifying 100% task completion.
+function progressDisplayStatus(row) {
+  return row?.status==='unverified' && row.reason==='report' ? 'answered' : row?.status;
+}
 function progressSummary(data,offline) {
   const row=data.recent?.find(item=>item.requestId===data.currentId);
-  const status=offline && !row?.endedAt ? 'reconnecting' : row?.status;
+  const status=offline && !row?.endedAt ? 'reconnecting' : progressDisplayStatus(row);
   const label=status==='running' && row.confirming ? '응답 대기 중' : progressLabels[status] || '다음 요청부터 적용';
-  return {row,status,label};
+  return {row:status==='answered' ? {...row,percent:null,message:''} : row,status,label};
 }
 
 window.createProgressView = host => {
@@ -40,7 +44,7 @@ window.createProgressView = host => {
     if (log.hidden) return;
     const recent=data.recent || [];
     const selected = recent.find(r=>r.requestId===select.value) || row || recent[0];
-    const options=recent.map(r=>[`${clock(r.startedAt)} · ${r.agent} · ${progressLabels[r.status]}`,r.requestId]);
+    const options=recent.map(r=>[`${clock(r.startedAt)} · ${r.agent} · ${progressLabels[progressDisplayStatus(r)]}`,r.requestId]);
     const signature=JSON.stringify(options);
     if (choices!==signature) {
       choices=signature;
@@ -57,7 +61,7 @@ window.createProgressView = host => {
       earlier.querySelector('summary').textContent='이전 시도 · '+attempts.length;
       earlier.querySelector('ul').replaceChildren(...attempts.map(attempt=>{
         const li=document.createElement('li');
-        li.textContent=clock(attempt.startedAt)+' · '+progressLabels[attempt.status];
+        li.textContent=clock(attempt.startedAt)+' · '+progressLabels[progressDisplayStatus(attempt)];
         return li;
       }));
     }
@@ -100,7 +104,7 @@ window.createProgressView = host => {
     get('strong').textContent=label;
     get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';
     get('time').hidden=!row;
-    meter.hidden=!row || status==='no-report';
+    meter.hidden=!row || status==='no-report' || status==='answered';
     if (number==null) meter.removeAttribute('aria-valuenow');
     else meter.setAttribute('aria-valuenow',number);
     meter.firstChild.style.width=number==null?'':number+'%';
@@ -111,8 +115,7 @@ window.createProgressView = host => {
     if(status==='unverified'){
       note.hidden=false;
       note.textContent=note.title=({checks:'확인되지 않은 도구 실행이 있습니다. 실행 결과를 확인하세요.',
-        reply:'최종 답변을 확인하지 못했습니다. 대화 기록을 확인하세요.',
-        report:'답변은 도착했지만 완료 신호가 없습니다.'})[row.reason] || '대화와 검증 결과를 확인하세요.';
+        reply:'최종 답변을 확인하지 못했습니다. 대화 기록을 확인하세요.'})[row.reason] || '대화와 검증 결과를 확인하세요.';
     }
     tick();
     if (row?.requestId!==last?.requestId) select.value='';
