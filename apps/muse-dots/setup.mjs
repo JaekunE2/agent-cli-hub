@@ -16,6 +16,6 @@ execSync('npm install --ignore-scripts --no-audit --no-fund', { stdio: 'inherit'
 const lines=data.toString('utf8').split('\n')
 for(const edit of JSON.parse(readFileSync('driver-edits.json','utf8')))lines.splice(...edit)
 const driver=lines.join('\n')
-if(createHash('sha256').update(driver).digest('hex')!=='b09d5e0e5d7796272c00e2ef11d764927f3aa6bc2a614860a1ee9310e0f2e2da')throw Error('Hub 연동 패치 검증 실패')
+if(createHash('sha256').update(driver).digest('hex')!=='bbcbb2fe4609504474732c067c73b47852e484e122efe17be98cec5b67682edd')throw Error('Hub 연동 패치 검증 실패')
 writeFileSync('muse-driver.mjs',driver)
 console.log('Muse 준비 완료')

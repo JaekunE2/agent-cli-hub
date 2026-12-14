@@ -47,7 +47,12 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   }
   const r=await driver.chat(text.trim(),{files,...events,beforeFill})
   if(r.needsApproval) return {error:'Chrome에서 승인 요청을 확인하세요.'}
-  if(r.error||r.timedOut||!r.reply) throw Error()
+  if(r.rejected){
+    const reason=({401:'로그인을 다시 확인하세요.',403:'접근 권한을 확인하세요.',429:'요청 한도에 도달했습니다.'})[r.rejected]
+    return {error:'Muse 전송 요청 오류 (HTTP '+r.rejected+'). '+(reason||'재전송 전에 대화 기록을 확인하세요.')}
+  }
+  if(r.timedOut)return {error:'Muse 답변 대기 시간이 지났습니다. 다시 보내기 전에 새로고침으로 대화를 확인하세요.',timedOut:true}
+  if(r.error||!r.reply) throw Error()
   if(!context)return {reply:r.reply,timings:r.timings}
   const tag=text.match(/^\[AI Relay [a-f0-9]{12}\]/)?.[0]
   const complete=value=>tag&&value?.trim().startsWith(tag)&&value.trim().endsWith('[/끝]')

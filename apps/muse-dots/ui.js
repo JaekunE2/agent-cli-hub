@@ -66,7 +66,7 @@ async function run(action,data={}){
     const response=await fetch('./'+action,{method:'POST',
       headers:{'Content-Type':'application/json','X-Muse-Dots':'1',Accept:action==='chat'?'application/x-ndjson':'application/json'},
       body:JSON.stringify({...data,account:Number(account.value)})})
-    const r=await receive(response,started)
+    const r=await receive(response,started,question)
     if(action==='restore'&&response.status===409){
       state.textContent='다른 Muse 요청이 끝나면 대화를 다시 불러옵니다.'
       $('#login').hidden=true
@@ -78,6 +78,12 @@ async function run(action,data={}){
       return
     }
     attempt=0
+    if(r.timedOut&&question){
+      question.querySelector('b').textContent='나 · 답변 확인 필요'
+      state.textContent=r.error
+      file.value=''
+      return
+    }
     if(r.error||!response.ok) throw Error(r.error||'연결을 확인하세요.')
     if('ready' in r){
       ready=r.ready
@@ -152,7 +158,7 @@ new IntersectionObserver(([entry])=>{
 }).observe(log)
 reset()
 run('restore')
-async function receive(response,started){
+async function receive(response,started,question){
   if(!response.headers.get('content-type')?.includes('ndjson'))return response.json()
   let partial='',answer,prepared,first
   try{
@@ -160,11 +166,15 @@ async function receive(response,started){
       const lines=(partial+chunk).split('\n')
       partial=lines.pop()
       for(const line of lines){
-        const {sending,preview,result}=JSON.parse(line)
+        const {sending,accepted,preview,result}=JSON.parse(line)
         if(result)return {...result,prepared,first}
         if(sending){
           prepared=performance.now()-started
-          state.textContent='전송 중 · Muse 응답 대기'
+          state.textContent='Muse 대화에 메시지가 표시되는지 확인 중'
+        }
+        if(accepted||preview){
+          if(question)question.querySelector('b').textContent='나'
+          state.textContent='Muse 대화에 표시됨 · 답변 대기 중'
         }
         if(preview){
           first??=performance.now()-started

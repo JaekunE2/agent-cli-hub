@@ -63,7 +63,8 @@ export function app(getDriver=profile,relay=bridge){
         const emit=data=>{if(!res.destroyed)res.write(JSON.stringify(data)+'\n')}
         try{
           const result=await muse(await getDriver(data.account),action,data,{
-            onDispatched:()=>emit({sending:true}),onPreview:preview=>emit({preview})
+            onDispatched:()=>emit({sending:true}),onAccepted:()=>emit({accepted:true}),
+            onPreview:preview=>emit({preview})
           })
           emit({result})
         }catch{emit({result:{error:'Muse 연결을 확인하세요. 재전송 전에 대화를 확인하세요.'}})}
