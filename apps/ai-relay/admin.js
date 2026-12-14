@@ -217,6 +217,33 @@ function openPicklePrefs(section){
 }
 $('pkSetup').onclick=()=>openPicklePrefs('connection')
 $('pkPermissions').onclick=()=>openPicklePrefs('permissions')
+const restartButton=$('museRestart')
+restartButton.disabled=!embedded
+if(!embedded)$('museState').textContent='Hub의 AI 대화 → 설정 → Muse에서 재시작하세요.'
+restartButton.onclick=async()=>{
+  const state=$('museState')
+  restartButton.disabled=true
+  state.textContent='Muse 재시작 중…'
+  const request=async(path,options={})=>{
+    const response=await fetch(location.origin+'/api/apps/muse-dots/'+path,{...options,
+      headers:{'x-token':decodeURIComponent(key),'content-type':'application/json'},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)})
+    if(!response.ok)throw Error()
+    return response.json()
+  }
+  try{
+    let {run}=await request('run',{method:'POST',body:JSON.stringify({actionId:'restart'})})
+    for(let i=0;run?.status==='running'&&i<50;i++){
+      await new Promise(resolve=>setTimeout(resolve,600))
+      run=(await request('runs')).runs.find(row=>row.runId===run.runId)
+    }
+    if(run?.status==='ok')state.textContent='Muse 서버가 준비됐습니다.'
+    else if(run?.stderr?.includes('구버전'))state.textContent='구버전입니다. 기존 Muse 서버를 한 번 직접 종료한 후 이 버튼을 다시 누르세요.'
+    else if(run?.stderr?.includes('작업이 끝난'))state.textContent='Muse 작업이 끝난 뒤 다시 시도하세요.'
+    else throw Error()
+  }catch{state.textContent='재시작을 확인하지 못했습니다. Hub 앱에서 Muse 버전(0.2.3 이상)과 실행 기록을 확인하세요.'}
+  finally{restartButton.disabled=false}
+}
 $('museSetup').onclick=()=>{
   const compact=query.has('compact')
   if(compact)parent.openRelayFloat('muse')
