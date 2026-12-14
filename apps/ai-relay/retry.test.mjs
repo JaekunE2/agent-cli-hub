@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fileURLToPath} from 'node:url'
-import {chromium} from '../muse-dots/node_modules/playwright-core/index.mjs'
+import {chromium} from './muse/node_modules/playwright-core/index.mjs'
 import {collaboration} from './team.mjs'
 import {retryRequest} from './team.js'
 
 test('전달 재시도와 질문·금지·일반 지시 구분',()=>{
-  for(const text of ['다시해주세요','다시 보내줘','그거 전달해','다시 전달하면서 고도화해줘 지속적으로'])
+  for(const text of ['다시해주세요','다시 보내줘','그거 전달해','다시 전달하면서 고도화해줘 지속적으로','수정을 했는데 다시해봐','수신확인했어 그냥해'])
     assert.ok(retryRequest(text),text)
   for(const text of ['다시 보내지 마','다시 보내도 돼?','다시 해줘?','계속','파일도 보내도 돼','다시 전달하면서 취소해줘'])
     assert.ok(!retryRequest(text),text)

@@ -1020,7 +1020,7 @@
         const target=panes[current];
         if(!target.hasAttribute('src')) target.src={
           dot:'/api/dots/app?float=1&t='+token,
-          muse:'/app-muse-dots/'+token+'/',
+          muse:relay?'/app-ai-relay/'+token+'/muse/':'/app-muse-dots/'+token+'/',
           pickle:'/app-ai-relay/'+token+'/?pickle&compact=1',
           settings:'/app-ai-relay/'+token+'/?settings&compact=1'
         }[current];

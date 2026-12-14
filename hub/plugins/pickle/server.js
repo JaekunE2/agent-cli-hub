@@ -610,7 +610,9 @@ const cleanUrl = (u) => {
 };
 
 module.exports = function picklePlugin(api) {
-  const C = configFromSettings(api.settings) || (api.config.pickle === false ? null : (api.config.pickle || {}));
+  const saved = path.join(api.dataDir, 'relay-settings.json');
+  const C = configFromSettings(api.settings) || (api.config.pickle === false ? null :
+    (fs.existsSync(saved) ? configFromSettings(JSON.parse(fs.readFileSync(saved, 'utf8'))) : null) || api.config.pickle || {});
   if (!C) return { enabled: false };
   const main = !api.instance || api.instance.main;
   const store = createStore(api.dataDir);

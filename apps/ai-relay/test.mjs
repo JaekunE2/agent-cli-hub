@@ -9,7 +9,7 @@ import net from 'node:net'
 import {controller} from './control.mjs'
 import {defaults,local,validate} from './config.mjs'
 import {dispatch} from './assistants.mjs'
-import {chromium} from '../muse-dots/node_modules/playwright-core/index.mjs'
+import {chromium} from './muse/node_modules/playwright-core/index.mjs'
 
 test('허용된 비서, 주소, 포트만 사용',async()=>{
   for(const port of [7777,4792,-1,65536,1.1])

@@ -17,6 +17,7 @@ export function directed(first,value){
   const rest=text.slice(hit.index+hit[0].length).replace(/\s+/g,'')
   if(/지(?:마|말|않)|금지|안돼|하지는마|필요없|(?:해|보내|전해)도(?:돼|되)/.test(rest))return false
   if(tagged&&hit.index===0&&text.startsWith('@'))return true
+  if(hit.index===0&&/^(?:야|아|님|[,，:：])/.test(rest))return true
   if(/대신|방법|기능|했다|했어/.test(rest))return false
   if(!/^(?:한테|에게|랑|이랑|와|과|하고|에(?!서))/.test(rest)&&
     !(tagged&&/^(?:전달|전해|보내|물어|요청|부탁)/.test(rest)))return false
@@ -79,6 +80,7 @@ function messageText(body){
 
 export function retryRequest(text){
   const value=text.trim().replace(/\s+/g,'').replace(/[.!]+$/,'')
+  if(/^(?:(?:수정|수리|복구|재시작|연결)(?:을|를)?(?:했는데|했어|했으니|됐어)|(?:수신|연결)확인(?:했어|됐어|완료)|(?:계속)?릴레이오류가발생합니다)[.,!]*(?:이거|그거)?(?:그냥|다시|이제)(?:해|해봐|해주세요|해줘|보내줘|진행해)$/.test(value))return true
   if(/^(?:다시|한번더)(?:전달|전송)하면서(?:계속|지속적으로)?(?:고도화|보완|수정|개선|검토|확인)해(?:줘|주세요|봐)(?:계속|지속적으로)?$/.test(value))return true
   return /^(?:그거|그걸|이거|이걸|그대로)?(?:다시|한번더)?(?:좀)?(?:(?:보내|전해)(?:줘|주세요|봐|라|세요)?|(?:전달|재전송|전송)(?:해|해줘|해주세요|해봐|하세요)?|다시해(?:줘|주세요|봐)?)$/.test(value)
 }
@@ -139,7 +141,7 @@ function peerReplies(dots,peer){
     const row=exact||rows.at(-1)
     if(!row||direct.name!==peer||!direct.text||(!exact&&row.nextElementSibling))return false
     const addressed=dots?/^@(?:muse|뮤즈)/i:/^@(?:dots?|닷츠?|도츠)/i
-    if(!addressed.test(textOf(row)))return false
+    if(!exact&&!addressed.test(textOf(row)))return false
     if(!exact&&(direct.replyTo&&row.dataset.relayTag||!goal||textOf(row.previousElementSibling)!==goal))return false
     const cache=replies(row)
     cache.set(anchor(row),direct.text)

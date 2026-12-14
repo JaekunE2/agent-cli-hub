@@ -247,6 +247,7 @@ window.HubSidebarApps = {
     const seen = new Set();
     for (const n of HubPlugins.nav()) {
       const key = String(n.key);
+      if ((key === 'dots' || key === 'pickle') && installedApps?.some(a=>a.id==='ai-relay')) continue;
       if (key === 'ai-relay' && !installedApps?.some(a=>a.id==='ai-relay')) continue;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -558,7 +559,7 @@ $('#side')?.addEventListener('click', (e) => {
 // Register built-in dedicated plugin views AFTER sidebar state is initialized (prevents TDZ)
 HubPlugins.register({
   id: 'ai-relay',
-  nav: [{ key: 'ai-relay', icon: '⇄', label: 'AI 대화' }],
+  nav: [{ key: 'ai-relay', icon: '⇄', label: 'AI Relay' }],
   views: {
     'ai-relay'(sel) {
       const pane = ['settings','muse','pickle'].includes(sel.pane) ? '?'+sel.pane : '';
@@ -612,6 +613,7 @@ HubPlugins.register({
   nav: [{ key: 'dots', icon: '●', label: 'Dots' }],
   views: {
     dots() {
+      if (_sidebarInstalledApps?.some(a=>a.id==='ai-relay')) return select({kind:'ai-relay'});
       const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
       mountDedicatedFrame(
         '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',

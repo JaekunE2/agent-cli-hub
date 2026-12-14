@@ -1104,7 +1104,7 @@ async function ensureRelayGateway() {
   if (PORT !== DEFAULT_PORT || CONFIG.remote === 'off') return false;
   if (tailnetGateway) return tailnetGateway.listening;
   try {
-    const { createTailscaleGateway } = require('../apps/dots-relay/ts-gateway');
+    const { createTailscaleGateway } = require('../apps/ai-relay/background/ts-gateway');
     const proxy = createTailscaleGateway({ hubPort: PORT, log: message => console.error('[tailnet-gateway]', message) });
     tailnetGateway = proxy;
     proxy.once('error', error => {

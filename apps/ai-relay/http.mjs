@@ -19,7 +19,7 @@ export function handler(remote,api){
         const data=readFileSync(new URL(files[path],import.meta.url))
         return res.writeHead(200,{'content-type':type+'; charset=utf-8'}).end(data)
       }
-      if(!remote&&path==='/health')return send(200,{id:'ai-relay',ok:true})
+      if(!remote&&path==='/health')return send(200,{id:'ai-relay',ok:true,integrated:true})
       if(req.method!=='POST'||path!=='/api'||h['x-ai-relay']!=='1'||
         h['content-type']!=='application/json'||h['sec-fetch-site']==='cross-site'||
         (!remote&&h.origin&&h.origin!=='http://'+h.host))return send(403,{})

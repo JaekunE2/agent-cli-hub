@@ -6,6 +6,20 @@ import {setImmediate as tick} from 'node:timers/promises'
 
 const start={start:true,first:'Muse',account:2,goal:'성능 검토'}
 const answer=(tag,msg='검토 완료')=>tag+'\n'+msg+'\n[/끝]'
+test('수신자 표기 없이도 지정한 비서와 한 번 왕복하고 멈춘다',async()=>{
+  for(const first of ['Dots','Muse']){
+    const calls=[]
+    const peer=first==='Dots'?'Muse':'Dots'
+    const team=collaboration(async()=>async(name,text,tag)=>{
+      calls.push([name,text.split('\n').at(-1)])
+      return answer(tag,['검토안 전달','수신 확인','최종 답변'][calls.length-1])
+    })
+    const j=team({...start,first,expected:'a'.repeat(24)})
+    await tick()
+    assert.equal(j.status,'답변 도착')
+    assert.deepEqual(calls,[[first,start.goal],[peer,'검토안 전달'],[first,'수신 확인']])
+  }
+})
 test('양쪽 대화에서 후속 지시가 이어지고 사용자에게 답하면 종료',async()=>{
   for(const first of ['Muse','Dots']){
     const peer=first==='Muse'?'Dots':'Muse'

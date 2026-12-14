@@ -5,9 +5,9 @@ function lastSaved(hub) {
   const path=require('node:path');
   const fs=require('node:fs');
   try {
-    const app=hub.appsMod().loadStore().apps.find(a=>a.id==='dots-relay');
-    if(!app?.cwd || app.env?.DOTS_RELAY_ROOT || path.relative(path.resolve(__dirname,'../apps/dots-relay'),app.cwd))return;
-    const file=require('../apps/dots-relay/runtime').stateFile;
+    const app=require('./relay-app')(hub);
+    if(!app || app.env?.DOTS_RELAY_ROOT)return;
+    const file=path.join(require('node:os').homedir(),'.agent-cli-hub','apps','dots-relay','state.json');
     const stat=fs.lstatSync(file);
     if(!stat.isFile() || stat.size>2*1024*1024)return;
     const data=JSON.parse(fs.readFileSync(file,'utf8'));

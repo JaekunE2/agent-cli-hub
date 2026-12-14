@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const {RelayEngine} = require('../../apps/dots-relay/relay-core');
+const {RelayEngine} = require('../../apps/ai-relay/background/relay-core');
 const relay = require('../dots-relay-proxy');
 function fixture() {
   let now=Date.now();

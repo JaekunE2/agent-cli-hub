@@ -25,14 +25,14 @@ test('relay with occupied gateway and real Pickle storage exchanges messages via
   const port=hub.address().port;
   Object.assign(process.env,{HUB_BASE_URL:'http://127.0.0.1:'+port,HUB_TOKEN:'fixture',
     DOTS_RELAY_ROOT:dir,DOTS_POLL_INTERVAL_MS:'1500'});
-  const server=require('../../apps/dots-relay/server').listen(0,port);
+  const server=require('../../apps/ai-relay/background/server').listen(0,port);
   t.after(async()=>{
     for(const s of [server,hub])await new Promise(r=>s.close(r));
     fs.rmSync(dir,{recursive:true,force:true});
   });
   await once(server,'listening');
   const env={DOTS_RELAY_PORT:server.address().port};
-  const fake={appsMod:()=>({loadStore:()=>({apps:[{id:'dots-relay',env}]})})};
+  const fake={appsMod:()=>({loadStore:()=>({apps:[{id:'ai-relay',env}]})})};
   const status=()=>proxy(fake,'/status','GET',{});
   const wait=async fn=>{
     for(let i=0;i<55;i++){
@@ -41,6 +41,8 @@ test('relay with occupied gateway and real Pickle storage exchanges messages via
     }
     assert.fail('relay timeout');
   };
+  assert.equal((await status()).paused,true);
+  await proxy(fake,'/config','POST',{paused:false});
   await wait(async()=>!!(await status()).connection.at);
   const item=store.add({text:'@dots test',by:'web'});
   await wait(()=>received.length);

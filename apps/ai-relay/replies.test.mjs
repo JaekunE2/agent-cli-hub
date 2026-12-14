@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {chromium} from '../muse-dots/node_modules/playwright-core/index.mjs'
+import {chromium} from './muse/node_modules/playwright-core/index.mjs'
 
 test('Dots의 마지막 답변은 Muse 대화에 한 번만 복원하고 다른 대화에는 표시하지 않는다',async t=>{
   const browser=await chromium.launch({channel:'chrome',args:['--disable-gpu']})
@@ -15,7 +15,7 @@ test('Dots의 마지막 답변은 Muse 대화에 한 번만 복원하고 다른 
     if(req.method()==='GET'){
       const file=path||'index.html'
       if(!['ui.js','sessions.js','index.html','style.css','team.js'].includes(file))return route.abort()
-      const dir=file==='team.js'?'./':'../muse-dots/'
+      const dir=file==='team.js'?'./':'./muse/'
       return route.fulfill({contentType:file.endsWith('js')?'text/javascript':file.endsWith('css')?'text/css':'text/html',
         body:readFileSync(new URL(dir+file,import.meta.url))})
     }
@@ -29,7 +29,7 @@ test('Dots의 마지막 답변은 Muse 대화에 한 번만 복원하고 다른 
     }
     return route.fulfill({json:{ready:true,messages}})
   })
-  await page.goto('http://localhost/app-muse-dots/test/')
+  await page.goto('http://localhost/app-ai-relay/test/muse/')
   await page.locator('.relay-chat').waitFor()
   const input=page.locator('form textarea')
   await input.fill(goal)

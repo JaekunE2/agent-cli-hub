@@ -51,7 +51,7 @@ async function run(action){
     if(s.results){
       if(key&&s.results.muse==='준비됨'){
         try{
-          const res=await fetch(location.origin+'/app-muse-dots/'+key+'/connection',{method:'POST',
+          const res=await fetch(new URL('./muse/connection',import.meta.url),{method:'POST',
             headers:{'Content-Type':'application/json','X-Muse-Dots':'1','X-Muse-Account':String(settings.account)},
             signal:AbortSignal.timeout(2500)})
           const link=await res.json()
@@ -104,7 +104,7 @@ if(window.top!==window){
     window.addEventListener('pagehide',()=>observer.disconnect(),{once:true})
   }
 }
-const sources=[key&&'/api/dots/app?t='+key,key?'/app-muse-dots/'+key+'/':'http://127.0.0.1:4791/']
+const sources=[key&&'/api/dots/app?t='+key,new URL('./muse/',import.meta.url).href]
 const embedded=!!key&&parent!==window
 const groups=Array.from($('settingsTabs').children)
 const activeGroup=()=>groups.find(t=>t.getAttribute('aria-selected')==='true')
@@ -233,25 +233,15 @@ restartButton.onclick=async()=>{
   const state=$('museState')
   restartButton.disabled=true
   state.textContent='Muse 재시작 중…'
-  const request=async(path,options={})=>{
-    const response=await fetch(location.origin+'/api/apps/muse-dots/'+path,{...options,
-      headers:{'x-token':decodeURIComponent(key),'content-type':'application/json'},
-      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)})
-    if(!response.ok)throw Error()
-    return response.json()
-  }
   try{
-    let {run}=await request('run',{method:'POST',body:JSON.stringify({actionId:'restart'})})
-    for(let i=0;run?.status==='running'&&i<50;i++){
-      await new Promise(resolve=>setTimeout(resolve,600))
-      run=(await request('runs')).runs.find(row=>row.runId===run.runId)
-    }
-    if(run?.status==='ok')state.textContent='Muse 서버가 준비됐습니다.'
-    else if(run?.stderr?.includes('구버전'))state.textContent='구버전입니다. 기존 Muse 서버를 한 번 직접 종료한 후 이 버튼을 다시 누르세요.'
-    else if(run?.stderr?.includes('전용 Chrome 창'))state.textContent='Muse 전용 Chrome 창을 닫은 뒤 다시 시도하세요.'
-    else if(run?.stderr?.includes('작업이 끝난'))state.textContent='Muse 작업이 끝난 뒤 다시 시도하세요.'
-    else throw Error()
-  }catch{state.textContent='재시작을 확인하지 못했습니다. Hub 앱에서 Muse 버전(0.2.3 이상)과 실행 기록을 확인하세요.'}
+    const res=await fetch(new URL('./muse/restart',import.meta.url),{method:'POST',
+      headers:{'content-type':'application/json','x-muse-dots':'1'},body:'{}'})
+    const data=await res.json()
+    if(!res.ok){state.textContent=data.visible?'Muse 전용 Chrome 창에서 작업을 마친 뒤 다시 시도하세요.':'진행 중인 작업이 끝나면 다시 시도하세요.';return}
+    const frame=$('musePanel').querySelector('iframe')
+    if(frame)frame.contentWindow.location.reload()
+    state.textContent='Muse 연결을 초기화했습니다.'
+  }catch{state.textContent='AI Relay 연결을 확인하세요.'}
   finally{restartButton.disabled=false}
 }
 $('museSetup').onclick=()=>openMuse(false)

@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {createStore}=require('../plugins/pickle/server');
-const {RelayEngine}=require('../../apps/dots-relay/relay-core');
+const {RelayEngine}=require('../../apps/ai-relay/background/relay-core');
 
 test('Pickle store → Dot → Pickle → final status, no repeats or paused side effects',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'relay-store-'));

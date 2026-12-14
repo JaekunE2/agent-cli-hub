@@ -111,7 +111,7 @@ async function runSlashDot(rawArgs, ctx = {}) {
   const txt = String(rawArgs || '').trim();
   if (!txt) {
     if (window.openRelayFloat) return window.openRelayFloat('dot');
-    return select({ kind: 'apps', id: 'chatgpt-dots' });
+    return select({ kind: 'dots' });
   }
   const withHere = /^--here(\s+|$)/i.test(txt);
   const message = withHere ? txt.replace(/^--here\s*/i, '').trim() : txt;

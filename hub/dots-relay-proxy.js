@@ -6,8 +6,8 @@ module.exports = async function relay(hub, route, method, body, fetcher = fetch)
   const configure = method === 'POST' && route === '/config';
   const thread = method === 'POST' && /^\/thread\/P\d{1,12}\/(toggle|reset)$/.test(route);
   if (!(read || configure || thread)) throw Error('릴레이 요청을 확인하세요.');
-  const app = hub.appsMod().loadStore().apps.find(a => a.id === 'dots-relay');
-  if (!app) throw Error('내 앱에서 Dots ↔ Pickle 릴레이를 등록하세요.');
+  const app = require('./relay-app')(hub);
+  if (!app) throw Error('내 앱에서 AI Relay를 등록하세요.');
   const port = Number(app.env?.DOTS_RELAY_PORT || app.settings?.find(s=>s.key==='DOTS_RELAY_PORT')?.default || 4789);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('릴레이 포트를 확인하세요.');
   const call = async (path, data) => {

@@ -1,7 +1,7 @@
 {
   "id":"ai-relay","name":"AI Relay","version":"1.0.2",
-  "description":"닷·Muse·피클을 한 창에서 호출하고 닷과 Muse의 원격 접속 범위를 관리합니다.",
-  "usage":"앱 시작 후 비서와 접속 범위를 선택하고 연결 테스트를 거쳐 적용하세요.",
+  "description":"닷·Muse·피클 대화와 백그라운드 자동 전달을 한 앱에서 관리합니다.",
+  "usage":"앱 시작 시 Muse 드라이버를 준비하고 자동 전달을 함께 시작합니다. 별도 비서 앱은 필요하지 않습니다.",
   "type":"url","sidebar":true,"entryUrl":"http://127.0.0.1:4792/","healthPath":"/health",
   "requires":{"ccd":">=1.0.0"},
   "store":{"category":"연동·서버","tagline":"닷 · Muse · 피클 통합 대화와 원격 설정","icon":"icon.svg","screenshots":["screenshots/chat.png","screenshots/preferences.png"]},

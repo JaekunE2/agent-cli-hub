@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const scope = require('../dots-session-scope');
-const { RelayEngine } = require('../../apps/dots-relay/relay-core');
+const { RelayEngine } = require('../../apps/ai-relay/background/relay-core');
 
 test('Dot chat and background relay read only the session selected in this turn', async () => {
   const html = fs.readFileSync(require.resolve('../public/dots-app.html'), 'utf8');

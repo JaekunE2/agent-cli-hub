@@ -46,7 +46,10 @@ export function collaboration(connect=peers){
           continue
         }
         const target=peer==='Dots'?/^@(?:dots?|닷츠?|도츠)(?=$|[\s,:：])/i:/^@(?:muse|뮤즈)(?=$|[\s,:：])/i
-        if(!target.test(content)){
+        // A directed request already identifies both participants. Pass an unaddressed
+        // answer back once, then require explicit addressing for any extra turns.
+        const implicit=!content.startsWith('@')&&j.log.length<=2
+        if(!target.test(content)&&!implicit){
           if(name===j.first&&!j.log.some(entry=>entry.name===peer)){
             j.retryTag=turnId
             throw Error(name+' 답변에 '+peer+' 수신자 표시가 없어 전달하지 않았습니다.')

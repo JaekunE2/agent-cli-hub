@@ -1556,7 +1556,9 @@
       if (!confirm('기본 Dots 계정과 Pickle 사이의 자동 중계를 시작할까요? 새 요청의 내용이 상대 서비스에 전송됩니다.')) return;
       relayStart.disabled = true;
       try {
-        const r = await api('/api/apps/dots-relay/run',{method:'POST',body:{actionId:'start'}});
+        const apps = await api('/api/apps');
+        const owner = apps.apps.some(a => a.id === 'ai-relay') ? 'ai-relay' : 'dots-relay';
+        const r = await api('/api/apps/'+owner+'/run',{method:'POST',body:{actionId:'start'}});
         if (r.run?.status === 'error') throw Error('내 앱에서 릴레이 시작 로그를 확인하세요.');
         await refreshRelayPanel();
       } catch(e) { toast(e.message); }

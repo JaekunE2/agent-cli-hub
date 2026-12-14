@@ -38,7 +38,7 @@ module.exports = (hub, activity) => {
   async function inspectRelay(read=require('./dots-relay-proxy')) {
     if (!hub.appsMod) return;
     const s = await read(hub,'/status','GET',{}).catch(()=>null);
-    const latest=hub.appsMod().latestRun?.('dots-relay');
+    const latest=hub.appsMod().latestRun?.(require('./relay-app')(hub)?.id||'dots-relay');
     const stopped=latest?.actionId==='stop' && latest.status==='ok';
     const offline=!s || s.offline;
     // A relay can still report the previous Hub outage during the first startup check.

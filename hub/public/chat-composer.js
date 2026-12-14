@@ -696,7 +696,7 @@ function setSessionBar(identity, views, actions, subagents, folders) {
       loadSessionDotPanel();
       $('#sessDotReload', d)?.addEventListener('click', loadSessionDotPanel);
       const form = $('#sessDotForm', d);
-      $('#sessDotOpen', d)?.addEventListener('click', () => { d.close(); select({ kind: 'apps', id: 'chatgpt-dots' }); });
+      $('#sessDotOpen', d)?.addEventListener('click', () => { d.close(); select({ kind: 'dots' }); });
       if (form) {
         form.onsubmit = async (ev) => {
           ev.preventDefault();

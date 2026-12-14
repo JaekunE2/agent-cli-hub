@@ -4,9 +4,9 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { SCHEMA_VERSION, parseHubBlocks, RelayEngine } = require('../../apps/dots-relay/relay-core');
-const { classifyRequest, rewritePickleHeaders, createTailscaleGateway } = require('../../apps/dots-relay/ts-gateway');
-const { createMcpHandler, createSequentialThinkingMcpHandler } = require('../../apps/dots-relay/mcp-http');
+const { SCHEMA_VERSION, parseHubBlocks, RelayEngine } = require('../../apps/ai-relay/background/relay-core');
+const { classifyRequest, rewritePickleHeaders, createTailscaleGateway } = require('../../apps/ai-relay/background/ts-gateway');
+const { createMcpHandler, createSequentialThinkingMcpHandler } = require('../../apps/ai-relay/background/mcp-http');
 const http = require('node:http');
 
 test('parseHubBlocks parses hub-dispatch, hub-read, and hub-pickle blocks', () => {
