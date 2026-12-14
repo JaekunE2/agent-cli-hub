@@ -13,7 +13,10 @@ function setup(t){
   p.view(ref,true);
   const send=(short,agent='codex',report=true)=>{
     const job=p.prepare(term,'테스트',agent);
-    assert.equal(job.text==='테스트 [Hub SMART '+job.id+']',short);
+    if (short && agent==='agy') {
+      assert.ok(job.text.includes('[[HUB_PROGRESS|'+job.id+'|N|status]]'));
+      assert.ok(job.text.length<220);
+    } else assert.equal(job.text==='테스트 [Hub SMART '+job.id+']',short);
     if(report)p.change(p.view(ref).key,job.id,'report',{percent:100,message:'확인'});
     job.state('done',{final:true});
     return job;

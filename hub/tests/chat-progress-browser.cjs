@@ -19,7 +19,7 @@ const {appendProgress}=require('../chat-progress-prompt');
         await page.locator('.smart-switch:visible').waitFor();
       };
       await go();
-      const samples=['tag','setup','single'].map(mode=>appendProgress('› 요청','f'.repeat(24),mode));
+      const samples=['tag','setup','single','agy-tag'].map(mode=>appendProgress('› 요청','f'.repeat(24),mode));
       for(const input of samples){
         const view=await page.evaluate(line=>formatLiveTermPreview([
           ...line.replace('ffffffff','ffff\n    ffff').split('\n'),'실제 답변',

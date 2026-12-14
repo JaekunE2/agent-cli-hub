@@ -436,6 +436,8 @@ class SearchIndex {
     let doc = this.docs.get(id);
     // Upgrade only cached active Codex turns that used a single SMART cursor.
     if (codex && doc?._smart && !doc._smart.ids) doc = null;
+    // Re-read only active SMART cursors from AGY builds that required a finish tool.
+    if (agy && doc?._smart && doc._smart.agyReply === undefined) doc = null;
     if (codex && codexAnswers && doc && !doc.codexAnswers) doc = null;
     if (workResults && doc && !doc.workIndexed) doc = null;
     const bestMtime = (d, stMs) => {
@@ -569,9 +571,10 @@ class SearchIndex {
           && agyEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
         const r = agyLine(e);
         if (r.msg?.role === 'user') r.msg.text = smart.user(r.msg.text);
-        if (r.msg?.role === 'assistant' && e.source === 'MODEL') {
-          r.msg.text = smart.assistant(r.msg.text);
-          if (!r.msg.text.trim()) delete r.msg;
+        if (e.type === 'PLANNER_RESPONSE' && e.source === 'MODEL') {
+          const text = smart.agy(e,r.msg?.text);
+          if (text?.trim()) r.msg.text = text;
+          else delete r.msg;
         }
         if (e.type === 'PLANNER_RESPONSE' && Array.isArray(e.tool_calls)) {
           const reason = e.tool_calls.find(tool => tool.name === 'finish')?.args?.reason;

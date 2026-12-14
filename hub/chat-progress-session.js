@@ -21,8 +21,10 @@ function sessionRule(hub, book, row, term, chat) {
     book.recent.find(item => item.requestId === book.rule.requestId);
   const reusable = last && (last.history.length || last.candidate || last.status === 'waiting' && last === row);
   const binding = book.rule = {requestId:row.requestId, key};
+  // Long AGY terminal turns sometimes invent a new ID from a bare tag.
+  const tag = terminal && row.agent === 'agy' ? 'agy-tag' : 'tag';
   return {
-    mode:reusable ? 'tag' : 'setup',
+    mode:reusable ? tag : 'setup',
     // A new native conversation gets its ID during the first provider call.
     bindNative() { if (!terminal && chat.nativeId) binding.key = scope(); },
   };

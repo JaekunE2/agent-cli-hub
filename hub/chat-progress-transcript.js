@@ -16,6 +16,7 @@ function progressTranscript(doc, change) {
       if (same && prior.waiting) notify('running');
       const ids = same ? prior.ids.filter(id=>id!==prompt.id).slice(-14) : [];
       doc._smart = {id:prompt.id,ids:[...ids,prompt.id],turn:doc._codexTurn};
+      if (doc.agent === 'agy') doc._smart.agyReply = false;
       notify('running',same ? {previous:prior.id} : undefined);
     } else if (doc._smart?.waiting) {
       doc._smart.waiting = false;
@@ -26,16 +27,34 @@ function progressTranscript(doc, change) {
     }
     return prompt.text;
   }
-  function assistant(text, timestamp) {
+  function assistant(text, timestamp, onReport) {
     if (!doc._smart) return text;
     if (doc._smart.waiting) { doc._smart.waiting=false; notify('running'); }
     return splitReports(text,doc._smart.ids || doc._smart.id,
-      (percent,message,id)=>notify('report',{percent,message,at:Date.parse(timestamp)},id));
+      (percent,message,id)=>{
+        const info = {percent,message,at:Date.parse(timestamp)};
+        onReport?.(info);
+        notify('report',info,id);
+      });
   }
-  function finish(status,final) {
+  // AGY can return a normal answer without calling finish. DONE alone also
+  // occurs on intermediate steps, so require a matching report and reply.
+  function agy(e,text) {
+    const current = doc._smart;
+    if (!current) return text;
+    let last;
+    const clean = text && assistant(text,e.created_at,info=>{ last=info; });
+    const plain = e.status === 'DONE' && !e.tool_calls?.length && !doc._work?.calls?.length;
+    if (!plain || last) current.agy100 = plain && last?.percent === 100;
+    current.agyReply = plain && !!clean?.trim();
+    if (current.agyReply && current.agy100) finish('done',true,last);
+    return clean;
+  }
+  function finish(status,final,agyCompletion) {
     if (!doc._smart) return;
     if (status === 'done' && doc._smart.waiting) return;
     const info={final:!!final,unresolved:unresolved(doc._work?.checks)};
+    if (agyCompletion) info.agyCompletion = agyCompletion;
     for (const id of doc._smart.ids || [doc._smart.id]) notify(status,info,id);
     delete doc._smart;
   }
@@ -43,6 +62,6 @@ function progressTranscript(doc, change) {
     if (doc._smart) doc._smart.waiting = true;
     notify('waiting');
   }
-  return {user, assistant, finish, wait};
+  return {user, assistant, agy, finish, wait};
 }
 module.exports = { progressTranscript };

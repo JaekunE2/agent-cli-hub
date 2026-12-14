@@ -40,7 +40,8 @@ for(const agent of ['claude','codex','agy']) test(`${agent} · 색인에 원문�
   assert.deepEqual(p.view(key).recent[0].history.map(r=>r.percent),[35,100]);
   const example='후속 예시 [Hub SMART '+req.id+']';
   const next=p.prepare(term,example,agent);
-  assert.equal(next.text,example+' [Hub SMART '+next.id+']');
+  if (agent==='agy') assert.ok(next.text.includes('[[HUB_PROGRESS|'+next.id+'|N|status]]'));
+  else assert.equal(next.text,example+' [Hub SMART '+next.id+']');
   const reset={
     claude:{type:'system',subtype:'compact_boundary'},
     agy:{type:'USER_INPUT',content:'<USER_SETTINGS_CHANGE>model changed</USER_SETTINGS_CHANGE>'},

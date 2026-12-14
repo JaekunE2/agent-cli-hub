@@ -48,6 +48,22 @@ module.exports = (hub, store, start) => {
     }
     const row = book?.recent.find(item => item.requestId === id && item.channel === 'terminal');
     if (!row) return;
+    // Old AGY rows were marked unverified by the next send. Repair only
+    // the matching 100% + final reply recorded before that send.
+    const proof = info?.agyCompletion;
+    if (row.agent === 'agy' && row.status === 'unverified' && !row.reason && status === 'done'
+        && info?.final && !info.unresolved && proof?.percent === 100
+        && proof.at >= row.startedAt - 999 && proof.at <= row.endedAt
+        && book.recent.some(next => next.agent === 'agy' && next.channel === 'terminal'
+          && next.startedAt > row.startedAt && Math.abs(next.startedAt - row.endedAt) <= 5)) {
+      const fixed = {...row,status:'running',history:row.history.slice()};
+      if (report(fixed,100,proof.message) && transition(fixed,'done',info)) {
+        fixed.endedAt = fixed.history.at(-1).at = Math.max(row.startedAt,proof.at,row.history.at(-1)?.at || 0);
+        Object.assign(row,fixed);
+        store.save(book);
+      }
+      return;
+    }
     // Older Hub builds closed a prompt at the exact instant the next was created.
     // Repair that pair only if the transcript proves they share an unbroken turn.
     const prior = status === 'running' && info?.previous && book.recent.find(item =>
@@ -91,6 +107,12 @@ module.exports = (hub, store, start) => {
       : info.needsInput ? 'waiting' : term.restoring ? 'reconnecting'
       : info.status === 'busy' ? 'running' : null;
     if (status && transition(row,status)) store.save(book);
+    if (!status && row.agent === 'agy' && info.status === 'idle' && !info.startupBlock &&
+        !row.candidate && !row.history.length && info.lastOutputAt >= row.startedAt && Date.now() - info.lastOutputAt > 3000) {
+      const doc = hub.index?.get?.(key);
+      if (doc?._smart?.id === row.requestId && doc._smart.agyReply &&
+          transition(row,'done',{final:true})) store.save(book);
+    }
   }
   return { prepare, change, observe };
 };

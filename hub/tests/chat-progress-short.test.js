@@ -12,7 +12,7 @@ test('SMART 구형·최초·후속 표식을 구분하고 원문과 잘못된 �
   assert.equal(progressInstruction(id,'tag'),tag);
   const old=progressInstruction(id);
   assert.ok(old.includes('For THIS request only:'));
-  for(const mode of ['single','setup','tag']){
+  for(const mode of ['single','setup','tag','agy-tag']){
     const text='한글 😎\n  '+tag+' 예시\n';
     const sent=appendProgress(text,id,mode);
     assert.deepEqual(extractProgress(sent),{text,id});
