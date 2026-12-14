@@ -128,6 +128,7 @@ function peerReplies(dots,peer){
 export function link(first,input,target,refresh,identify){
   const dots=first==='Dots'
   const peer=dots?'Muse':'Dots'
+  const notify=watchReplies(dots,input)
   try{commonChat(dots,input,peer)}catch{ /* keep native controls available */ }
   const box=document.createElement('div'),status=document.createElement('span'),stop=document.createElement('button')
   box.className='chat-link'
@@ -181,6 +182,7 @@ export function link(first,input,target,refresh,identify){
         }
         if(job.direct&&seq===version){
           box.hidden=showReply(job.direct,goal)
+          if(box.hidden)notify()
           if(!box.hidden)status.textContent=peer+' 답변의 원래 대화를 확인하세요.'
         }
       }
@@ -297,6 +299,37 @@ function museLoginPrompt(input,log){
   observer.observe(state,{childList:true})
   observer.observe(login,{attributes:true,attributeFilter:['disabled','hidden']})
   render()
+}
+
+function watchReplies(dots,input){
+  const name=dots?'dot':'muse'
+  let visible=false
+  const update=arrived=>{
+    const reading=visible&&!document.hidden&&window.top.document.hasFocus()
+    if(reading||arrived)window.top.assistantUnread?.(name,!reading)
+  }
+  new IntersectionObserver(([entry])=>{
+    visible=entry.isIntersecting
+    update(false)
+  }).observe(input)
+  window.addEventListener('focus',()=>update(false))
+  document.addEventListener('visibilitychange',()=>update(false))
+  const notify=()=>update(true)
+  if(dots)window.onDotReply=notify
+  else{
+    // Muse locks the composer while sending. Only the final answer survives unlock.
+    const log=document.querySelector('main')
+    let question
+    new MutationObserver(()=>{
+      if(input.disabled){
+        question=log.lastElementChild?.matches('article.mine')?log.lastElementChild:null
+      }else{
+        if(question?.isConnected&&question.nextElementSibling?.matches('article:not(.mine,[data-peer])'))notify()
+        question=null
+      }
+    }).observe(input,{attributeFilter:['disabled']})
+  }
+  return notify
 }
 
 function commonChat(dots,input,peer){

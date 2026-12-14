@@ -1112,6 +1112,8 @@ button.crow .ct { min-width: 0; overflow-wrap: anywhere; }
 /* Wait for the shared launcher before showing the legacy Pickle shortcut. */
 body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none!important}
 .df-fab:has(.pkf-n){position:relative}
+#dotsFloat [data-pane][data-unread]{position:relative}
+#dotsFloat [data-pane][data-unread]::after{content:"";position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:var(--danger);pointer-events:none}
 :is(.df-fab,.pkf-fab)>.pkf-n:not([hidden]){z-index:1}
 :is(.df-fab,.pkf-fab):has(>.pkf-n:not([hidden]))::after{
   content:"";position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;

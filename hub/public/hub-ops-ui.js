@@ -917,11 +917,36 @@
       frame.addEventListener('load', postSideToFrame);
       let expanded=false, current='dot';
       const unified=relay && !!window.pickleChat;
-      if(unified){
-        const badge=document.querySelector('#pkFloat .pkf-n');
-        if(badge && localStorage.getItem('pickle.float')!=='off') fab.append(badge);
-        document.body.classList.add('unified-assistant');
+      if(unified) document.body.classList.add('unified-assistant');
+      const pickleBadge=unified && document.querySelector('#pkFloat .pkf-n');
+      const badge=document.createElement('span');
+      badge.className='pkf-n';
+      fab.append(badge);
+      const unreadKey='hub.assistant.unread.';
+      const label=fab.getAttribute('aria-label');
+      function renderAlerts(){
+        let total=0;
+        for(const tab of panel.querySelectorAll('[data-pane]:not([hidden])')){
+          const name=tab.dataset.pane;
+          const count=name==='pickle'
+            ? (pickleBadge && !pickleBadge.hidden && localStorage.getItem('pickle.float')!=='off' ? parseInt(pickleBadge.textContent,10)||0 : 0)
+            : Number(localStorage.getItem(unreadKey+name)==='1');
+          tab.toggleAttribute('data-unread',count>0);
+          total+=count;
+        }
+        badge.hidden=!total;
+        badge.textContent=total>99?'99+':String(total);
+        fab.setAttribute('aria-label',total?label+' · 미확인 알림 '+badge.textContent:label);
       }
+      window.assistantUnread=(name,unread)=>{
+        if(name!=='dot'&&name!=='muse')return;
+        if(unread)localStorage.setItem(unreadKey+name,'1');
+        else localStorage.removeItem(unreadKey+name);
+        renderAlerts();
+      };
+      if(pickleBadge)new MutationObserver(renderAlerts).observe(pickleBadge,{attributeFilter:['hidden'],childList:true});
+      window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith(unreadKey)||e.key==='pickle.float')renderAlerts()});
+      renderAlerts();
       const last=localStorage.getItem('dots.float.pane');
       if(relay && (last==='muse'||(last==='pickle'&&unified)))current=last;
       window.addEventListener('message', (ev) => {

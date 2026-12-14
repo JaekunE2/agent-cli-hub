@@ -450,6 +450,7 @@
     let fastPollGeneration = 0;
     let awaitingReplyIds = null;
     const dotReplies = new Map();
+    const latestReplies = new Map();
     const dotHubWork = new Map();
 
     function toast(msg) {
@@ -1049,6 +1050,10 @@
         serverMessages = incoming;
         const dotMsgs = incoming.filter((m) => m.from === 'dot');
         const key = activityKey(acc, dot);
+        const latest = dotMsgs.at(-1)?.id;
+        const previous = latestReplies.get(key);
+        if (latest && latestReplies.has(key) && previous !== latest) window.onDotReply?.();
+        latestReplies.set(key, latest);
         const reply = dotReplies.get(key);
         if (reply && !reply.sending && dotMsgs.some(m => m.id && !reply.ids.has(m.id))) dotReplies.delete(key);
         const latestDotText = dotMsgs.at(-1)?.text || '';
