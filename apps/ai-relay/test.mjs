@@ -65,6 +65,8 @@ async function verifyChat(p,apply,settings,value){
   assert.equal(await p.inputValue('textarea'),'')
   await p.getByRole('tab',{name:'Dot'}).click()
   assert.equal(await p.inputValue('textarea'),'Dot 초안')
+  await p.getByRole('tab',{name:'Muse'}).click()
+  await mockConversation(p)
   await p.click('#lock')
   await p.locator('#login').waitFor()
   await apply({...settings,dots:false})
@@ -72,4 +74,38 @@ async function verifyChat(p,apply,settings,value){
   await p.click('#login button')
   await p.locator('#chat').waitFor()
   assert.deepEqual(await p.locator('[role=tab]').allTextContents(),['Muse'])
+}
+
+async function mockConversation(p){
+  const input=p.locator('textarea')
+  let release
+  const waiting=new Promise(resolve=>{release=resolve})
+  const path='**/api'
+  const handler=async route=>{
+    if(route.request().postDataJSON().action==='history'){
+      const tag='[AI Relay abcdef123456]'
+      return route.fulfill({json:{messages:[
+        {user:true,text:'나:\r\n\r\n'+tag+' 지시문\r\n두 번째 줄\r\n\r\n나 → Muse\r\n@Dots 인사해줘'},
+        {user:true,text:tag+' 지시문\n\nDots → Muse\n상대 답변'}
+      ]}})
+    }
+    await waiting
+    return route.fulfill({json:{reply:'답변'}})
+  }
+  await p.route(path,handler)
+  try{
+    await p.click('#refresh')
+    await p.getByText('@Dots 인사해줘',{exact:false}).waitFor()
+    assert.doesNotMatch(await p.innerText('#log'),/AI Relay|지시문/)
+    await input.fill('초안')
+    await input.press('ArrowUp')
+    assert.equal(await input.inputValue(),'@Dots 인사해줘')
+    await input.press('ArrowDown')
+    assert.equal(await input.inputValue(),'초안')
+    await p.click('#chat .primary')
+    await p.locator('#log article').filter({hasText:'초안'}).waitFor()
+    release()
+    await p.locator('#log article').last().getByText('답변',{exact:false}).waitFor()
+    assert.equal(await p.locator('#log article').filter({hasText:'초안'}).count(),1)
+  }finally{release();await p.unroute(path,handler)}
 }

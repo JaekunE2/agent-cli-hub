@@ -22,7 +22,7 @@ function append(role,text){
   const item=document.createElement('article')
   if(role==='user') item.className='mine'
   const title=document.createElement('b')
-  const relay=role==='user'&&text.match(/^\s*(?:(?:나|You|User message)[:：]\s*)?\[AI Relay [a-f0-9]{12}\][^\n]*\n+(나|Dots) → Muse\r?\n+([\s\S]*)$/)
+  const relay=role==='user'&&text.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
   if(relay)text=relay[2]
   if(role==='assistant'&&/^\[AI Relay [a-f0-9]{12}\]/.test(text))
     text=text.replace(/^\[AI Relay [a-f0-9]{12}\]\s*/,'').replace(/\s*\[\/끝\]$/,'').replace(/^@나[,:]?\s*/,'')
@@ -42,7 +42,14 @@ function reset(){
 }
 async function run(action,data={}){
   if(busy)return
-  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file))return
+  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file,true))return
+  let question
+  if(action==='chat'){
+    question=append('user',data.text+(data.file?'\n📎 '+data.file.name:'')).parentElement
+    question.querySelector('b').textContent='나 · 전송 중'
+    input.value=''
+    input.style.height=''
+  }
   const started=performance.now()
   lock(true)
   state.textContent=action==='login'?'인증 후 로그인 창이 닫힙니다. 최대 5분 기다립니다.':action==='chat'?'Muse 응답 대기 중':'불러오는 중'
@@ -50,7 +57,7 @@ async function run(action,data={}){
     const response=await fetch('./'+action,{method:'POST',
       headers:{'Content-Type':'application/json','X-Muse-Dots':'1',Accept:action==='chat'?'application/x-ndjson':'application/json'},
       body:JSON.stringify({...data,account:Number(account.value)})})
-    const r=await receive(response,data,started)
+    const r=await receive(response,started)
     if(r.error||!response.ok) throw Error(r.error||'연결을 확인하세요.')
     if('ready' in r){
       ready=r.ready
@@ -69,7 +76,7 @@ async function run(action,data={}){
       state.textContent=r.truncated?'최근 대화 일부만 표시합니다.':'대화 '+r.messages.length+'건'
     }
     if(r.reply){
-      append('user',data.text+(data.file?'\n📎 '+data.file.name:''))
+      if(question)question.querySelector('b').textContent='나'
       append('assistant',r.reply)
       const t=r.timings
       if(t){
@@ -79,15 +86,19 @@ async function run(action,data={}){
       input.value=file.value=''
     }
     return r
-  }catch(e){state.textContent=e.message;$('#login').hidden=false}
+  }catch(e){
+    if(question){question.remove();input.value=data.text;input.dispatchEvent(new Event('input'))}
+    state.textContent=e.message
+    $('#login').hidden=false
+  }
   finally{lock(false)}
 }
 connect($,run,reset,lock)
 reset()
 run('restore')
-async function receive(response,data,started){
+async function receive(response,started){
   if(!response.headers.get('content-type')?.includes('ndjson'))return response.json()
-  let partial='',question,answer,prepared,first
+  let partial='',answer,prepared,first
   try{
     for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
       const lines=(partial+chunk).split('\n')
@@ -97,7 +108,6 @@ async function receive(response,data,started){
         if(result)return {...result,prepared,first}
         if(sending){
           prepared=performance.now()-started
-          question=append('user',data.text+(data.file?'\n📎 '+data.file.name:''))
           state.textContent='전송 중 · Muse 응답 대기'
         }
         if(preview){
@@ -110,6 +120,6 @@ async function receive(response,data,started){
         }
       }
     }
-  }finally{question?.parentElement.remove();answer?.parentElement.remove()}
+  }finally{answer?.parentElement.remove()}
   throw Error('응답이 끊겼습니다. 재전송 전에 대화를 확인하세요.')
 }

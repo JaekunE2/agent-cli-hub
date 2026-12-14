@@ -1,4 +1,4 @@
-import {mentions} from './team.js'
+import {mentions,inputHistory} from './team.js'
 const $=id=>document.getElementById(id)
 const form=document.querySelector('form')
 function mode(){
@@ -413,6 +413,10 @@ function openPickleChat(){
   choice.onchange=()=>choose(choice.value)
   $('pkReload').onclick=read
   mentions(input,$('pkMention'),['Dots'])
+  inputHistory(input,()=>{
+    const item=current()
+    return item?[item.origin==='pickle'?'':item.text,...(item.messages||[]).filter(m=>m.from==='me').map(m=>m.text)]:[]
+  })
   $('pkTools').onclick=()=>{
     $('pkActions').hidden=!$('pkActions').hidden
     $('pkTools').setAttribute('aria-expanded',String(!$('pkActions').hidden))

@@ -19,6 +19,55 @@ export function directed(first,value){
   return /물어(?:봐|보|줘)|시켜|맡겨|보내(?:줘|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
 }
 export const toPickle=text=>/^@(?:피클|pickle)(?:\s|$)/i.test(text.trim())
+export function inputHistory(input,read){
+  let index=-1,draft='',items=[],changing=false
+  const reset=()=>{index=-1;items=[]}
+  input.addEventListener('input',()=>{if(!changing)reset()})
+  input.addEventListener('keydown',e=>{
+    const up=e.key==='ArrowUp'
+    if(!up&&e.key!=='ArrowDown'||e.defaultPrevented||e.isComposing||e.keyCode===229||
+       e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||input.readOnly||input.selectionStart!==input.selectionEnd)return
+    const messages=read().filter(text=>text?.trim()).reverse()
+    if(index>=0&&(input.value!==items[index]||messages.length!==items.length||messages.some((v,i)=>v!==items[i])))reset()
+    if(index<0&&(!up||input.value.slice(0,input.selectionStart).includes('\n')))return
+    if(index<0){items=messages;draft=input.value}
+    if(!items.length)return
+    e.preventDefault()
+    index=Math.min(items.length-1,index+(up?1:-1))
+    input.value=index<0?draft:items[index]
+    input.setSelectionRange(input.value.length,input.value.length)
+    changing=true
+    try{input.dispatchEvent(new Event('input',{bubbles:true}))}finally{changing=false}
+  })
+}
+
+function pendingMuse(input,text,legacy){
+  const log=document.querySelector('main')
+  const row=document.createElement('article'),title=document.createElement('b'),body=document.createElement('span')
+  row.className='mine'
+  row.dataset.pending='true'
+  title.textContent='나 · 전송 중'
+  body.textContent=text
+  row.append(title,body)
+  log.querySelector('#empty')?.remove()
+  log.append(row)
+  log.scrollTop=log.scrollHeight
+  if(legacy){
+    input.value=''
+    input.style.height=''
+    const observer=new MutationObserver(()=>{
+      if(input.disabled&&!row.nextElementSibling)return
+      row.remove()
+      if(input.disabled)return
+      observer.disconnect()
+      if(!input.value&&document.querySelector('#login')?.hidden===false)input.value=text
+    })
+    observer.observe(input,{attributes:true,attributeFilter:['disabled']})
+    observer.observe(log,{childList:true})
+  }
+  return row
+}
+
 export function link(first,input,target,refresh,identify){
   const dots=first==='Dots'
   const peer=dots?'Muse':'Dots'
@@ -86,7 +135,7 @@ export function link(first,input,target,refresh,identify){
     status.textContent='Hub에서 '+peer+(dots?' '+target():'')+'에 연결 · 양쪽 기록 및 사용량 적용'
   })
   if(id)update({id})
-  return async blocked=>{
+  return async (blocked,nativePending=false)=>{
     if(starting)return true
     if(toPickle(input.value)){
       box.hidden=false
@@ -122,7 +171,10 @@ export function link(first,input,target,refresh,identify){
       await update(/^(?:중지|그만|멈춰|stop)$/i.test(note)?{id,stop:true}:{id,note})
       return true
     }
-    if(!directed(first,input.value))return false
+    if(!directed(first,input.value)){
+      if(!dots&&!nativePending)pendingMuse(input,input.value,true)
+      return false
+    }
     if(blocked||!target()){
       box.hidden=false
       status.textContent='첨부 없이 기본 Dots와 Muse에서 대화하세요.'
@@ -130,12 +182,19 @@ export function link(first,input,target,refresh,identify){
     }
     starting=true
     const goal=input.value.trim(),account=target()
+    const pending=!dots&&pendingMuse(input,goal,false)
     try{
       const expected=await identify?.()
       if(goal!==input.value.trim()||account!==target()||dots&&!expected)throw Error()
       await update({start:true,first,account,goal,expected})
     }catch{box.hidden=false;status.textContent='대화 대상을 다시 확인하세요.'}
-    finally{starting=false}
+    finally{
+      starting=false
+      if(pending){
+        if(!running)pending.remove()
+        else pending.querySelector('b').textContent='나'
+      }
+    }
     return true
   }
 }
@@ -156,9 +215,9 @@ function commonChat(dots,input,peer){
     // Older running Muse servers cache ui.js until the next launch.
     const log=$('main')
     const clean=()=>{
-      for(const row of log.querySelectorAll('article.mine')){
+      for(const row of log.querySelectorAll('article.mine:not([data-pending])')){
         const value=row.querySelector('span')
-        const match=value?.textContent.match(/^\s*(?:나|You|User message)[:：]\s*\[AI Relay [a-f0-9]{12}\][^\n]*\n+(나|Dots) → Muse\r?\n+([\s\S]*)$/)
+        const match=value?.textContent.match(/^[\s\u200b]*(?:(?:나|You|User message)\s*[:：]\s*)?\[AI Relay [a-f0-9]{12}\][\s\S]*?\s(나|Dots)\s*→\s*Muse\s+([\s\S]*)$/)
         if(match){
           row.querySelector('b').textContent=match[1]
           value.textContent=match[2]
@@ -239,6 +298,9 @@ function commonChat(dots,input,peer){
   toolbar.append(refresh,tools)
   const trigger=dots?$('#btnMentionSession'):$('form button[aria-label="Hub 세션 연결"]')
   mentions(input,trigger,window.top.pickleChat?[peer,'피클']:[peer],trigger.onclick)
+  inputHistory(input,()=>dots
+    ? [...document.querySelectorAll('#chatFeed .msg.user')].filter(r=>r.querySelector('.msg-meta span')?.textContent.startsWith('나 ·')).map(r=>r.querySelector('.bubble')?.textContent)
+    : [...document.querySelectorAll('main article.mine')].filter(r=>r.querySelector('b')?.textContent==='나').map(r=>r.querySelector('span')?.textContent))
   input.placeholder='@'+peer+(window.top.pickleChat?' · @피클':'')+' 또는 메시지'
   const css=document.createElement('link')
   css.rel='stylesheet'
