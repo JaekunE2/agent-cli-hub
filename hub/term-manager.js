@@ -612,17 +612,24 @@ function createTermManager(hub) {
     const dir = t.cwd || t.meta?.cwd;
     if (!start || !dir) return null;
     const cwd = path.resolve(dir).toLowerCase();
-    const home = path.resolve(t.meta?.envFlags?.CODEX_HOME || process.env.CODEX_HOME || CA.MAIN).toLowerCase() + path.sep;
+    // Extra accounts share sessions/ with the main home through a junction; indexed files live under the main path.
+    const homes = [...new Set([t.meta?.envFlags?.CODEX_HOME || process.env.CODEX_HOME || CA.MAIN, CA.MAIN]
+      .map(h => path.resolve(h).toLowerCase() + path.sep))];
     let best = null, recent = -Infinity;
+    const claimed = new Set([...terms.values()].filter(x => x !== t).map(codexResumeId).filter(Boolean));
+    const active = [];
     for (const d of index.docs.values()) {
       if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd
-        || (d.file && !path.resolve(d.file).toLowerCase().startsWith(home))) continue;
+        || (d.file && !homes.some(h => path.resolve(d.file).toLowerCase().startsWith(h)))) continue;
       const created = codexCreatedAt(d);
       if (created > start || (!Number.isFinite(created) && d.mtime > start)) continue;
+      // `resume --last` continues one older conversation: the one written to since launch is the real match.
+      if (d.mtime > start && !claimed.has(d.id)) active.push(d);
       const previous = d.msgs?.findLast(msg => Date.parse(msg.ts) <= start);
       const at = Math.max(Number.isFinite(created) ? created : 0, previous ? Date.parse(previous.ts) : 0, d.mtime <= start ? d.mtime : 0);
       if (at > recent) { best = d; recent = at; }
     }
+    if (active.length) return active.length === 1 ? active[0] : null;
     return best;
   }
 

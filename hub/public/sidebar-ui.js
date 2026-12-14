@@ -1319,7 +1319,9 @@ document.addEventListener('contextmenu', (event) => {
         catch (error) { toast(error.message, 4000, 'danger'); }
       },
     } : cwd ? { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(cwd) } : null,
-    id ? { label: sid ? '세션 ID 복사' : '터미널 ID 복사', icon: ICO.copy, onClick: () => copyText(id) } : null,
+    sid ? { label: `세션 ID 복사 (${sid.slice(0, 8)})`, icon: ICO.copy, onClick: () => copyText(sid) } : null,
+    term || con ? { label: `${term ? '터미널' : '콘솔'} ID 복사 (${term ? `t:${term.id}` : `c:${con.id}`})`, icon: ICO.copy,
+      onClick: () => copyText(term ? `t:${term.id}` : `c:${con.id}`) } : null,
     name ? { label: '세션 명칭 복사', icon: ICO.copy, onClick: () => copyText(name) } : null,
     canOfferHibernation(term) ? { label: '세션 절전…', onClick: () => requestTermHibernation(term) } : null,
     term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
