@@ -2,7 +2,7 @@ import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 import {bridge} from './bridge.mjs'
-import {profile,releaseProfiles} from './profiles.mjs'
+import {profile,releaseProfiles,maintainProfiles} from './profiles.mjs'
 import {restartControl} from './restart.mjs'
 import {muse} from './muse.mjs'
 
@@ -12,8 +12,8 @@ const assets=new Map(['index.html','style.css','ui.js','sessions.js'].map(name=>
   [name.endsWith('js')?'text/javascript':name.endsWith('css')?'text/css':'text/html',
     readFileSync(new URL(name,import.meta.url))]
 ]))
-export function app(getDriver=profile,relay=bridge){
-  let busy=false,loading
+export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,interval=5000){
+  let busy=false,loading,repair
   const server=createServer(async(req,res)=>{
     const host='127.0.0.1:'+req.socket.localPort
     const json=(data,code=200)=>res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data))
@@ -43,6 +43,7 @@ export function app(getDriver=profile,relay=bridge){
     const local=['sessions','read','draft'].includes(action)
     try{
       if(path==='/restart'){
+        if(repair)return conflict()
         busy=owner=true
         res.setHeader('Connection','close')
         return server.restart?await server.restart(req,json):json({},404)
@@ -55,6 +56,7 @@ export function app(getDriver=profile,relay=bridge){
       }
       let data
       try{data=JSON.parse(raw)}catch{return json({},400)}
+      if(repair)await repair
       if(!server.listening)return conflict()
       if(action==='restore'&&loading&&loading.account===data.account)return json(await loading.result)
       if(busy)return conflict()
@@ -81,6 +83,13 @@ export function app(getDriver=profile,relay=bridge){
       json({error:local?'Hub 세션 상태를 확인하세요.':'Chrome에서 로그인과 대화 상태를 확인하세요. 재시도 전에 전송 여부를 확인하세요.'},502)
     }finally{if(owner){busy=false;loading=null}}
   })
+  // Look at local socket events only. Never send keepalive chat messages.
+  const timer=setInterval(()=>{
+    if(!server.listening||busy||repair)return
+    repair=Promise.resolve().then(maintain).catch(()=>{}).finally(()=>{repair=null})
+  },interval)
+  timer.unref()
+  server.once('close',()=>clearInterval(timer))
   return server
 }
 

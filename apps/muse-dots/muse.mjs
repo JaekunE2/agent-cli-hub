@@ -4,7 +4,11 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   const {loggedIn}=action==='login'?await driver.login(300000):await driver.status()
   if(!loggedIn)return {ready:false}
   const link=async()=>await driver.connection?.(5000)||{}
-  if(action==='status')return {ready:true,...await link()}
+  const ensure=async()=>{
+    const state=await link()
+    return state.connected===false&&driver.maintain?driver.maintain():state
+  }
+  if(action==='status')return {ready:true,...await ensure()}
   if(action==='reconnect'){
     const status=await link()
     if(status.connected!==false)return {ready:true,...status}
@@ -13,7 +17,7 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     return {ready:true,...await link()}
   }
   if(action==='chat'||action==='context'){
-    const state=await link()
+    const state=await ensure()
     if(state.connected===false)return {ready:true,...state}
   }
   if(action==='context')return {context:await driver.context()}
@@ -33,6 +37,7 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     }
   }
   if(['open','history','restore','login'].includes(action)){
+    if(action==='restore'||action==='history')await ensure()
     let result=await driver.readChat(30)
     const stale=()=>previous?.threadUrl&&(
       result.threadUrl===previous.threadUrl||

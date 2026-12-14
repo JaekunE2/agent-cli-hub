@@ -2,21 +2,36 @@ import {homedir} from 'node:os'
 import {join} from 'node:path'
 import {existsSync} from 'node:fs'
 import {connection} from './connection.mjs'
+import {recovery} from './recovery.mjs'
 
 const profiles=new Map()
 export function session(background,interactive,stored){
-  let active=background
+  let active=background,loggedIn=false
   const status=async()=>{
     if(!active.isRunning()){
       active=background
+      loggedIn=false
       if(!stored())return {loggedIn:false}
       await background.launch()
     }
-    return active.status()
+    const result=await active.status()
+    loggedIn=result.loggedIn
+    return result
   }
+  const link=wait=>connection(active.page,wait)
+  const maintain=recovery(link,async()=>{
+    const page=active.page
+    // relayContext rejects drafts, an active response and non-Muse origins.
+    try{await active.relayContext()}
+    catch{return '작성 중인 내용과 진행 중인 응답을 보호하기 위해 자동 연결을 보류했습니다.'}
+    const current=await link()
+    if(current.connected||current.opening)return
+    await page.reload({waitUntil:'domcontentloaded',timeout:15000})
+  })
   return {
     status,
-    connection:wait=>connection(active.page,wait),
+    connection:link,
+    maintain:()=>loggedIn&&active===background&&active.isRunning()?maintain():link(),
     async reconnect(){
       if(!active.isRunning())return
       const p=active.page
@@ -51,6 +66,9 @@ export function session(background,interactive,stored){
     context:()=>active.relayContext(),
     chat:(text,opts)=>active.chat(text,opts)
   }
+}
+export async function maintainProfiles(){
+  for(const driver of profiles.values())await driver.maintain()
 }
 export async function releaseProfiles(){
   if([...profiles.values()].some(session=>session.visible()))return false

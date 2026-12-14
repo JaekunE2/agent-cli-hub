@@ -3,6 +3,27 @@ import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {monitor,connection} from './connection.mjs'
 import {muse} from './muse.mjs'
+import {recovery} from './recovery.mjs'
+
+test('Muse 자체 연결이 진행 중이면 자동 새로고침으로 끊지 않는다',async()=>{
+  const page=new EventEmitter()
+  monitor(page)
+  let reloads=0
+  const maintain=recovery(()=>connection(page),async()=>{reloads++})
+  const open=()=>{
+    const socket=Object.assign(new EventEmitter(),{url:()=>'wss://hatch.metaaivm.com/'})
+    page.emit('websocket',socket)
+    return socket
+  }
+  const previous=open()
+  previous.emit('framereceived')
+  previous.emit('close')
+  const next=open()
+  assert.equal((await maintain()).opening,true)
+  next.emit('framereceived')
+  assert.equal((await maintain()).connected,true)
+  assert.equal(reloads,0)
+})
 
 test('로그인과 대화 읽기는 성공해도 502가 나면 전송을 차단하고 복구 후에만 허용한다',async()=>{
   const page=new EventEmitter()
