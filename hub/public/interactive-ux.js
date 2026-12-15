@@ -905,7 +905,8 @@ window.HUB_UX = (() => {
         details.dataset.status=status || 'idle';
         details.innerHTML=`<div><b>SMART</b><span>${safeEsc(text)}</span>${known?`<strong>AI 추정 ${number}%</strong>`:''}</div>
           ${known?`<div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률" aria-valuenow="${number}"><i style="width:${number}%"></i></div>`:''}
-          ${row?.message?`<p>${safeEsc(row.message)}</p>`:''}`;
+          ${row?.message?`<p><span class="smart-tag"></span> ${safeEsc(progressText(row.message))}</p>`:''}`;
+        if(row?.message)paintProgressTag(details.querySelector('.smart-tag'),progressPhase(row.message,number));
       } else details.replaceChildren();
       placeHint(el,tip,true);
     });
@@ -1138,7 +1139,7 @@ window.HUB_UX = (() => {
   }
 
   // ---------- #19 Systemic Motion Engine (Shared-Element Glider, Gestures, Scroll Elevation, Micro-Interactions, Number Rolling) ----------
-  const prefersReducedMotion = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const prefersReducedMotion = () => window.hubMotion.reduced();
 
   function bindSegmentedGlider() {
     document.addEventListener('pointerdown', (e) => {
@@ -1238,6 +1239,11 @@ window.HUB_UX = (() => {
   }
 
   function bindMicroInteractions() {
+    document.addEventListener('change', ({ target }) => {
+      if (!target.matches?.('input[type=checkbox]:checked') || prefersReducedMotion()) return;
+      target.animate?.([{ scale: '0.9' }, { scale: '1.15' }, { scale: '1' }],
+        { duration: 180, easing: 'ease-out' });
+    }, true);
     document.addEventListener('click', (e) => {
       if (prefersReducedMotion()) return;
       const fav = e.target.closest('.fav');

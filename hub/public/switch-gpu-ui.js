@@ -591,7 +591,7 @@ function paintGpu() {
         ${active.map((t) => qRow(t, false)).join('') || '<div class="empty" style="padding:20px 16px">현재 GPU를 사용 중인 작업이 없습니다.</div>'}
       </section>
       <section class="sheet">
-        <div class="sheet-hd"><h2>대기 중 <span class="badge">${waiting.length}</span></h2></div>
+        <div class="sheet-hd"><h2>대기 중 <span class="badge" data-wait-count>${waiting.length}</span></h2></div>
         ${waiting.map((t) => qRow(t, true)).join('') || '<div class="empty" style="padding:20px 16px">대기 중인 작업이 없습니다.</div>'}
       </section>`;
   } else if (tab === 'devices') {
@@ -799,7 +799,14 @@ function paintGpu() {
   const viewEl = $('#view');
   if (viewEl._lastGpuHtml === fullHtml && viewEl.querySelector('[data-gpu-view]')) return;
   viewEl._lastGpuHtml = fullHtml;
+  const metrics = () => [...viewEl.querySelectorAll('[data-wait-count], [data-device-row] .gpu-list-bar .up')]
+    .map(el => [el.closest('[data-device-row]')?.dataset.deviceRow + ':' +
+      (el.parentElement.querySelector('.gpu-list-lbl')?.textContent || 'waiting'), el]);
+  const before = new Map(metrics().map(([key, el]) => [key, el.textContent]));
   replaceTabbedContent(viewEl, fullHtml);
+  for (const [key, el] of metrics()) {
+    if (before.has(key) && before.get(key) !== el.textContent) el.classList.add('metric-pop');
+  }
 }
 
 function openGpuServerDrawer(existing = null, onSaved) {

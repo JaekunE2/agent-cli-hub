@@ -278,6 +278,8 @@
       ? window.artUrl(artSid, it.path)
       : `/api/artifact-file?session=${encodeURIComponent(artSid)}&path=${encodeURIComponent(it.path)}&t=${encodeURIComponent(authTok)}`;
 
+    if (/^(csv|tsv|xlsx)$/i.test(it.ext) && mode !== 'source' && window.openOfficeSheet)
+      return window.openOfficeSheet(bodyEl,url,it);
     if (it.kind === 'video') {
       bodyEl.innerHTML = `<div class="pv-center"><video controls playsinline src="${url}" style="max-width:100%;max-height:100%;background:#000"></video></div>`;
     } else if (it.kind === 'audio') {
@@ -557,7 +559,7 @@
       splitEl?.classList.toggle('has-pv', next);
       previewEntrance?.cancel();
       if (next) applySplitRatio();
-      if (next && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      if (next && !window.hubMotion.reduced()) {
         previewEntrance = rootEl.animate(
           [{ opacity: 0.8, transform: 'translateX(8px)' }, { opacity: 1, transform: 'none' }],
           { duration: 180, easing: 'ease-out' });
@@ -689,7 +691,7 @@
 
       const canSource = cur && (
         (cur.source === 'code' && supportsPreviewMode(cur.kind))
-        || (cur.source === 'artifact' && ['html', 'markdown'].includes(cur.kind))
+        || (cur.source === 'artifact' && (['html', 'markdown'].includes(cur.kind) || /^(csv|tsv)$/i.test(cur.ext)))
       );
       modesEl.hidden = !canSource;
       if (!canSource) viewMode = 'preview';
@@ -717,7 +719,7 @@
         return;
       }
       const nextSig = itemRenderSig(cur, viewMode);
-      if (!forcePaint && nextSig === lastRenderedSig) return;
+      if (nextSig === lastRenderedSig && (!forcePaint || bodyEl.querySelector('iframe[data-office]'))) return;
       stopPaneAreaReview();
       const key = previewKey() && `${previewKey()}:${cur.id}:${viewMode}`;
       const previous = readingKey === key ? bodyEl.scrollTop : window.ChatFeed?.position(key) || 0;

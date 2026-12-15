@@ -15,6 +15,7 @@ const DOT_GUIDE_VERSION = 3;
 /** Create system, usage, account-switching, subsystem proxy, and Unified Vault routes. */
 function createSystemRoutes(hub) {
   const { baseDir, token, config, I18N, unifiedVault, accountPrefs, index } = hub;
+  const skillBatch=require('./skill-batch')(unifiedVault);
   const localDesktop = (req) => !req.headers.origin &&
     req.socket.localAddress === '127.0.0.1' && req.socket.remoteAddress === '127.0.0.1';
   let desktopStopping = false;
@@ -549,8 +550,9 @@ function createSystemRoutes(hub) {
 
     const startDotReplyRelay = input => require('./dots-reply')(hub,input,dotsSessions);
 
-    if (p === '/api/dots/send' && req.method === 'POST') {
+    if ((p === '/api/dots/send' || p === '/api/dots/send-files') && req.method === 'POST') {
       const b = await body(req);
+      if (p.endsWith('-files') && !b?.files?.length) { send(res,400,{error:'첨부 누락으로 전송을 중단했습니다.'}); return true; }
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
       const withSessions = b?.includeHubSessions === true && !b.internal;
       const sgData = withSessions && typeof hub.loadSessionGroups === 'function' ? hub.loadSessionGroups() : null;
@@ -641,8 +643,9 @@ function createSystemRoutes(hub) {
       send(res, data.ok ? 200 : 400, data);
       return true;
     }
-    if (p === '/api/dots/handoff-session' && req.method === 'POST') {
+    if ((p === '/api/dots/handoff-session' || p === '/api/dots/handoff-session-files') && req.method === 'POST') {
       const b = await body(req);
+      if (p.endsWith('-files') && !b?.files?.length) { send(res,400,{error:'첨부 누락으로 전송을 중단했습니다.'}); return true; }
       if (!hub.dots) { send(res, 503, { ok: false, error: 'Dots 모듈이 비활성화되어 있습니다.' }); return true; }
       const t = hub.terms.get(String(b.termId || '')) || [...hub.terms.values()].find((x) => String(x.id) === String(b.termId || ''));
       if (!t) { send(res, 404, { ok: false, error: '세션을 찾을 수 없습니다.' }); return true; }
@@ -674,7 +677,7 @@ function createSystemRoutes(hub) {
       const shouldRelay = !referenceOnly && b.replyBack !== false;
       const armRelay = shouldRelay ? await startDotReplyRelay({ replyTermId: t.id, codexHome: b.codexHome || '', dotId: targetDotId }) : null;
       const data = await hub.dots.sendMessage({
-        codexHome: b.codexHome || '', dotId: targetDotId,
+        codexHome: b.codexHome || '', dotId: targetDotId, files:b.files,
         message: b.includeGuide === true ? `${msg}\n\n${HUB_DOT_GUIDE}` : msg,
       });
       if (data.ok) {
@@ -1285,6 +1288,23 @@ function createSystemRoutes(hub) {
       let st = b.action === 'delete' ? unifiedVault.deleteSkill(b.name) : unifiedVault.saveSkill(b);
       if (b.sync && b.action!=='delete') st=unifiedVault.syncToClis({partial:true,onlySkills:[b.name]}).state;
       send(res, 200, { ok: true, state: st });
+      return true;
+    }
+    if(p==='/api/vault/skill/batch' && ['GET','POST'].includes(req.method)){
+      const start=req.method==='POST';
+      if(start)await body(req);
+      send(res,start?202:200,{job:start?skillBatch.start():skillBatch.status()});
+      return true;
+    }
+    if(p==='/api/vault/skill/check' && req.method==='POST'){
+      if(skillBatch.busy()){send(res,409,{error:'일괄 검사 중입니다.'});return true;}
+      const {name,security,content}=await body(req);
+      try{
+        const check=await require('./vault-skill-check')(unifiedVault,name,security===true,content);
+        send(res,200,{ok:true,check});
+      }catch(error){
+        send(res,400,{error:error.code || error instanceof SyntaxError ? '검사 결과를 읽지 못했습니다. 검사기 설치를 확인하세요.' : error.message});
+      }
       return true;
     }
     if(p==='/api/vault/mcp/check' && req.method==='POST'){

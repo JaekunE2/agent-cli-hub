@@ -1245,8 +1245,32 @@ function renderSide(refreshLists = true) {
   }
 
   if (side._sidebarHTML !== h || termDoneMotion.size) {
+    const oldHTML = side._sidebarHTML;
     side._sidebarHTML = h;
-    side.innerHTML = h;
+    const first = !side.firstElementChild || side.firstElementChild.classList.contains('session-loading');
+    const previous = side.querySelector('.srow.sel');
+    const motion = previous && !window.hubMotion?.reduced();
+    const oldTop = motion ? previous.offsetTop : 0;
+    // Keep focus, scroll and icons intact when only the session selection changed.
+    const key = ['term', 'recent', 'console'].includes(curKind) && state.sel.id != null
+      ? curKind + ':' + state.sel.id : '';
+    const withoutSelection = html => html.replaceAll('<div class="srow sel" data-key=', '<div class="srow" data-key=');
+    if (key && previous && previous.dataset.key !== key && oldHTML && !termDoneMotion.size &&
+        withoutSelection(oldHTML) === withoutSelection(h)) {
+      for (const row of side.querySelectorAll('.srow.sel, .srow[data-key="' + CSS.escape(key) + '"]')) {
+        row.classList.remove('session-slide');
+        row.classList.toggle('sel', row.dataset.key === key);
+      }
+    } else {
+      side.innerHTML = h;
+    }
+    if (first) side.classList.add('session-reveal');
+    const selected = motion && side.querySelector('.srow.sel');
+    if (selected && previous.dataset.key !== selected.dataset.key) {
+      const dy = oldTop - selected.offsetTop;
+      selected.style.setProperty('--selection-offset', Math.max(-side.clientHeight, Math.min(side.clientHeight, dy)) + 'px');
+      selected.classList.add('session-slide');
+    }
     if (termDoneMotion.size) {
       for (const row of side.querySelectorAll('.srow.just-done')) {
         if (termDoneMotion.has(row.dataset.key)) row.classList.add('srow-done-arrived');
@@ -1505,6 +1529,7 @@ $('#side')?.addEventListener('click', async (e) => {
   if (rfBtn) {
     e.stopPropagation();
     state.recentFilter = rfBtn.dataset.rfilt;
+    window.ChatProgress?.filterChanged();
     try { localStorage.setItem('ach-session-filter', state.recentFilter); } catch {}
     renderSide();
     if (state.recentFilter !== 'live') void refreshRecent();
@@ -1517,7 +1542,13 @@ $('#side')?.addEventListener('click', async (e) => {
     const keys = star.dataset.favKeys ? star.dataset.favKeys.split(',').filter(Boolean) : [key];
     const on = !keys.some((k) => (state.favs || new Set()).has(k));
     api('/api/favorites', { method: 'POST', body: on ? { key, on: true } : { key, keys, on: false } })
-      .then((r) => { if (r.favs) { state.favs = new Set(r.favs); renderSide(); } })
+      .then((r) => {
+        if (!r.favs) return;
+        state.favs = new Set(r.favs);
+        renderSide();
+        if (on && state.favs.has(key)) window.hubMotion?.burst(
+          document.querySelector(`#side .fav.on[data-fav="${CSS.escape(key)}"]`), true);
+      })
       .catch((er) => toast(er.message, 5000, 'danger'));
     return;
   }
@@ -1849,7 +1880,12 @@ $('#side')?.addEventListener('dblclick', (e) => {
   window.addEventListener('pointercancel', cleanupDrag);
 })();
 
+function sharedTermHistory(t) {
+  return t.startupBlock === 'conversation-lock' || !!t.sessionId && (state.terms || []).some(other =>
+    String(other.id) !== String(t.id) && other.exited === null && other.sessionId === t.sessionId);
+}
 function closedHistoryId(t) {
+  if (sharedTermHistory(t)) return '';
   return ['claude', 'codex', 'agy'].includes(t.agent) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(t.sessionId || '') ? t.sessionId : '';
 }
 async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null } = {}) {
@@ -1858,7 +1894,9 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
   if (!t || t.operator) return;
   const lbl = termLabel(t);
   const historyId = closedHistoryId(t);
-  const historyNote = historyId ? '연결된 CLI 대화 기록도 삭제됩니다. 삭제한 기록은 복구할 수 없습니다.' : '연결된 대화 기록은 유지됩니다.';
+  const historyNote = historyId ? '연결된 CLI 대화 기록도 삭제됩니다. 삭제한 기록은 복구할 수 없습니다.'
+    : sharedTermHistory(t) ? '다른 창에서 사용 중인 대화입니다. 이 터미널만 닫고 원본 대화는 유지합니다.'
+    : '연결된 대화 기록은 유지됩니다.';
 
   const doClose = async ({ killChildren = true, killPids = null } = {}) => {
     if (triggerBtn) triggerBtn.disabled = true;
@@ -1880,6 +1918,10 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
     }
   };
 
+  if (t.startupBlock === 'conversation-lock') {
+    if (!confirm(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
+    return doClose({ killChildren: false });
+  }
   if (t.exited !== null) {
     if (historyId && !confirm(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
     return doClose({ killChildren: false });

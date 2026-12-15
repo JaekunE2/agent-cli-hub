@@ -85,7 +85,10 @@ module.exports = function structuredChatRoutes(chats, hub) {
         hub.overviewStale?.();
         return reply(201, branch);
       }
-      if (input.action === 'configure' && chat.agent === 'local') {
+      if (input.action === 'configure' && input.agent && input.agent !== 'local') {
+        return reply(200, chats.configure(chat.id, input));
+      }
+      if (input.action === 'configure' && (input.agent || chat.agent) === 'local') {
         const { serverId, account, effort } = input;
         if (typeof serverId !== 'string' || !serverId ||
           !(await servers.efforts(serverId, account)).includes(effort)) {
@@ -105,6 +108,7 @@ module.exports = function structuredChatRoutes(chats, hub) {
         return viewReply(200, chats.queue(chat.id, input));
       }
       if (input.action === 'answer') return viewReply(200, chats.answer(chat, input));
+      if (input.action === 'dismiss-questions') return viewReply(200, chats.dismissQuestions(chat,input.promptId));
       if (input.action === 'stop') {
         if (input.revision !== chat.messages.length) return reply(409, { error: '대화가 갱신됐습니다. 현재 작업을 확인하세요.' });
         return viewReply(200, chats.stop(chat));

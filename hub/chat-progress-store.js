@@ -3,12 +3,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readJsonSafe, writeJsonAtomic } = require('./vault-formats');
+const {progressLimit}=require('./chat-progress-limit');
 const { settled, transition } = require('./chat-progress-state');
 
 function progressStore(hub) {
   const dir = path.join(hub.baseDir, 'data', 'chat-progress');
   const file = key => path.join(dir, createHash('sha256').update(key).digest('hex')+'.json');
   const memory = new Map();
+  const limit=progressLimit(dir,file,memory,save);
+  let restored=false;
+  function retain(book){
+    // Provider callbacks hold this exact object until completion. Terminal
+    // reports carry a request ID and can reload archived records on demand.
+    if(book.enabled||book.recent.some(row=>row.channel!=='terminal'&&!settled(row)))
+      memory.set(book.key,book);
+    else memory.delete(book.key);
+  }
   function save(book, required = false) {
     book = book.linked || book;
     if (book.dropped) return;
@@ -19,17 +29,30 @@ function progressStore(hub) {
       if (required) throw error;
       console.warn('Chat progress save failed',error.code);
     }
+    retain(book);
     try { hub.publishEvent?.('chat-progress', { sessionId:book.key, termId:book.termId, revision:book.updatedAt }); }
     catch {} // A closed event stream cannot fail the user's turn.
   }
+  function active(key){
+    if(!restored){
+      const keep=limit.restore()||[];
+      restored=true;
+      for(const book of keep)load(book);
+    }
+    return memory.get(key);
+  }
   function get(key, create = false) {
     if (!key) return;
-    if (memory.has(key)) return memory.get(key);
+    const cached=active(key);
+    if(cached)return cached;
     const saved = fs.existsSync(file(key)) && readJsonSafe(file(key));
     const book = saved?.key === key && Array.isArray(saved.recent) ? saved
       : create ? {key, enabled:false, recent:[]} : null;
-    if (!book) return;
-    memory.set(key,book);
+    return book&&load(book);
+  }
+  function load(book){
+    const key=book.key;
+    retain(book);
     // In-process provider calls cannot survive a Hub restart. PTY sessions can.
     let changed = false;
     for (const row of book.recent) {
@@ -68,6 +91,6 @@ function progressStore(hub) {
     if (book) book.dropped = true;
     try { fs.rmSync(file(key), {force:true}); } catch {}
   }
-  return { get, save, bind, drop, memory };
+  return { get, active, save, bind, drop, memory, reserve:limit.reserve };
 }
 module.exports = { progressStore };

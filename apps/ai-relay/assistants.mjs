@@ -1,14 +1,18 @@
+import {markdown} from './markdown.mjs'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {local,hub,hubDir} from './config.mjs'
 
 export async function raw(name,action,c,text){
   const muse=name==='muse', status=action==='status'
-  const route=muse?action==='send'?'chat':action:'api/dots/'+(action==='history'?'messages':action)
+  const packed=action==='send'||action==='recover'?markdown(text):{text}
+  text=packed.text
+  const route=muse?action==='send'?'chat':action:'api/dots/'+(action==='history'?'messages':packed.files?'send-files':action)
   const headers={'content-type':'application/json'}
   if(muse)headers['x-muse-dots']='1'
   else headers['x-token']=readFileSync(join(hubDir,'.token'),'utf8').trim()
   const body=muse?{account:c.account,text,context:c.context}:action==='send'?{message:text,includeHubSessions:false,relayKey:c.relayKey}:{limit:20,fresh:true}
+  if(action==='send'&&packed.files)body.files=packed.files
   const get=status&&!muse
   const r=await fetch('http://'+local+':'+(muse?4791:hub)+'/'+route,{
     headers,method:get?'GET':'POST',body:get?undefined:JSON.stringify(body),redirect:'error',
@@ -40,8 +44,8 @@ export async function check(c){
 export async function dispatch(c,{name,action,text},call=request){
   if(!['muse','dots'].includes(name)||!c[name]||!['send','history'].includes(action))
     throw Error('허용되지 않은 요청입니다.')
-  if(action==='send'&&(typeof text!=='string'||!text.trim()||text.length>8000))
-    throw Error('질문은 1~8000자로 입력하세요.')
+  if(action==='send'&&(typeof text!=='string'||!text.trim()||text.length>50000))
+    throw Error('질문은 1~50000자로 입력하세요.')
   try{return await call(name,action,c,text)}
   catch(e){
     if(e.offline)throw Error('Muse 실시간 연결이 끊겨 전송하지 않았습니다.')

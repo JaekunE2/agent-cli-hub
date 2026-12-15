@@ -72,6 +72,8 @@ test('닫힌 번호로 작성된 후속 본문은 새 요청으로 이어지고 
   assert.match(await bar.innerText(),/답변 도착/)
   assert.deepEqual(calls.map(c=>c.name),['Dots','Dots','Muse'])
   for(const c of calls)assert.doesNotMatch(c.text,/AI Relay|번호|끝\]/)
+  await input.fill('더해')
+  assert.match(await bar.innerText(),/Dots → Muse/)
   await input.fill('계속 고도화해줘')
   assert.match(await bar.innerText(),/Dots → Muse/)
   await input.fill('새로운 개인 질문')

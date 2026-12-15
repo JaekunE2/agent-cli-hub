@@ -146,7 +146,7 @@
       btn.setAttribute('aria-label', '통합 이벤트 인박스');
     }
     if (!hasNew || document.hidden || !badge?.isConnected || !btn.getClientRects().length) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion = window.hubMotion.reduced();
     const easing = getComputedStyle(btn).getPropertyValue('--ease-out').trim() || 'ease-out';
     if (!reduceMotion && bellMotion?.playState !== 'running') {
       bellMotion = btn.querySelector('svg')?.animate(
@@ -154,7 +154,7 @@
         { duration: 260, easing },
       );
     }
-    if (badgeMotion?.playState !== 'running') {
+    if (document.documentElement.dataset.motion !== 'off' && badgeMotion?.playState !== 'running') {
       badgeMotion = badge.animate(reduceMotion ? [{ opacity: 0.72 }, { opacity: 1 }]
         : [1, 1.15, 1].map(scale => ({ transform: `scale(${scale})` })), { duration: 180, easing });
     }

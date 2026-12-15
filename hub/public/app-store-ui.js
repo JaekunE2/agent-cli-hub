@@ -6,7 +6,7 @@
 'use strict';
 (function () {
   const H = () => window.appStoreHelpers;
-  const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduce = () => window.hubMotion.reduced();
   let data = null;          // { entries, sources, submitUrls, unavailable, hubVersion }
   let route = { page: 'home' };
   let query = '', cat = '';

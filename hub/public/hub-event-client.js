@@ -1,9 +1,14 @@
 'use strict';
 
 window.startHubEvents = (handlers) => {
-  if(window.QUICK_TUNNEL)return ()=>false;
   let heartbeat;
   let online = false;
+  function receive(block) {
+    const frame = /^event: ([\w-]+)\ndata: (.+)$/m.exec(block);
+    if (!frame) return;
+    if (frame[1] === 'ready') online = true;
+    try { void Promise.resolve(handlers[frame[1]]?.(JSON.parse(frame[2]))).catch(() => {}); } catch {}
+  }
   const loop = async () => {
     const controller = new AbortController();
     const resetHeartbeat = () => {
@@ -12,6 +17,20 @@ window.startHubEvents = (handlers) => {
     };
     resetHeartbeat();
     try {
+      if (window.QUICK_TUNNEL) {
+        await new Promise(resolve => {
+          const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const socket = new WebSocket(protocol+'//'+location.host+'/ws/events');
+          socket.onmessage = event => { resetHeartbeat(); receive(event.data); };
+          socket.onclose = resolve;
+          controller.signal.onabort = () => {
+            socket.onmessage = null;
+            socket.close();
+            resolve();
+          };
+        });
+        return;
+      }
       const result = await fetch('/api/events', {
         headers: { 'x-token': TOKEN, accept: 'text/event-stream' },
         cache: 'no-store', signal: controller.signal,
@@ -29,17 +48,15 @@ window.startHubEvents = (handlers) => {
         while ((end = buffer.indexOf('\n\n')) >= 0) {
           const block = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
-          const frame = /^event: ([\w-]+)\ndata: (.+)$/m.exec(block);
-          if (!frame) continue;
-          if (frame[1] === 'ready') online = true;
-          try { void Promise.resolve(handlers[frame[1]]?.(JSON.parse(frame[2]))).catch(() => {}); } catch {}
+          receive(block);
         }
       }
     } catch {
       // Refresh timers cover unavailable streams until the next connection.
     } finally {
-      if (online) handlers.disconnected?.();
+      const wasOnline = online;
       online = false;
+      if (wasOnline) handlers.disconnected?.();
       clearTimeout(heartbeat);
       setTimeout(loop, 5000);
     }

@@ -2,6 +2,9 @@
 const {createHash}=require('node:crypto');
 
 function checkSettings(chat,input) {
+  if(chat.agent!=='local' && (input.settingsRevision ?? 0)!==(chat.settingsRevision ?? 0)) {
+    throw Object.assign(Error('실행 AI 또는 계정이 변경되었습니다. 현재 계정을 확인한 뒤 다시 보내세요.'),{status:409});
+  }
   if(chat.agent==='local' && (input.settingsRevision ?? 0)!==(chat.settingsRevision ?? 0)) {
     throw Object.assign(Error('다른 화면에서 실행 설정이 변경됐습니다. 서버·모델과 폴더 접근 범위를 확인한 뒤 다시 시도하세요.'),{status:409});
   }

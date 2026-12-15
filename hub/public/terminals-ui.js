@@ -207,7 +207,7 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
   };
   const scrollConBottom = () => {
     if (!scrEl) return;
-    scrEl.scrollTo({ top: scrEl.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    scrEl.scrollTo({ top: scrEl.scrollHeight, behavior: window.hubMotion.reduced() ? 'instant' : 'smooth' });
     setTimeout(syncConBottom, 180);
   };
   if (scrEl) scrEl.addEventListener('scroll', syncConBottom, { passive: true });
@@ -278,7 +278,8 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
   };
   $('#btnSend', fullEl).onclick = sendText;
   fullEl.onclick = async (e) => {
-    if (e.target.closest('[data-copy]')) return copyText(selectionIn(scrEl) || scrEl.textContent);
+    const copy = e.target.closest('[data-copy]');
+    if (copy) return copyText(selectionIn(scrEl) || scrEl.textContent, copy);
     const k = e.target.closest('[data-key]')?.dataset.key;
     if (k && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) sendKey(k);
   };
@@ -1072,12 +1073,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     }
   };
   fullEl.addEventListener('click', (e) => {
-    if (e.target.closest('[data-copy]')) {
-      if (screen?.hasSelection()) { copyText(screen.getSelection()); screen.clearSelection(); return; }
+    const copy = e.target.closest('[data-copy]');
+    if (copy) {
+      if (screen?.hasSelection()) { copyText(screen.getSelection(), copy); screen.clearSelection(); return; }
       const b = screen.buffer.active, lines = [];
       for (let i = 0; i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? '');
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-      return copyText(lines.join('\n'));
+      return copyText(lines.join('\n'), copy);
     }
     const k = e.target.closest('[data-key]')?.dataset.key;
     if (k && PTY_KEYS[k] && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) {
@@ -1318,6 +1320,17 @@ function viewTerm() {
     });
     chatScrollEl = mounted?.scrollEl || null;
   };
+  let progressOnTerm = false;
+  function syncProgress(panes) {
+    if (!window.QUICK_TUNNEL || !t || t.projectTask || t.operator || t.research || !dock) return;
+    const terminalOnly = panes.includes('term') && !panes.includes('chat');
+    if (terminalOnly === progressOnTerm) return;
+    if (terminalOnly) ensureTermMounted();
+    const shell = terminalOnly ? $('#termwrap',dock.getBody('term'))?.parentElement : chatScrollEl?.parentElement;
+    if (!shell) return;
+    progressOnTerm = terminalOnly;
+    window.ChatProgress?.mount(shell,{termId:id,...(t.startedAt && {startedAt:t.startedAt}),...(sid && {sessionId:sid})});
+  }
   const ensureCodeMounted = () => {
     if (codeMounted || !dock) return;
     codeMounted = true;
@@ -1342,12 +1355,14 @@ function viewTerm() {
       if (openList.includes('chat')) ensureChatMounted();
       if (openList.includes('code')) ensureCodeMounted();
       termCtl?.syncChatPane(openList.includes('chat') ? chatScrollEl : null);
+      syncProgress(openList);
     },
   });
 
   if (dock.isOpen('chat')) ensureChatMounted();
   if (dock.isOpen('code')) ensureCodeMounted();
   if (dock.isOpen('term')) ensureTermMounted();
+  syncProgress(initialPanels);
   winCtl = window.ACH_DOCK.mountWindowsPane({
     rootEl: dock.getBody('windows'),
     termId: t?.id || state.sel.id,

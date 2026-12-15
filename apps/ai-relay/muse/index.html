@@ -26,11 +26,11 @@
 <small>가져온 내용은 전송 전에 검토하세요. 답변은 선택한 세션에 초안으로 넣습니다.</small>
 </details>
 <form>
-<textarea aria-label="메시지" placeholder="Muse에 질문하기" maxlength="8000" required></textarea>
-<section><input type="file" aria-label="첨부 파일 최대 5MB">
+<textarea aria-label="메시지" placeholder="Muse에 질문하기"></textarea>
+<section><input type="file" multiple aria-label="첨부 파일 최대 10개, 합계 20MB">
 <button id="send" data-auth>전송</button></section>
 </form>
-<small>비공식 웹 연동 · 계정 한도 적용 · 파일 1개 최대 5MB</small>
+<small>비공식 웹 연동 · 계정 한도 적용 · 최대 10개, 합계 20MB</small>
 <dialog><h3>세션에 초안 전달</h3><p></p><textarea aria-label="전달할 답변" maxlength="8000"></textarea>
 <section><button id="cancel">취소</button><button id="confirm">초안 넣기</button></section></dialog>
 <script type="module" src="./ui.js"></script>

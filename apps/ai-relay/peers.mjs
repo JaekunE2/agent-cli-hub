@@ -1,4 +1,5 @@
 import {setTimeout as delay} from 'node:timers/promises'
+import {markdown} from './markdown.mjs'
 import {raw} from './assistants.mjs'
 
 export const resumePeers=(account,stopped,expected,state)=>peers(account,stopped,expected,raw,delay,state)
@@ -70,6 +71,7 @@ export async function peers(account,stopped,expected,call=raw,pause=delay,state)
       context=r.context
       return finish(r.reply)
     }
+    const expectedText=markdown(text).text
     progress('Dots 대화 확인 중')
     if(!recovering&&(await changes()).length)throw Error('Dots에 다른 메시지가 도착해 전달을 멈췄습니다.')
     if(stopped())return
@@ -86,7 +88,7 @@ export async function peers(account,stopped,expected,call=raw,pause=delay,state)
       if(stopped())return
       const batch=await changes()
       const own=batch.filter(m=>m.from==='user')
-      if(own.length>1||own.some(m=>m.text.replaceAll('\r\n','\n')!==text.replaceAll('\r\n','\n')))
+      if(own.length>1||own.some(m=>m.text.replaceAll('\r\n','\n')!==expectedText.replaceAll('\r\n','\n')))
         throw Error('Dots에서 다른 입력을 감지했습니다.')
       if(own.length)progress('Dots 수신 확인 · 답변 대기 중')
       if(!own.length)continue

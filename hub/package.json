@@ -7,6 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node ccd.js up",
+    "skill:setup": "uvx --python 3.13 --from skillevaluator==1.4.0 skillevaluator --version",
     "test": "node --test tests/*.test.js",
     "test:restart": "node tests/side-hub-restart.cjs"
   },
@@ -17,12 +18,20 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@lydell/node-pty": "^1.2.0-beta.15",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@univerjs/preset-sheets-core": "1.6.3",
+    "@univerjs/presets": "1.6.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
+    "esbuild": "0.28.2",
+    "exceljs": "4.4.0",
     "mermaid": "^12.3.0",
+    "papaparse": "5.5.3",
     "playwright": "1.65.2",
     "qrcode": "^1.5.4",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "rxjs": "7.8.2",
     "ws": "^8.21.3"
   }
 }

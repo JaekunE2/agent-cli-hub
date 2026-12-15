@@ -179,6 +179,25 @@
       <div class="dlg-foot">${draft?'<button type="button" data-reset>초안 버리기</button>':''}
         <button type="button" data-close>취소</button>
         <button type="submit" class="primary">공통 자원에 저장</button></div></form>`;
+    if(skill && existing?.enabled!==false){
+      const area=document.createElement('div');
+      area.innerHTML='<button type="button" class="btn-sm" data-preview-check>저장 전 검사</button><div role="status"></div>';
+      $('.dlg-foot',d).before(area);
+      const button=$('button',area),box=$('[role=status]',area);
+      button.onclick=async()=>{
+        if(!check())return;
+        const before=collect();
+        button.disabled=true;
+        box.textContent='초안 검사 중…';
+        try{
+          const {check:c}=await api('/api/vault/skill/check',{method:'POST',requireOk:true,
+            body:{name:before.name,content:before.content}});
+          if(before.name===name.value.trim() && before.content===content.value)box.innerHTML=skillReport(c,true);
+        }catch(e){box.textContent=e.message;}
+        finally{button.disabled=false;}
+      };
+      $('form',d).addEventListener('input',()=>{box.textContent='';});
+    }
     const form=$('form',d),name=form.elements.name,content=form.elements.content;
     const save=$('[type=submit]',d), error=$('.pj-error',d);
     let baseContent=existing?.content,dirty=false,busy=false,restored=false;
@@ -766,14 +785,29 @@
         <div class="v-row-right">
           <div class="v-tgts">${targetPillsHTML('skill',sk)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
+          ${sk.enabled&&sk.hasSkillMd?'<button type="button" class="btn-sm" data-v-evaluate>스킬 검사</button>':''}
           <button type="button" class="btn-sm" data-v-apply="${esc(sk.name)}">CLI에 적용</button>
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
+        <div data-skill-report role="status" hidden></div>
+        ${sk.enabled?'<div data-batch-detail></div>':''}
       </details>`;
       };
       tabBody = `<div class="v-search">${search}
         <button type="button" class="primary btn-sm" id="vNewSkill">${UI_ICO.plus} 새 공통 스킬</button></div>
+        <div class="row" style="flex-wrap:wrap">
+          <button type="button" class="btn-sm" data-batch-start disabled>활성 스킬 일괄 검사</button>
+          <span class="ums" role="status" data-batch-status>마지막 검사 이후 변경된 활성 스킬만 검사합니다.</span>
+        </div>
+        <details class="v-row v-quality" data-quality>
+          <summary><b>스킬 점수와 수정 사항</b> <span class="ums" data-quality-count>일괄 검사 결과</span></summary>
+          <label>검사 결과 <select aria-label="검사 결과 필터">
+            <option value="all">전체 · 오류 우선</option><option value="errors">오류 또는 미완료</option>
+            <option value="warnings">경고 있음</option>
+          </select></label>
+          <div data-results><p class="ums">활성 스킬 일괄 검사를 실행하면 여기에 결과가 표시됩니다.</p></div>
+        </details>
         ${sourceStripHTML}
       ${filteredSkills.length ? renderGroupedBySource(filteredSkills, renderSkillRow) : '<div class="empty">표시할 스킬이 없습니다. 공통 자원 설정에서 CLI 스킬을 가져올 수 있습니다.</div>'}`;
     } else if (vaultTab === 'mcp') {
@@ -959,6 +993,7 @@
       };
     }
     if ($('#vNewSkill', body)) $('#vNewSkill', body).onclick = () => openSkillModal(null);
+    if ($('[data-batch-start]',body)) bindSkillBatch(body,skills);
     if ($('#vNewMcp', body)) $('#vNewMcp', body).onclick = () => openMcpModal(null);
     if ($('#vNewRule', body)) $('#vNewRule', body).onclick = () => openRuleModal(null);
     if ($('#vSaveShared', body)) {
@@ -978,6 +1013,30 @@
     };
 
     body.onclick = async (e) => {
+      const evaluate=e.target.closest('[data-v-evaluate]');
+      if(evaluate){
+        const row=evaluate.closest('[data-v-skill]');
+        const box=$('[data-skill-report]',row), name=row.dataset.vSkill;
+        const security=evaluate.dataset.vEvaluate==='security';
+        const start=$('[data-v-evaluate]',row);
+        start.disabled=true;
+        box.hidden=false;
+        box.textContent=security?'보안 검사 중…':'품질과 CLI 호환성 검사 중…';
+        try{
+          const {check:c}=await api('/api/vault/skill/check',{method:'POST',requireOk:true,body:{name,security}});
+          box.innerHTML=skillReport(c,security);
+          let badge=$('[data-batch-badge]',row);
+          if(!badge){
+            badge=document.createElement('span');
+            badge.className='v-skill-meta';
+            badge.dataset.batchBadge='';
+            $('summary',row).append(badge);
+          }
+          badge.textContent=skillScore([{check:c}]);
+        }catch(error){box.textContent=error.message;}
+        finally{start.disabled=false;}
+        return;
+      }
       const test=e.target.closest('[data-v-check]');
       if(test){
         const name=test.dataset.vCheck;
@@ -1102,6 +1161,138 @@
       const b = $('#vaultBody');
       if (b) b.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     }
+  }
+
+  function qualityPanel(body){
+    const panel=$('[data-quality]',body),filter=$('select',panel),list=$('[data-results]',panel);
+    let rows=[];
+    const needsFix=r=>r.error||r.check?.status!=='passed'||r.check?.errors||r.check?.missing?.length;
+    function draw(){
+      const open=new Set([...list.querySelectorAll('details[open][data-result]')].map(e=>e.dataset.result));
+      const selected=rows.filter(r=>filter.value==='errors'?needsFix(r):
+        filter.value==='warnings'?r.check?.warnings>0:true);
+      selected.sort((a,b)=>Number(!!needsFix(b))-Number(!!needsFix(a))||
+        (a.check?.score??101)-(b.check?.score??101)||a.name.localeCompare(b.name));
+      list.innerHTML=selected.map(r=>{
+        const title=r.group===r.name?r.name:r.group+' / '+r.name;
+        return `<details data-result="${esc(title)}" ${open.has(title)?'open':''}>
+          <summary><b>${esc(title)}</b> <span class="ums">${esc(skillScore([r]))}</span></summary>
+          ${r.error?'<p class="v-retry">'+esc(r.error)+'</p>':skillReport(r.check,true)}
+        </details>`;
+      }).join('')||'<p class="ums">해당하는 검사 결과가 없습니다.</p>';
+    }
+    filter.onchange=draw;
+    return next=>{
+      rows=next;
+      const count=rows.filter(needsFix).length;
+      $('[data-quality-count]',panel).textContent=rows.length+'개 검사 · 오류 또는 미완료 '+count;
+      draw();
+    };
+  }
+
+  function bindSkillBatch(body,skills){
+    const display=qualityPanel(body);
+    const button=$('[data-batch-start]',body),status=$('[data-batch-status]',body);
+    const enabled=new Set(skills.filter(s=>s.enabled).map(s=>s.name));
+    async function update(start=false){
+      if(!button.isConnected)return;
+      button.disabled=true;
+      if(start)status.textContent='활성 스킬의 파일을 비교하는 중…';
+      try{
+        const {job}=await api('/api/vault/skill/batch',{requireOk:true,...(start?{method:'POST',body:{}}:{})});
+        if(!button.isConnected)return;
+        button.disabled=!!job?.running||!enabled.size;
+        if(!enabled.size){status.textContent='활성 스킬이 없습니다.';return;}
+        if(!job)return;
+        const rows=job.rows.filter(r=>enabled.has(r.group));
+        display(rows);
+        const reused=rows.filter(r=>r.skipped).length,failed=rows.filter(r=>r.error).length;
+        const issues=rows.filter(r=>r.check && r.check.status!=='passed').length;
+        const phase=job.running?'검사 중 '+rows.length+'/'+(job.total||'…')+' '+(job.current||''):
+          '마지막 검사 '+new Date(job.finished).toLocaleString();
+        status.textContent=job.error||phase+' · 새 검사 '+(rows.length-reused-failed)+' · 동일 해시 '+reused+' · 확인 필요 '+issues+' · 실행 오류 '+failed;
+        for(const el of body.querySelectorAll('[data-batch-detail]')){
+          const row=el.closest('[data-v-skill]');
+          const found=rows.filter(r=>r.group===row.dataset.vSkill);
+          if(!found.length||el.dataset.version===job.started+':'+found.length)continue;
+          el.dataset.version=job.started+':'+found.length;
+          const badge=document.createElement('span');
+          badge.className='v-skill-meta';
+          badge.textContent=skillScore(found);
+          row.querySelector('summary [data-batch-badge]')?.remove();
+          badge.dataset.batchBadge='';
+          $('summary',row).append(badge);
+          el.innerHTML=found.map(r=>'<details><summary>'+esc(r.name)+' · '+
+            (r.error?'실행 오류':(r.check.status==='passed'?'통과':'확인 필요')+' · '+(Number.isFinite(r.check.score)?r.check.score+'점':'점수 없음')+
+             (r.skipped?' · 동일 해시':' · 검사 완료'))+'</summary>'+
+            (r.error?esc(r.error):'<p class="ums">'+new Date(r.at).toLocaleString()+' · SHA-256 '+esc(r.hash.slice(0,12))+'…</p>'+skillReport(r.check,true))+'</details>').join('');
+        }
+        if(job.running)setTimeout(()=>update(),1500);
+      }catch(e){button.disabled=false;status.textContent=e.message;}
+    }
+    button.onclick=()=>update(true);
+    void update();
+  }
+
+  function skillAdvice(i){
+    const specific=[
+      [/dependencies/i,'필요한 도구와 설치 방법, 인증 설정을 적으세요.'],
+      [/Limitations/i,'알려진 제약과 지원하지 않는 작업을 적으세요.'],
+      [/troubleshooting/i,'문제별 증상과 원인, 해결 순서를 적으세요.'],
+      [/examples?|code blocks/i,'입력과 기대 결과가 있는 사용 예시를 추가하세요.'],
+      [/author/i,'metadata.author에 작성자나 팀을 적으세요.'],
+      [/tags/i,'metadata.tags에 분류 태그를 추가하세요.'],
+      [/boundary/i,'사용하지 않아야 하는 경우를 명시하세요.'],
+      [/concise/i,'설명을 짧게 줄이고 세부 절차는 본문으로 옮기세요.'],
+      [/forward slashes/i,'경로 구분자를 /로 통일하세요.'],
+      [/third person/i,'스킬이 수행하는 작업을 주어로 설명하세요.'],
+      [/scripts/i,'사용 가능한 스크립트와 실행 방법을 적으세요.']
+    ];
+    const fixes={
+      yaml_syntax:'문서 상단 YAML의 들여쓰기, 따옴표와 콜론을 확인하세요.',
+      body_heading:'메타데이터 다음에 # 제목을 추가하세요.',
+      body_recommended_section:'사용 절차를 별도 섹션으로 정리하세요.',
+      author_missing:'metadata.author에 작성자나 팀을 적으세요.',
+      description_trigger:'설명 첫 60자에 언제 사용하는지 적으세요.',
+      quality_reliability:'예상 오류와 복구 방법을 적으세요.',
+      quality_discoverability:'스킬의 목적과 사용 조건을 구체적으로 적으세요.',
+      quality_correctness:'실행 순서와 결과 확인 방법을 명시하세요.',
+      unexpected_file:'추가 파일의 용도를 확인하고 알맞은 하위 폴더로 옮기세요.',
+      unknown_field:'지원하지 않는 필드를 제거하거나 metadata로 옮기세요.',
+      isolated_invisible_char:'보이지 않는 문자가 필요한지 확인하세요.',
+      bom_marker:'UTF-8 BOM을 확인하고 불필요하면 제거하세요.',
+      line_count:'긴 설명을 references/로 분리하세요.',
+      manifest_size:'세부 자료를 분리해 SKILL.md 크기를 줄이세요.'
+    };
+    return Object.hasOwn(fixes,i.rule)
+      ? specific.find(([pattern])=>pattern.test(i.hint))?.[1]||fixes[i.rule]
+      : i.hint||'표시된 규칙과 해당 위치를 확인하세요.';
+  }
+
+  function skillScore(rows){
+    const checks=rows.map(r=>r.check).filter(Boolean);
+    const scores=checks.map(c=>c.score).filter(Number.isFinite);
+    const sum=k=>checks.reduce((s,c)=>s+(Number(c[k])||0),0);
+    if(!checks.length)return '검사 실행 오류';
+    const score=scores.length?(scores.length>1?'최저 ':'')+Math.min(...scores)+'점':'점수 없음';
+    return [score,'오류 '+sum('errors'),'경고 '+sum('warnings'),
+      rows.length>checks.length?'실행 오류 '+(rows.length-checks.length):'',
+      checks.some(c=>c.status==='incomplete'||c.missing?.length)?'검사 미완료':''].filter(Boolean).join(' · ');
+  }
+
+  function skillReport(c,hideSecurity){
+    const status=({passed:'통과',failed:'실패',incomplete:'미완료'})[c.status]||c.status;
+    return `<p><b>NVIDIA SkillEvaluator · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
+      <p class="ums">${esc(c.profiles.map(p=>p.name+' · '+(p.notes.join(', ')||'특이사항 없음')).join(' / '))}</p>
+      ${c.missing.length?'<p>검사 누락 · '+esc(c.missing.join(', '))+'</p>':''}
+      ${c.issues.length?'<b>수정 권장 사항</b><ul>'+c.issues.map(i=>{
+        const level=({critical:'심각',high:'높음',medium:'보통',low:'낮음',info:'참고'})[i.level]||i.level;
+        return '<li>'+esc(skillAdvice(i))+' <small class="ums">'+esc([level,i.rule,i.line&&i.line+'행'].filter(Boolean).join(' · '))+'</small></li>';
+      }).join('')+'</ul>':''}
+      <details><summary>검사 항목과 원문</summary>
+      <p>${esc(c.checks.map(r=>r.name+' · '+r.status).join(' / '))}</p>
+      <ul>${c.issues.map(i=>'<li>'+esc([i.level,i.rule,i.line&&i.line+'행',i.hint].filter(Boolean).join(' · '))+'</li>').join('')}</ul></details>
+      ${hideSecurity?'':'<button type="button" class="ghost btn-sm" data-v-evaluate="security">보안 검사 포함해 다시 검사</button>'}`;
   }
 
   window.viewVault = viewVault;

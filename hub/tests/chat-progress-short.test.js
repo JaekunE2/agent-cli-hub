@@ -9,6 +9,9 @@ test('SMART 구형·최초·후속 표식을 구분하고 원문과 잘못된 �
   const tag='[Hub SMART '+id+']';
   const first=progressInstruction(id,'setup');
   assert.ok(first.includes('later requests'));
+  assert.ok(first.includes('[Analysis]'));
+  const legacy=first.replace(/Start each status.*?Give a separate/,'Give a separate');
+  assert.deepEqual(extractProgress('요청 '+legacy),{text:'요청',id});
   assert.equal(progressInstruction(id,'tag'),tag);
   const old=progressInstruction(id);
   assert.ok(old.includes('For THIS request only:'));

@@ -28,3 +28,9 @@ h2{margin-bottom:.3rem}
 #empty{text-align:center;padding:var(--gap)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 @media(max-width:480px){body{font-size:.84rem;--gap:.5rem}button,select{padding:.45rem}#threads{order:4;flex-basis:100%}strong{font-size:1rem}}
+
+#museFiles:not([hidden]){display:flex;flex-wrap:wrap;gap:.35rem;max-height:24vh;overflow:auto;width:100%}
+#museFiles button{font-size:13px;overflow-wrap:anywhere;padding:.4rem .65rem}
+
+main article.mine>:is(img,video){max-width:min(100%,360px);max-height:35vh;border-radius:8px}
+main article.mine>a[download]{display:block;color:inherit;overflow-wrap:anywhere;text-decoration:underline}

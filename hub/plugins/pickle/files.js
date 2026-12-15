@@ -9,7 +9,9 @@ const path = require('path');
 const MAX_FILE = 50 * 1024 * 1024;
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i;
 const AUDIO = /\.(m4a|mp3|wav|ogg|oga|aac|amr|3gp|flac|opus)$/i;
+const VIDEO = /\.(mp4|webm|m4v|mov|ogv)$/i;
 const MIME = {
+  mp4:'video/mp4', m4v:'video/mp4', webm:'video/webm', mov:'video/quicktime', ogv:'video/ogg',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif',
   m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', aac: 'audio/aac', amr: 'audio/amr', '3gp': 'audio/3gpp', flac: 'audio/flac', opus: 'audio/ogg',
   pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8', csv: 'text/plain; charset=utf-8', json: 'application/json',
@@ -19,7 +21,7 @@ const httpErr = (code, msg) => Object.assign(new Error(msg), { code });
 const now = () => new Date().toISOString();
 const pad = (x) => String(x).padStart(2, '0');
 const safeName = (n) => (String(n || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/^\.+/, '').trim().slice(-120) || 'file');
-const kindOf = (name) => (IMAGE.test(name) ? 'image' : AUDIO.test(name) ? 'audio' : 'file');
+const kindOf = (name) => (IMAGE.test(name) ? 'image' : AUDIO.test(name) ? 'audio' : VIDEO.test(name) ? 'video' : 'file');
 const ext = (name) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] || '').toLowerCase();
 
 // stt: () => ({ mode: 'auto'|'off'|'command', python, lang, model, command: [...] }); run(argv, timeoutMs) -> { code, out }
@@ -61,7 +63,7 @@ function createFiles({ dir, stt = () => ({ mode: 'off' }), run = null, log = () 
       fs.writeFileSync(file, src);
     } else {
       await new Promise((ok, bad) => {
-        const out = fs.createWriteStream(file);
+        const out = fs.createWriteStream(file,{fd:fs.openSync(file,'wx',0o600)});
         let n = 0, failed = false;
         const fail = (e) => { if (failed) return; failed = true; out.destroy(); try { fs.unlinkSync(file); } catch {} bad(e); };
         src.on('data', (c) => { n += c.length; if (n > MAX_FILE) { fail(httpErr(413, 'file over 50 MB')); src.destroy(); } });
@@ -152,7 +154,7 @@ function createFiles({ dir, stt = () => ({ mode: 'off' }), run = null, log = () 
         return `${m} (${f.path}${tr})`;
       });
     },
-    send(res, id, { transcriptOnly = false, extraHeaders = {} } = {}) {
+    send(res, id, { range, transcriptOnly = false, extraHeaders = {} } = {}) {
       const f = need(id);
       const safe = { 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox", 'cache-control': 'private, max-age=3600', ...extraHeaders };
       if (transcriptOnly) {
@@ -160,11 +162,18 @@ function createFiles({ dir, stt = () => ({ mode: 'off' }), run = null, log = () 
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...safe }); return res.end(t);
       }
       const e = ext(f.name);
-      const inline = f.kind === 'image' || f.kind === 'audio' || e === 'pdf' || /^text\//.test(MIME[e] || '');
+      const inline = VIDEO.test(f.name) || f.kind === 'image' || f.kind === 'audio' || e === 'pdf' || /^text\//.test(MIME[e] || '');
       const type = MIME[e] || 'application/octet-stream';
-      res.writeHead(200, { 'content-type': type, 'content-length': fs.statSync(f.path).size,
+      const size=fs.statSync(f.path).size;
+      const match=/^bytes=(\d*)-(\d*)$/.exec(range||'');
+      const part=match&&(match[1]||match[2]);
+      const start=part?(match[1]?Number(match[1]):Math.max(0,size-Number(match[2]))):0;
+      const end=part&&match[1]&&match[2]?Math.min(size-1,Number(match[2])):size-1;
+      if(start>end){res.writeHead(416,{'content-range':'bytes */'+size,...safe});return res.end()}
+      res.writeHead(part?206:200, { 'content-type': type, 'content-length': end-start+1,
+        'accept-ranges':'bytes',...(part?{'content-range':`bytes ${start}-${end}/${size}`}:{}),
         'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`, ...safe });
-      fs.createReadStream(f.path).pipe(res);
+      fs.createReadStream(f.path,{start,end}).pipe(res);
     },
   };
 }

@@ -947,31 +947,31 @@ function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, e
   const outerRem = Number.isFinite(outerUsed) ? usageLeft(outerUsed) : null;
   const innerRem = Number.isFinite(innerUsed) ? usageLeft(innerUsed) : null;
   const hasInner = innerRem != null;
-  const mainRem = outerRem != null && innerRem != null ? Math.min(outerRem, innerRem) : (outerRem ?? innerRem);
-  const worstUsed = Math.max(Number.isFinite(outerUsed) ? outerUsed : -1, Number.isFinite(innerUsed) ? innerUsed : -1);
-  const low = limitLow(worstUsed);
-  const cls = low ? 'bad' : worstUsed >= 75 ? 'warn' : (tone || 'ok');
+  const mainRem = outerRem ?? innerRem;
+  const low = limitLow(outerRem != null ? outerUsed : innerUsed);
+  const ringTone = used => limitLow(used) ? 'bad' : used >= 75 ? 'warn' : (tone || 'ok');
+  const mainLabel = outerRem == null ? '5시간 남음' : hasInner ? '주간 남음' : '남음';
   const outerLine = statusText || (outerRem != null
     ? `${tone === 'cursor' ? '잔여' : '주'} ${outerRem}%${outerReset ? ` · ${outerReset}` : ''}`
     : '한도 수치 없음');
   const innerLine = hasInner
-    ? `5h ${innerRem}%`
+    ? `5h ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 주의' : ''}`
     : (extraLabel || '');
   const action = cardId == null ? '' : `data-usage-card="${esc(cardId)}" role="button" tabindex="0" aria-pressed="${!!selected}" title="${esc(title)} 상세 보기"`;
   return `<div class="uring-item${low ? ' tight' : ''}${selected ? ' selected' : ''}" ${action}>
     <span class="uring-title">${esc(title)}</span>
     <span class="uring-svg-wrap">
       <svg viewBox="0 0 100 100" aria-hidden="true">
-        ${outerRem != null ? ringArc(43, outerRem, cls) : '<circle class="uring-track" cx="50" cy="50" r="43" />'}
-        ${hasInner ? ringArc(33, innerRem, `${cls} inner`) : ''}
+        ${mainRem != null ? ringArc(43, mainRem, ringTone(outerRem != null ? outerUsed : innerUsed)) : '<circle class="uring-track" cx="50" cy="50" r="43" />'}
+        ${hasInner && outerRem != null ? ringArc(33, innerRem, `${ringTone(innerUsed)} inner`) : ''}
       </svg>
       <span class="uring-center">
         <strong class="${low ? 'bad' : ''}">${mainRem != null ? `${mainRem}%` : statusText === '미연결' ? '—' : '유효'}</strong>
-        <small>${mainRem != null ? (low ? '주의' : '남음') : (statusText === '미연결' ? '로그인' : '상태')}</small>
+        <small>${mainRem != null ? mainLabel : (statusText === '미연결' ? '로그인' : '상태')}</small>
       </span>
     </span>
     <span class="uring-sub">${esc(outerLine)}</span>
-    ${innerLine ? `<span class="uring-sub uring-sub2">${esc(innerLine)}</span>` : ''}
+    ${innerLine ? `<span class="uring-sub uring-sub2${limitLow(innerUsed) ? ' bad' : ''}">${esc(innerLine)}</span>` : ''}
     ${connectLabel ? `<button type="button" class="btn-sm uring-connect" data-usage-connect="${esc(tone)}">${esc(connectLabel)}</button>` : ''}
   </div>`;
 }

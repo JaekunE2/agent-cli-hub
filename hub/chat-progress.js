@@ -13,7 +13,7 @@ function requests(rows) {
       const key=row.agent+'\n'+source;
       const next=latest.get(key);
       if(next && row.status==='failed') {
-        (next.previousAttempts ||= []).unshift({startedAt:row.startedAt,status:row.status});
+        (next.previousAttempts ||= []).unshift({startedAt:row.startedAt,status:row.status,history:row.history});
         continue;
       }
       latest.set(key,row);
@@ -26,20 +26,38 @@ function requests(rows) {
 
 function createChatProgress(hub) {
   const store = progressStore(hub);
+  const checked=new WeakSet();
+  function recoverSkipped(book,term){
+    const receipt=term?.meta?.queuedChatReceipt;
+    if(!book?.enabled||receipt?.state!=='skipped')return;
+    const row=book.recent.find(item=>item.requestId===book.currentId);
+    if(!row||row.status!=='failed'||row.agent!=='codex'||row.source!==receipt.id)return;
+    terminal.skipped(term,receipt.id);
+    if(book.currentId!==row.requestId||checked.has(row)||row.reason)return;
+    // Legacy indexes already consumed the late reports. Re-read this session once.
+    const doc=hub.index?.get?.(book.key);
+    if(!doc?.file||!hub.index.updateFile||doc.agent!=='codex')return;
+    checked.add(row);
+    void hub.index.updateFile(doc.file,{recoverProgress:book.key}).catch(()=>checked.delete(row));
+  }
   function view(input, enabled) {
     const target = resolve(hub,store,input);
     if (!target) return { available:false };
     const {key,term} = target;
-    const book = store.get(key, enabled === true);
+    const book = enabled===true ? store.get(key,true) : store.active(key);
+    let rollback;
     if (book && enabled !== undefined && book.enabled !== enabled) {
+      if(enabled)rollback=store.reserve(key);
+      const rule=book.rule;
       book.enabled = enabled;
       delete book.rule;
       if (term) book.termId = String(term.id);
       try { store.save(book,true); }
-      catch (error) { book.enabled = !enabled; throw error; }
+      catch (error) { book.enabled = !enabled; book.rule=rule; rollback?.(); throw error; }
     }
+    recoverSkipped(book,term||hub.terms?.get(book?.termId));
     const recent = book?.enabled ? requests(book.recent) : [];
-    return {available:true, key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
+    return {available:true, ...(rollback?{replaced:true}:{}), key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
   }
   function start({sessionId, term, agent, channel, source, continuation = false, chat}) {
     const key = context(hub,store,term,sessionId);

@@ -11,8 +11,9 @@ export async function controller(root,inspect=check){
   mkdirSync(root,{recursive:true,mode:0o700})
   const path=join(root,'settings.json')
   let {config=defaults,secret}=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{}
+  config={...defaults,...config}
   let team
-  const start=()=>team??=collaboration(undefined,checkpoint(root))
+  const start=()=>team??=collaboration(undefined,checkpoint(root),()=>config.continuousReviews)
   let live,busy=false,warning=''
   const same=c=>live&&live.config.port===c.port&&live.config.address===c.address
   if(config.enabled&&secret){
@@ -36,7 +37,7 @@ export async function controller(root,inspect=check){
         return {results:await inspect(c),port:same(c)?'현재 사용 중':'사용 가능'}
       }
       if(action!=='apply'&&action!=='off')throw Error('지원하지 않는 작업입니다.')
-      const c=validate(action==='off'?{...config,enabled:false}:settings)
+      const c=validate(action==='off'?{...config,enabled:false}:{continuousReviews:config.continuousReviews,...settings})
       const key=action==='off'?secret:await password(value,secret)
       if(c.enabled&&!key)throw Error('최초 연결에는 접속 암호가 필요합니다.')
       const next=c.enabled?(same(c)?live:await gateway(root,c,key)):null

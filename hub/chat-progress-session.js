@@ -13,7 +13,7 @@ function sessionRule(hub, book, row, term, chat) {
       ? [term?.id, term?.startedAt || term?.meta?.spawnedAt, term?.meta?.model, term?.account]
       : [chat.nativeId, chat.model, chat.account];
     // Never persist account or native session details in the progress file.
-    const key = ['smart-v1', row.channel, row.agent, doc?._smartReset || 0, ...context];
+    const key = ['smart-v2', row.channel, row.agent, doc?._smartReset || 0, ...context];
     return createHash('sha256').update(JSON.stringify(key)).digest('hex');
   }
   const key = scope();

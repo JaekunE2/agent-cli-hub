@@ -9,8 +9,10 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     const page=await browser.newPage({viewport:{width:1240,height:880}});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
+    await page.addInitScript(()=>localStorage.setItem('ach-session-filter','live'));
     page.setDefaultTimeout(4500);
     const record={agent:'gemini',sessionId:app.id,title:'리뷰 · 결제 개선',cwd:'D:/work',mtime:Date.now()};
+    await page.route('**/api/overview*',r=>r.fulfill({json:{terms:[],consoles:[],live:[],activeApiChats:[record]}}));
     await page.route('**/api/recent*',r=>r.fulfill({json:{sessions:[record]}}));
     await page.goto(app.url+'/#home');
     const set=enabled=>page.evaluate(body=>api('/api/chat-progress',{method:'POST',body}),

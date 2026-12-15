@@ -13,15 +13,20 @@ fs.mkdirSync(root, { recursive: true });
 
 
 async function hubCall(apiPath, { method = 'GET', body } = {}) {
+  const binary=Buffer.isBuffer(body);
+  if(!binary && (body?.message?.length>5000 || body?.text?.length>5000)){
+    const {pack}=await import('./message.mjs');
+    ({route:apiPath,body}=await pack(apiPath,body,hubCall));
+  }
   const token = readHubToken();
   const res = await fetch(`${hubBase}${apiPath}`, {
     method,
     headers: {
       ...(token ? { 'x-token': token } : {}),
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(body !== undefined ? { 'Content-Type': binary?'application/octet-stream':'application/json' } : {}),
     },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    redirect:'error', signal: AbortSignal.timeout(40_000),
+    ...(body !== undefined ? { body: binary?body:JSON.stringify(body) } : {}),
+    redirect:'error', signal: AbortSignal.timeout(body?.files?190_000:40_000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);

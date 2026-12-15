@@ -135,7 +135,12 @@ const state = {
   sel: { kind: 'home' }, tab: 'screen', showHidden: false, favs: new Set(), sessionGroups: { version: 1, groups: [], assignments: {}, groupOrders: {} }, showDesktop: (() => { try { return !!localStorage.getItem('ccd-show-desktop'); } catch { return false; } })(),
   live: [], consoles: [], terms: [], recent: [], projects: [], err: null,
   usage: null, research: [], gpu: null, services: null, hubDown: false, hubAuthRequired: false,
-  recentFilter: (() => { try { return localStorage.getItem('ach-session-filter') === 'live' ? 'live' : ''; } catch { return ''; } })(),
+  recentFilter: (() => {
+    // Each new Quick Tunnel hostname starts with empty storage. An explicit '' means All.
+    let saved = null;
+    try { saved = localStorage.getItem('ach-session-filter'); } catch {}
+    return saved === 'live' || (saved === null && window.QUICK_TUNNEL) ? 'live' : '';
+  })(),
   termFilter: '', termsTab: 'active', termsView: 'list', recentQuery: '', sysTab: 'usage',
   usageFilter: 'all', usageSort: 'headroom-desc', gpuTab: 'queue', rActSub: 'timeline',
   filter: '', sideFilter: '', search: { q: '', role: 'all', cwd: '', auto: false, screens: true },
@@ -295,7 +300,6 @@ function paintServerStatusPopover(pop) {
   const agySelectHTML = swapAccs.length > 1
     ? `<select id="popAgySwap" class="btn-sm" style="flex:none;max-width:136px" aria-label="Antigravity 활성 계정 전환">${swapAccs.map((a) => `<option value="${esc(a.email)}" ${a.active ? 'selected' : ''}>${a.active ? '● ' : ''}${esc(a.name || a.email.replace(/@.*/, ''))}</option>`).join('')}</select>`
     : (agyOk ? '<span class="badge ok">연결됨</span>' : '');
-  const open = !!pop.querySelector('details[open]');
   const summary = !hubOk ? (state.hubAuthRequired ? '채팅 전송 중단 · 접속 인증이 필요합니다.' : '채팅 전송 중단 · 허브 PC에서 start.bat 또는 ccd up을 실행하세요.')
     : !ptyOk ? '터미널 입력 중단 · 자동 재연결 중입니다.'
     : !usageOk ? '사용량만 확인할 수 없습니다. 채팅은 이용 가능합니다.'
@@ -311,13 +315,13 @@ function paintServerStatusPopover(pop) {
       <div class="srv-row-l"><div><b>Antigravity 쿼터</b><div class="srv-row-sub">${esc(activeSwap?.email || state.agyQuota?.account || srv.agyQuota?.account || (state.agyRefreshing ? '조회 중…' : '대기 중'))}</div></div></div>
       ${agySelectHTML}
     </div>
-    <details class="srv-detail"${open ? ' open' : ''}>
-      <summary>연결 상세</summary>
-      <div class="srv-row">허브 서버 · ${esc(location.port || location.protocol)}<span>${hubOk ? '정상' : '끊김'}</span></div>
-      <div class="srv-row">터미널 호스트${srv.ptyHost?.pid ? ` · PID ${esc(srv.ptyHost.pid)}` : ''}<span>${ptyOk ? '정상' : '재연결 대기 중'}</span></div>
-      <div class="srv-row">AI 사용량 서버 · 4777<span>${usageOk ? '정상' : usageOffline ? '꺼짐' : esc(usageLabel)}</span></div>
+    <div class="srv-detail">
+      <div class="srv-detail-hd">연결 상세</div>
+      <div class="srv-row">허브 서버 · ${esc(location.port || location.protocol)}<span class="${hubOk ? 'srv-ok' : 'srv-bad'}">${hubOk ? '정상' : '끊김'}</span></div>
+      <div class="srv-row">터미널 호스트${srv.ptyHost?.pid ? ` · PID ${esc(srv.ptyHost.pid)}` : ''}<span class="${ptyOk ? 'srv-ok' : 'srv-bad'}">${ptyOk ? '정상' : '재연결 대기 중'}</span></div>
+      <div class="srv-row">AI 사용량 서버 · 4777<span class="${usageOk ? 'srv-ok' : usageOffline ? 'srv-bad' : 'srv-warn'}">${usageOk ? '정상' : usageOffline ? '꺼짐' : esc(usageLabel)}</span></div>
       ${serverRecoveryRows(srv.hub)}
-    </details>
+    </div>
     ${srv.hub?.uiIssue ? `<div class="srv-row" role="status"><div><b>화면 업데이트 보류</b><div class="srv-row-sub">${esc(srv.hub.uiIssue)}</div></div></div>`
       : uiUpdateAvailable ? '<div class="srv-row"><span>새 화면을 적용할 수 있습니다.</span><button type="button" class="btn-sm" data-refresh-ui>지금 새로고침</button></div>' : ''}
     <div class="srv-pop-foot">

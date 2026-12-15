@@ -122,8 +122,11 @@
     .msg-act:hover { color: var(--accent); background: var(--surface-2); }
 
     .composer { flex: none; position: relative; border-top: 1px solid var(--line); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--surface); }
-    .ref-chips { display: flex; gap: 6px; flex-wrap: wrap; }
-    .ref-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); color: var(--text); }
+    .sent-files {display:grid;gap:6px;max-width:min(100%,360px);overflow-wrap:anywhere}
+    .sent-files :is(video,img){max-width:100%;max-height:35vh;border-radius:8px}
+    .sent-files a{color:inherit;text-decoration:underline}
+    .ref-chips { max-height:120px;overflow:auto;display: flex; gap: 6px; flex-wrap: wrap; }
+    .ref-chip { max-width:100%;overflow-wrap:anywhere; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); color: var(--text); }
     .ref-chip button { border: 0; background: transparent; padding: 0 2px; font-size: 11px; color: var(--muted); min-height: 0; }
     .mention-pop { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 6px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); box-shadow: 0 12px 28px rgba(0,0,0,.22); max-height: 200px; overflow-y: auto; padding: 4px; z-index: 20; }
     .mention-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 0; background: transparent; border-radius: 7px; text-align: left; font-size: 12.5px; }
@@ -258,7 +261,7 @@
           <button type="button" class="icon-btn" id="btnMentionSession" title="Hub 세션 참조 (@)" aria-label="Hub 세션 참조">
             <span style="font-weight:700;font-size:14px">@</span>
           </button>
-          <input type="file" id="fileInput" hidden accept=".txt,.md,.json,.csv,.log,.py,.js,.ts,.html,.yml,.yaml" />
+          <input type="file" id="fileInput" hidden multiple />
           <textarea id="msgInput" aria-label="메시지 입력" rows="1" placeholder="메시지 입력 · @Muse"></textarea>
           <button type="button" class="primary" id="btnSend" style="height:36px">보내기</button>
         </div>
@@ -441,10 +444,41 @@
     let selectedDotId = '';
     let lastMessages = [];
     let serverMessages = [];
+    const mediaRows = new Map();
+    function showMedia(row,key,files){
+      if(!row)return;
+      if(files?.length&&!mediaRows.has(key)){
+        const box=document.createElement('div');
+        for(const f of files){
+          const a=document.createElement('a');
+          a.href=URL.createObjectURL(f);
+          a.download=f.name;
+          a.textContent='↓ '+f.name;
+          const type=/\.(mp4|m4v|webm|mov|ogv)$/i.test(f.name)?'video':/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(f.name)?'img':'';
+          if(type){
+            const view=document.createElement(type);
+            view.src=a.href;
+            view.setAttribute('aria-label',f.name);
+            if(type==='video'){view.controls=true;view.playsInline=true;view.preload='metadata'}
+            view.onerror=()=>view.hidden=true;
+            box.append(view);
+          }
+          box.append(a);
+        }
+        box.className='sent-files';
+        mediaRows.set(key,box);
+        if(mediaRows.size>10)forgetMedia(mediaRows.keys().next().value);
+      }
+      if(mediaRows.has(key))row.append(mediaRows.get(key));
+    }
+    function forgetMedia(key){
+      mediaRows.get(key)?.querySelectorAll('a').forEach(a=>URL.revokeObjectURL(a.href));
+      mediaRows.delete(key);
+    }
     let pendingUserMsgs = [];
     let lastMsgSig = '';
     let attachedSession = null; // { id, title }
-    let attachedFile = null;    // { name, size, text }
+    let attachedFile = null; // File[] retained until delivery
     let fastPollTimer = null;
     let fastPollLeft = 0;
     let fastPollGeneration = 0;
@@ -504,15 +538,14 @@
       if (attachedSession) {
         parts.push(`<span class="ref-chip">@t:${esc(attachedSession.id)} · ${esc(attachedSession.title)}<button type="button" data-clear="session">✕</button></span>`);
       }
-      if (attachedFile) {
-        parts.push(`<span class="ref-chip">📎 ${esc(attachedFile.name)}<button type="button" data-clear="file">✕</button></span>`);
-      }
+      attachedFile?.forEach((f,i)=>parts.push(`<span class="ref-chip">📎 ${esc(f.name)}<button type="button" data-clear="file" data-index="${i}" aria-label="${esc(f.name)} 제거">✕</button></span>`));
       box.hidden = parts.length === 0;
       box.innerHTML = parts.join('');
       box.querySelectorAll('[data-clear]').forEach((b) => {
+        if(b.dataset.clear==='file')document.getElementById('msgInput').previewAttachment?.(b.parentElement,attachedFile[b.dataset.index]);
         b.onclick = () => {
           if (b.dataset.clear === 'session') attachedSession = null;
-          if (b.dataset.clear === 'file') attachedFile = null;
+          if (b.dataset.clear === 'file') { attachedFile.splice(Number(b.dataset.index),1); if(!attachedFile.length)attachedFile=null; }
           renderRefChips();
         };
       });
@@ -556,6 +589,7 @@
       }).join('');
       strip.querySelectorAll('[data-dot-id]').forEach((btn) => {
         btn.onclick = () => {
+          if (selectedDotId !== btn.dataset.dotId) { attachedFile=null; attachedSession=null; renderRefChips(); }
           selectedDotId = btn.dataset.dotId;
           renderDotStrip();
           void loadMessages(false);
@@ -635,7 +669,7 @@
           : cleanDotText(m.text);
         if (!displayTxt && !autoBadges) return '';
         return `
-        <div class="msg ${m.from}"${m.relay ? ' data-relay-answer="'+esc(m.text)+'"' : ''}${relayTag ? ' data-relay-tag="'+relayTag[1]+'"' : ''}>
+        <div data-chat-index="${idx}" class="msg ${m.from}"${m.relay ? ' data-relay-answer="'+esc(m.text)+'"' : ''}${relayTag ? ' data-relay-tag="'+relayTag[1]+'"' : ''}>
           <div class="msg-meta">
             <span${m.from === 'dot' ? ' data-assistant="dots"' : relay?.[1] === 'Muse' ? ' data-assistant="muse"' : ''}>${m.from === 'dot' ? esc(dot?.name || 'Dot') + (displayTxt ? '' : ' · Hub 작업') : relay?.[1] || '나'} · ${esc(fmtTime(m.createdAt))}</span>
             ${m.from === 'dot' && displayTxt ? `<button type="button" class="msg-act" data-copy-msg="${idx}" title="답변 복사">복사</button><button type="button" class="msg-act" data-push-hub="${idx}" title="열려 있는 작업 대화로 보내기">대화창으로 ↗</button>` : ''}
@@ -644,6 +678,11 @@
           ${autoBadges ? `<div class="row" style="gap:6px">${autoBadges}</div>` : ''}
         </div>`;
       }).join('');
+      const scope=activityKey(currentAccount(),dot);
+      for(const row of feed.querySelectorAll('.msg.user[data-chat-index]')){
+        const m=list[row.dataset.chatIndex];
+        if(m.id)showMedia(row,scope+m.id,m.files);
+      }
       feed.scrollTop = feed.scrollHeight;
 
       feed.querySelectorAll('[data-open-term]').forEach((btn) => {
@@ -758,13 +797,17 @@
       const now = Date.now();
       const recentUsers = incoming.filter((m) => m.from === 'user' && !isHubMessage(m)).slice(-4);
       pendingUserMsgs = pendingUserMsgs.filter((p) => {
-        if (p.dotId !== dotId) return false;
-        if (now - p.sentAt > 90000) return false;
+        const scope=activityKey(currentAccount(),currentDot());
+        if (p.dotId !== dotId || p.scope!==scope) return false;
         const needle = (p.matchText || p.text || '').trim().slice(0, 80);
-        const arrived = recentUsers.some((m) => {
-          if (p.prevIds && p.prevIds.has(m.id)) return false;
+        const arrived = recentUsers.find((m) => {
+          if (p.prevIds?.has(m.id)||mediaRows.has(scope+m.id)) return false;
           return !needle || String(m.text || '').includes(needle);
         });
+        if(arrived?.id && mediaRows.has(scope+p.id)){
+          mediaRows.set(scope+arrived.id,mediaRows.get(scope+p.id));
+          mediaRows.delete(scope+p.id);
+        }else if(!arrived&&now-p.sentAt>90000){forgetMedia(scope+p.id);return false}
         return !arrived;
       });
       return [...incoming, ...pendingUserMsgs];
@@ -1188,7 +1231,8 @@
       const dot = currentDot();
       const inp = document.getElementById('msgInput');
       const btn = document.getElementById('btnSend');
-      const rawText = inp.value.trim();
+      const draft = inp.value;
+      let rawText = draft.trim();
       if (btn.disabled || !acc || !dot || (!rawText && !attachedSession && !attachedFile)) return;
 
       if (dialogLink) {
@@ -1204,6 +1248,14 @@
       }
       const curSession = attachedSession;
       const curFile = attachedFile;
+      const outgoing = [...(curFile||[])];
+      if (draft.length > 5000) {
+        const name = 'message-'+Date.now()+'.md';
+        outgoing.push(new File([draft],name,{type:'text/markdown'}));
+        if(outgoing.length>10 || outgoing.reduce((n,f)=>n+f.size,0)>20971520)
+          return toast('긴 글을 담은 Markdown 파일을 포함해 최대 10개, 합계 20MB까지 전송할 수 있습니다.');
+        rawText='첨부된 '+name+' 전체를 이번 메시지로 읽고 답해 주세요.';
+      }
       const key = guideKey(acc, dot);
       const includeGuide = !!curSession && !hasGuide(key);
       inp.value = '';
@@ -1213,7 +1265,7 @@
 
       const previewLabel = [
         curSession ? `@t:${curSession.id} (${curSession.title})` : '',
-        curFile ? `📎 ${curFile.name}` : '',
+        ...outgoing.map(f=>'📎 '+f.name),
         rawText,
       ].filter(Boolean).join('\n');
 
@@ -1224,7 +1276,9 @@
         dotId: dot.id,
         from: 'user',
         text: previewLabel,
-        matchText: rawText || previewLabel,
+        scope: activityKey(acc,dot),
+        files: outgoing,
+        matchText: rawText || (curSession?previewLabel:'첨부 파일을 확인해 주세요.'),
         createdAt: new Date().toISOString(),
         sentAt: Date.now(),
         prevIds,
@@ -1235,26 +1289,25 @@
       btn.disabled = true;
       try {
         let result;
+        const files = outgoing.length ? await Promise.all(outgoing.map(encodeFile)) : undefined;
+        const suffix = files ? '-files' : '';
         if (curSession) {
-          const note = [rawText, curFile ? `[첨부파일: ${curFile.name}]\n${curFile.text}` : ''].filter(Boolean).join('\n\n');
-          result = await api('/api/dots/handoff-session', {
+          const note = rawText;
+          result = await api('/api/dots/handoff-session'+suffix, {
             method: 'POST',
-            body: { codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note, includeGuide, referenceOnly: true, replyBack: false },
+            body: { files, codexHome: acc.codexHome, dotId: dot.id, termId: curSession.id, note, includeGuide, referenceOnly: true, replyBack: false },
           });
         } else {
-          const payload = [
-            curFile ? `[첨부파일: ${curFile.name} (${curFile.size}B)]\n${curFile.text}` : '',
-            rawText,
-          ].filter(Boolean).join('\n\n');
-          result = await api('/api/dots/send', { method: 'POST', body: { codexHome: acc.codexHome, dotId: dot.id, message: payload, includeHubSessions: false } });
+          result = await api('/api/dots/send'+suffix, { method: 'POST', body: { files, codexHome: acc.codexHome, dotId: dot.id, message: rawText || '첨부 파일을 확인해 주세요.', includeHubSessions: false } });
         }
         if (includeGuide && result.guideVersion === guideVersion) rememberGuide(key);
         finishReply(true);
       } catch (err) {
         finishReply(false);
+        forgetMedia(activityKey(acc,dot)+optimistic.id);
         pendingUserMsgs = pendingUserMsgs.filter((m) => m.id !== optimistic.id);
         if (currentDot()?.id === dot.id && currentAccount()?.id === acc.id && !inp.value && !attachedSession && !attachedFile) {
-          inp.value = rawText;
+          inp.value = draft;
           attachedFile = curFile;
           attachedSession = curSession;
           renderRefChips();
@@ -1316,6 +1369,7 @@
     }
 
     document.getElementById('selAccount').onchange = async () => {
+      attachedFile=null; attachedSession=null; renderRefChips();
       dots = []; selectedDotId = ''; serverMessages = []; lastMessages = []; lastMsgSig = '';
       renderDotStrip();
       document.getElementById('chatFeed').textContent = '계정 변경 중…';
@@ -1441,14 +1495,31 @@
     // Clip icon & @ session mention triggers
     const fileIn = document.getElementById('fileInput');
     document.getElementById('btnPickFile').onclick = () => fileIn.click();
-    fileIn.onchange = async () => {
-      const f = fileIn.files?.[0];
-      fileIn.value = '';
-      if (!f) return;
-      attachedFile = { name: f.name, size: f.size, text: (await f.text()).slice(0, 6000) };
+    function encodeFile(f) {
+      return new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onerror=reader.onabort=()=>reject(Error(f.name+' 읽기 실패'));
+        reader.onload=()=>resolve({name:f.name,size:f.size,buffer:reader.result.split(',')[1]});
+        reader.readAsDataURL(f);
+      });
+    }
+    function addFiles(list) {
+      const next=[...(attachedFile||[]),...list];
+      if(!list.length)return;
+      if(next.length>10||next.some(f=>!f.size)||next.reduce((s,f)=>s+f.size,0)>20*1024*1024)
+        return toast('빈 파일 없이 최대 10개, 합계 20MB까지 첨부하세요.');
+      attachedFile=next;
       renderRefChips();
       document.getElementById('msgInput').focus();
-    };
+    }
+    fileIn.onchange=()=>{addFiles([...fileIn.files]);fileIn.value=''};
+    const composer=document.getElementById('msgInput');
+    for(const type of ['paste','drop','dragover'])composer.addEventListener(type,e=>{
+      const data=e.clipboardData||e.dataTransfer;
+      if(!data?.types.includes('Files'))return;
+      e.preventDefault();
+      if(type!=='dragover')addFiles([...data.files]);
+    });
     document.getElementById('btnMentionSession').onclick = () => {
       const pop = document.getElementById('mentionPop');
       if (!pop.hidden && mentionMode === 'attach') pop.hidden = true;

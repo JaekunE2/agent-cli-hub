@@ -98,9 +98,12 @@ function select(sel, tab, persistTab = false) {
   }
   renderSide();
   window.ACH_PREVIEW?.setActiveController(null);
-  if (pageChanged && !['term', 'recent', 'console', 'operator'].includes(sel.kind) &&
-      matchMedia('(prefers-reduced-motion: no-preference)').matches) {
-    $('#view').animate([{ opacity: 0.78 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
+  if (pageChanged && !window.hubMotion.reduced()) {
+    const session = ['term', 'recent', 'console', 'operator'].includes(sel.kind);
+    const view = $('#view');
+    view._enter?.cancel();
+    view._enter = view.animate([{ opacity: session ? .92 : .78 }, { opacity: 1 }],
+      { duration: session ? 110 : 150, easing: 'ease-out' });
   }
   if (sel.kind === 'schedules') return viewSchedules();
   if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : sel.focusSection });
@@ -1465,6 +1468,7 @@ function bindPreferenceGroups(view, focus) {
   const basics = $('.settings-basics', view);
   const info = {
     sgTheme: [null, '화면 밝기 theme light dark'],
+    sgMotion: [null, '모션 애니메이션 효과 motion animation'],
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
@@ -1716,6 +1720,13 @@ function viewAppearance({ focusSection = '' } = {}) {
           <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 테마</label></h2>
           <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option></select>
         </section>
+        <section class="settings-group" aria-labelledby="sgMotion">
+          <div><h2 id="sgMotion"><label for="motionMode">모션 효과</label></h2>
+            <small class="muted" id="motionHelp">시스템의 모션 감소 설정을 우선합니다.</small></div>
+          <select id="motionMode" aria-describedby="motionHelp">
+            <option value="standard">표준</option><option value="soft">약하게</option><option value="off">끄기</option>
+          </select>
+        </section>
         <section class="settings-group" aria-labelledby="sgAppearance">
           <div><h2 id="sgAppearance"><label for="hubFont">${ICO.font} 전체 글꼴</label></h2><small class="muted" id="fontPreview">한글 Aa 0123</small></div>
           <select id="hubFont" aria-describedby="fontPreview">
@@ -1848,6 +1859,13 @@ function viewAppearance({ focusSection = '' } = {}) {
   const theme = $('#hubTheme', view);
   theme.value = document.documentElement.dataset.theme || 'system';
   theme.onchange = () => applyTheme(theme.value);
+  const motion = $('#motionMode', view);
+  motion.value = document.documentElement.dataset.motion;
+  motion.onchange = () => {
+    window.hubMotion.setMotion(motion.value);
+    try { localStorage.setItem('ach-motion', motion.value); }
+    catch { toast('모션 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
+  };
   const localSlot = $('[data-local-server-settings]', view);
   if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
   if(focusSection==='chbook')$('#settingsCHBookGroup',view)?.scrollIntoView({block:'start'});
@@ -2308,11 +2326,30 @@ $('#btnPhone').onclick = () => openPhoneDrawer();
 const sideFilterIn = $('#sideFilter');
 if (sideFilterIn) {
   let sideComposing = false;
+  let previousFilter = sideFilterIn.value;
+  function filterFeedback() {
+    if (previousFilter && !sideFilterIn.value && !window.hubMotion.reduced()) {
+      const ghost = document.createElement('span');
+      ghost.className = 'filter-residue';
+      ghost.setAttribute('aria-hidden', 'true');
+      // Keep the transient overlay bounded even after a large paste.
+      const chunks = previousFilter.slice(0, 96).match(/.{1,4}/gu) || [];
+      for (const text of chunks) {
+        const part = document.createElement('span');
+        part.textContent = text;
+        ghost.append(part);
+      }
+      sideFilterIn.after(ghost);
+      setTimeout(() => ghost.remove(), 160);
+    }
+    previousFilter = sideFilterIn.value;
+  }
+  sideFilterIn.addEventListener('input', filterFeedback);
   sideFilterIn.addEventListener('compositionstart', () => { sideComposing = true; });
   sideFilterIn.addEventListener('compositionend', () => { sideComposing = false; state.sideFilter = sideFilterIn.value; renderSide(); });
   sideFilterIn.addEventListener('input', (e) => { if (sideComposing || e.isComposing) return; state.sideFilter = sideFilterIn.value; renderSide(); });
   sideFilterIn.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { sideFilterIn.value = ''; state.sideFilter = ''; renderSide(); }
+    if (e.key === 'Escape') { sideFilterIn.value = ''; filterFeedback(); state.sideFilter = ''; renderSide(); }
   });
 }
 const sideResize = $('#sideResize');
@@ -2480,7 +2517,10 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   void refreshResearch();
   const eventsOnline = window.startHubEvents({
     'chat-progress': event => window.ChatProgress?.refresh(event),
-    disconnected: () => window.ChatProgress?.disconnect(),
+    disconnected: () => {
+      window.ChatProgress?.disconnect();
+      if (!document.hidden) $('.chat-scroll')?._triggerPoll?.();
+    },
     ready: event => {
       void window.ChatProgress?.refresh();
       state.transcriptEvents = !!event?.transcript;

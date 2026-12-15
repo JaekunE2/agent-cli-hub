@@ -55,6 +55,7 @@ function pkLinkFiles(html) {
     const u = esc(pkFileUrl(f.id));
     const kb = f.size > 1048576 ? `${(f.size / 1048576).toFixed(1)} MB` : `${Math.ceil(f.size / 1024)} KB`;
     const chip = `<a class="pk-file" href="${u}" target="_blank" rel="noopener" title="${esc(f.name)}">${f.kind === 'audio' ? '🎙' : f.kind === 'image' ? '🖼' : '📎'} @${esc(f.id)} ${esc(f.name)} <span class="pk-sub">${kb}</span></a>`;
+    if (/\.(mp4|webm|m4v|mov|ogv)$/i.test(f.name)) return `<video controls playsinline preload="metadata" style="display:block;max-width:100%;max-height:35vh" aria-label="${esc(f.name)}" src="${u}"></video>${chip}`;
     if (f.kind === 'image') return `<a href="${u}" target="_blank" rel="noopener"><img class="pk-img" src="${u}" alt="${esc(f.name)}" loading="lazy"></a>${chip}`;
     if (f.kind === 'audio') {
       const tr = f.transcript === 'done' ? `<a href="${esc(pkFileUrl(f.id, true))}" target="_blank" rel="noopener">📝 받아쓰기</a>` : f.transcript ? `<span class="pk-sub" title="${esc(f.transcript_error || '')}">${esc(PK_TR[f.transcript] || f.transcript)}</span>` : '';
@@ -70,19 +71,30 @@ async function pkUpload(file) {
   const r = await fetch(`/api/plugins/pickle/upload?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: file });
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok || j.error) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!/^F\d+$/.test(j.id)||j.size!==file.size) throw Error('파일 크기 또는 등록 번호가 일치하지 않습니다.');
   PK_FILES[j.id] = j;
   return j;
 }
 // the 📎 button, paste and drop on a composer: upload, then put "@F3 " into the text
-function pkAttach(ta, btn) {
+function pkAttach(ta, btn, progress) {
   const add = async (list) => {
-    for (const f of list) {
-      if (f.size > 50 * 1024 * 1024) { toast(`${f.name}: 50 MB 넘는 파일은 올릴 수 없습니다`, 4000); continue; }
-      try { toast(`${f.name || '붙여넣은 이미지'} 올리는 중…`, 2000); const j = await pkUpload(f); ta.value = `${ta.value.replace(/\s*$/, '')}${ta.value.trim() ? ' ' : ''}@${j.id} `; ta.dispatchEvent(new Event('input')); ta.focus(); }
-      catch (e) { toast(`올리지 못했습니다: ${e.message}`, 5000); }
+    if (!list.length) return;
+    if (ta.dataset.pkUploading || ta.readOnly || btn?.disabled) return toast('현재 전송이 끝난 뒤 파일을 추가하세요.',3000);
+    ta.dataset.pkUploading='1';
+    const failed=[];
+    try {
+    for (const [i,f] of list.entries()) {
+      progress?.(true,`업로드 ${i+1}/${list.length} · ${f.name}`);
+      if (f.size > 50 * 1024 * 1024) { failed.push(f.name); toast(`${f.name}: 50 MB 넘는 파일은 올릴 수 없습니다`, 4000); continue; }
+      try { toast(`${f.name || '붙여넣은 이미지'} 올리는 중…`, 2000); const j = await pkUpload(f); ta.value += (ta.value && !/\s$/.test(ta.value) ? ' ' : '')+'@'+j.id+' '; ta.dispatchEvent(new ta.ownerDocument.defaultView.Event('input')); ta.focus(); }
+      catch (e) { failed.push(f.name); toast(`${f.name} · 올리지 못했습니다: ${e.message}`, 5000); }
+    }
+    } finally {
+      delete ta.dataset.pkUploading;
+      progress?.(false,failed.length?'첨부 실패 · '+failed.join(', '):'첨부 완료');
     }
   };
-  if (btn) btn.onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.onchange = () => add([...i.files]); i.click(); };
+  if (btn) btn.onclick = () => { const i = ta.ownerDocument.createElement('input'); i.type = 'file'; i.multiple = true; i.onchange = () => add([...i.files]); i.click(); };
   ta.addEventListener('paste', (e) => { const fs_ = [...(e.clipboardData?.files || [])]; if (fs_.length) { e.preventDefault(); add(fs_); } });
   ta.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
   ta.addEventListener('drop', (e) => { const fs_ = [...(e.dataTransfer?.files || [])]; if (fs_.length) { e.preventDefault(); add(fs_); } });
@@ -129,8 +141,9 @@ async function pkRelayPaint(host) {
 
 // Both composers must check the relay before saving a request that won't be replayed.
 async function pkSubmit(ta,button,cur,post,title='',direct=false) {
-  const draft=ta.value, text=direct?draft.trim().replace(/^@(?:pickle|피클)(?:\s+|$)/i,'').trim():draft.trim();
-  if (!text || button.disabled) return;
+  const draft=ta.value;
+  let text=direct?draft.trim().replace(/^@(?:pickle|피클)(?:\s+|$)/i,'').trim():draft.trim();
+  if (!text || button.disabled || ta.dataset.pkUploading) return;
   button.disabled=true;
   const dots=/@dots\b/i.test(text);
   try {
@@ -144,7 +157,15 @@ async function pkSubmit(ta,button,cur,post,title='',direct=false) {
         return;
       }
     }
-    if(!ta.isConnected || ta.value!==draft) return;
+    if(!ta.isConnected || ta.value!==draft || ta.dataset.pkUploading) return;
+    if(text.length>5000){
+      const file=new File([direct?text:draft],`message-${Date.now()}.md`,{type:'text/markdown'});
+      if(file.size>50*1024*1024){toast('긴 글 파일은 최대 50MB입니다.',4000);return}
+      const saved=await pkUpload(file);
+      if(!ta.isConnected || ta.value!==draft || ta.dataset.pkUploading)return;
+      const refs=[...new Set(text.match(/@F\d+\b/g)||[])];
+      text=[dots?'@dots':'', '@'+saved.id, '파일 전체를 이번 메시지로 읽고 답해 주세요.',...refs].filter(Boolean).join(' ');
+    }
     const result=cur ? await post('/api/plugins/pickle/say',{id:cur.id,text,by:'web'})
       : await post('/api/plugins/pickle/add',{text,title,by:'web'});
     if (!result?.item?.id || result.error) {
@@ -162,6 +183,8 @@ async function pkSubmit(ta,button,cur,post,title='',direct=false) {
 const pkChatListeners = new Set();
 window.pickleChat = {
   attach:pkAttach,
+  fileName:id=>PK_FILES[id]?.name,
+  previewUrl:id=>PK_FILES[id]&&pkFileUrl(id),
   status:PK_STATUS,
   async mountPrefs(root,section,back){
     if(!root.closest('#dotsFloat .df-prefs')||root.ownerDocument!==document)return;

@@ -1008,7 +1008,10 @@ function projectVersions(p) {
           : projectVersionResultsHTML(tasks, `포함 작업 ${tasks.length}개 · 미완료 ${pending}개`)}`;
       if (canConfirm) {
         const dialog = projectDialog(`v${number} 변경 확인`, contents, () => saveProject({ id: p.id, revision: p.revision,
-          finalizeVersion: number, expectedHead: result.head }, 'versions'), '', '이 커밋으로 확정');
+          finalizeVersion: number, expectedHead: result.head }, 'versions', undefined, () => {
+            const notice = toast(`v${number} 확정 완료`);
+            window.hubMotion?.burst(notice);
+          }), '', '이 커밋으로 확정');
         mountVersionTaskResults(dialog, p.id);
       } else {
         const drawer = openDrawer({ title: `v${number} 변경 확인`, bodyHTML: contents, footerHTML: '<button data-drw-close>닫기</button>' });

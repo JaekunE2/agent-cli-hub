@@ -1,12 +1,26 @@
+import {createHash} from 'node:crypto'
+import {markdown} from '../markdown.mjs'
+import {attachments} from './files.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
+
+// Muse puts document chips before the speaker label in the transcript.
+function promptBody(value){
+  return value.replace(/^(?:[^\r\n]{1,200}\.\w{1,12}\r?\n(?:Text|Document|PDF|File|텍스트|문서|파일)\r?\n){0,10}(?:나|You|User message)\s*[:：]\s*/i,'').trim()
+}
+
+function attachmentKey(url,prompt,reply){
+  if(!url||!prompt||!reply)return {}
+  const pair=[url,promptBody(prompt),reply.trim()]
+  return {attachmentKey:createHash('sha256').update(JSON.stringify(pair)).digest('hex')}
+}
 
 function matches([sent,answer],text){
   if(sent?.role!=='user'||answer?.role!=='assistant'||!answer.text||sent.truncated||answer.truncated)return false
   const normal=s=>s.replace(/\s+/g,' ').trim()
-  return normal(sent.text.replace(/^(?:나|You|User message)\s*[:：]\s*/i,''))===normal(text)
+  return normal(promptBody(sent.text))===normal(text)
 }
 
-export async function muse(driver,action,{text,file,index,title,context},events={}){
+export async function muse(driver,action,{text,file,files:list,index,title,context},events={}){
   const {loggedIn}=action==='login'?await driver.login(300000):await driver.status()
   if(!loggedIn)return {ready:false}
   const link=async()=>await driver.connection?.(5000)||{}
@@ -69,18 +83,21 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     }
     if(stale())return {error:'대화 전환을 확인하지 못했습니다. 새로고침하세요.'}
     const {messages,truncated}=result
-    return {ready:true,...await link(),messages:messages.map(({role,text})=>({role,text})),truncated}
+    return {ready:true,...await link(),messages:messages.map(({role,text},i)=>({
+      role,text,...(role==='user'&&messages[i+1]?.role==='assistant'?attachmentKey(result.threadUrl,text,messages[i+1].text):{})
+    })),truncated}
   }
-  if(action!=='chat'||typeof text!=='string'||!text.trim()||text.length>8000)
-    return {error:'질문을 1~8000자로 입력하세요.'}
-  const files=[]
-  if(file){
-    const {name,buffer}=file
-    if(typeof name!=='string'||!/^[^\\/:\x00-\x1f]{1,180}$/.test(name)||
-      typeof buffer!=='string'||!buffer||/[^a-zA-Z0-9+/=]/.test(buffer)||
-      Buffer.from(buffer,'base64').length>5242880) return {error:'5MB 이하의 파일 하나를 선택하세요.'}
-    files.push({name,buffer,mimeType:'application/octet-stream'})
+  if(action!=='chat'||typeof text!=='string'||!text.trim())
+    return {error:'질문을 입력하세요.'}
+  let files
+  try{
+    const input=list===undefined?(file?[file]:[]):list
+    if(!Array.isArray(input))throw Error()
+    const packed=markdown(text)
+    text=packed.text
+    files=attachments([...input,...(packed.files||[])])
   }
+  catch{return {error:'첨부 파일을 확인하세요. 최대 10개, 합계 20MB입니다.'}}
   const beforeFill=context===undefined?undefined:async()=>{
     if(!context||await driver.context()!==context)throw Object.assign(Error(),{contextChanged:true})
   }
@@ -88,10 +105,12 @@ export async function muse(driver,action,{text,file,index,title,context},events=
     if((await driver.connection?.())?.connected===false)throw Error('Muse 연결 끊김')
     await beforeFill?.()
   }}).catch(async error=>{
+    if(error.attachment)return {attachment:true}
     if(error.contextChanged)throw error
     if(!error.dispatched&&(await driver.connection?.())?.connected===false)return {offline:true}
     throw error
   })
+  if(r.attachment)return {error:'Muse에서 첨부 완료를 확인하지 못해 전송을 멈췄습니다. 첨부 목록을 확인하세요.'}
   if(r.offline)return {ready:true,connected:false,notice:'전송 직전에 Muse 연결이 끊겼습니다.'}
   if(r.needsApproval) return {error:'Chrome에서 승인 요청을 확인하세요.'}
   if(r.rejected){
@@ -101,7 +120,7 @@ export async function muse(driver,action,{text,file,index,title,context},events=
   if(r.serviceError)return {error:'Muse 서비스 오류(HTTP '+r.serviceError+')가 반복돼 답변을 확인하지 못했습니다. 다시 보내기 전에 대화를 새로고침하세요.',timedOut:true}
   if(r.timedOut)return {error:'Muse 답변 대기 시간이 지났습니다. 다시 보내기 전에 새로고침으로 대화를 확인하세요.',timedOut:true}
   if(r.error||!r.reply) throw Error()
-  if(!context)return {reply:r.reply,timings:r.timings}
+  if(!context)return {reply:r.reply,timings:r.timings,...(files.length?attachmentKey(r.threadUrl,text,r.reply):{})}
   if(!driver.readChat)throw Error()
   // Read the same completed turn after a late UI update. Never re-submit a prompt.
   for(let i=0;i<8;i++){

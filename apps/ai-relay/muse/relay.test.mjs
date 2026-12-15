@@ -12,6 +12,17 @@ test('Muse 일반 답변은 실제로 같은 질문 다음에 기록된 경우�
   assert.equal(r.reply,'수신 확인')
 })
 
+test('Muse 첨부 카드가 질문 앞에 있어도 원문과 답변을 정확히 대조한다',async()=>{
+  const driver={status:async()=>({loggedIn:true}),context:async()=>'after',
+    recoveryPair:async()=>({previous:'before',messages:[
+      {role:'user',text:'upload.md\nText\n나:\n\n검증 요청'},
+      {role:'assistant',text:'확인 완료'}
+    ]})}
+  const recover=text=>muse(driver,'recover',{text,context:'before'})
+  assert.equal((await recover('검증 요청')).reply,'확인 완료')
+  assert.equal((await recover('다른 요청')).contextChanged,true)
+})
+
 test('협업 전 대화 변경과 미완성 응답 차단',async()=>{
   let sent=0
   const driver={

@@ -16,7 +16,9 @@ test('group only failed attempts of one delivery, including saved records',t=>{
   p.view(ref,true);
   const submit=source=>p.prepare(term,'같은 질문','codex',{source});
   submit('other-id').state('failed');
-  submit('same-id').state('failed');
+  const attempt=submit('same-id');
+  p.change(p.view(ref).key,attempt.id,'report',{percent:20,message:'설계 검토'});
+  attempt.state('failed');
   submit('same-id').state('failed');
   const done=submit('same-id');
   p.change(p.view(ref).key,done.id,'report',{percent:100,message:'확인'});
@@ -24,6 +26,7 @@ test('group only failed attempts of one delivery, including saved records',t=>{
   const saved=createChatProgress(hub).view(ref);
   assert.deepEqual(saved.recent.map(r=>r.status),['done','failed']);
   assert.equal(saved.recent[0].previousAttempts.length,2);
+  assert.equal(saved.recent[0].previousAttempts[0].history[0].percent,20);
   assert.equal(saved.currentId,done.id);
   assert.doesNotMatch(JSON.stringify(saved),/same-id|other-id/);
   submit('new-id').state('done',{final:true,unresolved:true});

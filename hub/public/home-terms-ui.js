@@ -85,7 +85,7 @@ function updateHomeWidget(id, html) {
   host.innerHTML = html;
   host._homeHTML = html;
   if (id === 'homeStats') {
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const reduce = window.hubMotion.reduced();
     for (const card of host.querySelectorAll('.h-stat[data-hnav]')) {
       const key = card.dataset.hnav;
       const valEl = card.querySelector('.h-stat-val');

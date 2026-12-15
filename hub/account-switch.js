@@ -418,15 +418,31 @@ function createAccountSwitchService(hub) {
     try { fs.mkdirSync(path.join(baseDir, 'notify'), { recursive: true }); fs.writeFileSync(path.join(baseDir, 'notify', `switch-followup-${Date.now()}.json`), JSON.stringify({ html: msg })); } catch {}
   }
 
+  const activeSwitches = new Set();
+
   async function switchAccount({ sessionId, termId, account = 'auto', requestedAgent, sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, apiSource = null) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
     if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
     if (termId && (!t0 || t0.exited !== null)) return { ok: false, error: '터미널이 이미 전환되었거나 종료되었습니다. 목록을 새로고침하세요.' };
     let sid = apiSource?.id || sessionId || (t0 && hub.termSessionId(t0)) || '';
     if (!apiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
+    const lockKeys = [t0 && `term:${t0.id}`, sid && `sid:${sid}`].filter(Boolean);
+    if (lockKeys.some((k) => activeSwitches.has(k))) {
+      return { ok: false, error: '이미 이 세션의 계정 전환이 진행 중입니다.' };
+    }
+    for (const k of lockKeys) activeSwitches.add(k);
+    try {
     const d = apiSource || (sid ? index.get(sid) : (t0 ? hub.termDocOf(t0) : null));
     if (workHandoff && !d && !t0) return { ok: false, error: '이어갈 원본 세션을 찾을 수 없습니다.' };
     if (d) { sid = sid || d.id; if (d.file) await index.updateFile(d.file); }
+    if (!apiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
+    for (const k of [t0 && `term:${t0.id}`, sid && `sid:${sid}`]) {
+      if (k && !lockKeys.includes(k)) {
+        if (activeSwitches.has(k)) return { ok: false, error: '이미 이 세션의 계정 전환이 진행 중입니다.' };
+        activeSwitches.add(k);
+        lockKeys.push(k);
+      }
+    }
 
     const cons = apiSource ? [] : (await hub.helperCall({ op: 'list' })).consoles || [];
     const loc = sid && !apiSource ? locateSession(sid, cons) : { live: false };
@@ -552,7 +568,12 @@ function createAccountSwitchService(hub) {
           if (hub.isCodexTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(350); await writeControl(tm, '\x03'); }
           else if (hub.isAgyTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(250); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
           else { await writeControl(tm, '\x1b'); await hub.sleep(350); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
-          if (!(await hub.waitFor(() => tm.exited !== null, 4500))) try { tm.proc.kill(); } catch {}
+          if (!(await hub.waitFor(() => tm.exited !== null, 4500))) {
+            try { tm.proc.kill(); } catch {}
+            if (!(await hub.waitFor(() => tm.exited !== null, 3000))) {
+              return { ok: false, error: `기존 터미널(t:${tm.id})이 종료되지 않아 중복 실행을 막았습니다.` };
+            }
+          }
         }
         hub.forgetTerm(tm);
       }
@@ -724,6 +745,9 @@ function createAccountSwitchService(hub) {
       ...(handoffFile ? { handoffFile } : {}),
       stopped: workHandoff ? null : t0 ? `t:${t0.id}` : loc.live ? (loc.term ? `t:${loc.term.id}` : `c:${loc.console?.id}`) : null,
     };
+    } finally {
+      for (const k of lockKeys) activeSwitches.delete(k);
+    }
   }
 
   function readCodexConfigDefaults() {

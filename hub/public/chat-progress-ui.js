@@ -1,7 +1,8 @@
 'use strict';
 
 window.ChatProgress = (() => {
-  let active, preview;
+  let active, preview, current;
+  const live=()=>state.recentFilter==='live';
   const url='/api/chat-progress';
   const matches=(target,key,event)=>!event ||
     (event.sessionId && (event.sessionId===key || event.sessionId===target.sessionId)) ||
@@ -10,6 +11,7 @@ window.ChatProgress = (() => {
 
   // Only the visible hint subscribes. Reuse the open chat when it owns this session.
   function watch(target,paint) {
+    if (!live()) return;
     if (active?.attach(target,paint)) {
       const panel=active;
       return ()=>panel.attach(target,null);
@@ -29,44 +31,75 @@ window.ChatProgress = (() => {
         if (!signal.aborted) paint(data,true);
       }
     }
-    preview={refresh,disconnect:()=>paint(data,true)};
+    const entry=preview={refresh,disconnect:()=>paint(data,true),stop(){request?.abort();paint({},false);}};
     void refresh();
-    return ()=>{request?.abort();preview=null;};
+    return ()=>{request?.abort();if(preview===entry)preview=null;};
   }
   function reset() {
     active?.stop();
-    active=null;
+    active=current=null;
+  }
+  function filterChanged(){
+    if(!live()){
+      preview?.stop();
+      preview=null;
+    }
+    // A Quick Tunnel can reopen an already tracked session from All.
+    // Only the current view may show its progress. Controls and hints stay Live-only.
+    if(!live() && !window.QUICK_TUNNEL){
+      active?.stop();
+      active=null;
+    }else if(!active&&current?.shell.isConnected){
+      active=open(current.shell,current.target);
+    }else active?.place();
   }
   function mount(shell, target) {
     reset();
     if (!shell || (!target.termId && !target.sessionId && !target.draft)) return;
+    const owner=current={shell,target};
+    filterChanged();
+    return {
+      ready:()=>owner===current?active?.ready():undefined,
+      enabled:()=>owner===current&&!!active?.enabled(),
+      bind(sessionId){
+        owner.target={sessionId};
+        if(owner===current)return active?.bind(sessionId);
+      }
+    };
+  }
+  function open(shell,target){
     const host=document.createElement('section'), toggle=document.createElement('button');
     host.className='chat-progress-host';
     host.hidden=toggle.hidden=true;
-    $('.chat-scroll',shell).before(host);
+    const scroll=$('.chat-scroll',shell);
+    const content=scroll || $('#termwrap',shell);
+    content.before(host);
     const view=window.createProgressView(host);
     toggle.type='button';
     toggle.className='ghost smart-switch';
     toggle.setAttribute('role','switch');
     toggle.setAttribute('aria-label','SMART · AI 작업 진행률');
-    toggle.title='AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
+    toggle.title='활성 탭에서 최대 3개 세션에 사용합니다. 4번째는 가장 오래 사용하지 않은 대기 세션을 대체합니다. 추가 토큰이 사용됩니다.';
     toggle.setAttribute('aria-description',toggle.title);
     toggle.innerHTML='SMART <i></i><b>OFF</b>';
     const top = $('#bar .session-views') || $('#bar');
     const rail = shell.parentElement.querySelector('.api-chat-workspace > .pv-rail');
     const narrow = matchMedia('(max-width:760px)');
-    const place=()=> (rail && narrow.matches ? rail : top).append(toggle);
+    const place=()=> {
+      if(!live())return toggle.remove();
+      (rail && narrow.matches ? rail : top).append(toggle);
+    };
     place();
     narrow.addEventListener('change',place);
+    const lifetime=new AbortController();
     let seq=0, offline=false, saving, refreshPending=false, data={available:!!target.draft,enabled:false};
-    const scroll=$('.chat-scroll',shell);
     const adjust=()=>{
-      const available=shell.clientHeight-Array.from(shell.children).reduce((h,n)=>n===scroll||n===host?h:h+n.offsetHeight,0);
+      const available=shell.clientHeight-Array.from(shell.children).reduce((h,n)=>n===content||n===host?h:h+n.offsetHeight,0);
       host.style.setProperty('--space',Math.max(0,available)+'px');
       host.classList.toggle('tight',available<285);
     };
     const size=new ResizeObserver(adjust);
-    for (const el of [shell,...shell.children]) if(el!==scroll && el!==host) size.observe(el);
+    for (const el of [shell,...shell.children]) if(el!==content && el!==host) size.observe(el);
     let hint;
     const paint=()=>{
       toggle.hidden=!data.available;
@@ -83,7 +116,7 @@ window.ChatProgress = (() => {
       if (saving) { refreshPending=true; return; }
       const at=++seq;
       try {
-        const next=await read(target);
+        const next=await read(target,lifetime.signal);
         if (at!==seq || !host.isConnected || next.available===undefined) return;
         if (!offline && next.key===data.key && data.updatedAt===next.updatedAt) return;
         data=next;
@@ -102,6 +135,7 @@ window.ChatProgress = (() => {
       paint();
       try {
         data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true});
+        if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.');
         offline=false;
       } catch (error) {
         data=prev;
@@ -110,7 +144,7 @@ window.ChatProgress = (() => {
     }
     toggle.onclick=async()=>{
       const enabled=!data.enabled;
-      if (enabled) toast('다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.');
+
       if (target.draft) { data.enabled=enabled; paint(); return; }
       try { await (saving=persist(enabled)); }
       catch (e) { toast(e.message,5000,'danger'); }
@@ -136,7 +170,7 @@ window.ChatProgress = (() => {
       view.tick();
       if (++ticks%5===0 && (offline || !state.chatEventsOnline?.() || ticks%30===0)) void refresh();
     },1000);
-    active={refresh,attach(other,listener){
+    active={refresh,place,attach(other,listener){
       if (target.draft || !host.isConnected) return false;
       if (other.termId) {
         if (String(target.termId)!==other.termId || target.startedAt!==other.startedAt) return false;
@@ -148,13 +182,15 @@ window.ChatProgress = (() => {
     },stop(){
       document.removeEventListener('visibilitychange',resume);
       window.removeEventListener('pageshow',resume);
+      lifetime.abort();
+      hint?.({},false);
       size.disconnect(); narrow.removeEventListener('change',place); seq++; clearInterval(clock); host.remove(); toggle.remove();
     },
       disconnected(){offline=true;paint();}, ready:()=>saving,
       enabled:()=>!!data.enabled, async bind(sessionId){target={sessionId};await persist(true);} };
     return active;
   }
-  return {mount,reset,watch,ready:()=>active?.ready(),
+  return {mount,reset,watch,filterChanged,ready:()=>active?.ready(),
     refresh(e){void preview?.refresh(e);return active?.refresh(e);},
     disconnect(){preview?.disconnect();active?.disconnected();}};
 })();

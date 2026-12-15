@@ -1,3 +1,4 @@
+import {waitFiles} from './files.mjs'
 import {createHash} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
@@ -83,7 +84,12 @@ export function session(background,interactive,stored){
       const approval=await active.page.locator('[data-hatch-composer-approval-stack]').first().isVisible()
       return {previous,approval,messages:messages.slice(-2)}
     },
-    chat:(text,opts)=>active.chat(text,opts)
+    chat:(text,opts)=>!opts?.files?.length?active.chat(text,opts):active.chat(text,{...opts,
+      beforeFill:async()=>{
+        await waitFiles(active.page,opts.files).catch(e=>{throw Object.assign(e,{attachment:true})})
+        await opts.beforeFill?.()
+      }
+    })
   }
 }
 export async function maintainProfiles(){

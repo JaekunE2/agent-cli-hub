@@ -1,13 +1,29 @@
 'use strict';
 
 const { openStdio } = require('./structured-stdio');
+const { cliFailure } = require('./cli-failure');
+
+function turnFailure(error) {
+  const message = String(error?.message || '').trim();
+  const info = error?.codexErrorInfo ?? error?.codex_error_info;
+  if (/^usage_?limit_?exceeded$/i.test(info) || /hit your usage limit/i.test(message)) {
+    const time = message.match(/try again at (\d{1,2}:\d{2})\s*(AM|PM)\b/i);
+    const when = time ? (time[2].toUpperCase() === 'PM' ? '오후 ' : '오전 ') + time[1] + ' 이후 ' : '한도가 갱신된 뒤 ';
+    return new Error('Codex 사용량 한도에 도달했습니다. ' + when + '다시 보내세요. 자동 재전송되지 않습니다.');
+  }
+  const reason = { CLI_AUTH:'로그인 상태를 확인하세요.', CLI_RATE_LIMIT:'요청이 많습니다. 잠시 후 다시 시도하세요.',
+    CLI_CONNECTION:'서버 연결을 확인하세요.', CLI_MODEL_UNAVAILABLE:'선택한 모델을 사용할 수 없습니다.',
+    CLI_QUOTA_EXHAUSTED:'사용량 한도를 확인하세요.' }[cliFailure(message, '', 1).code];
+  return new Error(reason ? 'Codex 요청 실패 · ' + reason : 'Codex가 작업을 완료하지 못했습니다.');
+}
 
 async function runCodex(launch, chat, text, control, connect = openStdio) {
   let threadId = chat.nativeId, receiving = false;
-  let complete;
+  let complete, lastError;
   const completed = new Promise(resolve => { complete = resolve; });
   const client = connect(launch, async ({ id, method, params }, reply) => {
     if (receiving && params?.threadId === threadId) {
+      if (method === 'error' && !params.willRetry) lastError = { id: params.turnId, error: params.error };
       if (method === 'item/agentMessage/delta') control.delta(params.delta);
       if (method === 'item/completed' && params.item?.type === 'agentMessage') {
         control.boundary?.();
@@ -44,11 +60,16 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
   });
   let timer;
   try {
-    await client.request('initialize', { clientInfo: { name: 'agent_cli_hub', version: '1.0.0' } });
+    let cancel;
+    const cancelled = new Promise(resolve => { cancel = resolve; });
+    control.onStop(cancel);
+    await Promise.race([cancelled, client.request('initialize', { clientInfo: { name: 'agent_cli_hub', version: '1.0.0' } })]);
+    if (control.stopped()) return 'stopped';
     client.notify('initialized', {});
-    const opened = await client.request(threadId ? 'thread/resume' : 'thread/start', {
+    const opened = await Promise.race([cancelled, client.request(threadId ? 'thread/resume' : 'thread/start', {
       ...(threadId ? { threadId } : {}), cwd: chat.cwd,
-    });
+    })]);
+    if (control.stopped()) return 'stopped';
     threadId = opened?.thread?.id;
     if (!threadId) throw new Error('Codex 대화 ID를 받지 못했습니다.');
     control.nativeId(threadId);
@@ -56,12 +77,24 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
     receiving = true;
     const turn = (await client.request('turn/start', { threadId, input: [{ type: 'text', text }] }))?.turn;
     if (!turn?.id) throw new Error('Codex가 입력의 접수를 확인하지 못했습니다.');
-    control.onStop(() => client.request('turn/interrupt', { threadId, turnId: turn.id }));
+    control.onStop(async () => {
+      let timeout;
+      try {
+        const missing = new Promise((_,reject) => {
+          timeout = setTimeout(() => reject(Error('중단 확인 시간 초과')), 6000);
+        });
+        await Promise.race([completed, missing,
+          client.request('turn/interrupt', { threadId, turnId: turn.id }, 5000).then(() => completed)]);
+      } finally { clearTimeout(timeout); }
+    });
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('Codex 완료 이벤트를 받지 못했습니다.')), 30 * 60_000);
       timer.unref?.();
     });
     const result = await Promise.race([completed, client.disconnected, deadline]);
+    if (result?.id === turn.id && result.status === 'failed') {
+      throw turnFailure(result.error || (lastError?.id === turn.id && lastError.error));
+    }
     if (result?.id !== turn.id || !['completed', 'interrupted'].includes(result.status)) {
       throw new Error('Codex가 작업을 완료하지 못했습니다.');
     }

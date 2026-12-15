@@ -815,7 +815,7 @@ module.exports = function picklePlugin(api) {
         const m = /^\/show\/(P\d+)$/i.exec(p.slice(R.length));
         if (m && req.method === 'GET') { const item = store.need(m[1]); send(res, 200, { item, files: files.mentioned([item.text, ...(item.messages || []).map((x) => x.text || '')]).map((f) => ({ ...files.pub(f), path: f.path, ...(f.transcript?.status === 'done' ? { transcriptPath: f.transcript.path } : {}) })) }); return true; }
         const fm = /^\/f\/(F\d+)(\/transcript)?$/i.exec(p.slice(R.length));
-        if (fm && req.method === 'GET') { files.send(res, fm[1], { transcriptOnly: !!fm[2] }); return true; }
+        if (fm && req.method === 'GET') { files.send(res, fm[1], { range:req.headers.range, transcriptOnly: !!fm[2] }); return true; }
         if (p === `${R}/files` && req.method === 'GET') { send(res, 200, { files: files.list().slice().reverse().slice(0, 300).map((f) => ({ ...files.pub(f), path: f.path, ...(f.transcript?.status === 'done' ? { transcriptPath: f.transcript.path } : {}) })), stt: sttCfg() }); return true; }
         if (p === `${R}/funnel` && req.method === 'GET') {
           const det = await detectTailscaleFunnel(port);

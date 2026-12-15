@@ -17,8 +17,9 @@ module.exports = progress => async (p,url,req,res,body,send) => {
     const data = progress.view(input,enabled);
     if (!data.available && req.method === 'POST') send(res,409,{error:'일반 세션에서 다시 시도하세요.'});
     else send(res,200,data);
-  } catch {
-    send(res,500,{error:'진행률 설정을 저장하지 못했습니다.'});
+  } catch (error) {
+    if(error.code==='SMART_LIMIT')send(res,409,{error:error.message});
+    else send(res,500,{error:'진행률 설정을 저장하지 못했습니다.'});
   }
   return true;
 };

@@ -502,7 +502,7 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     });
   }
 
-  async function sendMessage({ codexHome = '', dotId = '', message = '', relayKey } = {}) {
+  async function sendMessage({ codexHome = '', dotId = '', message = '', relayKey, files } = {}) {
     if (!fs.existsSync(cliBin)) return { ok: false, error: 'chatgpt-dot-cli가 설치되어 있지 않습니다.' };
     const msg = String(message || '').trim();
     if (!msg) return { ok: false, error: '전송할 메시지를 입력하세요.' };
@@ -512,7 +512,8 @@ function createDotsManager({ dir, homeDir = os.homedir() }) {
     dotId=dot;
     const env = { ...process.env, ...(resolvedHome ? { CODEX_HOME: resolvedHome } : {}) };
     const args = ['send', ...(dotId ? ['--dot-id', String(dotId)] : []), '--stdin'];
-    const res = await runExec(cliBin, args, { env, timeout: 30_000, stdinText: msg });
+    const res = await require('./dots-files')(files, extra =>
+      runExec(cliBin, [...args,...extra], { env, timeout: extra.length ? 180_000 : 30_000, stdinText: msg }));
     if (res.ok) {
       for (const k of _messagesCache.keys()) {
         if (k.startsWith(`${resolvedHome}:`)) _messagesCache.delete(k);

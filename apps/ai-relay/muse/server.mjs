@@ -54,7 +54,7 @@ export function app(getDriver=profile,relay=bridge,maintain=maintainProfiles,int
       req.setEncoding('utf8')
       for await(const chunk of req){
         raw+=chunk
-        if(raw.length>7100000) return json({error:'파일은 5MB까지 가능합니다.'},413)
+        if(raw.length>(action==='chat'?28100000:7100000)) return json({error:'첨부 파일은 합계 20MB까지 가능합니다.'},413)
       }
       let data
       try{data=JSON.parse(raw)}catch{return json({},400)}

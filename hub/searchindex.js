@@ -328,9 +328,10 @@ class SearchIndex {
     const roots = [this.root, this.codexRoot, ...[].concat(this.agyRoot || [])].filter(Boolean);
     const pending = new Set();
     const watches = new Map();
-    let timer;
+    let timer, lastFlush = -Infinity;
     const flush = async () => {
       timer = null;
+      lastFlush = performance.now();
       const batch = [...pending];
       pending.clear();
       const notified = new Set();
@@ -358,7 +359,8 @@ class SearchIndex {
             if (root === this.root ? !file.endsWith('.jsonl') || BULK_TRANSCRIPT_DIR.test(name.split(/[\\/]/)[0])
               : root === this.codexRoot ? !isCodexFile(file) : !isAgyFile(file)) return;
             pending.add(file);
-            timer ||= setTimeout(flush, 600);
+            // Flush a fresh burst early, but keep continuous indexing bounded.
+            timer ||= setTimeout(flush, Math.max(120, 600 - (performance.now() - lastFlush)));
             timer.unref?.();
           });
           watches.set(root, watcher);
@@ -422,18 +424,19 @@ class SearchIndex {
   // Parse bytes [doc.offset, size) of one file, appending complete lines only.
   updateFile(file, options) {
     const pending = this.fileUpdates.get(file);
-    if (pending) return options?.workResults ? pending.then(() => this.updateFile(file, options)) : pending;
+    if (pending) return options?.workResults || options?.recoverProgress ? pending.then(() => this.updateFile(file, options)) : pending;
     const update = this.readFileUpdate(file, options).finally(() => this.fileUpdates.delete(file));
     this.fileUpdates.set(file, update);
     return update;
   }
 
-  async readFileUpdate(file, { codexAnswers = false, workResults = false } = {}) {
+  async readFileUpdate(file, { codexAnswers = false, workResults = false, recoverProgress } = {}) {
     const codex = isCodexFile(file);
     const agy = !codex && isAgyFile(file);
     const id = transcriptId(file);
     let st; try { st = await fs.promises.stat(file); } catch { return; }
     let doc = this.docs.get(id);
+    if (codex && recoverProgress===id) doc=null;
     // Upgrade only cached active Codex turns that used a single SMART cursor.
     if (codex && doc?._smart && !doc._smart.ids) doc = null;
     // Re-read only active SMART cursors from AGY builds that required a finish tool.

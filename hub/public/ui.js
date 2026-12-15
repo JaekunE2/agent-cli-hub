@@ -1,6 +1,37 @@
 // Shared Astryx-aligned UI primitives: Icons, Floating Toast, MoreMenu popover, Dialogs, Split ResizeHandle
 'use strict';
 (function () {
+  const setMotion = mode => {
+    document.documentElement.dataset.motion = ['soft','off'].includes(mode) ? mode : 'standard';
+  };
+  try { setMotion(localStorage.getItem('ach-motion')); } catch { setMotion(); }
+  const reduced = () => document.documentElement.dataset.motion !== 'standard' ||
+    !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  function burst(anchor, star = false) {
+    if (!anchor?.isConnected || reduced() || !anchor.animate) return;
+    const { left, top, width, height } = anchor.getBoundingClientRect();
+    if (!width || !height) return;
+    const count = star ? 6 : 16;
+    for (let i = 0; i < count; i++) {
+      const bit = document.createElement('span');
+      bit.className = 'motion-bit';
+      bit.setAttribute('aria-hidden', 'true');
+      const angle = 2 * Math.PI * i / count;
+      const radius = star ? 17 : 48 + 12 * (i % 3);
+      bit.style.left = left + width / 2 + 'px';
+      bit.style.top = top + height / 2 + 'px';
+      bit.style.background = star ? 'var(--star)' : ['var(--accent)', 'var(--ok)', 'var(--warn)'][i % 3];
+      document.body.append(bit);
+      const x = Math.cos(angle) * radius, y = Math.sin(angle) * radius;
+      const move = (x, y, r) => `translate(${x}px,${y}px) rotate(${r}deg)`;
+      const anim = bit.animate([{ transform: 'none' },
+        { transform: move(.75*x, .75*y, 90), offset: .45 },
+        { transform: move(x, y + (star ? 0 : 44), 240), opacity: 0 }],
+        { duration: star ? 320 : 650, easing: 'ease-out' });
+      anim.onfinish = anim.oncancel = () => bit.remove();
+    }
+  }
+  window.hubMotion = { reduced, setMotion, burst };
   const svg = (d, s = 14, sw = 1.8) =>
     `<span class="ico" aria-hidden="true"><svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${d}</svg></span>`;
 
@@ -99,7 +130,7 @@
       if (removing) return;
       removing = true;
       disarm();
-      if (!n.isConnected || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return origRemove();
+      if (!n.isConnected || reduced()) return origRemove();
       n.classList.add('toast-out');
       setTimeout(origRemove, 130);
     };
@@ -212,6 +243,7 @@
     }
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
+    if (!point) menu.style.transformOrigin = `${rect.left + rect.width / 2 - left}px ${top < rect.top ? 'bottom' : 'top'}`;
     if (!point) anchorEl.setAttribute('aria-expanded', 'true');
 
     const focusables = () => [...menu.querySelectorAll('.mm-item:not(:disabled)')];

@@ -13,7 +13,7 @@ exports.gateway=function(s,hub,stop){
     if((ws||origin||!['GET','HEAD'].includes(req.method))&&origin!==s.url)return false;
     if(!/^\/(?![/\\])/.test(req.url))return false;
     const p=new URL(req.url,s.url).pathname;
-    return ws?p==='/ws/term':!/^\/api\/(remote(?:\/|$)|events$)/.test(p);
+    return ws?(p==='/ws/term'||p==='/ws/events'):!/^\/api\/(remote(?:\/|$)|events$)/.test(p);
   }
   function authorized(req){
     if(s.code||!req.headers.cookie?.split(/;\s*/).includes(cookie))return false;

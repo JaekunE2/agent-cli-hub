@@ -801,6 +801,8 @@ Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, operat
 // ---------- HTTP & WebSocket ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const STATIC = {
+  '/office-preview.js':'public/office-preview.js',
+  '/office.css':'node_modules/@univerjs/preset-sheets-core/lib/index.css',
   '/icon-192.png': 'public/icon-192.png',
   '/icon-512.png': 'public/icon-512.png',
   '/code-editor-tools.js': 'public/code-editor-tools.js',
@@ -952,6 +954,7 @@ async function handleRequest(req, res) {
   try { url=new URL(req.url, `http://${req.headers.host}`); }
   catch { return send(res,400,{error:'Invalid URL'}); }
   const p = url.pathname;
+  if (p === '/office-editor.js') return require('./office-bundle')(req,res);
   if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg') {
     const file = p === '/' ? 'public/index.html' : STATIC[p] || 'public' + p;
     const text = uiRelease.text(p, url.searchParams.get('v'));
@@ -1038,6 +1041,9 @@ server.on('upgrade', (req, sock, head) => {
   try { url=new URL(req.url, `http://${req.headers.host}`); }
   catch { return sock.destroy(); }
   if (hookTransport.handleUpgrade(wss, req, sock, head, url, authed)) return;
+  if (url.pathname === '/ws/events' && isGuest(req)) {
+    return wss.handleUpgrade(req, sock, head, hubEvents.connectSocket);
+  }
   if (scheduleTransport.handleUpgrade(req, sock, head, url, authed)) return;
   const t = hub.terms.get(url.searchParams.get('id') || '');
   if (url.pathname !== '/ws/term' || !authed(req, url) || !t) return sock.destroy();

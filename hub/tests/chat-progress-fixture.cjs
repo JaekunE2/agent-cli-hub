@@ -14,6 +14,8 @@ module.exports=async language=>{
   const handle=routes(progress);
   const record={id:'smart-session',model:'gemini-test',account:'demo',cwd:dir,
     messages:Array.from({length:40},(_,i)=>({role:i%2?'assistant':'user',text:'긴 기록 · '+i}))};
+  hub.terms=new Map([['2',{id:'2',meta:{sessionId:'codex-test'}}]]);
+  hub.agentOf=()=> 'codex';
   hub.geminiChat={load:id=>id===record.id && record};
   const body=async req=>{let buf='';for await(const chunk of req)buf+=chunk;return JSON.parse(buf);};
   const send=(res,status,result)=>{
@@ -28,7 +30,11 @@ module.exports=async language=>{
     }
     return handle(u.pathname,u,req,res,body,send);
   },{language});
+  app.ws.on('connection',(socket,req)=>{
+    if(req.url==='/ws/events') events.connectSocket(socket);
+  });
   return {url:app.url,id:record.id,
+    startTerm:()=>progress.start({term:hub.terms.get('2'),sessionId:'codex-test',agent:'codex',channel:'terminal'}),
     start:()=>progress.start({sessionId:record.id,agent:'gemini',channel:'gemini'}),
     close:async()=>{await app.close();fs.rmSync(dir,{recursive:true,force:true});}};
 };

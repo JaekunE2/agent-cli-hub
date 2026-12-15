@@ -40,6 +40,17 @@ test('login form preserves its origin and still rejects null origins',async t=>{
   assert.equal((await call('/unlock',code,{origin:'null'})).status,403);
   assert.equal((await call('/unlock',code)).status,303);
 });
+test('event upgrades require the authenticated browser and matching origin',async t=>{
+  const {call,tunnel,url}=await setup(t);
+  const open=headers=>new WebSocket('ws://127.0.0.1:'+url.port+'/ws/events',{headers:{host,origin,...headers}});
+  await assert.rejects(once(open({}),'open'));
+  const {cookie}=await call('/unlock','code='+tunnel.status().code);
+  await assert.rejects(once(open({cookie,origin:'https://wrong.example'}),'open'));
+  const socket=open({cookie});
+  await once(socket,'open');
+  socket.close();
+  await once(socket,'close');
+});
 test('single redemption, authenticated HTTP and terminal, immediate stop',async t=>{
   const {call,tunnel,url}=await setup(t);
   const code='code='+tunnel.status().code;

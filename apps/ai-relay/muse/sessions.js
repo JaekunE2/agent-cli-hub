@@ -16,26 +16,64 @@ export function connect($,run,reset,lock){
     reset()
     run('restore')
   }
+  let files=[]
+  const tray=document.createElement('div')
+  tray.id='museFiles'
+  tray.className='chat-file'
+  form.prepend(tray)
+  function draw(){
+    tray.hidden=!files.length
+    tray.replaceChildren(...files.map((f,i)=>{
+      const remove=document.createElement('button')
+      remove.type='button'
+      remove.textContent=f.name+' ×'
+      remove.setAttribute('aria-label',f.name+' 제거')
+      input.previewAttachment?.(remove,f)
+      remove.onclick=()=>{files.splice(i,1);draw()}
+      return remove
+    }))
+  }
+  function clear(){files=[];draw()}
+  file.addEventListener('reset-files',clear)
+  for(const id of ['account','threads'])$('#'+id).addEventListener('change',clear)
+  $('#fresh').addEventListener('click',clear)
+  function add(list){
+    if(file.disabled||input.readOnly)return
+    const next=[...files,...list]
+    if(next.length>10||next.some(f=>!f.size)||next.reduce((s,f)=>s+f.size,0)>20971520){
+      state.textContent='빈 파일 없이 최대 10개, 합계 20MB까지 첨부하세요.'
+      return
+    }
+    files=next
+    draw()
+  }
+  draw()
+  file.onchange=()=>{add([...file.files]);file.value=''}
+  for(const event of ['paste','drop','dragover'])form.addEventListener(event,e=>{
+    const data=e.clipboardData||e.dataTransfer
+    if(!data?.types.includes('Files'))return
+    e.preventDefault()
+    if(event!=='dragover')add([...data.files])
+  })
+  function encode(f){
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader()
+      reader.onload=()=>resolve({name:f.name,size:f.size,mimeType:f.type,buffer:reader.result.split(',')[1]})
+      reader.onerror=reader.onabort=reject
+      reader.readAsDataURL(f)
+    })
+  }
   form.onsubmit=async e=>{
     e.preventDefault()
-    if(!input.value.trim()||$('#send').disabled)return
-    const data={text:input.value}
-    const f=file.files[0]
-    if(f){
-      if(!f.size||f.size>5242880){state.textContent='빈 파일 또는 5MB 초과 파일입니다.';return}
+    if((!input.value.trim()&&!files.length)||$('#send').disabled)return
+    const data={text:input.value.trim()?input.value:'첨부 파일을 확인해 주세요.'}
+    if(files.length){
       lock(true)
-      try{
-        const reader=new FileReader()
-        const url=await new Promise((resolve,reject)=>{
-          reader.onload=()=>resolve(reader.result)
-          reader.onerror=reject
-          reader.readAsDataURL(f)
-        })
-        data.file={name:f.name,buffer:url.split(',')[1]}
-      }catch{state.textContent='파일 읽기 실패';return}
+      try{data.files=await Promise.all(files.map(encode))}
+      catch{state.textContent='파일을 읽지 못했습니다. 다시 선택하세요.';return}
       finally{lock(false)}
     }
-    await run('chat',data)
+    await run('chat',data,files)
     input.focus()
   }
   input.onkeydown=e=>{

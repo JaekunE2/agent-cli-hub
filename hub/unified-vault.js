@@ -437,6 +437,8 @@ function createUnifiedVault({ repoRoot, homeDir = os.homedir(), vaultDir = '', c
       return { skills, mcps, root: layout().skillsDir };
     },
     getVaultDir: () => currentVaultDir,
+    isSkillEnabled: name => readManifest().skills[name]?.enabled !== false &&
+      fs.existsSync(path.join(layout().skillsDir,name)),
     inspectCli: ops.inspectCli,
     importFromCli: ops.importFromCli,
     gatherFromClis: ops.gatherFromClis,

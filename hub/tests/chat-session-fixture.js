@@ -1,7 +1,7 @@
 'use strict';
 const fixture = require('./browser-fixture');
 
-module.exports = async function sessionFixture() {
+module.exports = async function sessionFixture(options) {
   const term = { id:'2', sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000002', agent:'codex',
     title:'Active', status:'busy', startedAt:1000, exited:null, cwd:'D:\\demo' };
   const other = { ...term, id:'1', sessionId:term.sessionId.slice(0,-1)+'1', title:'Other', status:'idle' };
@@ -42,6 +42,6 @@ module.exports = async function sessionFixture() {
         return send({ok:true, files:[], checkpoints:data.checkpoints});
       case '/api/artifacts': return send({items:data.items || []});
     }
-  });
+  }, options);
   return {app, data};
 };

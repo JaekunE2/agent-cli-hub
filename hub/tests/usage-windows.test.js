@@ -42,6 +42,26 @@ function renderUsage(accounts, lang = 'ko', agyQuota) {
   return view.innerHTML;
 }
 
+test('ring center and colors distinguish weekly balance from a 5-hour limit', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/usage-ui.js'), 'utf8');
+  const ctx = vm.createContext({window:{},esc:String});
+  vm.runInContext(source,ctx);
+  const gauge = (outerUsed,innerUsed) => ctx.usageRingGaugeHTML({tone:'codex',outerUsed,innerUsed});
+  const short = gauge(53,100);
+  assert.match(short,/uring-fill codex"[^>]+r="43"/);
+  assert.match(short,/uring-fill bad inner/);
+  assert.match(short,/47%<\/strong>\s*<small>주간 남음/);
+  assert.match(short,/5h 0% · 소진/);
+  assert.doesNotMatch(short,/uring-item tight/);
+  const weekly = gauge(100,15);
+  assert.match(weekly,/uring-fill bad"/);
+  assert.match(weekly,/uring-fill codex inner/);
+  assert.match(weekly,/0%<\/strong>\s*<small>주간 남음/);
+  assert.match(weekly,/5h 85%/);
+  assert.match(gauge(null,80),/20%<\/strong>\s*<small>5시간 남음/);
+  assert.doesNotMatch(gauge(5,null),/5h|inner/);
+});
+
 test('account cards show each available limit in the main view in both languages', () => {
   const accounts = [
     { id: 'claude', type: 'claude', label: 'Claude', ok: true, meters: claudeLimits(modernClaude) },

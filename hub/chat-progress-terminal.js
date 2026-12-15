@@ -48,6 +48,23 @@ module.exports = (hub, store, start) => {
     }
     const row = book?.recent.find(item => item.requestId === id && item.channel === 'terminal');
     if (!row) return;
+    // Only a timestamped report for this exact request can supersede a failed
+    // submission. Never resurrect a stopped turn or an explicit CLI error.
+    if(row.agent==='codex' && row.status==='failed' && status==='report' &&
+       (!row.reason||row.reason==='delivery') && !row.history.length &&
+       info?.at>=row.endedAt && info.at<=Date.now()+1000){
+      const fixed={...row,status:'running',history:[]};
+      if(!report(fixed,info.percent,info.message,info.at))return;
+      Object.assign(row,fixed);
+      delete row.endedAt;
+      delete row.reason;
+      const term=hub.terms?.get(book.termId);
+      const receipt=term?.meta?.queuedChatReceipt;
+      if(receipt?.state==='skipped')restorePrevious(book,receipt.id);
+      store.save(book);
+      return;
+    }
+    if(status==='failed' && row.agent==='codex' && !settled(row))row.reason='cli';
     // Old AGY rows were marked unverified by the next send. Repair only
     // the matching 100% + final reply recorded before that send.
     const proof = info?.agyCompletion;
@@ -71,6 +88,21 @@ module.exports = (hub, store, start) => {
     const resume = prior && prior.status === 'stopped' && prior.endedAt === row.startedAt && prior.startedAt < row.startedAt;
     if (resume) { prior.status='running'; delete prior.endedAt; }
     if ((status === 'report' ? report(row,info.percent,info.message,info.at) : transition(row,status,info)) || resume) store.save(book);
+  }
+
+  function restorePrevious(book,source){
+    const current=book.recent.find(r=>r.requestId===book.currentId);
+    if(!source||current?.agent!=='codex'||current.channel!=='terminal'||
+       current.source!==source||current.status!=='failed'||current.history.length)return;
+    const previous=book.recent.find(r=>r.agent==='codex'&&r.channel==='terminal'&&
+      !settled(r)&&(r.history.length||r.candidate));
+    if(!previous)return;
+    book.currentId=previous.requestId;
+    return true;
+  }
+  function skipped(term,source){
+    const book=store.active(context(hub,store,term));
+    if(book&&restorePrevious(book,source))store.save(book);
   }
 
   function observe(term, info) {
@@ -114,5 +146,5 @@ module.exports = (hub, store, start) => {
           transition(row,'done',{final:true})) store.save(book);
     }
   }
-  return { prepare, change, observe };
+  return { prepare, change, observe, skipped };
 };

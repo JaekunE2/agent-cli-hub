@@ -3432,7 +3432,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           try { lease.accept(); }
           catch (error) { console.warn('[project-terminal-resume]', error.code || error.name); }
         }
-        smart?.state(payload?.ok ? 'running' : payload?.delivery === 'unconfirmed' ? 'reconnecting' : 'failed');
+        smart?.state(payload?.ok ? 'running' : payload?.delivery === 'unconfirmed' ? 'reconnecting' : 'failed',{deliveryFailed:!payload?.ok});
         mark(payload?.queued ? 'queued' : payload?.ok ? 'accepted' : 'blocked', {
           status, ...(typeof payload?.delivery === 'string' && { delivery: payload.delivery }),
           ...(typeof payload?.code === 'string' && /^[\w-]{1,80}$/.test(payload.code) && { code: payload.code }),

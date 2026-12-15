@@ -1200,7 +1200,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     return `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${trail}`;
   });
   let inFlight, queuedRefresh;
-  let outputTimer;
+  let outputTimer, lastOutputRead = -Infinity;
   const flushRefresh = () => {
     queuedRefresh = null;
     return tick(true);
@@ -1921,7 +1921,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             return;
           }
         }
-        v.scrollTo({ top: v.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+        v.scrollTo({ top: v.scrollHeight, behavior: window.hubMotion.reduced() ? 'instant' : 'smooth' });
         setTimeout(syncChatBottom, 220);
       };
       lastScrollTop = v.scrollTop;
@@ -2002,7 +2002,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (!Number.isFinite(gi) || gi < 0) return false;
     const focusMsg = (el) => {
       if (!el) return false;
-      el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+      el.scrollIntoView({ behavior: window.hubMotion.reduced() ? 'instant' : 'smooth', block: 'start' });
       el.classList.remove('msg-jump-flash');
       void el.offsetWidth;
       el.classList.add('msg-jump-flash');
@@ -2029,10 +2029,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   container._notifyOutput = () => {
     lastOutputAt = Date.now();
     if (!jump && !document.hidden && gen === viewGen && !outputTimer) {
+      // Batch the first burst briefly, then cap continuous terminal reads.
+      const delay = Math.max(80, 800 - (performance.now() - lastOutputRead));
       outputTimer = setTimeout(() => {
         outputTimer = null;
+        lastOutputRead = performance.now();
         void tick(true);
-      }, 800);
+      }, delay);
     }
   };
   tick();

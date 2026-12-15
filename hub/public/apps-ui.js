@@ -206,6 +206,7 @@
         <label data-app-f="prompt">에이전트 프롬프트 <textarea name="actionPrompt" rows="2" class="btn-sm" style="width:100%;margin-top:4px;">${esc(firstAct.prompt || '')}</textarea></label>
         <details class="app-launch-review"><summary>실행 대상 확인 · 경로 복사</summary><div data-launch-review></div></details>
         ${appRemoval(existing)}
+        <p role="alert" data-form-err style="margin:6px 0 0;color:var(--danger);font-size:.85rem;"></p>
         <div class="app-save-actions">
           <button type="button" class="btn-sm" data-close>취소</button>
           <button type="submit" class="primary btn-sm">${isEdit ? '저장' : '등록'}</button>
@@ -292,8 +293,13 @@
       form.querySelector('.app-launch-review').ontoggle = refreshTarget;
       refreshTarget();
 
+      const errEl = wrap.querySelector('[data-form-err]');
+      form.addEventListener('invalid', (ev) => {
+        if (errEl) errEl.textContent = `${ev.target?.closest('label')?.textContent?.trim()?.split('\n')[0] || '입력값'}을(를) 확인하세요.`;
+      }, true);
       wrap.querySelector('#appForm').addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (errEl) errEl.textContent = '';
         if (form.dataset.saving) return;
         form.dataset.saving = 'true';
         const submit = form.querySelector('[type=submit]');
@@ -328,7 +334,10 @@
           close();
           toast(isEdit ? '앱 설정을 저장했습니다' : '새 앱을 등록했습니다');
           if (!fromSlash || state.sel.kind === 'apps') viewApps(r.app.id);
-        } catch (er) { toast(er.message, 5000, 'danger'); }
+        } catch (er) {
+          if (errEl) errEl.textContent = er.message;
+          toast(er.message, 5000, 'danger');
+        }
         finally { delete form.dataset.saving; submit.disabled = false; }
       });
     });
@@ -677,7 +686,7 @@
             ${app.status === 'running' ? `<button type="button" class="btn-sm danger" id="btnCancelRun">중단</button>` : ''}
             <button type="button" class="btn-sm" id="btnExportApp" title="다른 사람에게 전달할 수 있는 ZIP 패키지로 내보내기">${ICO.upload} 전달용 내보내기</button>
             <button type="button" class="btn-sm" id="btnEditApp" aria-label="앱 설정" title="앱 설정">${ICO.edit}</button>
-            ${!app.storeSource && app.settings?.some(s => s.type === 'cli-account') ? '<button type="button" class="btn-sm" id="btnAppCliSettings">CLI 계정 설정</button>' : ''}
+            ${!app.storeSource && app.settings?.length ? '<button type="button" class="btn-sm" id="btnAppCliSettings">환경 설정</button>' : ''}
           </div>
         </div>
         ${needsAgent ? `<p id="appAgentHelp" style="margin:10px 0 0;color:var(--muted);">
@@ -1177,19 +1186,29 @@
   }
   function showAppSettings(app, onSaved) {
     openModal(`설정: ${app.name}`, `<form>${settingsFields(app.settings, app.env || {})}${app.storeSource ? appRemoval(app) : ''}
-      <div class="row" style="justify-content:flex-end;gap:8px"><button type="button" data-close>취소</button><button class="primary">저장</button></div>
-      <p role="alert"></p></form>`, (wrap, close) => {
+      <p role="alert" style="color:var(--danger);font-size:.85rem;"></p>
+      <div class="row" style="justify-content:flex-end;gap:8px"><button type="button" data-close>취소</button><button type="submit" class="primary">저장</button></div>
+      </form>`, (wrap, close) => {
       const form = $('form', wrap);
       bindCliAccountSettings(form);
       form.querySelector('#btnDelApp')?.addEventListener('click',()=>showDeleteModal(app,close));
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const alertEl = $('p[role="alert"]', form);
+        const btn = form.querySelector('button[type="submit"]');
+        if (alertEl) alertEl.textContent = '';
+        if (btn) btn.disabled = true;
         try {
           const r = await api(`/api/apps/${encodeURIComponent(app.id)}`, { method: 'PUT', body: { settingValues: readSettingsFields(form) }, requireOk: true });
           close();
           toast(r.restartRequired ? '저장했습니다. 플러그인 설정은 허브를 다시 시작하면 적용됩니다.' : '설정을 저장했습니다', 5000);
           onSaved?.(r.app);
-        } catch (er) { $('p[role="alert"]', form).textContent = er.message; }
+        } catch (er) {
+          if (alertEl) alertEl.textContent = er.message;
+          toast(er.message, 5000, 'danger');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
       };
     });
   }
@@ -1200,7 +1219,7 @@
     return `<div class="app-source-line"><strong>${esc(pkg.version || '버전 미지정')}</strong> · ${esc(pkg.repo || '저장소 미확인')}
       <div>${esc(setup)}${pkg.hubPlugin || pkg.installs?.plugin ? ' · Hub 플러그인 포함' : ''}</div></div>`;
   }
-  window.appStoreHelpers = { packageOrigin, settingsFields, readSettingsFields, showAppSettings, openModal, statusBadge: (s) => statusBadge(s),
+  window.appStoreHelpers = { proxiedAppUrl, packageOrigin, settingsFields, readSettingsFields, showAppSettings, openModal, statusBadge: (s) => statusBadge(s),
     install: (...a) => showStorePackage(...a), sources: () => showAppStore() };
 
   function showStorePackage(entry, onInstalled, { update = false } = {}) {

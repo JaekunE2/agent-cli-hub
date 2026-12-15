@@ -159,6 +159,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
       const receipt = index === 0 || item.projectFollowup?.cardReply
         ? receiptFor(item, action === 'confirm' ? 'acknowledged' : 'skipped') : undefined;
       await save(term, rest, receipt);
+      if(action==='skip')hub.chatProgress?.skipped?.(term,id);
     } else {
       throw new Error('현재 메시지에 이 동작을 적용할 수 없습니다.');
     }
@@ -248,7 +249,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
         smart?.state('running');
         if (item.projectFollowup) await afterSend(term, prompt, item, startedAt);
       } catch (error) {
-        smart?.state(error.delivery === 'unconfirmed' ? 'reconnecting' : 'failed');
+        smart?.state(error.delivery === 'unconfirmed' ? 'reconnecting' : 'failed',{deliveryFailed:true});
         changes.cancel(term);
           if (error.delivery === 'not-sent' && error.code === 'CLI_CONFIRMATION_PENDING') {
             await save(term, update({ ...item, sending: undefined, state: undefined, error: undefined, code: undefined }));

@@ -98,6 +98,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   dialog.setAttribute('aria-label', '실행 설정');
   dialog.innerHTML = `<form class="run-settings-inline">
     <p class="muted" data-run-current></p>
+    <label>AI <select name="agent" required></select></label>
+    <label>계정 <select name="account" disabled required></select></label>
     <label>서버 <select name="server" required disabled></select></label>
     <label>모델 <select name="model" required disabled></select></label>
     <label>추론 성능 <select name="effort" aria-label="추론 성능" required disabled></select></label>
@@ -131,7 +133,7 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   $('[data-run-close]', dialog).focus({ preventScroll: true });
 
   const form = $('form', dialog);
-  const { server, model, effort, workspaceDirs, fullFolderAccess } = form.elements;
+  const { agent, account, server, model, effort, workspaceDirs, fullFolderAccess } = form.elements;
   fullFolderAccess.checked = chat.fullFolderAccess === true;
   workspaceDirs.value = (chat.workspaceDirs || []).join('\n');
   const submit = $('button[type=submit]', form);
@@ -143,8 +145,12 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     const reason = lockReason();
     lock.hidden = !reason;
     if (lock.textContent !== reason) lock.textContent = reason;
-    server.disabled = model.disabled = applying || !!reason || !ready;
-    effort.disabled = submit.disabled = applying || !!reason || !configured;
+    const local = agent.value === 'local';
+    agent.disabled = applying || !!reason;
+    account.disabled = agent.disabled || local || !ready;
+    server.disabled = model.disabled = agent.disabled || !local || !ready;
+    submit.disabled = applying || !!reason || !configured;
+    effort.disabled = !local || submit.disabled;
     cli.disabled = fullFolderAccess.disabled = applying || !!reason;
     $('[data-run-close]', form).disabled = applying;
     workspaceDirs.disabled = fullFolderAccess.disabled || fullFolderAccess.checked;
@@ -195,7 +201,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     applying = true;
     updateControls();
     try {
-      await apply({ serverId: server.value, account: model.value, effort: effort.value,
+      if (agent.value !== 'local') await apply({ agent: agent.value, account: account.value });
+      else await apply({ agent: 'local', serverId: server.value, account: model.value, effort: effort.value,
         fullFolderAccess: fullFolderAccess.checked,
         ...(!fullFolderAccess.checked ? { workspaceDirs: workspaceDirs.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean) } : {}) });
       close();
@@ -205,15 +212,47 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
       updateControls();
     }
   };
-  try {
-    ({ servers } = await api(localServerApi, { requireOk: true }));
-    if (!dialog.isConnected) return;
-    $('[data-run-current]', form).textContent = '현재 · ' + [servers.find(s => s.id === currentServer)?.label || currentServer, chat.account, localEffortLabels[chat.effort] || chat.effort].filter(Boolean).join(' · ');
-    fill(server, servers.map(item => [item.id, localServerName(item)]), currentServer);
-    ready = !!server.value;
+  fill(agent, Object.entries(structuredLabels), chat.agent);
+  const current = $('[data-run-current]', form);
+  current.textContent = '현재 · ' + structuredLabels[chat.agent];
+  agent.onchange = async () => {
+    const seq = ++sequence, local = agent.value === 'local';
+    ready = configured = false;
+    account.parentElement.hidden = local;
+    for (const el of [server.parentElement, model.parentElement, effort.parentElement,
+      fullFolderAccess.parentElement, fullFolderAccess.parentElement.nextElementSibling,
+      workspaceDirs.parentElement, cli, $('[data-run-sandbox]', dialog)]) el.hidden = !local;
+    notice.textContent = '불러오는 중…';
+    $('[data-run-history]', dialog).textContent = '';
+    fill(account, []);
     updateControls();
-    loadModels();
-  } catch (error) { notice.textContent = error.message; }
+    try {
+      if (!local) {
+        const { accounts } = await structuredGet({ agent: agent.value });
+        if (seq !== sequence || !dialog.isConnected) return;
+        const same = chat.agent === agent.value;
+        fill(account, accounts.map(a => [a.id, a.label]), same ? chat.account : '');
+        if (same) current.textContent = '현재 · ' + structuredLabels[chat.agent] + ' · ' +
+          (accounts.find(a => a.id === chat.account)?.label || '계정 확인 필요');
+        ready = configured = !!account.value;
+        notice.textContent = ready ? '' : '사용할 계정이 없습니다.';
+        $('[data-run-history]', dialog).textContent = same ? '이 대화의 다음 요청부터 적용됩니다.' :
+          '다음 요청에 최근 대화 텍스트를 함께 보냅니다(최대 30개 메시지, 12,000자). 첨부 파일은 다시 선택하세요.';
+        updateControls();
+        return;
+      }
+      const result = await api(localServerApi, { requireOk: true });
+      if (seq !== sequence || !dialog.isConnected) return;
+      servers = result.servers;
+      if (chat.agent === 'local') current.textContent = '현재 · ' + [servers.find(s => s.id === currentServer)?.label || currentServer, chat.account, localEffortLabels[chat.effort] || chat.effort].filter(Boolean).join(' · ');
+      fill(server, servers.map(item => [item.id, localServerName(item)]), currentServer);
+      ready = !!server.value;
+      updateControls();
+      loadModels();
+      if (!model.value) notice.textContent = '사용할 로컬 서버와 모델을 확인하세요.';
+    } catch (error) { if (seq === sequence) notice.textContent = error.message; }
+  };
+  await agent.onchange();
 }
 
 async function viewStructuredChat({ id, cwd = '', agent = '', group = '', preferredAccount = '' }) {
@@ -589,8 +628,11 @@ function mountStructuredChat(view, gen, chat) {
   const parent = chat.branch;
   const chatName = () => chat.agent === 'local' ? chat.account || label : label;
   const destination = () => [chat.serverLabel || chat.serverId, chatName(), chat.cwd].filter(Boolean).join(' · ');
-  setBar(`<h2>${sessionTitleHTML(chat.title || label + ' 채팅')}</h2><button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
+  setBar(`<h2><button class="ghost" type="button" data-structured-title aria-expanded="false">${esc(chat.title || label + ' 채팅')}</button></h2><button class="ghost btn-sm" data-structured-list type="button">${chat.agent === 'local' ? '새 대화' : '대화 목록'}</button>
     <button class="ghost btn-sm" type="button" data-structured-verify aria-haspopup="menu">개발 도구</button>`);
+  const titleButton=$('[data-structured-title]', $('#bar'));
+  titleButton.title=titleButton.textContent;
+  titleButton.onclick=()=>titleButton.setAttribute('aria-expanded',String(titleButton.getAttribute('aria-expanded')!=='true'));
   $('[data-structured-list]', $('#bar')).onclick = () => select({ kind: 'structured', agent: chat.agent, cwd: chat.cwd, group: chat.group });
   const verify=$('[data-structured-verify]', $('#bar'));
 
@@ -614,7 +656,7 @@ function mountStructuredChat(view, gen, chat) {
         <label class="ghost icon-btn btn-sm filebtn" title="파일 첨부">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
         <textarea rows="1" aria-label="메시지" placeholder="메시지 입력" maxlength="100000"></textarea>
         <button class="primary chat-send-btn" aria-label="대화 전송">${ICO.send || '전송'}</button>
-        <button class="ghost btn-sm" type="button" data-structured-stop hidden>중단</button>
+        <button class="danger btn-sm" type="button" data-structured-stop hidden>중단</button>
       </form>
     </div></div>
     ${chat.agent === 'local' ? `<div class="chat-pv-resizer" hidden role="separator" aria-orientation="vertical" aria-label="미리보기 크기 조절"></div>
@@ -760,8 +802,15 @@ function mountStructuredChat(view, gen, chat) {
   attachFileInput($('.chat-shell', view), null, chat.cwd, { onFiles: attached.addFiles, onPaths: attached.addPaths });
   bindFilePick(form, null, chat.cwd, { onFiles: attached.addFiles });
   const working = () => ['working', 'waiting', 'stopping'].includes(chat.status);
-  const settingsVersion = () => chat.agent === 'local' ? { settingsRevision: chat.settingsRevision || 0 } : {};
+  const settingsVersion = () => ({ settingsRevision: chat.settingsRevision || 0 });
   const cursor = () => ({ ...settingsVersion(), after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
+  function remount(next) {
+    stopStructuredChatView?.();
+    mountStructuredChat(view, gen, next);
+    const field = $('form[data-review-chat] textarea', view);
+    field.value = input.value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
   function applyUpdate(update) {
     const { messagesFrom, messages, completedFrom, partialFrom, partial, ...fields } = update;
     const incremental = Number.isInteger(messagesFrom);
@@ -794,8 +843,16 @@ function mountStructuredChat(view, gen, chat) {
       do {
         const update = await structuredGet({ id, ...cursor(), wait: working() ? '1' : '0' }, signal);
         if (signal.aborted || gen !== viewGen) return;
+        if (update.agent && update.agent !== chat.agent) {
+          if (!quoted && !attached.snapshot().length && !attachmentLoading && !pendingReferences.size) {
+            const latest = await structuredGet({ id }, signal);
+            if (!signal.aborted && gen === viewGen) remount(latest);
+          } else toast('다른 화면에서 AI를 변경했습니다. 첨부와 인용을 확인한 후 다시 열어 주세요.');
+          return;
+        }
         const previous = chat.settingsRevision;
         if (update.changed !== false) applyUpdate(update);
+        if (!local && previous !== chat.settingsRevision) toast('다른 화면에서 실행 계정이 변경됐습니다. 실행 설정을 확인하세요.');
         if (chat.agent === 'local' && previous !== chat.settingsRevision) {
           $('[data-structured-model]', view).textContent = chatName();
           loadEffort();
@@ -859,12 +916,12 @@ function mountStructuredChat(view, gen, chat) {
       }
     } catch (error) {
       errorText = error.message;
-      if (error.status === 409 && chat.agent === 'local' && gen === viewGen) {
+      if (error.status === 409 && gen === viewGen) {
         const latest = await structuredGet({ id }).catch(() => null);
-        if (latest && gen === viewGen) {
+        if (latest && latest.agent === chat.agent && gen === viewGen) {
           applyUpdate(latest);
           $('[data-structured-model]', view).textContent = chatName();
-          loadEffort();
+          if (local) loadEffort();
         }
       }
     }
@@ -898,7 +955,7 @@ function mountStructuredChat(view, gen, chat) {
     }
     dirtyFrom = Infinity;
     const showLive = working();
-    const chatError = chat.agent === 'local' && chat.status === 'failed' ? chat.error || structuredStatus.failed : '';
+    const chatError = chat.status === 'failed' ? chat.error || structuredStatus.failed : '';
     if (errorNode && (!chatError || chatError !== errorNode._failure || rendered !== chat.messages.length)) {
       errorNode.remove();
       errorNode = null;
@@ -937,7 +994,7 @@ function mountStructuredChat(view, gen, chat) {
           const actions = chat.agent === 'local' ? structuredMessageActions(index, message) :
             `<span class="msg-acts"><button class="ghost icon-btn btn-sm" type="button" data-structured-msg="${index}" data-msg-action="quote" title="이 메시지 참조" aria-label="이 메시지 참조">${ICO.reply}</button></span>`;
           const meta = timeHtml || actions ? '<div class="msg-meta">' + actions + timeHtml + '</div>' : '';
-          return daySep + (message.role === 'assistant' ? structuredAssistant(chat.agent, message.model || label, body, false, meta, index)
+          return daySep + (message.role === 'assistant' ? structuredAssistant(message.agent || chat.agent, message.model || structuredLabels[message.agent] || label, body, false, meta, index)
             : `<div class="msg user" data-structured-row="${index}"><div class="msg-bubble">${body}</div>${meta}</div>`);
         }));
         const earlier = firstRow && '<button class="ghost btn-sm" type="button" data-api-older>이전 메시지 더 보기</button>';
@@ -966,7 +1023,18 @@ function mountStructuredChat(view, gen, chat) {
     if (chatError && !errorNode && chat.messages.at(-1)?.error !== chatError) {
       host.insertAdjacentHTML('beforeend', '<div class="msg assistant"><div class="msg-bubble" role="status" data-structured-error></div></div>');
       errorNode = $('[data-structured-error]', host.lastElementChild);
-      errorNode.innerHTML = structuredFailure(chatError, chat.messages.findLastIndex(m => m.role === 'user'));
+      const lastRequest = chat.messages.findLastIndex(m => m.role === 'user');
+      errorNode.innerHTML = structuredFailure(chatError, chat.agent === 'local' ? lastRequest : -1);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'primary btn-sm';
+      button.textContent = '실행 설정';
+      button.onclick = () => runButton.click();
+      errorNode.firstElementChild.append(button);
+      if (chat.agent !== 'local' && chat.messages[lastRequest]?.text) {
+        errorNode.firstElementChild.insertAdjacentHTML('beforeend',
+          '<button type="button" class="ghost btn-sm" data-restore-request>마지막 요청문 불러오기</button>');
+      }
       // Track the message row separately from committed messages so retries can append in order.
       errorNode = errorNode.closest('.msg');
       errorNode._failure = chatError;
@@ -1027,7 +1095,9 @@ function mountStructuredChat(view, gen, chat) {
     send.setAttribute('aria-label', queued ? '대기 메시지 추가' : '대화 전송');
     send.title = queued ? '대기 메시지 추가' : '대화 전송';
     input.placeholder = queued ? '메시지를 입력하면 대기열에 추가됩니다' : '메시지 입력';
-    stop.hidden = !working();
+    send.hidden = showLive && !queued;
+    stop.hidden = !showLive;
+    stop.textContent = chat.status === 'stopping' ? '중단 요청 중' : '중단';
     stop.disabled = posting || chat.status === 'stopping';
     $('[data-local-run-settings]', view)?._syncRunSettings?.();
     if (effort) effort.disabled = posting || working() || effort.options.length < 2;
@@ -1040,6 +1110,14 @@ function mountStructuredChat(view, gen, chat) {
     const caption = document.createElement('span');
     caption.textContent = chat.prompt.queued ? '답장 접수 · 빈자리 대기' : title;
     prompt.append(caption);
+    if (chat.prompt.persisted) {
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button';
+      dismiss.className = 'ghost btn-sm';
+      dismiss.textContent = '질문 닫기';
+      dismiss.onclick = () => request('dismiss-questions', { promptId });
+      prompt.append(dismiss);
+    }
     const reply = value => request('answer', { promptId, value });
     for (const { label, value } of [...buttons, ...(suggestions || [])]) {
       const button = document.createElement('button');
@@ -1101,6 +1179,14 @@ function mountStructuredChat(view, gen, chat) {
       const message = chat.messages[Number(reference.dataset.structuredReference)];
       const legacy = !message?.quote && window.messageQuote.parse(message?.text || '');
       if (message?.quote || legacy) jumpToQuote(message.quote || { index: legacy.index - 1 });
+      return;
+    }
+    if (event.target.closest('[data-restore-request]')) {
+      if (working() || posting) return;
+      const last = chat.messages.findLast(m => m.role === 'user');
+      if (input.value.trim()) return toast('작성 중인 메시지를 먼저 확인하세요.');
+      if (last?.text && form._stageReview(last.text)) input.focus();
+      else toast('요청문을 불러오지 못했습니다.');
       return;
     }
     const retry = event.target.closest('[data-structured-retry]');
@@ -1212,33 +1298,46 @@ function mountStructuredChat(view, gen, chat) {
   if (chat.agent === 'local') {
     effort.onchange = labelCurrentEffort;
     loadEffort();
+  }
+  {
     runButton = document.createElement('button');
     runButton.type = 'button';
     runButton.className = 'ghost btn-sm';
     runButton.textContent = '실행 설정';
-    runButton.title = '실행 설정 (서버 / 모델 / 추론 성능)';
+    runButton.title = '실행 설정 (AI / 계정 / 모델)';
     runButton.setAttribute('aria-label', '실행 설정');
     runButton.setAttribute('aria-expanded', 'false');
     const runLock = () => working() ? '작업 종료 후 설정을 변경할 수 있습니다.'
+      : chat.prompt ? '대기 중인 질문에 먼저 답하세요.'
       : chat.queue?.length ? '대기 메시지를 처리하거나 취소한 뒤 설정을 변경할 수 있습니다.'
       : posting ? '요청 처리 중입니다.' : '';
     runButton.onclick = () => {
-      const version = settingsVersion();
-      return openRunSettings({ ...chat, effort: effort.value }, runButton, form, runLock, async settings => {
+      const version = { ...settingsVersion(), previousAccount: chat.account, revision: chat.revision };
+      return openRunSettings({ ...chat, effort: effort?.value }, runButton, form, runLock, async settings => {
+        if (settings.agent !== chat.agent && (quoted || attached.snapshot().length || attachmentLoading || pendingReferences.size))
+          throw Error('AI 전환 전에 첨부와 인용을 해제하세요.');
         stopReceiving();
         posting = true;
         render();
         try {
-          const next = await structuredPost({ action: 'configure', id, revision: chat.revision, ...version, ...settings });
+          const next = await structuredPost({ action: 'configure', id, ...version, ...settings });
           if (gen !== viewGen) return;
+          void refreshOverview();
+          if (next.agent !== chat.agent) {
+            remount(next);
+            return;
+          }
           applyUpdate(next);
+          if (!local) {
+            toast('실행 설정을 적용했습니다. 다음 메시지부터 사용합니다.');
+            return;
+          }
           localRunPreference({ serverId: chat.serverId, account: chat.account, effort: chat.effort });
           $('[data-structured-model]', view).textContent = chatName();
           loadEffort();
-          void refreshOverview();
         } finally {
           posting = false;
-          if (gen === viewGen) { render(); void listen(true); }
+          if (gen === viewGen && form.isConnected) { render(); void listen(true); }
         }
       });
     };

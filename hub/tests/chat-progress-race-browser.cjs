@@ -8,6 +8,7 @@ const fixture=require('./chat-progress-fixture.cjs');
   const app=await fixture('ko');
   try {
     const page=await browser.newPage({viewport:{width:320,height:640}});
+    await page.addInitScript(()=>localStorage.setItem('ach-session-filter','live'));
     page.setDefaultTimeout(3900);
     let job;
     await page.goto(app.url);

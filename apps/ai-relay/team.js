@@ -27,7 +27,7 @@ function destination(first,value){
     !(tagged&&/^(?:전달|전해|보내|물어|요청|부탁)/.test(rest)))return false
   const together=/^(?:이?랑|와|과|하고)(?!의)/.test(rest)
   const instruction=/(?:해봐|해라|하세요|주세요|줘요?|하자|부탁해|해주십시오)[.!~]*$/.test(rest)
-  if(together&&instruction)return true
+  if(together&&(instruction||/(?:고도화|반복검토|계속개선)(?:진행|시작|해)?[.!~]*$/.test(rest)))return true
   if(instruction&&/(?:대화|상의|논의|검토|얘기|이야기)(?:를|을)?하면서/.test(rest))return true
   const addressed=/물어(?:봐|보|줘)|시켜|맡겨|(?:보내|전해)(?:줘|주|봐|라|세요)|(?:인사(?:말)?|전달|요청|부탁|대화|얘기|이야기|지시|상의|논의|검토)(?:를|을)?(?:한번|좀|만)*(?:해|하자|하세요|나눠|건네)/.test(rest)
   if(addressed)return true
@@ -242,7 +242,7 @@ export function link(first,input,target,refresh,identify){
   }
   function routeInput(){
     const route=destination(first,input.value)
-    if(route!==false||!/^(?:그럼|그거|이거|그대로)?(?:계속|이어서|한번더)(?:진행|검토|보완|고도화|논의|대화|작업|개선|전달)?(?:해|해줘|해봐|해주세요|하자|하세요)?[.!~]*$/.test(input.value.replace(/\s/g,'')))return route
+    if(route!==false||!/^(?:그럼|그거|이거|그대로)?(?:계속|이어서|한번더|더(?=해))(?:진행|검토|보완|고도화|논의|대화|작업|개선|전달)?(?:해|해줘|해봐|해주세요|하자|하세요)?[.!~]*$/.test(input.value.replace(/\s/g,'')))return route
     const last=document.querySelector(dots?'#chatFeed':'main')?.lastElementChild
     const fromPeer=last?.dataset.peer===peer||last?.matches(dots?'.msg.dot':'article:not(.mine)')&&
       (dots?last.previousElementSibling?.querySelector('.msg-meta [data-assistant="muse"]'):
@@ -259,7 +259,7 @@ export function link(first,input,target,refresh,identify){
       if(seq!==version)return
       running=job.running
       activeAccount=job.account
-      const phase=running?'진행 중':job.status==='답변 도착'?'답변 도착':job.stopping||job.status?.startsWith('중지')?'중지됨':'확인 필요'
+      const phase=running?'진행 중':job.status?.startsWith('답변 도착')?'답변 도착':job.stopping||job.status?.startsWith('중지')?'중지됨':'확인 필요'
       indicate(running?first+' ↔ '+peer+' · 진행 중':'',phase)
       stop.hidden=!running||!!job.stopping
       box.hidden=false
@@ -293,7 +293,7 @@ export function link(first,input,target,refresh,identify){
         if(job.status)await refresh()
         if(seq!==version)return
         const route=JSON.parse(sessionStorage.getItem(key+'.route')||'null')
-        if(route&&job.status==='답변 도착'&&route.account===job.account)
+        if(route&&job.status?.startsWith('답변 도착')&&route.account===job.account)
           sessionStorage.setItem(key+'.completed',String(job.account))
         const row=retrySource(dots)
         if(route&&row&&job.count){
@@ -357,6 +357,7 @@ export function link(first,input,target,refresh,identify){
   })
   return async (blocked,nativePending=false)=>{
     if(starting)return true
+    if(await appCommand(input))return true
     if(toPickle(input.value)){
       box.hidden=false
       if(running||blocked||!window.top.pickleChat){
@@ -566,9 +567,7 @@ function commonChat(dots,input,peer){
     const details=$('body>details')
     extras.after(details)
     const file=$('form input'),form=$('form'),send=$('#send')
-    const name=button('',()=>{file.value='';name.hidden=true})
-    name.className='chat-file'
-    name.hidden=true
+    const name=$('#museFiles')||document.createElement('span')
     const attach=button('',()=>file.click())
     attach.className='icon-btn'
     attach.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.19 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>'
@@ -581,17 +580,10 @@ function commonChat(dots,input,peer){
     session.className='icon-btn'
     session.title='Hub 세션 연결'
     session.setAttribute('aria-label',session.title)
-    attach.setAttribute('aria-label','파일 첨부 · 최대 5MB')
-    attach.title='파일 첨부 · 최대 5MB'
+    attach.setAttribute('aria-label','파일 첨부 · 최대 10개, 합계 20MB')
+    attach.title='파일 첨부 · 최대 10개, 합계 20MB'
     file.hidden=true
     form.replaceChildren(name,attach,session,file,input,send)
-    function showName(){
-      if(!input.value)input.style.height=''
-      name.hidden=!file.files.length
-      name.textContent=(file.files[0]?.name||'')+' ×'
-    }
-    file.addEventListener('change',showName)
-    new MutationObserver(showName).observe(file,{attributes:true,attributeFilter:['disabled']})
     input.rows=1
     input.addEventListener('input',()=>{input.style.height='auto';input.style.height=input.scrollHeight+2+'px'})
   }
@@ -629,7 +621,45 @@ function commonChat(dots,input,peer){
   document.head.append(css)
 }
 
+export async function appCommand(input){
+  const text=input.value.trim()
+  const explicit=/^@(?:app|앱)(?=\s|$)/i.test(text)
+  if(!explicit&&(!/^[^@\n]{1,80}\s(?:열어\s*줘|보여\s*줘|실행해\s*줘|결과|열기|실행)[.!?]?$/u.test(text)||!window.top.api))return false
+  if(input.dataset.appBusy)return true
+  input.dataset.appBusy='1'
+  try{
+    const {showApps}=await import('./hub-apps.js')
+    return await showApps(input,text,explicit)
+  }catch{
+    const msg=document.createElement('small')
+    msg.role='alert'
+    msg.textContent='허브 앱에 연결할 수 없습니다. 허브에서 AI Relay를 다시 열어 주세요.'
+    input.closest('.composer,form,.pk-compose').before(msg)
+    setTimeout(()=>msg.remove(),5000)
+    return true
+  }finally{delete input.dataset.appBusy}
+}
+
 export function mentions(input,trigger,names,sessions){
+  input.previewAttachment=(chip,f)=>{
+    const tag=/\.(mp4|webm|m4v|mov|ogv)$/i.test(f.name)?'video':/\.(png|jpe?g|webp|bmp|avif|gif)$/i.test(f.name)?'img':''
+    if(!tag)return
+    const thumb=document.createElement(tag)
+    thumb.className='relay-thumb'
+    thumb.setAttribute('aria-hidden','true')
+    if(tag==='video'){thumb.muted=true;thumb.playsInline=true;thumb.preload='metadata'}
+    const local=typeof f.url!=='string'
+    const url=local?URL.createObjectURL(f):f.url
+    thumb.onerror=()=>thumb.remove()
+    if(local){
+      const release=()=>URL.revokeObjectURL(url)
+      thumb.addEventListener(tag==='video'?'loadeddata':'load',release,{once:true})
+      thumb.addEventListener('error',release,{once:true})
+      setTimeout(release,30000)
+    }
+    thumb.src=url
+    chip.prepend(thumb)
+  }
   const menu=document.createElement('div')
   menu.className='assistant-mentions'
   menu.id='assistantMentions'
@@ -656,7 +686,7 @@ export function mentions(input,trigger,names,sessions){
     const other=document.getElementById('mentionPop')
     if(other)other.hidden=true
     menu.replaceChildren()
-    for(const name of [...names,...(sessions?['']:[])]){
+    for(const name of [...names,...(window.top.api?['app']:[]),...(sessions?['']:[])]){
       const button=document.createElement('button')
       button.type='button'
       button.textContent=name?'@'+name:'Hub 세션 참조'
@@ -664,6 +694,12 @@ export function mentions(input,trigger,names,sessions){
         e.stopPropagation()
         close()
         const draft=input.value.replace(/@$/,'')
+        if(name==='app'){
+          input.value=draft
+          input.focus()
+          import('./hub-apps.js').then(m=>m.showApps(input,'@app',true)).catch(()=>{input.value='@app '+draft})
+          return
+        }
         input.value=name?'@'+name+' '+draft.replace(/^\s*@(?:dots?|muse|피클|pickle|뮤즈|닷츠?)\s+/i,'').trimStart():draft
         input.dispatchEvent(new Event('input',{bubbles:true}))
         input.focus()

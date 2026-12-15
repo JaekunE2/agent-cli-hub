@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 export function handler(remote,api){
   const files={'/':remote?'chat.html':'index.html','/style.css':'style.css',
     '/client.js':remote?'chat.js':'admin.js'}
-  if(!remote)files['/team.js']='team.js'
+  if(!remote)for(const name of ['team.js','hub-apps.js','app-output.js'])files['/'+name]=name
   return async(req,res)=>{
     const send=(status,obj)=>res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(obj))
     res.setHeader('Cache-Control','no-store')

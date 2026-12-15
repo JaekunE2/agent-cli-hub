@@ -24,6 +24,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
     const page = await browser.newPage({viewport:{width:390,height:740}});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
+    await page.addInitScript(()=>localStorage.setItem('ach-session-filter','live'));
     page.setDefaultTimeout(6000);
     await page.goto(app.url);
     await page.evaluate(()=>select({kind:'term',id:'1'},'chat'));

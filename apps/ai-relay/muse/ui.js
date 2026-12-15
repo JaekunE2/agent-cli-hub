@@ -2,6 +2,10 @@ import {connect} from './sessions.js'
 const $=s=>document.querySelector(s)
 const state=$('#state'),log=$('main'),input=$('form textarea'),file=$('input')
 const account=$('#account'),threads=$('#threads')
+new MutationObserver(records=>{
+  for(const r of records)for(const el of r.removedNodes)
+    if(!el.isConnected)el.querySelectorAll?.('a[download][href^="blob:"]').forEach(a=>URL.revokeObjectURL(a.href))
+}).observe(log,{childList:true})
 let ready=false,busy=false,dialogLink,toPickle,retry,attempt=0
 const auth=new BroadcastChannel('muse-login')
 const key=location.pathname.match(/^\/app-ai-relay\/([a-zA-Z0-9]+)\/muse\//)?.[1]
@@ -71,16 +75,37 @@ function reset(){
   log.innerHTML='<div id="empty"><h2>무엇을 도와드릴까요?</h2>저장된 로그인으로 현재 대화를 불러옵니다.</div>'
   threads.length=1
 }
-async function run(action,data={}){
+const previews=new Map()
+function displayFiles(item,uploads){
+    for(const f of uploads){
+      const a=document.createElement('a')
+      a.href=URL.createObjectURL(f)
+      a.download=f.name
+      a.textContent='↓ '+f.name
+      const tag=/\.(webm|mov|mp4|m4v|ogv)$/i.test(f.name)?'video':/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(f.name)?'img':''
+      if(tag){
+        const view=document.createElement(tag)
+        view.src=a.href
+        view.setAttribute('aria-label',f.name)
+        if(tag==='video'){view.controls=true;view.playsInline=true;view.preload='metadata'}
+        view.onerror=()=>view.hidden=true
+        item.append(view)
+      }
+      item.append(a)
+    }
+}
+async function run(action,data={},uploads=[]){
   if(busy)return
   if(action==='restore'||action==='login'){
     clearTimeout(retry)
     $('#retryRestore')?.remove()
   }
-  if(action==='chat'&&dialogLink&&await dialogLink(!!data.file,true)){updateSend();return}
+  if(action==='chat'&&dialogLink&&await dialogLink(!!data.files?.length,true)){updateSend();return}
   let question
   if(action==='chat'){
-    question=append('user',data.text+(data.file?'\n📎 '+data.file.name:'')).parentElement
+    question=append('user',data.text+(data.files||[]).map(f=>'\n📎 '+f.name).join('')).parentElement
+    displayFiles(question,uploads)
+    log.scrollTop=log.scrollHeight
     question.querySelector('b').textContent='나 · 전송 중'
     input.value=''
     input.style.height=''
@@ -108,6 +133,7 @@ async function run(action,data={}){
       question.querySelector('b').textContent='나 · 답변 확인 필요'
       state.textContent=r.error
       file.value=''
+      file.dispatchEvent(new Event('reset-files'))
       return
     }
     if(r.error||!response.ok) throw Error(r.error||'연결을 확인하세요.')
@@ -145,10 +171,23 @@ async function run(action,data={}){
     if(r.messages){
       if(action==='new'){reset();ready=true;$('#login').hidden=true}
       else log.replaceChildren()
-      for(const m of r.messages)append(m.role,m.text)
+      const used=new Set()
+      for(const m of r.messages){
+        const item=append(m.role,m.text).parentElement
+        const id=account.value+':'+m.attachmentKey
+        if(m.attachmentKey&&!used.has(id)&&previews.has(id)){
+          displayFiles(item,previews.get(id))
+          used.add(id)
+        }
+      }
+      log.scrollTop=log.scrollHeight
       state.textContent=r.truncated?'최근 대화 일부만 표시합니다.':'대화 '+r.messages.length+'건'
     }
     if(r.reply){
+      if(r.attachmentKey&&uploads.length){
+        previews.set(account.value+':'+r.attachmentKey,uploads)
+        if(previews.size>10)previews.delete(previews.keys().next().value)
+      }
       if(question)question.querySelector('b').textContent='나'
       append('assistant',r.reply)
       const t=r.timings
@@ -157,6 +196,7 @@ async function run(action,data={}){
         state.textContent='전송 준비 '+sec(r.prepared??t.dispatched)+(r.first?' · 첫 표시 '+sec(r.first):'')+' · 전체 '+sec(performance.now()-started)
       }
       input.value=file.value=''
+      file.dispatchEvent(new Event('reset-files'))
     }
     return r
   }catch(e){

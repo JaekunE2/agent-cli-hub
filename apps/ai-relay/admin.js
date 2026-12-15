@@ -1,4 +1,4 @@
-import {mentions,inputHistory} from './team.js'
+import {mentions,inputHistory,appCommand} from './team.js'
 const $=id=>document.getElementById(id)
 const form=document.querySelector('form')
 function mode(){
@@ -10,11 +10,23 @@ function mode(){
   $('note').textContent=vpn?'Tailscale, WireGuard, NetBird 등 설치된 VPN의 주소를 선택하세요. 일반 LAN을 선택하면 같은 LAN에서도 접근할 수 있습니다.':
     '127.0.0.1에만 수신합니다. 외부 주소와 공개 포트는 별도 프록시에서 설정하세요.'
 }
+const reviews=$('continuousReviews')
+function reviewCost(){
+  $('reviewCost').textContent=reviews.validity.valid
+    ?'작성과 최종 정리까지 최대 '+(2*reviews.valueAsNumber+1)+'개 답변을 사용합니다. 두 비서가 개선할 점이 없다고 판단하면 일찍 끝납니다.'
+    :'검토 횟수를 1~30 사이의 정수로 입력하세요.'
+}
+reviews.addEventListener('input',()=>{
+  reviewCost()
+  form.onchange()
+})
+reviews.addEventListener('invalid',()=>selectGroup($('prefCommon')))
 function show(s){
   for(const [id,v] of Object.entries(s.config)){
     if(typeof v==='boolean')$(id).checked=v
     else $(id).value=v
   }
+  reviewCost()
   const list=$('address')
   list.replaceChildren(new Option('인터페이스 선택',''))
   for(const i of s.interfaces)list.add(new Option(i.name+' · '+i.address,i.address))
@@ -35,7 +47,7 @@ function show(s){
   mode()
 }
 async function run(action){
-  const settings={enabled:$('enabled').checked,port:+$('port').value,
+  const settings={continuousReviews:reviews.valueAsNumber,enabled:$('enabled').checked,port:+$('port').value,
     mode:$('mode').value,address:$('address').value,account:+$('account').value,
     muse:$('muse').checked,dots:$('dots').checked}
   const result=$('result')
@@ -338,14 +350,14 @@ function openPickleChat(){
   const host=parent.pickleChat,choice=$('pkChoice'),input=$('pkInput'),send=$('pkSend')
   const log=$('pkLog'),status=$('pkStatus'),drafts=new Map()
   window.top.bindAssistantLinks?.(log,'article>span')
-  let items=[],selected='',signature,loaded=false,posting=false,revision=0
+  let items=[],selected='',signature,loaded=false,posting=false,uploading=false,revision=0
   const current=()=>items.find(x=>x.id===selected)
   const label=x=>host.status[x.status]||x.status
   function render(){
     const item=current()
     const active=item&&['open','doing'].includes(item.status)
     const missing=selected&&!item
-    send.disabled=!loaded||posting||!!missing||item?.status==='dropped'
+    send.disabled=!loaded||uploading||posting||!!missing||item?.status==='dropped'
     $('pkFile').disabled=send.disabled
     $('pkNow').disabled=!active
     if(!loaded)return
@@ -379,10 +391,11 @@ function openPickleChat(){
     if(log.getClientRects().length&&window.frameElement?.getClientRects().length&&!document.hidden)host.seen(item)
   }
   function choose(id){
-    if(posting)return
+    if(posting||uploading)return
     drafts.set(selected,input.value)
     selected=id
     input.value=drafts.get(id)||''
+    showFiles()
     input.style.height=''
     signature=null
     render()
@@ -407,6 +420,7 @@ function openPickleChat(){
   }
   async function submit(){
     if(send.disabled||posting||!input.value.trim())return
+    if(await appCommand(input)||posting||send.disabled)return
     posting=true
     input.readOnly=choice.disabled=$('pkFile').disabled=$('pkMention').disabled=true
     status.textContent='작업함에 등록 중…'
@@ -414,6 +428,7 @@ function openPickleChat(){
       const result=await host.send(input,send,selected)
       if(!result)throw Error()
       drafts.delete(selected)
+      showFiles()
       selected=result.id
       items=[result,...items.filter(x=>x.id!==result.id)]
       input.style.height=''
@@ -428,7 +443,35 @@ function openPickleChat(){
       input.focus()
     }
   }
-  host.attach(input,$('pkFile'))
+  function showFiles(){
+    const tray=$('pkFiles')
+    const ids=[...new Set(input.value.match(/@F\d+\b/g)||[])]
+    const refs=ids.join(' ')
+    if(tray.dataset.refs===refs)return
+    tray.dataset.refs=refs
+    tray.hidden=!ids.length
+    tray.replaceChildren(...ids.map(ref=>{
+      const b=document.createElement('button')
+      b.type='button'
+      const name=host.fileName?.(ref.slice(1))||ref
+      b.textContent=name+' ×'
+      const url=host.previewUrl?.(ref.slice(1))
+      if(url)input.previewAttachment?.(b,{name,url})
+      b.setAttribute('aria-label',b.textContent.slice(0,-1)+'제거')
+      b.onclick=()=>{
+        if(posting||uploading)return
+        input.value=input.value.replace(new RegExp(ref+'\\b','g'),'')
+        input.dispatchEvent(new Event('input'))
+      }
+      return b
+    }))
+  }
+  input.addEventListener('input',showFiles)
+  host.attach(input,$('pkFile'),(busy,message)=>{
+    choice.disabled=uploading=busy
+    render()
+    status.textContent=message
+  })
   send.onclick=submit
   input.onkeydown=e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}

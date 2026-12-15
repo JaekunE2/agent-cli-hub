@@ -16,6 +16,12 @@ function progressRun(book, row, save, rule) {
     clean: text => splitReports(text,id,onReport),
     write: pipe.write, end: pipe.end, report:onReport,
     state(status, info) {
+      // A delivery timeout can arrive after Codex has already reported progress.
+      if(row.agent==='codex' && row.channel==='terminal' && status==='failed'){
+        if(info?.deliveryFailed&&(row.history.length||row.candidate))return;
+        if(transition(row,status,info)){row.reason='delivery';save(book);}
+        return;
+      }
       if (transition(row,status,info)) save(book);
     },
   };

@@ -1736,6 +1736,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     }
   };
   d.showModal();
+  if (/^(csv|tsv|xlsx)$/i.test(it.ext) && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (it.kind === 'video') body.innerHTML = `<video controls autoplay playsinline src="${url}" style="max-width:100%;max-height:72vh;background:#000"></video>`;
   else if (it.kind === 'audio') body.innerHTML = `<audio controls autoplay src="${url}" style="width:100%"></audio>`;
   else if (it.kind === 'image') body.innerHTML = `<img src="${url}" style="max-width:100%;max-height:74vh;object-fit:contain">`;
@@ -2089,7 +2090,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
         if (!isActive()) return;
         region.sent = true;
         tools.status.textContent = '이 영역의 코멘트를 보냈습니다.';
-        if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+        if (!window.hubMotion.reduced()) {
           await Promise.all([region.mark, region.button].map(el =>
             el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: 'ease-in', fill: 'forwards' }).finished.catch(() => {})));
         }
