@@ -1387,6 +1387,11 @@ async function toggleLang() {
 async function openPhoneDrawer() {
   const d = openDrawer({ title: '다른 기기에서 열기', bodyHTML: '<div class="remote-share" data-remote-share aria-busy="true">확인 중…</div>', width: 360, focus: true });
   d.classList.add('drw-compact', 'remote-share-drawer');
+  const tunnel=document.createElement('section');
+  tunnel.className='quick-tunnel';
+  tunnel.hidden=true;
+  $('[data-remote-share]',d).after(tunnel);
+  mountQuickTunnel(tunnel);
   const r = await api('/api/remote').catch((e) => ({ error: e.message }));
   if (!d.isConnected) return;
   const body = $('[data-remote-share]', d);
@@ -1463,7 +1468,7 @@ function bindPreferenceGroups(view, focus) {
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
-    sgRemote: [ICO.server, 'VPN과 비공개 HTTPS 포트', 'tailscale wireguard 원격 네트워크 외부 접속 포트'],
+    sgRemote: [ICO.server, 'Tailscale · Cloudflare 임시 접속', 'tailscale cloudflare 터널 임시 wireguard 원격 네트워크 외부 접속 포트'],
     sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
     sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
@@ -1567,11 +1572,82 @@ function bindPreferenceGroups(view, focus) {
   };
 }
 
+function mountQuickTunnel(box){
+  if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return;
+  box.innerHTML=`<b>Cloudflare 임시 접속</b>
+    <div role="status" aria-atomic="true">상태 확인 중…</div>
+    <small>다른 네트워크에서 사용할 수 있습니다. 인증한 브라우저 한 곳에서 파일과 터미널을 제어할 수 있습니다.</small>
+    <div class="quick-actions"><select aria-label="임시 접속 시간"><option value="0">직접 종료할 때까지</option><option value="10">10분</option><option value="30">30분</option><option value="60">1시간</option></select>
+      <button class="btn-sm" data-toggle>임시 접속 열기</button></div>
+    <div data-address hidden>
+      <img alt="접속 주소 QR 코드" width="160" height="160">
+      <strong></strong>
+      <input readonly aria-label="임시 접속 주소">
+      <div class="quick-actions"><button class="btn-sm" data-copy>주소 복사</button>
+      <button class="btn-sm" data-reconnect>재연결</button></div>
+      <small>재연결하면 기존 접속이 끊기고 새 주소와 코드가 발급됩니다.</small>
+    </div>`;
+  const button=$('[data-toggle]',box),time=$('select',box),msg=$('[role=status]',box);
+  const link=$('input',box),details=$('[data-address]',box),qr=$('img',box);
+  let timer,active=false,revision=0;
+  $('[data-copy]',box).onclick=async()=>{
+    try{await navigator.clipboard.writeText(link.value);msg.textContent='주소를 복사했습니다.'}
+    catch{link.select();msg.textContent='선택한 주소를 복사하세요.'}
+  };
+  async function sync(action){
+    clearTimeout(timer);
+    if(!box.isConnected)return;
+    const current=++revision;
+    if(action){
+      button.disabled=true;
+      details.hidden=true;
+      msg.textContent=action==='stop'?'종료 중…':'주소 발급 중…';
+    }
+    try{
+      const s=await api('/api/remote/quick'+(!qr.hasAttribute('src')?'?qr':''),
+        {requireOk:true,...(action&&{method:'POST',body:action==='reconnect'?{action,url:link.value}:{action,minutes:+time.value}})});
+      if(current!==revision||!box.isConnected)return;
+      if(!['starting','ready','off'].includes(s.state))throw Error();
+      if(action)document.querySelectorAll('.quick-tunnel').forEach(other=>{
+        if(other!==box)other.dispatchEvent(new Event('tunnelchange'));
+      });
+      box.hidden=false;
+      active=s.state!=='off';
+      button.disabled=false;
+      button.textContent=s.state==='starting'?'연결 취소':active?'즉시 종료':s.issue?'재연결':'임시 접속 열기';
+      time.disabled=active;
+      if(active&&s.minutes!=null)time.value=String(s.minutes);
+      details.hidden=s.state!=='ready';
+      if(link.value!==s.url)qr.removeAttribute('src');
+      link.value=s.url||'';
+      $('strong',details).textContent=s.code?'일회용 코드 '+s.code:'';
+      if(!s.code)qr.removeAttribute('src');
+      if(s.qr)qr.src=s.qr;
+      qr.hidden=!s.code||!qr.hasAttribute('src');
+      msg.textContent=s.state==='ready'?(s.code?'인증 대기':'브라우저 인증 완료')+' · '+
+        (s.expires===null?'자동 종료 없음':new Date(s.expires).toLocaleTimeString()+' 자동 종료'):active?'주소 발급 중…':s.issue||'꺼짐';
+      if(s.retryAt)msg.textContent='Cloudflare 주소 발급 요청 제한(429) · '+new Date(s.retryAt).toLocaleTimeString()+' 자동 재시도';
+      if(s.checking)msg.textContent=s.checking+(s.checking.startsWith('DNS')?' · 주소가 확인되면 QR 코드가 표시됩니다.':'');
+      if(active)timer=setTimeout(()=>sync(),s.state==='starting'&&!s.retryAt&&!s.checking?800:4000);
+    }catch{
+      if(current!==revision)return;
+      details.hidden=true;
+      button.disabled=false;
+      msg.textContent='상태 확인 실패 · 다시 확인하세요.';
+      if(active||action)timer=setTimeout(()=>sync(),4000);
+    }
+  }
+  button.onclick=()=>sync(active?'stop':'start');
+  box.addEventListener('tunnelchange',()=>sync());
+  $('[data-reconnect]',box).onclick=()=>sync('reconnect');
+  sync();
+}
+
 function mountRemoteAccess(box){
   const vpn=box.querySelector('[data-kind=vpn]'),https=box.querySelector('[data-kind=https]');
   const badge=document.getElementById('remoteBadge'),msg=box.querySelector('[role=status]');
   const select=vpn.elements.vpn,enabled=https.elements.enabled;
-  const lock=value=>box.querySelectorAll('input,select,button').forEach(el=>el.disabled=value);
+  const lock=value=>box.querySelectorAll('form :is(input,select,button)').forEach(el=>el.disabled=value);
   function sync(){
     vpn.elements.port.disabled=select.value==='off';
     https.elements.port.disabled=!enabled.checked;
@@ -1600,7 +1676,14 @@ function mountRemoteAccess(box){
         https.elements.port.value=s.https||8443;
       }
       box.querySelector('[data-vpn]').textContent=s.ips.map(ip=>'http://'+(ip.includes(':')?'['+ip+']':ip)+':'+s.port).join(' · ')||(s.vpn==='off'?'VPN 직접 접속 꺼짐':'VPN 연결 대기');
-      box.querySelector('[data-https]').textContent=s.urls.join(' · ')||(s.https?'비공개 HTTPS 연결 확인 필요':'비공개 HTTPS 꺼짐');
+      const status=box.querySelector('[data-https]');
+      status.textContent=s.urls.join(' · ')||(s.https?'비공개 HTTPS 연결 확인 필요':'비공개 HTTPS 꺼짐');
+      if(s.https&&!s.urls.length&&s.setupUrl?.startsWith('https://login.tailscale.com/')){
+        status.textContent='현재 네트워크에서 Tailscale Serve가 꺼져 있습니다. 활성화 후 HTTPS 적용을 누르세요. ';
+        const setup=document.createElement('a');
+        Object.assign(setup,{href:s.setupUrl,target:'_blank',rel:'noopener noreferrer',textContent:'Tailscale 설정 열기'});
+        status.append(setup);
+      }
       msg.textContent=s.locked?'서버 설정에서 변경이 제한됩니다.':s.issue||(form?'적용했습니다.':'');
       if(!s.locked){lock(false);sync()}
     }catch(e){
@@ -1678,8 +1761,8 @@ function viewAppearance({ focusSection = '' } = {}) {
             <button class="btn-sm">HTTPS 적용</button>
           </form>
           <small data-https></small>
-          <small class="muted">각 연결은 별도로 적용됩니다. 피클 공개 연결은 비서 설정에서 관리하세요.</small>
           <div role="status"></div>
+          <div id="quickTunnel" class="quick-tunnel" hidden></div>
         </div>
       </section>
       <section class="settings-group" id="settingsCHBookGroup" aria-labelledby="sgCHBook">
@@ -1761,6 +1844,7 @@ function viewAppearance({ focusSection = '' } = {}) {
     </section></div></div>`;
   bindPreferenceGroups(view, focusSection);
   mountRemoteAccess($('#remoteSettings',view));
+  mountQuickTunnel($('#quickTunnel',view));
   const theme = $('#hubTheme', view);
   theme.value = document.documentElement.dataset.theme || 'system';
   theme.onchange = () => applyTheme(theme.value);

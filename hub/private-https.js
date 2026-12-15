@@ -31,12 +31,13 @@ module.exports=async function changeHttps(previous,port,local,save,run=runTailsc
       if(routes(await read(),previous).length)throw Error();
     }
     save(port);
-  }catch{
+  }catch(error){
     if(removed){
       const cfg=await read();
       if(!cfg.TCP?.[previous]&&!routes(cfg,previous).length)await on(previous);
     }
     if(add&&own(await read(),port))await off(port);
+    if(require('./tailnet-access').serveSetup(error))throw Error('현재 네트워크에서 Tailscale Serve를 활성화한 뒤 HTTPS를 다시 적용하세요.');
     throw Error('비공개 HTTPS 적용 실패. Tailscale 상태를 확인하세요.');
   }
 };

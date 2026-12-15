@@ -46,9 +46,16 @@ function inspectTailnet(status, config, hubPort, desiredPort) {
   return { dns, urls, gateway, canCreate: configured && !occupied && !urls.length };
 }
 
+function serveSetup(error) {
+  const output = String(error?.stdout || '') + '\n' + String(error?.stderr || '');
+  if (!/Serve is not enabled on your tailnet/i.test(output)) return null;
+  const url = output.match(/https:\/\/login\.tailscale\.com\/[a-z-]+\/serve\?node=[a-z0-9_-]+(?=\s|$)/i)?.[0];
+  return url || 'https://login.tailscale.com/admin/dns';
+}
+
 function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
   let current = inspectTailnet(null, null);
-  let pending, lastCheck = 0, failedAt = 0, failedDns;
+  let pending, lastCheck = 0, failedAt = 0, failedDns, setupUrl;
   const read = async args => JSON.parse(await run(args) || '{}');
   async function sync() {
     const status = await read(['status', '--json']);
@@ -58,12 +65,17 @@ function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
     }
     const config = await read(['serve', 'status', '--json']);
     current = inspectTailnet(status, config, hubPort, servePort);
-    if (!current.canCreate || (failedDns === current.dns && Date.now() - failedAt < 60_000)) return;
+    if (!current.canCreate) return;
+    if (failedDns === current.dns && Date.now() - failedAt < 60_000) {
+      current.setupUrl = setupUrl;
+      return;
+    }
     try {
       await run(['serve', '--bg', '--https=' + servePort, 'http://127.0.0.1:' + hubPort]);
       const [active, routes] = await Promise.all([read(['status', '--json']), read(['serve', 'status', '--json'])]);
       current = inspectTailnet(active, routes, hubPort, servePort);
-    } catch {
+    } catch (error) {
+      setupUrl = current.setupUrl = serveSetup(error);
       failedDns = current.dns;
       failedAt = Date.now();
     }
@@ -82,4 +94,4 @@ function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
   };
 }
 
-module.exports = { inspectTailnet, createTailnetAccess, runTailscale, loopbackProxy };
+module.exports = { inspectTailnet, createTailnetAccess, runTailscale, loopbackProxy, serveSetup };

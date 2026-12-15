@@ -29,6 +29,19 @@ function fake(){
     if(a[0]==='funnel')cfg.AllowFunnel[key]=true;
   };
 }
+test('Serve disabled surfaces a trusted setup link without changing the port',async t=>{
+  const {createTailnetAccess,serveSetup}=require('../tailnet-access');
+  const admin='https://login.tailscale.com/f/serve?node=test';
+  const error={stdout:'Serve is not enabled on your tailnet.\nTo enable, visit:\n'+admin};
+  assert.equal(serveSetup({stderr:error.stdout.replace('login.tailscale.com','wrong.example')}),'https://login.tailscale.com/admin/dns');
+  const base=fake();
+  const run=async args=>{if(args.includes('--bg'))throw error;return base(args)};
+  const access=createTailnetAccess({hubPort:7777,servePort:8443,run});
+  await access.refresh();
+  assert.equal(access.get().setupUrl,admin);
+  assert.deepEqual(access.get().urls,[]);
+  await assert.rejects(https(8443,8443,7777,()=>assert.fail(),run),/Tailscale Serve/);
+});
 test('private HTTPS moves independently of the 443 gateway',async()=>{
   const run=fake(),gw={ensure:async()=>true,active:()=>true};
   let port=0;

@@ -904,7 +904,9 @@ function body(req) {
     req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch { resolve({}); } });
   });
 }
+const {isGuest}=require('./quick-gate');
 function authed(req, url) {
+  if(isGuest(req))return req.headers['x-token']==='quick-session'||url.searchParams.get('t')==='quick-session';
   const origin = req.headers.origin;
   if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return false;
   return url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN;
@@ -943,6 +945,8 @@ const server = http.createServer((req,res)=>{
     else send(res,500,{error:'Request failed'});
   });
 });
+const quickTunnel=require('./quick-tunnel')(server);
+server.on('close',()=>quickTunnel.stop());
 async function handleRequest(req, res) {
   let url;
   try { url=new URL(req.url, `http://${req.headers.host}`); }
@@ -958,6 +962,7 @@ async function handleRequest(req, res) {
     const local = p === '/' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${PORT}$`).test(req.headers.host || '');
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache' });
     if (text != null) {
+      if(p==='/'&&isGuest(req))return res.end(text.replace('<head>','<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>'));
       return res.end(local ? text.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`) : text);
     }
     return fs.createReadStream(path.join(__dirname, file)).on('error', () => res.destroy()).pipe(res);
@@ -972,6 +977,24 @@ async function handleRequest(req, res) {
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if(p==='/api/remote/quick'){
+    if(CONFIG.remote==='off'||PORT!==DEFAULT_PORT||!require('./schedule-api-input').localAccess(req)
+      ||req.headers['x-token']!==TOKEN||req.headers['x-forwarded-for']||req.headers['tailscale-user-login'])
+      return send(res,403,{error:'기본 Hub PC에서만 사용할 수 있습니다.'});
+    if(req.method==='POST'){
+      const data=await body(req);
+      if(data?.action==='stop')quickTunnel.stop();
+      else if(data?.action==='reconnect'){
+        try{quickTunnel.reconnect(data.url)}catch(e){return send(res,409,{error:e.message})}
+      }
+      else if(data?.action==='start'){
+        try{quickTunnel.start(data.minutes)}catch(e){return send(res,409,{error:e.message})}
+      }else return send(res,400,{error:'잘못된 요청입니다.'});
+    }else if(req.method!=='GET')return send(res,405,{});
+    const info=quickTunnel.status();
+    if(info.code&&url.searchParams.has('qr'))info.qr=await require('qrcode').toDataURL(info.url,{width:200});
+    return send(res,200,info);
+  }
   if (p==='/api/overview' && req.method==='GET') res.once('finish',()=>{
     if(res.statusCode===200)recovery.api();
   });
@@ -1092,7 +1115,8 @@ hub.accessSettings=async patch=>{
       await refreshTailnetAccess();
     }else throw Error('접속 방식을 확인하세요.');
   }
-  return {...vpn.state(),https:prefs.https,urls:tailnet.get().urls,local:PORT,locked:CONFIG.remote==='off'||PORT!==DEFAULT_PORT};
+  const {urls,setupUrl}=tailnet.get();
+  return {...vpn.state(),https:prefs.https,urls,setupUrl,local:PORT,locked:CONFIG.remote==='off'||PORT!==DEFAULT_PORT};
 };
 let tailnetGateway;
 async function refreshTailnetAccess() {

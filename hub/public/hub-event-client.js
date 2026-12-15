@@ -1,6 +1,7 @@
 'use strict';
 
 window.startHubEvents = (handlers) => {
+  if(window.QUICK_TUNNEL)return ()=>false;
   let heartbeat;
   let online = false;
   const loop = async () => {
