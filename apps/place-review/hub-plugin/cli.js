@@ -71,6 +71,57 @@ function buildPythonArgs(cmd, pos, flags) {
   return args;
 }
 
+function findHubDir() {
+  if (process.env.HUB_DIR && fs.existsSync(path.join(process.env.HUB_DIR, 'data', 'apps.json'))) {
+    return process.env.HUB_DIR;
+  }
+  let cur = __dirname;
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(cur, 'data', 'apps.json'))) return cur;
+    const subHub = path.join(cur, 'hub');
+    if (fs.existsSync(path.join(subHub, 'data', 'apps.json'))) return subHub;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function loadAppEnv() {
+  const env = {};
+  const hubDir = findHubDir();
+  if (!hubDir) return env;
+  const appsFile = path.join(hubDir, 'data', 'apps.json');
+  try {
+    const data = JSON.parse(fs.readFileSync(appsFile, 'utf8'));
+    const app = (data.apps || []).find(
+      (a) => a && (a.id === 'place-review' || a.storeSource?.manifestId === 'place-review')
+    );
+    if (!app) return env;
+
+    for (const s of app.settings || []) {
+      if (s?.key && s.default !== undefined && s.default !== null) {
+        env[s.key] = String(s.default);
+      }
+    }
+    const secretsDir = path.join(hubDir, 'secrets');
+    for (const ref of app.secretRefs || []) {
+      const safeName = String(ref || '').replace(/[^a-zA-Z0-9_.-]/g, '');
+      if (!safeName) continue;
+      const p = path.join(secretsDir, safeName);
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        env[safeName.toUpperCase().replace(/[^A-Z0-9_]/g, '_')] = fs.readFileSync(p, 'utf8').trim();
+      }
+    }
+    if (app.env && typeof app.env === 'object') {
+      for (const [k, v] of Object.entries(app.env)) {
+        if (v !== undefined && v !== null) env[k] = String(v);
+      }
+    }
+  } catch {}
+  return env;
+}
+
 module.exports = ({ die, pos, flags, BASE }) => ({
   commands: {
     async 'place-review'() {
@@ -85,6 +136,7 @@ module.exports = ({ die, pos, flags, BASE }) => ({
       try {
         const out = execFileSync(process.env.PLACE_REVIEW_PYTHON || 'python', pyArgs, {
           cwd: APP_DIR,
+          env: { ...loadAppEnv(), ...process.env },
           encoding: 'utf8',
           timeout: cmd === 'seed-login' ? 300000 : 120000,
           windowsHide: cmd !== 'seed-login' && !flags.headed,

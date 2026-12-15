@@ -420,17 +420,95 @@ def cmd_seed_login(args) -> dict:
         return {"ok": logged_in, "loggedIn": logged_in, **shot}
 
 
+def try_auto_login(ctx, page, target_url: str) -> tuple[bool, str | None]:
+    naver_id = (os.environ.get("NAVER_ID") or "").strip()
+    naver_pw = os.environ.get("NAVER_PW") or ""
+    if not naver_id or not naver_pw:
+        return False, "NAVER_ID 또는 NAVER_PW 환경변수 없음"
+
+    id_sel = (os.environ.get("NAVER_ID_SELECTOR") or "input[name='id']:visible, #id:visible").strip()
+    pw_sel = (os.environ.get("NAVER_PW_SELECTOR") or "input[name='pw']:visible, #pw:visible").strip()
+    btn_sel = (os.environ.get("NAVER_LOGIN_BTN_SELECTOR") or "#log\\.login, button[type='submit']").strip()
+    keep_login = (os.environ.get("NAVER_KEEP_LOGIN") or "true").strip().lower() not in ("0", "false", "no")
+
+    try:
+        if LOGIN_HOST not in (page.url or "").lower():
+            page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_timeout(800)
+
+        id_loc = page.locator(id_sel).first
+        pw_loc = page.locator(pw_sel).first
+        if id_loc.count() == 0 or pw_loc.count() == 0:
+            return False, f"입력 엘리먼트 미발견 ({id_sel} / {pw_sel})"
+
+        id_loc.click(timeout=5000)
+        id_loc.fill(naver_id, timeout=5000)
+        pw_loc.click(timeout=5000)
+        pw_loc.fill(naver_pw, timeout=5000)
+
+        if keep_login:
+            keep_loc = page.locator("input[name='nvlong'], #keep").first
+            if keep_loc.count() > 0:
+                try:
+                    if not keep_loc.is_checked():
+                        keep_loc.check(force=True)
+                except Exception:
+                    pass
+
+        btn_loc = page.locator(btn_sel).first
+        if btn_loc.count() > 0:
+            btn_loc.click(timeout=5000)
+        else:
+            role_btn = page.get_by_role("button", name="로그인").first
+            if role_btn.count() > 0:
+                role_btn.click(timeout=5000)
+            else:
+                pw_loc.press("Enter")
+
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            cur = (page.url or "").lower()
+            cookies = {c["name"] for c in ctx.cookies()}
+            if "NID_AUT" in cookies and "NID_SES" in cookies and LOGIN_HOST not in cur:
+                home_dir().mkdir(parents=True, exist_ok=True)
+                ctx.storage_state(path=str(storage_state_path()))
+                session_meta_path().write_text(
+                    json.dumps({"seededAt": int(time.time() * 1000), "lastUrl": page.url}, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                if target_url and target_url != page.url:
+                    page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
+                    page.wait_for_timeout(1000)
+                return True, None
+            g = detect_gate(page)
+            if g in ("captcha_required", "security_verification_required"):
+                return False, f"추가 인증 필요: {g}"
+            page.wait_for_timeout(400)
+        return False, "로그인 제출 후 쿠키 미확보 (타임아웃 또는 캡차/오류)"
+    except Exception as exc:
+        return False, f"자동 로그인 예외: {type(exc).__name__}"
+
+
 def with_page(args, fn):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         ctx = launch_context(p, headless=not args.headed)
         try:
-            page = open_page(ctx, args.url or DEFAULT_URL)
+            target_url = args.url or DEFAULT_URL
+            page = open_page(ctx, target_url)
             gate = detect_gate(page)
+            auto_note = None
+            if gate == "login_required":
+                ok, auto_note = try_auto_login(ctx, page, target_url)
+                if ok:
+                    gate = detect_gate(page)
             if gate:
                 snap = capture_snapshot(page, args.out, "gate")
-                return {"ok": False, "error": f"차단/인증 필요({gate}). seed-login을 먼저 진행하세요.", **snap}
+                res = {"ok": False, "error": f"차단/인증 필요({gate}). seed-login을 먼저 진행하세요.", **snap}
+                if auto_note:
+                    res["autoLoginNote"] = auto_note
+                return res
             return fn(page)
         finally:
             ctx.close()
