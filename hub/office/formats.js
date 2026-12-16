@@ -2,7 +2,7 @@ import Papa from 'papaparse';
 import Excel from 'exceljs/dist/exceljs.min.js';
 import { checkArchive } from './bounds.js';
 
-const limit=()=>{throw {userMessage:'표가 너무 큽니다. 10만 셀 이내로 줄여 주세요.'}};
+const limit=()=>{throw {userMessage:'최대 20개 시트, 시트당 1만 행·500열, 전체 10만 셀까지 편집할 수 있습니다.'}};
 export async function read(bytes,ext){
   const sheets={};
   let left=100000;
@@ -26,19 +26,19 @@ export async function read(bytes,ext){
     const wb=new Excel.Workbook();
     await wb.xlsx.load(bytes);
     wb.eachSheet(sheet=>{
+      if(sheet.state!=='visible')return;
       const rows=[];
       if(sheet.rowCount>10000 || sheet.columnCount>500) limit();
       sheet.eachRow((row,i)=>{
         rows[i-1]=[];
         row.eachCell((cell,j)=>{
-          const v=cell.value;
-          rows[i-1][j-1]=typeof v==='object' ? cell.text : v;
+          rows[i-1][j-1]=display(cell);
         });
       });
       add(sheet.name,rows);
     });
   }else{
-    const data=Papa.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes),
+    const data=Papa.parse(decode(bytes),
       {delimiter:ext==='tsv'?'\t':',',preview:10001});
     if(data.errors.length) throw Error();
     add('Sheet1',data.data);
@@ -47,19 +47,78 @@ export async function read(bytes,ext){
   return sheets;
 }
 
-export async function download(book,name,ext){
+function display(cell){
+  if(cell.master!==cell)return null;
+  if(cell.formula)return cell.result instanceof Date?cell.text:cell.result?.error??cell.result??'='+cell.formula;
+  return typeof cell.value==='object'?cell.text:cell.value;
+}
+
+export async function updateWorkbook(bytes,sheets){
   const wb=new Excel.Workbook();
-  for(const sheet of book.getSheets()){
+  await wb.xlsx.load(bytes);
+  const visible=wb.worksheets.filter(s=>s.state==='visible');
+  if(visible.length!==sheets.length||visible.some((s,i)=>s.name!==sheets[i].name))
+    throw {userMessage:'시트 추가·삭제·이름·순서 변경을 되돌린 뒤 저장하세요.'};
+  let changed=false;
+  visible.forEach((sheet,i)=>{
+    const rows=sheets[i].rows;
+    const height=Math.max(sheet.rowCount,rows.length);
+    const width=Math.max(sheet.columnCount,...rows.map(row=>row.length));
+    if(height*width>100000)limit();
+    for(let r=0;r<height;r++){
+      for(let c=0;c<width;c++){
+        const next=rows[r]?.[c]??null;
+        const old=sheet.findRow(r+1)?.findCell(c+1);
+        const prev=old?display(old):null;
+        if((prev??'')===(next??''))continue;
+        if(old&&(old.formula||old.master!==old))
+          throw {userMessage:sheet.name+' '+old.address+'의 수식 또는 병합된 셀 변경을 되돌려 주세요.'};
+        sheet.getCell(r+1,c+1).value=next;
+        changed=true;
+      }
+    }
+  });
+  if(!changed)return bytes;
+  // ExcelJS does not recalculate dependencies. Never show yesterday's totals as current.
+  wb.eachSheet(sheet=>sheet.eachRow(row=>row.eachCell(cell=>{
+    if(cell.master===cell&&cell.formula&&cell.result!=null){
+      const formula=cell.value;
+      delete formula.result;
+      cell.value=formula;
+    }
+  })));
+  wb.calcProperties.fullCalcOnLoad=true;
+  return wb.xlsx.writeBuffer();
+}
+
+export function csvText(rows,ext){
+  return '\ufeff'+Papa.unparse(rows,{
+    delimiter:ext==='tsv'?'\t':',',
+    escapeFormulae:/^(?:[=+@\t\r]|-(?!\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$))/
+  });
+}
+
+function decode(bytes){
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+  catch{return new TextDecoder('euc-kr',{fatal:true}).decode(bytes)}
+}
+
+export async function serialize(book,name,ext,bytes){
+  let left=100000;
+  const sheets=book.getSheets().map(sheet=>{
     const range=sheet.getDataRange();
-    if(range.getHeight()*range.getWidth()>100000) limit();
-    wb.addWorksheet(sheet.getSheetName()).addRows(range.getValues());
+    left-=range.getHeight()*range.getWidth();
+    if(left<0||range.getHeight()>10000||range.getWidth()>500)limit();
+    return {name:sheet.getSheetName(),rows:range.getValues()};
+  });
+  const csv=ext!=='xlsx' && sheets.length===1;
+  let output;
+  if(ext==='xlsx')output=await updateWorkbook(bytes,sheets);
+  else if(csv)output=csvText(sheets[0].rows,ext);
+  else{
+    const wb=new Excel.Workbook();
+    for(const sheet of sheets)wb.addWorksheet(sheet.name).addRows(sheet.rows);
+    output=await wb.xlsx.writeBuffer();
   }
-  const csv=ext!=='xlsx' && wb.worksheets.length===1;
-  const output=csv?'\ufeff'+Papa.unparse(wb.worksheets[0].getSheetValues().slice(1).map(row=>row?.slice(1)||[]),
-    {delimiter:ext==='tsv'?'\t':',',escapeFormulae:true}):await wb.xlsx.writeBuffer();
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob([output]));
-  a.download=name.replace(/\.[^.]+$/,'')+'-편집본.'+(csv?ext:'xlsx');
-  a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  return {output,ext:csv?ext:'xlsx'};
 }

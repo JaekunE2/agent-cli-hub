@@ -9,11 +9,16 @@ export function checkArchive(buffer){
   const count=short(end+10);
   let pos=uint(end+16), size=0;
   if(count>2000)throw Error();
+  let complex=false;
+  const decoder=new TextDecoder();
   for(let n=0;n<count;n++){
     if(pos>=end || uint(pos)!==0x02014b50)throw Error();
+    const name=decoder.decode(new Uint8Array(buffer,pos+46,short(pos+28)));
+    if(/^xl\/(?:charts|pivotTables|pivotCache|externalLinks|slicers|drawings)\//i.test(name))complex=true;
     size+=uint(pos+24);
-    if(size>32*1024*1024)throw {userMessage:'압축을 풀면 32 MB를 넘는 표는 열 수 없습니다.'};
+    if(size>32*1024*1024)throw {userMessage:'압축을 풀면 32 MB를 넘는 파일은 열 수 없습니다.'};
     pos+=46+short(pos+28)+short(pos+30)+short(pos+32);
   }
   if(pos!==end)throw Error();
+  return complex;
 }

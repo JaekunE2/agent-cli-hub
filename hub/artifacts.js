@@ -9,7 +9,7 @@ const os = require('os');
 const pins = require('./artifact-pins');
 
 const IMAGE_EXT = 'png|apng|jpe?g|gif|webp|avif|bmp|ico|svg';
-const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|cs|csproj|sln|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwp|zip|7z|tar|gz|tgz|exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war`;
+const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|epub|ods|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|cs|csproj|sln|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwpx?|mmd|mermaid|zip|7z|tar|gz|tgz|exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war`;
 const BINARY_DELIVERABLE_EXT = /^(exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war|zip|7z|tar|gz|tgz)$/i;
 const INTERMEDIATE_EXE_RE = /^(?:apphost|singlefilehost|createdump)\.exe$/i;
 const KIND = [
@@ -85,6 +85,7 @@ function findSoffice() {
   return cachedSoffice;
 }
 function previewIssueOf(kind, ext) {
+  if (/^(docx|pptx|hwpx?|mmd|mermaid|csv|tsv|xlsx)$/i.test(ext)) return '';
   if (OFFICE.test(ext || '')) return findSoffice() ? '' : 'missing-libreoffice';
   return PREVIEWABLE_KIND.has(kind) ? '' : 'unsupported';
 }
@@ -384,7 +385,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();
       // "main" = human-facing results (media/docs/html/office/3d/deliverables); code/logs/data live under "all files"
       const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
-        || /^(docx|xlsx|pptx|hwp|ply|glb|gltf|obj|stl)$/i.test(ext)
+        || /^(docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl)$/i.test(ext)
         || BINARY_DELIVERABLE_EXT.test(ext)
         || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
       const previewIssue = previewIssueOf(kind, ext);

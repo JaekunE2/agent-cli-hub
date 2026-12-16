@@ -802,6 +802,8 @@ Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, operat
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const STATIC = {
   '/office-preview.js':'public/office-preview.js',
+  '/office-history.js':'public/office-history.js',
+  '/office-versions.js':'public/office-versions.js',
   '/office.css':'node_modules/@univerjs/preset-sheets-core/lib/index.css',
   '/icon-192.png': 'public/icon-192.png',
   '/icon-512.png': 'public/icon-512.png',

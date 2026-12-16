@@ -484,7 +484,7 @@ const rRawUrl = (slug, rel) => `/api/research/raw?slug=${encodeURIComponent(slug
 const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 // wrap Windows / git-bash paths with a viewable extension (already HTML-escaped text) as compact clickable file chips
 function linkPaths(html) {
-  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx|xlsx|pptx';
+  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx|xlsx|pptx|hwpx?|mmd|mermaid';
   const mkChip = (raw) => {
     const clean = String(raw || '').replace(/&quot;/g, '');
     const file = clean.split(/[\\/]/).pop() || clean;
@@ -500,7 +500,7 @@ function linkPaths(html) {
     .replace(new RegExp(`(^|[\\s(>])((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^\\s"'\`<>|*?()\\[\\]{}]+?\\.(?:${extPattern}))(?=[\\s.,;:)<]|$|&)`, 'gi'), (_, pre, p) => `${pre}${mkChip(p)}`);
 }
 // file types that open in the preview (everything else with a code viewer opens there)
-const PREVIEW_EXT_RE = /\.(png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|mp4|webm|mov|mkv|mp3|wav|m4a|ogg|html?|md|docx|xlsx|pptx|hwpx?|ply|glb|gltf|obj|stl|csv|zip)$/i;
+const PREVIEW_EXT_RE = /\.(png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|mp4|webm|mov|mkv|mp3|wav|m4a|ogg|html?|md|docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl|csv|tsv|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i;
 const DRAG_MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', html: 'text/html', htm: 'text/html', md: 'text/markdown',
   txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
@@ -731,7 +731,7 @@ function chatResultArtifacts(output, request, items) {
     if (item.source === 'pinned') return true;
     if (isChatImplementationPath(item.path)) return false;
     if (['image', 'video', 'audio', 'pdf'].includes(item.kind)
-      || /^(csv|tsv|xlsx?|docx?|pptx?|hwp|zip|7z)$/i.test(item.ext)) return true;
+      || /^(csv|tsv|xlsx?|docx?|pptx?|hwpx?|mmd|mermaid|zip|7z)$/i.test(item.ext)) return true;
     if (!/^(html?|json|txt|md)$/i.test(item.ext)) return false;
     if (matchChatArtifacts(request, [item]).length
       && /(?:만들|작성|생성|내보내|저장|렌더링|다운로드|\b(?:create|generate|export|save|render|download)\b)/i.test(request)) return true;
@@ -1736,7 +1736,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     }
   };
   d.showModal();
-  if (/^(csv|tsv|xlsx)$/i.test(it.ext) && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
+  if (/^(csv|tsv|xlsx|docx|pptx|hwpx?|mmd|mermaid|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i.test(it.ext) && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (it.kind === 'video') body.innerHTML = `<video controls autoplay playsinline src="${url}" style="max-width:100%;max-height:72vh;background:#000"></video>`;
   else if (it.kind === 'audio') body.innerHTML = `<audio controls autoplay src="${url}" style="width:100%"></audio>`;
   else if (it.kind === 'image') body.innerHTML = `<img src="${url}" style="max-width:100%;max-height:74vh;object-fit:contain">`;
@@ -1744,6 +1744,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     const frameUrl = it.kind === 'html' ? artifactPreviewUrl(url) : url;
     const frame = `<iframe title="${esc(it.name || base(it.path))}" src="${frameUrl}" style="width:100%;height:74vh;border:0;background:#fff"${it.kind === 'html' ? ' sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"' : ''}></iframe>`;
     body.innerHTML = it.kind === 'html' ? `<div class="artifact-html-surface">${frame}</div>` : frame;
+    if(it.kind==='pdf')window.offerPdfTools?.(body,url,it);
   }
   // PowerPoint / Word: the server renders a PDF (LibreOffice, cached) — first open takes a few seconds
   else if (/^(pptx?|ppsx?|odp|docx?|odt|rtf)$/i.test(it.ext || '')) {

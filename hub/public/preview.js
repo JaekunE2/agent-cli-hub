@@ -187,6 +187,7 @@
         if (h.dataset.mmdAppearance === appearance && h.dataset.mmdDone === '1') continue;
         const src = h.dataset.mermaidSrc || '';
         if (!src.trim()) continue;
+        window.offerDiagramEditor?.(h,src);
         try {
           const { svg, bindFunctions } = await mmd.render(`ach_mmd_${++renderSeq}`, src);
           if (!h.isConnected) continue;
@@ -278,7 +279,7 @@
       ? window.artUrl(artSid, it.path)
       : `/api/artifact-file?session=${encodeURIComponent(artSid)}&path=${encodeURIComponent(it.path)}&t=${encodeURIComponent(authTok)}`;
 
-    if (/^(csv|tsv|xlsx)$/i.test(it.ext) && mode !== 'source' && window.openOfficeSheet)
+    if (/^(csv|tsv|xlsx|docx|pptx|hwpx?|mmd|mermaid|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i.test(it.ext) && mode !== 'source' && window.openOfficeSheet)
       return window.openOfficeSheet(bodyEl,url,it);
     if (it.kind === 'video') {
       bodyEl.innerHTML = `<div class="pv-center"><video controls playsinline src="${url}" style="max-width:100%;max-height:100%;background:#000"></video></div>`;
@@ -291,6 +292,7 @@
       bodyEl.innerHTML = `<div class="artifact-html-surface"><iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${frameUrl}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms"></iframe></div>`;
     } else if (it.kind === 'pdf') {
       bodyEl.innerHTML = `<div class="pv-pdf-surface"><iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${url}"></iframe><button type="button" class="btn-sm pv-pdf-menu-btn" data-pv-pdf-menu aria-haspopup="menu" title="미리보기 옵션 (우클릭 메뉴)">미리보기 옵션 ▾</button></div>`;
+      window.offerPdfTools?.(bodyEl,url,it);
     } else if (/^(pptx?|ppsx?|odp|docx?|odt|rtf)$/i.test(it.ext || '')) {
       if (!bodyEl.children.length) bodyEl.innerHTML = '<div class="empty" style="padding:18px">문서를 PDF로 변환하는 중…</div>';
       const pv = `${url}&preview=pdf`;

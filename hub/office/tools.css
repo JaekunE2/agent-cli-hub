@@ -1,0 +1,30 @@
+#sheet.work{display:flex;flex-direction:column;overflow:hidden;min-height:0;--edge:color-mix(in srgb,CanvasText 20%,Canvas);--soft:color-mix(in srgb,CanvasText 5%,Canvas)}
+.work nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--edge)}
+.work :is(button,input,textarea,select){box-sizing:border-box;color:inherit;background:Canvas;border:1px solid var(--edge);padding:7px 10px;border-radius:6px;font:inherit;max-width:100%;min-width:0}
+.work button{cursor:pointer}
+.work button:hover{background:var(--soft)}
+.work button:disabled{opacity:.5;cursor:default}
+.work :focus-visible{outline:2px solid Highlight;outline-offset:-2px}
+.work .surface{overflow:auto;min-height:0;flex:1;background:var(--soft);padding:12px;text-align:center}
+.work .surface img,.work canvas{display:block;max-width:100%;background:white;margin:auto}
+.work .split{min-height:0;flex:1;display:grid;grid-template-columns:minmax(240px,33%) minmax(0,1fr)}
+.work .surface{min-width:0;overscroll-behavior:contain}
+.work textarea{resize:none;padding:12px;font:14px/1.6 monospace;border-radius:0}
+.work label{display:block;margin:8px}
+.work label input{display:block;width:100%}
+.work fieldset{border:1px solid var(--edge);margin:10px;min-width:0;border-radius:8px}
+.work [hidden]{display:none!important}
+@media(max-width:600px){
+  .work .split{grid-template-columns:100%;grid-template-rows:40% 60%}
+  .work button{min-height:38px}
+  .work nav{font-size:13px}
+}
+.work details{margin:10px;padding:12px;border:1px solid var(--edge);border-radius:8px;overflow-wrap:anywhere}
+.work summary{cursor:pointer;font-weight:600}
+.work nav{position:sticky;top:0;z-index:1;background:Canvas}
+.work .data-tree{text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+.work .data-tree div{padding:6px}
+.work table{border-collapse:collapse;text-align:left}
+.work :is(td,th){padding:8px;border:1px solid var(--edge);overflow-wrap:anywhere;min-width:7em}
+.work th{position:sticky;top:0;background:Canvas}
+.work nav span{overflow-wrap:anywhere;min-width:0}
