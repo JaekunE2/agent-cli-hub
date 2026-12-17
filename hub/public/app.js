@@ -71,7 +71,11 @@ function select(sel, tab, persistTab = false) {
       .then(r => { if (r.removed) return refreshOverview(); }).catch(() => {});
   }, 1750);
   state.sel = sel;
-  if (sel.kind === 'term') { state.unreadTerms.delete(String(sel.id)); updateDocTitle(); }
+  if (sel.kind === 'term') {
+    state.unreadTerms.delete(String(sel.id));
+    markTermSeen(state.terms.find((x) => String(x.id) === String(sel.id)) || { id: sel.id });
+    updateDocTitle();
+  }
   if (persistTab && tab) {
     if (sel.kind === 'term' || sel.kind === 'console') {
       saveTermTab(tab);

@@ -1071,6 +1071,58 @@ async function handleRequest(req, res) {
     res.writeHead(200, { 'content-type': mime, etag: diskEtag, 'cache-control': 'no-cache', vary: 'Accept-Encoding', 'content-length': st.size });
     return fs.createReadStream(absFile).on('error', () => res.destroy()).pipe(res);
   }
+  if (p.startsWith('/local-proxy/')) {
+    const lm = /^\/local-proxy\/(\d{4,5})\/([A-Za-z0-9]+)(\/.*)?$/.exec(p);
+    if (!lm) return send(res, 400, { error: 'invalid local proxy path' });
+    const port = Number(lm[1]);
+    const tok = lm[2];
+    const origin = req.headers.origin;
+    const originOk = !origin || origin === `http://${req.headers.host}` || origin === `https://${req.headers.host}`;
+    if (tok !== TOKEN || !originOk || isGuest(req)) return send(res, 401, { error: 'bad token' });
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(hub.ptyPort)) {
+      return send(res, 403, { error: 'port not allowed' });
+    }
+    if (!lm[3]) {
+      res.writeHead(302, { location: `${p}/${url.search}`, 'cache-control': 'no-store' });
+      return res.end();
+    }
+    const base = `/local-proxy/${port}/${tok}`;
+    const pathAndQuery = `${lm[3]}${url.search}`;
+    const headers = { ...req.headers, host: `127.0.0.1:${port}` };
+    delete headers.origin; delete headers.referer; delete headers['accept-encoding'];
+    const up = http.request({ hostname: '127.0.0.1', port, path: pathAndQuery, method: req.method, headers }, (r) => {
+      const h = { ...r.headers };
+      delete h.connection;
+      if (typeof h.location === 'string') {
+        const loc = h.location.replace(new RegExp(`^http://(?:127\\.0\\.0\\.1|localhost):${port}(?=/|$)`, 'i'), '');
+        if (loc.startsWith('/')) h.location = base + loc;
+      }
+      if (!/text\/html/i.test(h['content-type'] || '')) {
+        res.writeHead(r.statusCode, h);
+        return r.pipe(res);
+      }
+      let html = '';
+      r.setEncoding('utf8');
+      r.on('data', (d) => { html += d; });
+      r.on('end', () => {
+        const shim = `<script>(function(){var B=${JSON.stringify(base)};function fx(u){return typeof u==='string'&&u.charAt(0)==='/'&&u.charAt(1)!=='/'&&u.indexOf(B+'/')!==0?B+u:u}`
+          + 'var f=window.fetch;window.fetch=function(u,o){return f.call(this,fx(u),o)};'
+          + 'var E=window.EventSource;if(E){window.EventSource=function(u,o){return new E(fx(u),o)};window.EventSource.prototype=E.prototype}'
+          + 'var X=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=fx(u);return X.apply(this,arguments)};'
+          + "var d=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');Object.defineProperty(HTMLImageElement.prototype,'src',{set:function(v){d.set.call(this,fx(v))},get:function(){return d.get.call(this)}});"
+          + '})();</script>';
+        html = html.replace(/(\s(?:src|href|action)=["'])\/(?!\/)/g, `$1${base}/`).replace(/<head[^>]*>/i, (m) => m + shim);
+        delete h['content-length'];
+        res.writeHead(r.statusCode, h);
+        res.end(html);
+      });
+    });
+    up.on('error', (e) => {
+      if (!res.headersSent) send(res, 502, { error: `127.0.0.1:${port} 서버에 연결할 수 없습니다: ${e.message}` });
+    });
+    if (req.method === 'GET' || req.method === 'HEAD') up.end(); else req.pipe(up);
+    return;
+  }
   if (await hub.plugins.handlePage(p, url, req, res, send)) return;
   if (!p.startsWith('/api/')) return send(res, 404, { error: 'not found' });
   if (p === '/api/session/subagent-hook' && req.method === 'POST') {

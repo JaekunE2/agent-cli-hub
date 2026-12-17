@@ -655,6 +655,33 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return { pluginState, attention, activeApiChats, structuredStates, features: { deliveryReceipts: true, deliveryLookup: true, launchReceipts: true, agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, projectExecutionV2: true, projectExecutionV3: true, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, uiRevision:hub.uiRevision, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
+  const termSeenFile = path.join(baseDir, 'data', 'term-seen.json');
+  let termSeenCache = null;
+  function loadTermSeen() {
+    if (termSeenCache) return termSeenCache;
+    const map = new Map();
+    try {
+      const raw = JSON.parse(fs.readFileSync(termSeenFile, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) map.set(k, v);
+        }
+      }
+    } catch {}
+    termSeenCache = map;
+    return map;
+  }
+  function saveTermSeen(map) {
+    try {
+      const entries = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 400);
+      termSeenCache = new Map(entries);
+      fs.mkdirSync(path.dirname(termSeenFile), { recursive: true });
+      const tmp = `${termSeenFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
+      fs.renameSync(tmp, termSeenFile);
+    } catch {}
+  }
+
   function overviewSnapshot() {
     if (ovSnap && Date.now() - ovAt < OV_TTL) return Promise.resolve(ovSnap);
     if (!ovBuilding) ovBuilding = buildOverview()
@@ -1780,13 +1807,47 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return true;
     }
 
+    if (p === '/api/term/seen' && req.method === 'POST') {
+      const b = await body(req);
+      const id = b?.id != null ? String(b.id).trim() : '';
+      const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : '';
+      const at = Number(b?.at) || Date.now();
+      if (!id && !sid) { send(res, 400, { error: 'id or sessionId required' }); return true; }
+      const seenMap = loadTermSeen();
+      let changed = false;
+      if (id && /^\d+$/.test(id)) {
+        const k = `term:${id}`;
+        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
+      }
+      if (sid && validSessionId(sid)) {
+        const k = `sid:${sid}`;
+        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
+      }
+      if (changed) { saveTermSeen(seenMap); overviewStale(); }
+      send(res, 200, { ok: true, seenAt: at });
+      return true;
+    }
+
     if (p === '/api/overview') {
       const overview = await overviewSnapshot();
       const terms = await folderList(overview.terms, req, (item) => `term:${item.id}`);
       const nowMs = Date.now();
       const subCache = hub._overviewSubagentCache ||= new Map();
+      const seenMap = loadTermSeen();
       for (const item of terms) {
         if (item.exited !== null || !['claude', 'codex', 'agy'].includes(item.agent)) continue;
+        const doneAt = Number(item.turnEndedAt || (item.status === 'idle' ? item.lastOutputAt : 0) || 0);
+        const seenAt = Math.max(
+          seenMap.get(`term:${item.id}`) || 0,
+          item.sessionId ? (seenMap.get(`sid:${item.sessionId}`) || 0) : 0,
+          Number(item.startedAt || 0),
+        );
+        const interrupted = !!(item.turnStoppedAt || (item.turnAborted && (!item.turnEndedAt || item.turnEndedAt >= (item.lastInputAt || 0))));
+        item.seenAt = seenAt;
+        item.unreadDone = Boolean(
+          item.status !== 'busy' && !item.needsInput && !item.startupBlock && !interrupted
+          && Number(item.lastInputAt || 0) > 0 && doneAt > Number(item.lastInputAt || 0) && doneAt > seenAt
+        );
         const c = subCache.get(String(item.id));
         if (c && nowMs - c.at < 2500) {
           if (c.val) item.subagents = c.val;

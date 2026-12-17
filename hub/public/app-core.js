@@ -450,6 +450,88 @@ function interruptedTerm(t) {
   return '';
 }
 
+const _seenSentAt = new Map();
+function markTermSeen(t) {
+  if (!t || (t.id == null && !t.sessionId)) return;
+  const id = t.id != null ? String(t.id) : '';
+  const sid = t.sessionId || '';
+  const stamp = Math.max(Date.now(), Number(t.turnEndedAt || t.lastOutputAt || 0) + 1);
+  const key = `${id}:${sid}`;
+  if ((_seenSentAt.get(key) || 0) >= stamp - 1500) return;
+  _seenSentAt.set(key, stamp);
+  void api('/api/term/seen', { method: 'POST', body: { id, sessionId: sid, at: stamp } }).catch(() => {});
+}
+window.hubLocalProxyUrl = function hubLocalProxyUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  const isLocalHost = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
+  if (isLocalHost || !s) return s;
+  const m = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{4,5})(\/.*)?$/i.exec(s);
+  if (!m) return s;
+  const port = Number(m[1]);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return s;
+  const rest = m[2] || '/';
+  if (port === 7777) return `${location.origin}${rest}`;
+  return `${location.origin}/local-proxy/${port}/${encodeURIComponent(TOKEN)}${rest}`;
+};
+function openLocalProxyModal(rawUrl, proxiedUrl) {
+  const prev = document.getElementById('hubLocalProxyDlg');
+  if (prev) prev.close();
+  const d = document.createElement('dialog');
+  d.id = 'hubLocalProxyDlg';
+  d.className = 'pj-dialog';
+  d.style.cssText = 'width:min(1180px,calc(100vw - 16px));height:min(88dvh,calc(100dvh - 20px));max-width:none;max-height:none;padding:0;overflow:hidden;display:flex;flex-direction:column';
+  d.setAttribute('aria-label', `원격 로컬 미리보기 · ${rawUrl}`);
+  d.innerHTML = `<div class="dlg-head" style="padding:8px 10px;border-bottom:1px solid var(--line);gap:8px;flex-shrink:0">
+    <span class="ums" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0" title="${esc(rawUrl)}">${esc(rawUrl)}</span>
+    <button type="button" class="ghost btn-sm" data-lp-reload title="새로고침" aria-label="새로고침">↻</button>
+    <a class="ghost btn-sm" href="${esc(proxiedUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">새 탭 ↗</a>
+    <button type="button" class="ghost icon-btn btn-sm" data-lp-close aria-label="닫기">${ICO.close}</button>
+  </div>
+  <iframe src="${esc(proxiedUrl)}" title="${esc(rawUrl)}" style="flex:1;width:100%;height:100%;border:0;background:var(--bg)"></iframe>`;
+  document.body.append(d);
+
+  let closedByPop = false;
+  let pushedState = false;
+  try {
+    history.pushState({ ...(history.state || {}), hubLocalProxy: true }, '');
+    pushedState = true;
+  } catch {}
+
+  const onPop = () => {
+    if (!d.open) return;
+    closedByPop = true;
+    d.close();
+  };
+  window.addEventListener('popstate', onPop);
+
+  d.onclose = () => {
+    window.removeEventListener('popstate', onPop);
+    d.remove();
+    if (pushedState && !closedByPop && history.state?.hubLocalProxy) {
+      try { history.back(); } catch {}
+    }
+  };
+  d.querySelector('[data-lp-close]').onclick = () => { if (d.open) d.close(); };
+  d.querySelector('[data-lp-reload]').onclick = () => {
+    const f = d.querySelector('iframe');
+    if (f) f.src = proxiedUrl;
+  };
+  d.showModal();
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (e) => {
+    const a = e.target?.closest?.('a[href]');
+    if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.closest('#hubLocalProxyDlg')) return;
+    const raw = a.getAttribute('href') || '';
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{4,5}/i.test(raw)) return;
+    const proxied = window.hubLocalProxyUrl(raw);
+    if (!proxied || proxied === raw) return;
+    e.preventDefault();
+    openLocalProxyModal(raw, proxied);
+  });
+}
+
 function fireTermDoneNotice(t, nextState) {
   const id = String(t.id);
   const label = termLabel(t);
@@ -716,6 +798,17 @@ async function refreshOverview() {
         state.justDoneTerms.delete(id);
         state.unreadTerms.delete(id);
         termDoneMotion.delete('term:' + id);
+      }
+      if (t.unreadDone && cur !== 'busy') {
+        const viewing = state.sel.kind === 'term' && String(state.sel.id) === id && !document.hidden;
+        if (viewing) {
+          state.unreadTerms.delete(id);
+          markTermSeen(t);
+        } else {
+          state.unreadTerms.add(id);
+        }
+      } else if (t.seenAt && t.seenAt >= (t.turnEndedAt || t.lastOutputAt || 0) && cur !== 'busy') {
+        state.unreadTerms.delete(id);
       }
       if (!booted && cur === 'busy') initialBusyTerms.add(id);
       if (resyncQuiet) {
