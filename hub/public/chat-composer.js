@@ -1346,6 +1346,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <button type="button" class="ghost btn-sm" data-chat-pipeline-cancel>중단</button>
     </div>
     <div class="chat-queue-host" data-chat-pipeline-queue hidden></div>
+    <div class="chat-quick-bar" data-chat-quick-bar aria-label="빠른 명령 칩"></div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" data-chat-prompt aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
@@ -1369,6 +1370,59 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const localStatus = $('[data-local-choice-status]', barHost);
   let localServers = [], localRequest = 0;
   const repIn = $('textarea', barHost);
+  const quickBarEl = $('[data-chat-quick-bar]', barHost);
+  if (quickBarEl && !compact) {
+    const QUICK_KEY = 'ach.quickPrompts.v1';
+    const DEFAULT_QUICK = [
+      { id: 'd1', label: '테스트·검증', text: '변경 사항을 테스트하고 검증해 주세요.', builtin: true },
+      { id: 'd2', label: '커밋·푸시', text: '변경 사항을 커밋하고 푸시해 주세요.', builtin: true },
+      { id: 'd3', label: '모바일 확인', text: 'PC와 모바일 화면에서 UI가 깨지지 않는지 확인해 주세요.', builtin: true },
+      { id: 'd4', label: '요약 정리', text: '지금까지 진행 상황과 남은 작업을 간단히 요약해 주세요.', builtin: true },
+    ];
+    const readQuick = () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(QUICK_KEY) || '[]');
+        return [...DEFAULT_QUICK, ...(Array.isArray(saved) ? saved.filter((x) => x?.label && x?.text) : [])];
+      } catch { return DEFAULT_QUICK; }
+    };
+    const saveCustomQuick = (list) => {
+      try { localStorage.setItem(QUICK_KEY, JSON.stringify(list.filter((x) => !x.builtin))); } catch {}
+    };
+    const renderQuick = () => {
+      const list = readQuick();
+      quickBarEl.innerHTML = list.map((item) => `<span class="chat-quick-chip-wrap">
+        <button type="button" class="chat-quick-chip" data-quick-text="${esc(item.text)}" title="${esc(item.text)} (클릭: 입력 · Shift+클릭: 바로 전송)">${esc(item.label)}</button>${item.builtin ? '' : `<button type="button" class="chat-quick-rm" data-quick-rm="${esc(item.id)}" aria-label="${esc(item.label)} 삭제" title="삭제">×</button>`}
+      </span>`).join('') + '<button type="button" class="chat-quick-chip chat-quick-add" data-quick-add title="자주 쓰는 빠른 명령 추가">+ 추가</button>';
+      quickBarEl.querySelectorAll('[data-quick-text]').forEach((btn) => {
+        btn.onclick = (e) => {
+          const text = btn.dataset.quickText || '';
+          repIn.value = repIn.value.trim() ? `${repIn.value.trimEnd()}\n${text}` : text;
+          repIn.dispatchEvent(new Event('input', { bubbles: true }));
+          repIn.focus();
+          if (e.shiftKey) $('.chat-send-btn', barHost)?.click();
+        };
+      });
+      quickBarEl.querySelectorAll('[data-quick-rm]').forEach((btn) => {
+        btn.onclick = () => {
+          const next = readQuick().filter((x) => x.id !== btn.dataset.quickRm);
+          saveCustomQuick(next);
+          renderQuick();
+        };
+      });
+      $('[data-quick-add]', quickBarEl).onclick = async () => {
+        const label = await promptHubInput({ title: '빠른 명령 추가 (1/2)', placeholder: '칩 이름 (예: 리뷰 요청)', action: '다음' });
+        if (!label) return;
+        const text = await promptHubInput({ title: '빠른 명령 추가 (2/2)', label: `칩 이름: ${label}`, placeholder: '실제로 입력할 지시 문구', action: '저장' });
+        if (!text) return;
+        const next = readQuick();
+        next.push({ id: 'c' + Date.now(), label: label.slice(0, 24), text: text.slice(0, 400) });
+        saveCustomQuick(next);
+        renderQuick();
+        toast(`빠른 명령 "${label}"을(를) 추가했습니다.`);
+      };
+    };
+    renderQuick();
+  }
   if (chatHost) {
     let composing = false;
     repIn.addEventListener('compositionstart', () => { composing = true; });
@@ -1875,8 +1929,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const dotCls = meta ? meta.dot : (st === 'busy' ? 'busy' : 'idle');
       const stTxt = meta ? meta.shortLabel : (st === 'busy' ? '실행 중' : '대기');
       const meBadge = [lt.model, lt.effort].filter(Boolean).join('/');
-      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}</span>`;
-      connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${meBadge ? ` · ${meBadge}` : ''}`;
+      const queueNote = st === 'busy' ? ' · 전송 시 대기열' : '';
+      connEl.innerHTML = `<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}${queueNote}</span>`;
+      connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${queueNote}${meBadge ? ` · ${meBadge}` : ''}`;
     } else if (directRunning) {
       connEl.innerHTML = '<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>';
       connEl.title = '직접 호출 · 실행 중';

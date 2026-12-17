@@ -2006,13 +2006,31 @@ function bindReviewElementPick(media, slot, picker, status, signal, addRegion, i
     } else disarm();
   };
   window.addEventListener('message', event => {
-    const { type, request, selector, bounds } = event.data || {};
+    const { type, request, selector, bounds, meta } = event.data || {};
     if (event.source !== media.contentWindow || type !== 'hub-review-element' || !target
       || !Number.isSafeInteger(request) || target.request !== request) return;
     if (!target.resolved) {
       target.resolved = true;
-      if (typeof selector === 'string' && /^#[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(selector)) {
-        target.region.element = `HTML 요소: ${selector}`;
+      const safeSel = typeof selector === 'string' ? selector.replace(/[\r\n]+/g, ' ').trim().slice(0, 140) : '';
+      if (safeSel) {
+        const parts = [`HTML 요소: ${safeSel}`];
+        if (meta && typeof meta === 'object') {
+          const st = meta.styles || {};
+          const styleSummary = [
+            st.size,
+            st.display && `display:${st.display}`,
+            st.fontSize && `font:${st.fontSize}`,
+            st.color && `color:${st.color}`,
+            st.backgroundColor && st.backgroundColor !== 'rgba(0, 0, 0, 0)' && `bg:${st.backgroundColor}`,
+            st.padding && st.padding !== '0px' && `pad:${st.padding}`,
+            st.borderRadius && st.borderRadius !== '0px' && `radius:${st.borderRadius}`,
+          ].filter(Boolean).join(' · ');
+          if (meta.text) parts.push(`텍스트: "${String(meta.text).slice(0, 80)}"`);
+          if (styleSummary) parts.push(`스타일: ${styleSummary}`);
+          if (meta.html) parts.push(`HTML: \`${String(meta.html).slice(0, 240)}\``);
+        }
+        target.region.element = parts.join('\n');
+        status.textContent = `요소 선택됨 · ${safeSel}${meta?.styles?.size ? ` (${meta.styles.size})` : ''}`;
       }
     }
     outline.hidden = true;

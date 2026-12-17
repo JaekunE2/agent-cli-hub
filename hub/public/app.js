@@ -495,6 +495,20 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       return out;
     }
 
+    if (typeof attentionItems === 'function') {
+      const { replies = [], attention = [] } = attentionItems();
+      const attSeen = new Set();
+      const attHits = [...replies, ...attention]
+        .filter((it) => { if (!it?.key || attSeen.has(it.key)) return false; attSeen.add(it.key); return hit(it.title || '', it.reason || '', '확인 필요', 'attention', '응답 대기'); })
+        .map((it) => ({
+          icon: ICO.clock || ICO.sun,
+          title: it.title || it.key,
+          sub: `확인 필요 · ${it.reason || '응답 대기'}`,
+          run: () => typeof openAttentionItem === 'function' && openAttentionItem(it),
+        }));
+      pushGrp('확인 필요', attHits);
+    }
+
     const matchingTerms = sortTermsByState(state.terms || [])
       .filter((t) => t.exited === null && hit(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', '터미널'))
       .slice(0, q ? undefined : 3);
@@ -539,9 +553,9 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.clock || ICO.calendar, title: '스케줄', sub: '정기 자동 실행 관리', keys: 'schedule schedules 스케줄 자동 실행 cron', run: () => select({ kind: 'schedules' }) },
       { icon: ICO.grid, title: '앱', sub: '설치된 웹·리포트 앱 (Ctrl+Shift+4)', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
       { icon: ICO.sun || ICO.grid, title: 'ChatGPT Dots 열기', sub: 'Dot 대화 · 자동화 · MCP 관제', keys: 'dot dots 닷 chatgpt', run: () => select({ kind: 'apps', id: 'chatgpt-dots' }) },
-      { icon: ICO.send || ICO.grid, title: 'Dot에 빠른 작업 지시', sub: '현재 화면에서 바로 Dot에게 메시지 전송', keys: 'dot send 닷 지시 전달', run: () => {
-        const msg = prompt('ChatGPT Dot에 보낼 작업 지시를 입력하세요:');
-        if (msg && msg.trim()) runSlashDot(msg.trim(), {});
+      { icon: ICO.send || ICO.grid, title: 'Dot에 빠른 작업 지시', sub: '현재 화면에서 바로 Dot에게 메시지 전송', keys: 'dot send 닷 지시 전달', run: async () => {
+        const msg = await promptHubInput({ title: 'Dot에 빠른 작업 지시', placeholder: 'ChatGPT Dot에 보낼 작업 지시를 입력하세요…', action: '전송' });
+        if (msg) runSlashDot(msg, {});
       } },
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
@@ -549,6 +563,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
       { icon: ICO.settings, title: '관제 세션', sub: '기본 설정 · CLI/주기', keys: 'operator 관제 세션 cli claude codex agy 설정 settings', run: () => select({ kind: 'operator' }) },
+      { icon: ICO.clock || ICO.sun, title: '다음 확인 필요 세션으로 이동', sub: '응답 대기 · 승인 필요 세션 순회 (Alt+A)', keys: 'attention next 확인 필요 응답 대기 순회', run: () => cycleAttentionSession(1) },
       { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고 (Ctrl+Shift+I)', keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
       { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
       { icon: ICO.grid, title: '멀티 세션 관제 & 병렬 비교', sub: '2~4개 세션 동시 감시 · 프롬프트 비교 전송 (Ctrl+Shift+M)', keys: 'monitor compare multi 멀티 세션 관제 비교 브로드캐스트', run: () => window.HUB_OPS?.openMultiMonitor() },
@@ -664,6 +679,31 @@ document.addEventListener('keydown', e => {
   }
 });
 
+function cycleAttentionSession(dir = 1) {
+  if (typeof attentionItems !== 'function' || typeof openAttentionItem !== 'function') return false;
+  const { replies = [], attention = [] } = attentionItems();
+  const seen = new Set();
+  const list = [...replies, ...attention].filter((it) => {
+    if (!it?.key || seen.has(it.key)) return false;
+    seen.add(it.key);
+    return true;
+  });
+  if (!list.length) {
+    toast('확인 필요한 세션이 없습니다.', 2000);
+    return true;
+  }
+  const curKey = state.sel ? `${state.sel.kind}:${state.sel.id}` : '';
+  const curIdx = list.findIndex((it) => it.key === curKey);
+  const nextIdx = curIdx < 0
+    ? (dir < 0 ? list.length - 1 : 0)
+    : (curIdx + (dir < 0 ? -1 : 1) + list.length) % list.length;
+  const item = list[nextIdx];
+  openAttentionItem(item);
+  toast(`확인 필요 (${nextIdx + 1}/${list.length}) · ${item.title || item.key}${item.reason ? ` · ${item.reason}` : ''}`, 2200);
+  return true;
+}
+window.cycleAttentionSession = cycleAttentionSession;
+
 function toggleTuiGuiFace() {
   const kind = state.sel?.kind;
   if (kind === 'term' || kind === 'console') {
@@ -701,7 +741,9 @@ document.addEventListener('keydown', e => {
       $('dialog[open], .drw-backdrop, .dlg, .modal-bg')) return;
   const altOnly = e.altKey && !e.ctrlKey;
   const ctrlOnly = e.ctrlKey && !e.altKey;
-  if (altOnly && !e.shiftKey && e.code === 'KeyO') {
+  if (altOnly && e.code === 'KeyA') {
+    if (!cycleAttentionSession(e.shiftKey ? -1 : 1)) return;
+  } else if (altOnly && !e.shiftKey && e.code === 'KeyO') {
     if (!['term', 'recent', 'console'].includes(state.sel.kind)) return;
     if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
     if (!window.ACH_PREVIEW?.hasActive()) return;
@@ -934,6 +976,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}</div>
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
+      <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(별도 브랜치 · 파일 충돌 방지)</span></label>
       ${groupName ? '' : '<label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nAdmin"> 관리자 권한으로 실행 (Windows UAC · 외부 콘솔 창)</label>'}
     </div>
     <div id="nRes" hidden style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
@@ -1003,6 +1046,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const remote = remoteHostId();
     const cwd = (remote ? remoteCwdIn : $('#nCwd',d)).value.trim();
     const admin = $('#nAdmin',d)?.checked;
+    const worktree = $('#nWorktree',d)?.checked;
     const automatic = $('#nSkip',d).checked;
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
     const selected = $('input[name=k]:checked',d)?.closest('label');
@@ -1010,7 +1054,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const alias = k === 'gemini' ? 'Gemini 계정 선택' : k === 'local' ? localCtl?.params()?.account :
       !agentKind(k) ? '' : structured ? '다음 화면에서 계정 선택' : account.selectedOptions[0]?.text;
     const access = structured || k==='gemini' || k==='local' ? '채팅' :
-      [admin ? '관리자' : '일반 권한', me && (automatic ? '자동 승인' : 'CLI 승인 설정')].filter(Boolean).join(' · ');
+      [admin ? '관리자' : '일반 권한', worktree ? '격리 worktree' : '', me && (automatic ? '자동 승인' : 'CLI 승인 설정')].filter(Boolean).join(' · ');
     const line = k === 'research' ? '연구 디렉터 · 목표까지 자율 실행' :
       [name,alias,route,cwd || (remote ? '원격 기본 폴더' : '홈 폴더'),access].filter(Boolean).join(' · ');
     $('summary',summary).textContent = line;
@@ -1162,6 +1206,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
     if (extBtn) extBtn.style.display = isRes || isGemini || isLocal || groupName || ownedShell || isRemote || structured ? 'none' : '';
+    const wtBox = $('#nWorktree', d);
+    if (wtBox) {
+      wtBox.closest('label').hidden = isRes || isGemini || isLocal || isRemote || structured;
+      if (wtBox.closest('label').hidden) wtBox.checked = false;
+    }
     const adminBox = $('#nAdmin', d);
     if (adminBox) {
       adminBox.closest('label').hidden = ownedShell || isGemini || isLocal || isRemote;
@@ -1289,6 +1338,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       skipPermissions: $('#nSkip', d).checked,
       ...(supportsME(kind) && account.value ? {account:account.value} : {}),
       admin: rHost ? false : !!$('#nAdmin', d)?.checked,
+      ...(!rHost && $('#nWorktree', d)?.checked ? { isolateWorktree: true } : {}),
       ...(rHost ? { remoteHost: rHost, remoteCwd: remoteCwdIn?.value.trim() || '' } : {}),
       ...(me.model ? { model: me.model } : {}),
       ...(me.effort ? { effort: me.effort } : {}),

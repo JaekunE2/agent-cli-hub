@@ -203,9 +203,9 @@ function openFolderPickerDialog(initialPath, onPick, context = '') {
     if (e.key === 'Enter') { e.preventDefault(); if (pathIn.value.trim()) loadDir(pathIn.value.trim()); }
   });
   $('#fpMkdirBtn', d).onclick = async () => {
-    const name = prompt('현재 폴더 안에 만들 새 폴더 이름을 입력하세요:');
-    if (!name || !name.trim()) return;
-    const r = await api('/api/fs/mkdir', { method: 'POST', body: { parent: curPath, name: name.trim() } });
+    const name = await promptHubInput({ title: '새 폴더 만들기', label: curPath || '현재 폴더', placeholder: '새 폴더 이름', action: '만들기' });
+    if (!name) return;
+    const r = await api('/api/fs/mkdir', { method: 'POST', body: { parent: curPath, name } });
     if (r.error) return toast(r.error, 4000, 'danger');
     loadDir(r.path);
   };

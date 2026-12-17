@@ -79,7 +79,7 @@ window.ChatProgress = (() => {
     toggle.className='ghost smart-switch';
     toggle.setAttribute('role','switch');
     toggle.setAttribute('aria-label','SMART · AI 작업 진행률');
-    toggle.title='활성 탭에서 최대 3개 세션에 사용합니다. 4번째는 가장 오래 사용하지 않은 대기 세션을 대체합니다. 추가 토큰이 사용됩니다.';
+    toggle.title='AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
     toggle.setAttribute('aria-description',toggle.title);
     toggle.innerHTML='SMART <i></i><b>OFF</b>';
     const top = $('#bar .session-views') || $('#bar');

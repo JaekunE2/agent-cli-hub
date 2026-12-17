@@ -48,18 +48,22 @@
   }
   window.showEditOverlaps = showEditOverlaps;
 
-  async function mountGitReviewPanel(host, { projectId = '', cwd = '', compact = false, initialTab = 'changes', memo = '' } = {}) {
+  async function mountGitReviewPanel(host, { projectId = '', cwd = '', compact = false, initialTab = 'changes', memo = '', sessionKey = '', repoDirs = null } = {}) {
     if (!host) return;
     let activeTab = initialTab, checkpointDraft;
+    let activeCwd = cwd;
     let selectedFile = null, messageDraft = '', wrapDiff = false, reading = 0;
+    let postPushCleanup = null;
+    let repoChoices = Array.isArray(repoDirs) ? [...new Set(repoDirs.filter(Boolean))] : [];
+    const normPath = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
 
     const querySuffix = () => {
       const qs = new URLSearchParams();
       if (projectId) qs.set('id', projectId);
-      if (cwd) qs.set('cwd', cwd);
+      if (activeCwd) qs.set('cwd', activeCwd);
       return qs.toString();
     };
-    const bodyBase = () => ({ ...(projectId ? { id: projectId } : {}), ...(cwd ? { cwd } : {}) });
+    const bodyBase = () => ({ ...(projectId ? { id: projectId } : {}), ...(activeCwd ? { cwd: activeCwd } : {}) });
 
     const render = async () => {
       if (!host.isConnected) return;
@@ -148,6 +152,13 @@
         </div>
         <div class="ums pg-recovery">${esc(recovery)}</div>
         ${commitBarHtml}
+        ${postPushCleanup ? `<div class="pg-push-cleanup" role="status">
+          <span><span class="badge ok">푸시 완료</span> <code>${esc(postPushCleanup.branch)}</code> 격리 워크트리를 정리할까요?</span>
+          <span class="row" style="gap:6px">
+            <button type="button" class="btn-sm primary" data-gr-post-push-rm ${postPushCleanup.hasActiveTerm ? 'disabled title="실행 중인 터미널을 먼저 닫으세요"' : ''}>워크트리 정리</button>
+            <button type="button" class="ghost btn-sm" data-gr-post-push-dismiss>닫기</button>
+          </span>
+        </div>` : ''}
         <div class="pg-push"><code>→ ${esc(target)}</code><button type="button" class="btn-sm" data-gr-push ${!r.branch || r.branch === 'HEAD' ? 'disabled':''}>푸시${r.ahead ? ` ↑${r.ahead}` : ''}</button></div>
       </div>`;
 
@@ -217,8 +228,9 @@
       host.innerHTML = `<div class="pg-wrap"><h2 class="sr-only">Git 보기</h2>
         <div class="pg-top">
           <div class="row" style="gap:8px;flex-wrap:wrap">
+            ${repoChoices.length > 1 ? `<select class="btn-sm" data-gr-repo-pick aria-label="Git 저장소 선택" title="주 폴더 및 참조 폴더 전환">${repoChoices.map((dir, i) => `<option value="${esc(dir)}" ${normPath(dir) === normPath(activeCwd || r.root) ? 'selected' : ''}>${i === 0 ? '주 폴더' : `참조 ${i}`} · ${esc(typeof base === 'function' ? base(dir) : dir)}</option>`).join('')}</select>` : ''}
             <b>${esc(r.branch || 'HEAD')}</b><span class="ums">→ ${esc(target)}${r.upstream ? ` (↑${r.ahead || 0} ↓${r.behind || 0})` : ''}</span>
-            <code class="ums">${esc(r.root || cwd)}</code>
+            <code class="ums">${esc(r.root || activeCwd)}</code>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <div class="seg" role="tablist" data-keyboard-tabs aria-label="Git 보기">
@@ -251,6 +263,13 @@
         }
       }
 
+      const repoPick = host.querySelector('[data-gr-repo-pick]');
+      if (repoPick) repoPick.onchange = () => {
+        activeCwd = repoPick.value;
+        selectedFile = null;
+        postPushCleanup = null;
+        void render();
+      };
       const memoField = host.querySelector('[data-gr-ckpt-label]');
       if (memoField) memoField.oninput = () => { checkpointDraft = memoField.value; };
       const message = host.querySelector('[data-gr-commit-msg]');
@@ -362,7 +381,7 @@
         if (e.target.closest('[data-gr-draft-msg]')) {
           const res = await api('/api/git/commit-message', { method: 'POST', body: bodyBase(), requireOk: true });
           const inp = host.querySelector('[data-gr-commit-msg]');
-          if (inp && res?.message && (!inp.value || confirm('작성 중인 커밋 메시지를 자동 초안으로 바꿀까요?'))) { messageDraft = inp.value = res.message; inp.focus(); }
+          if (inp && res?.message && (!inp.value || await confirmHubAction({ title: '커밋 메시지 덮어쓰기', target: '자동 초안', detail: '작성 중인 커밋 메시지를 자동 생성된 초안으로 바꿉니다.', action: '바꾸기' }))) { messageDraft = inp.value = res.message; inp.focus(); }
           return;
         }
         if (e.target.closest('[data-gr-commit]')) {
@@ -370,7 +389,7 @@
           const message = inp?.value?.trim() || '';
           if (!message) { toast('커밋 메시지를 입력하세요.'); inp?.focus(); return; }
           const stageAll = staged.length === 0;
-          if (stageAll && !confirm(`스테이징된 파일이 없습니다. 변경된 모든 파일(${totalChanges}개)을 스테이지하고 커밋할까요?`)) return;
+          if (stageAll && !await confirmHubAction({ title: '전체 파일 스테이지 후 커밋', target: `변경 ${totalChanges}개`, detail: '스테이징된 파일이 없어 모든 변경 파일을 포함해 커밋합니다.', action: '전체 커밋' })) return;
           const res = await api('/api/git/commit', { method: 'POST', body: { ...bodyBase(), message, stageAll }, requireOk: true });
           messageDraft = '';
           toast(`커밋 완료: ${res.hash || ''}`);
@@ -379,7 +398,23 @@
         if (e.target.closest('[data-gr-push]')) {
           if (!await confirmHubAction({title:'원격 저장소로 푸시',target:`${r.branch} → ${target}`,detail:'이 브랜치에서 커밋된 변경을 전송합니다. 작업 폴더의 미커밋 변경은 포함되지 않습니다.',action:'푸시'})) return;
           const res = await api('/api/git/push', { method: 'POST', body: bodyBase(), requireOk: true });
+          const curWt = wtDetails.find((w) => !w.isMain && !w.locked && !w.unknown && normPath(w.path) === normPath(r.root || activeCwd));
+          postPushCleanup = curWt ? { path: curWt.path, branch: curWt.branch || r.branch, hasActiveTerm: !!curWt.hasActiveTerm, force: curWt.safety === 'protected' } : null;
           toast(`푸시 완료: ${res.branch || ''}`);
+          return render();
+        }
+        if (e.target.closest('[data-gr-post-push-dismiss]')) {
+          postPushCleanup = null;
+          return render();
+        }
+        if (e.target.closest('[data-gr-post-push-rm]') && postPushCleanup) {
+          const item = postPushCleanup;
+          if (!await confirmHubAction({ title: '푸시한 격리 워크트리 정리', target: item.path, detail: '푸시된 격리 워크트리 폴더를 정리합니다.', action: '정리' })) return;
+          await api('/api/git/worktree/remove', { method: 'POST', body: { ...bodyBase(), path: item.path, force: !!item.force }, requireOk: true });
+          postPushCleanup = null;
+          const mainWt = wtDetails.find((w) => w.isMain);
+          if (mainWt?.path) activeCwd = mainWt.path;
+          toast(`워크트리 정리 완료: ${typeof base === 'function' ? base(item.path) : item.path}`);
           return render();
         }
         if (e.target.closest('[data-gr-stage-all]')) {
@@ -419,13 +454,13 @@
         }
         const restoreBtn = e.target.closest('[data-gr-restore]');
         if (restoreBtn) {
-          if (!confirm('선택한 체크포인트 시점으로 작업 폴더를 복원할까요?\n현재 상태는 먼저 자동 백업되므로 언제든 되돌릴 수 있습니다.')) return;
+          if (!await confirmHubAction({ title: '체크포인트 시점으로 복원', target: '작업 폴더', detail: '현재 상태는 먼저 자동 백업되므로 언제든 되돌릴 수 있습니다.', action: '복원' })) return;
           const res = await api('/api/git/checkpoint/restore', { method: 'POST', body: { ...bodyBase(), checkpointId: restoreBtn.dataset.grRestore }, requireOk: true });
           toast(`체크포인트 복원 완료 (이전 상태 자동 백업됨 · 제거 ${res.removedCount || 0}건)`);
           return render();
         }
         if (e.target.closest('[data-gr-prune-safe]')) {
-          if (!safePaths.length || !confirm(`표시된 폴더 ${safePaths.length}개를 정리할까요?\n${safePaths.join('\n')}`)) return;
+          if (!safePaths.length || !await confirmHubAction({ title: '정리 가능한 워크트리 일괄 삭제', target: `${safePaths.length}개 폴더`, detail: safePaths.slice(0, 5).join(', '), action: '일괄 삭제' })) return;
           const res = await api('/api/git/worktree/prune-safe', { method: 'POST', body: { ...bodyBase(), paths: safePaths }, requireOk: true });
           if (res.failed?.length) toast(res.failed.map(item => item.path + ' · ' + item.error).join('\n'), 7500, 'danger');
           else toast(`정리 완료 ${res.removedCount || 0}개 · 유지 ${safePaths.length - (res.removedCount || 0)}개`);
@@ -435,10 +470,12 @@
         if (wtRmBtn) {
           const wtPath = wtRmBtn.dataset.grWtRm;
           const force = wtRmBtn.dataset.grWtForce === '1';
-          const msg = force
-            ? `주의: 보호된 워크트리입니다.\n"${wtPath}"\n미커밋 또는 미병합 커밋이 손실될 수 있습니다. 정말 강제 삭제할까요?`
-            : `워크트리 "${wtPath}"을(를) 정리할까요?`;
-          if (!confirm(msg)) return;
+          if (!await confirmHubAction({
+            title: force ? '보호된 워크트리 강제 삭제' : '워크트리 정리',
+            target: wtPath,
+            detail: force ? '미커밋 또는 미병합 커밋이 손실될 수 있습니다.' : '선택한 워크트리 폴더를 정리합니다.',
+            action: force ? '강제 삭제' : '정리',
+          })) return;
           await api('/api/git/worktree/remove', { method: 'POST', body: { ...bodyBase(), path: wtPath, force }, requireOk: true });
           toast(`워크트리 정리 완료: ${base(wtPath)}`);
           return render();
@@ -447,6 +484,19 @@
       host.onclick = e => { handleAction(e).catch(error => toast(error.message, 5000, 'danger')); };
     };
 
+    const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel && ['term', 'recent', 'console'].includes(state.sel.kind) ? `${state.sel.kind}:${state.sel.id}` : '');
+    if (!repoChoices.length && effectiveSessionKey && !projectId) {
+      api(`/api/sessions/${encodeURIComponent(effectiveSessionKey)}/folders`).then((info) => {
+        const refs = Array.isArray(info?.referenceDirs) ? info.referenceDirs : [];
+        if (!refs.length || !host.isConnected) return;
+        const merged = [...new Set([info.primaryCwd || activeCwd, ...refs].filter(Boolean))];
+        if (merged.length > 1) {
+          repoChoices = merged;
+          if (!activeCwd) activeCwd = merged[0];
+          void render();
+        }
+      }).catch(() => {});
+    }
     await render();
   }
 

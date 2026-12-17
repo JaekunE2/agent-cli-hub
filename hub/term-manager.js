@@ -730,6 +730,9 @@ function createTermManager(hub) {
     if (turn === undefined) turn = codexTurnState(t);
     if (turn?.active === true) return 'busy';
     if (turn?.active === false && turn.at && turn.at >= (t.lastInputAt || 0)) return 'idle';
+    const quiet = !t.lastOutputAt || (Date.now() - t.lastOutputAt) >= 2500;
+    const statusKey = quiet ? `${t.lastOutputAt || 0}:${t.lastInputAt || 0}:${t.lastResizeAt || 0}:${turn?.active ?? ''}` : '';
+    if (statusKey && t._codexStatusCache?.key === statusKey) return t._codexStatusCache.val;
     try {
       const lines = readTerm(t, 20);
       const joined = lines.join('\n');
@@ -744,6 +747,7 @@ function createTermManager(hub) {
       const hasDoneOrPrompt = /\bWorked for\b|^\s*[›»❯]\s*(?:Ask Codex to do anything|Ask anything|Type (?:your|a) message)?\s*$/im.test(tail);
       const fromResize = Boolean(t.lastResizeAt && t.lastOutputAt && Math.abs(t.lastOutputAt - t.lastResizeAt) < 1500);
       if (!hasDoneOrPrompt && !fromResize && t.lastOutputAt && (Date.now() - t.lastOutputAt) < 2500) return 'busy';
+      if (statusKey) t._codexStatusCache = { key: statusKey, val: 'idle' };
       return 'idle';
     } catch {
       return null;
@@ -867,11 +871,15 @@ function createTermManager(hub) {
 
   function promptState(t) {
     if (t.exited !== null) return {};
+    const key = `${t.lastOutputAt || 0}:${t.lastInputAt || 0}:${t.lastResizeAt || 0}:${t._startupConfirmation ? 1 : 0}:${t.meta?.trustStartupHooks === true ? 1 : 0}`;
+    if (t._promptStateCache?.key === key) return t._promptStateCache.val;
     const screen = stripAnsi(readTerm(t, 40, false, true).join('\n'));
     const startupBlock = sessionStartupBlock(screen);
     const startupHandling = !!(t._startupConfirmation && startupBlock &&
       (startupBlock === 'hooks-running' || startupResponse(screen, startupBlock, t.meta?.trustStartupHooks === true)));
-    return { startupBlock, ...(startupHandling && { startupHandling }), responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
+    const val = { startupBlock, ...(startupHandling && { startupHandling }), responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
+    t._promptStateCache = { key, val };
+    return val;
   }
 
   const codexInfo = t => {

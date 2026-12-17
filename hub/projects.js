@@ -42,17 +42,33 @@ function mergeMonotonicTok(prev, next) {
 }
 
 module.exports = function projects(file = path.join(__dirname, 'data', 'projects.json')) {
-  const read = () => {
-    let data;
-    try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch (e) { if (e.code !== 'ENOENT') throw e; data = []; }
-    return Array.isArray(data) ? { projects: data, links: {}, hidden: [] } : data;
+  let cache = null;
+  const peekEntry = () => {
+    let st;
+    try { st = fs.statSync(file); }
+    catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+      if (cache?.missing) return cache;
+      cache = { missing: true, mtimeMs: -1, size: -1, data: { projects: [], links: {}, hidden: [] }, hiddenSet: null, ownersMap: null };
+      return cache;
+    }
+    if (cache && !cache.missing && cache.mtimeMs === st.mtimeMs && cache.size === st.size) return cache;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = Array.isArray(raw) ? { projects: raw, links: {}, hidden: [] } : raw;
+    cache = { missing: false, mtimeMs: st.mtimeMs, size: st.size, data, hiddenSet: null, ownersMap: null };
+    return cache;
   };
+  const peek = () => peekEntry().data;
+  const read = () => structuredClone(peek());
   const write = data => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, file);
+    try {
+      const st = fs.statSync(file);
+      cache = { missing: false, mtimeMs: st.mtimeMs, size: st.size, data: structuredClone(data), hiddenSet: null, ownersMap: null };
+    } catch { cache = null; }
   };
   const updateLeaderTurn = (data, projectId, turn) => {
     const link = data.links[projectId] ||= { ids: [] };
@@ -79,7 +95,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
           subChats: link?.subChats || {}, resources: Array.isArray(link?.resources) ? link.resources : [] };
       });
     },
-    list: (data = read()) => data.projects.map((project) => ({
+    list: (data = peek()) => data.projects.map((project) => ({
       ...project,
       tasks: (project.tasks || []).map((task) => {
         if (task.stage === 'review' && task.reviewPaused === undefined && ['rejected', 'error'].includes(task.reviewStatus)) {
@@ -91,37 +107,42 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         return task;
       }),
     })),
-    hidden: () => new Set(read().hidden),
-    records: id => read().links[id]?.ids || [],
-    attempts(id, data = read()) {
-      return (data.links[id]?.attempts || []).filter(a => !a.sessionId || !data.hidden.includes(a.sessionId));
+    hidden() {
+      const entry = peekEntry();
+      return entry.hiddenSet ||= new Set(entry.data.hidden);
     },
-    sessionRuns(id, data = read()) {
+    records: id => peek().links[id]?.ids || [],
+    attempts(id, data = peek()) {
+      const hidden = data === peek() ? this.hidden() : new Set(data.hidden);
+      return (data.links[id]?.attempts || []).filter(a => !a.sessionId || !hidden.has(a.sessionId));
+    },
+    sessionRuns(id, data = peek()) {
       const link = data.links[id];
-      const hidden = new Set(data.hidden);
+      const hidden = data === peek() ? this.hidden() : new Set(data.hidden);
       const subChats = new Set(Object.values(link?.subChats || {}).flat().map(chat => chat.sessionId));
       return (link?.ids || []).filter(sid => link.tasks?.[sid] && !subChats.has(sid) && !hidden.has(sid)).map(sessionId => ({
         sessionId, taskId: link.tasks[sessionId], agent: link.agents?.[sessionId], account: link.accounts?.[sessionId],
       }));
     },
     sessionOwners() {
-      const data = read();
+      const entry = peekEntry();
+      if (entry.ownersMap) return entry.ownersMap;
       const owners = new Map();
-      for (const project of data.projects) {
-        const link = data.links[project.id];
+      for (const project of entry.data.projects) {
+        const link = entry.data.links[project.id];
         for (const sid of link?.ids || []) {
           if (!owners.has(sid)) owners.set(sid, { projectId: project.id, taskId: link.tasks?.[sid] });
         }
       }
-      return owners;
+      return entry.ownersMap = owners;
     },
-    recordAgent: (id, sid) => read().links[id]?.agents?.[sid],
-    recordAccount: (id, sid) => read().links[id]?.accounts?.[sid],
-    recordTask: (id, sid) => read().links[id]?.tasks?.[sid],
-    allSubChats: (projectId) => read().links[projectId]?.subChats || {},
-    versionResults: (projectId, number) => read().links[projectId]?.versionResults?.[number] || null,
-    leaderTurns: projectId => read().links[projectId]?.leaderTurns || [],
-    leaderSettings: projectId => read().links[projectId]?.leaderSettings || null,
+    recordAgent: (id, sid) => peek().links[id]?.agents?.[sid],
+    recordAccount: (id, sid) => peek().links[id]?.accounts?.[sid],
+    recordTask: (id, sid) => peek().links[id]?.tasks?.[sid],
+    allSubChats: (projectId) => peek().links[projectId]?.subChats || {},
+    versionResults: (projectId, number) => peek().links[projectId]?.versionResults?.[number] || null,
+    leaderTurns: projectId => peek().links[projectId]?.leaderTurns || [],
+    leaderSettings: projectId => peek().links[projectId]?.leaderSettings || null,
     saveLeaderSettings(projectId, settings) {
       const data = read();
       if (!data.projects.some(project => project.id === projectId)) throw new Error('프로젝트를 찾을 수 없습니다.');

@@ -6,7 +6,9 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const terminalResume = require('./project-terminal-resume');
-const { execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 const { resolveTaskConfig, buildTaskHarnessPrompt } = require('./project-harness');
 const projectImprovement = require('./project-improvement');
 const { versionWorkspace } = require('./version-files');
@@ -514,10 +516,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       await hub.matchTermPids(cons.consoles || []).catch(() => {}).finally(() => hub.setMatchBusy(false));
     }
     const live = liveSessions();
-    for (const s of live) {
+    await Promise.all(live.map(async (s) => {
       const d = index.get(s.sessionId);
       if (d) { await index.updateFile(d.file); if (d.limit) s.limit = d.limit; }
-    }
+    }));
     const byPid = new Map(live.map((s) => [s.pid, s]));
     if (!hub.isMatchBusy()) { hub.setMatchBusy(true); hub.matchTermPids(cons.consoles || []).catch(() => {}).finally(() => hub.setMatchBusy(false)); }
     hub.setConsoleTitleCache(new Map((cons.consoles || []).filter((c) => c.visible && !/^[A-Za-z]:[\\/]/.test(c.title)).flatMap((c) => c.pids.map((p) => [p, c.title]))));
@@ -611,11 +613,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       helper: { ok: !hub.getHelperMissing(), error: hub.getHelperMissing() || null },
       ...(hub.verificationRuns?.warning && { verification: { ok: false, warning: hub.verificationRuns.warning } }),
     };
+    const hidden = projects.hidden();
     const projectList = projects.list();
     const projectRevisions = Object.fromEntries(projectList.map((p) => [p.id, p.revision]));
     const attention = [
       ...(hub.structuredChat?.list?.('codex') || [])
-        .filter(chat => chat.pendingQuestionId && !projects.hidden().has(chat.id))
+        .filter(chat => chat.pendingQuestionId && !hidden.has(chat.id))
         .map(chat => ({ kind: 'structured', id: chat.id, event: chat.pendingQuestionId,
           title: chat.title || 'Codex', reason: '답변할 질문' })),
       ...projectList.flatMap(p => (p.tasks || []).filter(t => (t.stage === 'review' && !['reviewing', 'retry-queued'].includes(t.reviewStatus))
@@ -630,7 +633,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           return task ? [{ kind: 'projects', id: run.project, task: run.task, version: task.version,
             event: run.id, title: run.criteria.behavior, reason: '사용자 동작 검증 실패' }] : [];
         }
-        return projects.hidden().has(run.sid) ? [] : [{ kind: 'recent', id: run.sid, at: run.at, event: run.id,
+        return hidden.has(run.sid) ? [] : [{ kind: 'recent', id: run.sid, at: run.at, event: run.id,
           title: path.basename(run.path), reason: '산출물 검증 실패' }];
       }),
     ].slice(0, 60);
@@ -642,7 +645,6 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const since = Date.now() - 2 * 60 * 60_000;
     const recentApi = apiProviders.flatMap(provider => provider?.completedChats?.(since) || [])
       .filter(chat => !runningIds.has(chat.id)).sort((a, b) => b.updatedAt - a.updatedAt);
-    const hidden = projects.hidden();
     const activeApiChats = [...runningApi, ...recentApi].filter(chat => !hidden.has(chat.id))
       .map(chat => ({ sessionId: chat.id, title: chat.title, cwd: chat.cwd,
         ...(chat.internalSession && { internalSession:true }),
@@ -941,6 +943,16 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         recovery = { doc, followUp };
       } else if (followUp && !recoverOnOpen) {
         return send(res, 409, { error: 'Codex 복구에 필요한 원본 누락을 확인할 수 없습니다.', delivery: 'not-sent' });
+      }
+    }
+    if (p === '/api/term/new' && b.isolateWorktree === true && !b.resume && !projectTask && !reuseTerm) {
+      if (!requestedCwd) return send(res, 400, { error: '격리 Git worktree를 만들 작업 폴더를 입력하세요.' });
+      try {
+        const wt = createBranchCheckpointWorktree(requestedCwd);
+        requestedCwd = wt.branchCwd;
+        b.cwd = wt.branchCwd;
+      } catch (err) {
+        return send(res, 400, { error: err.message || '격리 Git worktree를 만들지 못했습니다.' });
       }
     }
     let workspaceLaunch = reuseTerm ? null : await plan(b.kind, projectTask ? b.cwd : requestedCwd, b.resume);
@@ -1416,30 +1428,28 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     writeJsonAtomic(slashSnippetsFile(), list);
   }
 
-  function readSessionGitSummary(cwd, wantDiff = false) {
+  async function readSessionGitSummary(cwd, wantDiff = false) {
     if (!cwd || !fs.existsSync(cwd)) return { ok: true, isGit: false };
     let repoRoot = '';
     try {
-      repoRoot = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 2500 }).trim();
+      const { stdout } = await execFileAsync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 2500 });
+      repoRoot = stdout.trim();
     } catch {
       return { ok: true, isGit: false };
     }
     try {
-      const statusOut = execFileSync('git', ['-C', repoRoot, 'status', '--porcelain'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+      const runGit = (args, opts = {}) => execFileAsync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', windowsHide: true, timeout: 3000, ...opts })
+        .then((r) => r.stdout);
+      const [statusOut, numstat, diffText] = await Promise.all([
+        runGit(['status', '--porcelain']),
+        runGit(['diff', '--numstat', 'HEAD']).catch(() => ''),
+        wantDiff ? runGit(['diff', 'HEAD'], { timeout: 4000, maxBuffer: 512 * 1024 }).then((s) => s.slice(0, 40000)).catch(() => '') : Promise.resolve(''),
+      ]);
       const statusLines = statusOut.split(/\r?\n/).filter(Boolean);
       let insertions = 0, deletions = 0;
-      try {
-        const numstat = execFileSync('git', ['-C', repoRoot, 'diff', '--numstat', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
-        for (const line of numstat.split(/\r?\n/)) {
-          const m = /^(\d+)\t(\d+)\t/.exec(line);
-          if (m) { insertions += Number(m[1]); deletions += Number(m[2]); }
-        }
-      } catch {}
-      let diffText = '';
-      if (wantDiff) {
-        try {
-          diffText = execFileSync('git', ['-C', repoRoot, 'diff', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 512 * 1024 }).slice(0, 40000);
-        } catch {}
+      for (const line of numstat.split(/\r?\n/)) {
+        const m = /^(\d+)\t(\d+)\t/.exec(line);
+        if (m) { insertions += Number(m[1]); deletions += Number(m[2]); }
       }
       return {
         ok: true,
@@ -1766,13 +1776,34 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/session/git-summary' && req.method === 'GET') {
       const targetCwd = String(url.searchParams.get('cwd') || '').trim();
       const wantDiff = url.searchParams.get('diff') === '1';
-      send(res, 200, readSessionGitSummary(targetCwd, wantDiff));
+      send(res, 200, await readSessionGitSummary(targetCwd, wantDiff));
       return true;
     }
 
     if (p === '/api/overview') {
       const overview = await overviewSnapshot();
       const terms = await folderList(overview.terms, req, (item) => `term:${item.id}`);
+      const nowMs = Date.now();
+      const subCache = hub._overviewSubagentCache ||= new Map();
+      for (const item of terms) {
+        if (item.exited !== null || !['claude', 'codex', 'agy'].includes(item.agent)) continue;
+        const c = subCache.get(String(item.id));
+        if (c && nowMs - c.at < 2500) {
+          if (c.val) item.subagents = c.val;
+          continue;
+        }
+        let val = null;
+        try {
+          const res = listSubagents(hub, { termId: String(item.id) });
+          const list = Array.isArray(res?.items) ? res.items : [];
+          if (list.length) {
+            const running = list.filter((x) => x.status === 'running').length;
+            val = { running, total: list.length };
+          }
+        } catch {}
+        subCache.set(String(item.id), { at: nowMs, val });
+        if (val) item.subagents = val;
+      }
       const live = await folderList(overview.live, req, listedFolderKey);
       const activeApiChats = await folderList(overview.activeApiChats, req, listedFolderKey);
       const structuredStates = Object.fromEntries(activeApiChats.filter(chat => Object.hasOwn(overview.structuredStates, chat.sessionId))

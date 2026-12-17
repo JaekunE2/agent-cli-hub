@@ -670,8 +670,36 @@ svg.fm-map-edges path.fm-edge.dim { opacity: 0.06; }
 .pg-diff-pre [data-line] { cursor:pointer; min-height:24px; }
 .pg-diff-pre [data-line]::before { content:attr(data-line); display:inline-block; min-width:6ch; opacity:.75; user-select:none; }
 .pg-diff-pre .selected-change, .pg-diff-pre [data-line]:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
+.pg-diff-pre .has-note { box-shadow: inset 3px 0 0 var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 [data-gr-comment] { padding:var(--space-2, 8px); overflow-wrap:anywhere; }
 [data-gr-comment] input { flex:1; min-width:0; }
+.pg-diff-batch { padding: 8px 10px; border-top: 1px solid var(--line); background: var(--panel2); display: flex; flex-direction: column; gap: 6px; }
+.pg-diff-batch[hidden] { display: none; }
+.pg-diff-batch-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pg-diff-batch-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
+.pg-diff-batch-item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); font-size: 12px; min-width: 0; }
+.pg-diff-batch-loc { font-family: var(--mono); font-size: 11px; color: var(--accent); flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-diff-batch-note { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.pg-push-cleanup { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--line)); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--ok) 10%, var(--bg)); font-size: 12px; }
+.srow-subagent { cursor: pointer; font-variant-numeric: tabular-nums; }
+.srow-subagent:hover, .srow-subagent:focus-visible { border-color: var(--accent); color: var(--accent); }
+.side-status-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 2px 6px 6px; }
+.side-status-chip { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 500; cursor: pointer; font-variant-numeric: tabular-nums; transition: border-color 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out; }
+.side-status-chip:hover { border-color: var(--accent); color: var(--text); }
+.side-status-chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--bg)); color: var(--text); font-weight: 600; }
+.side-status-chip.has-attention:not(.on) { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); color: var(--warn); }
+.side-status-chip.has-busy:not(.on) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.side-status-chip.has-done:not(.on) { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); color: var(--ok); }
+.chat-quick-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 4px 2px 6px; }
+.chat-quick-bar:empty { display: none; }
+.chat-quick-chip-wrap { display: inline-flex; align-items: center; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); overflow: hidden; }
+.chat-quick-chip { height: 22px; padding: 0 8px; border: 0; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; transition: color 150ms ease-out, background-color 150ms ease-out; }
+.chat-quick-chip:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.chat-quick-rm { height: 22px; padding: 0 5px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+.chat-quick-rm:hover { color: var(--danger, #e05252); }
+.chat-quick-add { border: 1px dashed var(--line); border-radius: 999px; }
+dialog.hub-prompt-dialog { width: min(420px, 92dvw); padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); color: var(--text); overscroll-behavior: contain; }
+dialog.hub-prompt-dialog::backdrop { background: color-mix(in srgb, #000 45%, transparent); overflow: hidden; overscroll-behavior: contain; }
 .pg-diff-pre { margin: 0; padding: 8px 10px; font-size: 11.5px; line-height: 1.45; max-height: 360px; overflow: auto; white-space: pre; }
 .pg-dl-add { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
 .pg-dl-del { background: color-mix(in srgb, var(--danger, #e05252) 15%, transparent); color: var(--danger, #e05252); }

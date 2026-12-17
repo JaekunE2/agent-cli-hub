@@ -842,9 +842,13 @@ function renderSide(refreshLists = true) {
 
   // Unified Recent Conversations & Active Terminals
   const rf = state.recentFilter || '';
+  if (state.sideStatusFilter === undefined) {
+    try { state.sideStatusFilter = localStorage.getItem('ach-side-status-filter') || ''; } catch { state.sideStatusFilter = ''; }
+  }
+  const sf = state.sideStatusFilter || '';
   const agent = state.recentAgent;
   const matchesAgent = item => !agent || (item?.agent || 'claude') === agent;
-  const filtering = fTerms.length || agent || rf;
+  const filtering = fTerms.length || agent || rf || sf;
   const showBranchFolders = groupBranches && rf !== 'live';
   const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
   const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => !policy.assigned({kind:'console',item:c})?.hidden && sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
@@ -864,8 +868,22 @@ function renderSide(refreshLists = true) {
   });
   const activeTermCount = activeTerms.length + cons.length;
 
-  const shownTerms = rf === 'live' ? activeTerms : terms;
-  const shownCons = cons;
+  const baseTerms = rf === 'live' ? activeTerms : terms;
+  const termNeedsAttention = (t) => !!(sideAttentionReason(t) || (t.exited === null && ['not-sent', 'uncertain'].includes(t.queuedChatState)) || (t.exited === null && t.needsInput));
+  const termIsDone = (t) => {
+    const meta = termStatusMeta(t, now);
+    return (state.unreadTerms.has(String(t.id)) && meta.state !== 'busy') || meta.outcome === 'done';
+  };
+  const statusAttentionCnt = baseTerms.filter(termNeedsAttention).length;
+  const statusBusyCnt = baseTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
+  const statusDoneCnt = baseTerms.filter(termIsDone).length;
+  const shownTerms = sf === 'attention' ? baseTerms.filter(termNeedsAttention)
+    : sf === 'busy' ? baseTerms.filter((t) => termStateOf(t) === 'busy')
+    : sf === 'done' ? baseTerms.filter(termIsDone)
+    : baseTerms;
+  const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy')
+    : sf ? [] : cons;
+  const sChip = (val, label, cnt = 0) => `<button type="button" class="side-status-chip${sf === val ? ' on' : ''}${val && cnt ? ` has-${val}` : ''}" data-sfilt="${val}" aria-pressed="${sf === val}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
   const seenSids = new Set([
     ...shownTerms.map(t => t.sessionId),
     ...shownCons.map(c => sessionOfConsole(c)?.sessionId),
@@ -888,7 +906,7 @@ function renderSide(refreshLists = true) {
   const available = policy.records(agent).filter(r => !seenSids.has(r.sessionId)
     && matchSide(sessionLabel(r),r.cwd || '', r.agent || '',showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : ''));
   const liveRecord = r => liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId);
-  const rawRecent = rf === 'live' ? available.filter(liveRecord) : available;
+  const rawRecent = sf ? [] : (rf === 'live' ? available.filter(liveRecord) : available);
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter(r => !policy.general(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
   const unlinkedRecent = rawRecent.filter(r => showProjTerms || policy.general(r))
@@ -923,6 +941,7 @@ function renderSide(refreshLists = true) {
         t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
         unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
+        t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="서브에이전트 활동 바로 보기 (${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
         branchTagHTML(t.branch, true),
         subKindTag,
       ].filter(Boolean).join('');
@@ -1227,7 +1246,7 @@ function renderSide(refreshLists = true) {
         <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
       </span>
     </div>
-    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div>${rf === 'live' ? '<div class="side-filter-hint">실행·대기 중인 세션과 종료 후 2시간 이내의 API 대화</div>' : ''}<div class="side-history">${recentRows}</div>`}
+    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div><div class="side-status-chips" role="group" aria-label="세션 상태 빠른 필터">${sChip('', '전체')}${sChip('attention', '확인 필요', statusAttentionCnt)}${sChip('busy', '실행 중', statusBusyCnt)}${sChip('done', '완료', statusDoneCnt)}</div><div class="side-history">${recentRows}</div>`}
   </div>`;
 
   // Section 4: Autonomous Research (collapsible; only when active)
@@ -1460,6 +1479,44 @@ $('#side')?.addEventListener('click', async (e) => {
         {label:'터미널 정리', icon:ICO.trash, onClick:openTerminalCleanup},
     ]);
   }
+  const subBtn = e.target.closest('[data-side-subagents]');
+  if (subBtn) {
+    e.stopPropagation();
+    const tid = subBtn.dataset.sideSubagents;
+    const term = state.terms.find(t => String(t.id) === String(tid));
+    if (!term) return;
+    if (typeof window.openSubagentQuickJump === 'function') return window.openSubagentQuickJump(term);
+    try {
+      const data = await api(`/api/session/subagents?termId=${encodeURIComponent(tid)}`);
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (!items.length) return toast('표시할 서브에이전트 활동이 없습니다.');
+      const first = items.find((x) => x.status === 'running') || items[0];
+      if (items.length === 1 && typeof openSubagentViewerModal === 'function') {
+        return openSubagentViewerModal(new URLSearchParams({ termId: tid }), first);
+      }
+      const drw = openDrawer({
+        title: `서브에이전트 (${items.length}) · ${termLabel(term)}`,
+        width: 460,
+        focus: true,
+        bodyHTML: `<div class="ops-stack">${items.map((it, i) => `<button type="button" class="ops-preset-btn" data-sub-jump="${i}">
+          <strong>${esc(it.label || it.role || it.id || `서브 #${i + 1}`)} <span class="badge ${it.status === 'running' ? 'c' : it.status === 'failed' ? 'lim' : 'ok'}">${esc(it.status === 'running' ? '실행 중' : it.status === 'failed' ? '실패' : '완료')}</span></strong>
+          ${it.summary ? `<span class="ums">${esc(String(it.summary).slice(0, 140))}</span>` : ''}
+        </button>`).join('')}</div>`,
+      });
+      drw.querySelectorAll('[data-sub-jump]').forEach((b) => {
+        b.onclick = () => {
+          const item = items[Number(b.dataset.subJump)];
+          drw.close();
+          if (item && typeof openSubagentViewerModal === 'function') {
+            openSubagentViewerModal(new URLSearchParams({ termId: tid }), item);
+          } else {
+            select({ kind: 'term', id: tid });
+          }
+        };
+      });
+    } catch (err) { toast(err.message || '서브에이전트 목록을 불러오지 못했습니다.', 4000, 'danger'); }
+    return;
+  }
   const hibernate = e.target.closest('[data-term-hibernate]');
   if (hibernate) {
     e.stopPropagation();
@@ -1523,6 +1580,15 @@ $('#side')?.addEventListener('click', async (e) => {
     state.termFilter = tfBtn.dataset.tfilt;
     renderSide();
     if (state.sel.kind === 'terms') paintTermsBody();
+    return;
+  }
+  const sfBtn = e.target.closest('[data-sfilt]');
+  if (sfBtn) {
+    e.stopPropagation();
+    const next = sfBtn.dataset.sfilt || '';
+    state.sideStatusFilter = state.sideStatusFilter === next && next ? '' : next;
+    try { localStorage.setItem('ach-side-status-filter', state.sideStatusFilter); } catch {}
+    renderSide();
     return;
   }
   const rfBtn = e.target.closest('[data-rfilt]');

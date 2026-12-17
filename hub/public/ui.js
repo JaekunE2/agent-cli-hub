@@ -730,6 +730,36 @@
   }
   window.isTauriHost = isTauriHost;
 
+  function promptHubInput({ title = '입력', label = '', placeholder = '', value = '', action = '확인' } = {}) {
+    return new Promise((resolve) => {
+      const dlg = document.createElement('dialog');
+      dlg.className = 'pj-dialog hub-prompt-dialog';
+      dlg.setAttribute('aria-label', title);
+      dlg.innerHTML = `<form method="dialog" class="hub-prompt-form">
+        <h3 style="margin:0 0 8px;font-size:15px">${esc(title)}</h3>
+        ${label ? `<p class="ums" style="margin:0 0 8px">${esc(label)}</p>` : ''}
+        <input type="text" data-hub-prompt-in style="width:100%;margin-bottom:12px" placeholder="${esc(placeholder)}" value="${esc(value)}" autofocus>
+        <div class="row" style="justify-content:flex-end;gap:8px">
+          <button type="submit" value="cancel" class="ghost btn-sm" formnovalidate>취소</button>
+          <button type="submit" value="ok" class="primary btn-sm">${esc(action)}</button>
+        </div>
+      </form>`;
+      document.body.append(dlg);
+      const inp = dlg.querySelector('[data-hub-prompt-in]');
+      dlg.addEventListener('close', () => {
+        const rv = dlg.returnValue;
+        dlg.returnValue = '';
+        const val = rv === 'ok' ? inp.value.trim() : null;
+        dlg.remove();
+        resolve(val);
+      });
+      dlg.showModal();
+      inp?.focus();
+      inp?.select?.();
+    });
+  }
+  window.promptHubInput = promptHubInput;
+
   async function openExternalUrl(href) {
     const raw = String(href || '').trim();
     if (!raw) return false;

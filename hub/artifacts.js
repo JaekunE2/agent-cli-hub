@@ -37,14 +37,54 @@ if (parent !== window) {
     });
     document.addEventListener('pointerdown', () => parent.postMessage({ type: 'hub-preview-dismiss' }, '*'));
   }
+  const buildSelector = el => {
+    if (!el || el.nodeType !== 1) return '';
+    const id = el.id || '';
+    if (/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(id) && document.querySelectorAll('#' + id).length === 1) return '#' + id;
+    const parts = [];
+    for (let cur = el, depth = 0; cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && depth < 4; cur = cur.parentElement, depth++) {
+      let seg = cur.tagName.toLowerCase();
+      const cid = cur.id || '';
+      if (/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(cid) && document.querySelectorAll('#' + cid).length === 1) {
+        parts.unshift('#' + cid);
+        break;
+      }
+      const cls = [...(cur.classList || [])].filter(c => /^[A-Za-z_-][A-Za-z0-9_-]{0,31}$/.test(c)).slice(0, 2);
+      if (cls.length) seg += '.' + cls.join('.');
+      else if (cur.parentElement) {
+        const same = [...cur.parentElement.children].filter(c => c.tagName === cur.tagName);
+        if (same.length > 1) seg += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(seg);
+    }
+    return parts.join(' > ').slice(0, 140);
+  };
+  const inspectElement = el => {
+    if (!el || el.nodeType !== 1) return {};
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const styles = {
+      display: cs.display,
+      fontSize: cs.fontSize,
+      color: cs.color,
+      backgroundColor: cs.backgroundColor,
+      padding: cs.padding,
+      margin: cs.margin,
+      borderRadius: cs.borderRadius,
+      size: Math.round(rect.width) + 'x' + Math.round(rect.height) + 'px',
+    };
+    const text = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    const html = String(el.outerHTML || '').replace(/<script\\b[\\s\\S]*?<\\/script>/gi, '').replace(/\\s+/g, ' ').trim().slice(0, 240);
+    return { tag: el.tagName.toLowerCase(), text, html, styles };
+  };
   let target, pending = 0;
   const report = () => {
     pending = 0;
     if (!target) return;
-    const { element, request, selector } = target;
+    const { element, request, selector, meta } = target;
     const rect = element?.isConnected ? element.getBoundingClientRect() : null;
     const bounds = rect ? [rect.x, rect.y, rect.width, rect.height] : null;
-    parent.postMessage({ type: 'hub-review-element', request, selector, bounds }, '*');
+    parent.postMessage({ type: 'hub-review-element', request, selector, bounds, meta }, '*');
   };
   const schedule = () => { if (target && !pending) pending = setTimeout(report, 16); };
   const observer = new ResizeObserver(schedule);
@@ -61,9 +101,9 @@ if (parent !== window) {
     if (type !== 'hub-review-element-request' || !Number.isFinite(x) || !Number.isFinite(y)
         || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return;
     const element = document.elementFromPoint(x, y);
-    const id = element?.id || '';
-    const selector = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(id) && document.querySelectorAll('#' + id).length === 1 ? '#' + id : '';
-    target = { element, request, selector };
+    const selector = buildSelector(element);
+    const meta = inspectElement(element);
+    target = { element, request, selector, meta };
     observer.disconnect();
     if (element) observer.observe(element);
     if (pending) clearTimeout(pending);
