@@ -1201,6 +1201,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   });
   let inFlight, queuedRefresh;
   let outputTimer, lastOutputRead = -Infinity;
+  let lastTranscriptEtag = '', lastTranscriptData = null, lastTranscriptKey = '';
   const flushRefresh = () => {
     queuedRefresh = null;
     return tick(true);
@@ -1952,18 +1953,40 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
     if (directRev) qs.set('directRev', directRev);
     if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
+    const snapKey = jump ? '' : `${curSid}:${msgLimit}:${directRev || ''}:${state.sel.kind === 'term' ? state.sel.id : ''}`;
+    if (!lastTranscriptData && cached?.data?.etag && snapKey) {
+      lastTranscriptEtag = cached.data.etag;
+      lastTranscriptData = cached.data;
+      lastTranscriptKey = snapKey;
+    }
+    if (snapKey && lastTranscriptEtag && lastTranscriptData && lastTranscriptKey === snapKey) {
+      qs.set('ifTag', lastTranscriptEtag);
+    }
     const initialLive = cached ? updateLiveBubble(lastMessages, lastMessageBase, reads) : null;
     const loadPage = () => api(`/api/transcript?${qs}`, { signal: AbortSignal.timeout(8000) }).catch(e => ({ error: e.message }));
     let d = await loadPage();
+    if (d?.unchanged && d.etag && d.etag === lastTranscriptEtag && lastTranscriptData) {
+      d = lastTranscriptData;
+    } else if (snapKey && d && !d.error && Array.isArray(d.messages) && d.etag) {
+      lastTranscriptEtag = d.etag;
+      lastTranscriptData = d;
+      lastTranscriptKey = snapKey;
+    }
     // A busy session can advance beyond the saved page while it is closed.
     if (gen === viewGen && d.base > resumeRow && msgLimit < 2000 && d.total - resumeRow <= 2000) {
       const limit = Math.min(2000, d.total - resumeRow + 24);
       qs.set('limit', limit);
+      qs.delete('ifTag');
       const wider = await loadPage();
       if (Array.isArray(wider.messages)) {
         d = wider;
         msgLimit = limit;
         cacheKey = `${curSid}:${limit}`;
+        if (d.etag) {
+          lastTranscriptEtag = d.etag;
+          lastTranscriptData = d;
+          lastTranscriptKey = `${curSid}:${limit}:${directRev || ''}:${state.sel.kind === 'term' ? state.sel.id : ''}`;
+        }
       }
     }
     const initialWorking = await initialLive;

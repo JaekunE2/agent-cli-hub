@@ -9,7 +9,7 @@
 
   async function reqJson(url, opts = {}) {
     if (typeof window.api === 'function') {
-      return window.api(url, opts);
+      return window.api(url, { requireOk: true, ...opts });
     }
     const res = await fetch(url, {
       method: opts.method || 'GET',
@@ -244,6 +244,8 @@
             syncBannerState(latestData);
             window.toast?.('업데이트 알림 설정을 저장했습니다.');
           } catch (e) {
+            checkBtn.disabled = false;
+            checkBtn.textContent = '지금 확인';
             window.toast?.(e.message, 4000, 'danger');
           }
         };
@@ -263,6 +265,8 @@
               window.toast?.(next.available ? `새 버전 ${next.available.tag}을 찾았습니다.` : '최신 버전입니다.');
             }
           } catch (e) {
+            checkBtn.disabled = false;
+            checkBtn.textContent = '지금 확인';
             window.toast?.(e.message, 4000, 'danger');
           }
         };
@@ -285,6 +289,8 @@
             syncBannerState(latestData);
             paint(latestData);
           } catch (e) {
+            checkBtn.disabled = false;
+            checkBtn.textContent = '지금 확인';
             window.toast?.(e.message, 4000, 'danger');
           }
         };
@@ -293,7 +299,14 @@
       const applyBtn = slot.querySelector('#hubUpdApplyBtn');
       if (applyBtn) {
         applyBtn.onclick = async () => {
+          if (dirtyCount > 0 && !stashBox?.checked) {
+            stashBox?.focus();
+            window.toast?.('로컬 수정 파일이 있습니다. "git stash 후 업데이트"를 체크한 뒤 다시 눌러주세요.', 5000, 'danger');
+            return;
+          }
           if (atRiskCount && !confirm(`실행 중인 GPU 작업 ${atRiskCount}개가 중단될 수 있습니다. 계속 업데이트할까요?`)) return;
+          applyBtn.disabled = true;
+          applyBtn.textContent = '시작 중…';
           try {
             await reqJson('/api/system/update/apply', {
               method: 'POST',
@@ -301,6 +314,8 @@
             });
             beginProgressPoll();
           } catch (e) {
+            applyBtn.disabled = false;
+            applyBtn.textContent = '지금 업데이트';
             window.toast?.(e.message, 5000, 'danger');
           }
         };

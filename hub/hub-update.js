@@ -81,8 +81,10 @@ function createHubUpdater(deps = {}) {
   const gitExec = deps.gitExec || ((args, opts = {}) =>
     execFileAsync('git', args, { cwd: repoRoot, timeout: 30000, windowsHide: true, ...opts })
       .then((r) => String(r.stdout || '').trim()));
-  const runCmd = deps.runCmd || ((cmd, args, opts = {}) =>
-    execFileAsync(cmd, args, { cwd: repoRoot, timeout: 120000, windowsHide: true, ...opts }));
+  const runCmd = deps.runCmd || ((cmd, args, opts = {}) => {
+    const winBatch = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(String(cmd || ''));
+    return execFileAsync(cmd, args, { cwd: repoRoot, timeout: 120000, windowsHide: true, ...(winBatch ? { shell: true } : {}), ...opts });
+  });
   const restartServer = deps.restartServer || (() => {
     spawn(process.execPath, [path.join(baseDir, 'ccd.js'), 'restart'], {
       cwd: baseDir,
@@ -365,7 +367,7 @@ function createHubUpdater(deps = {}) {
         }
 
         setProgress('fetch', 40, `원격 릴리즈 태그(${target.tag}) 가져오는 중…`);
-        await gitExec(['fetch', '--tags', 'origin']);
+        await gitExec(['fetch', '--tags', '--force', 'origin']);
 
         setProgress('checkout', 60, `${target.tag} 버전 적용 중…`);
         const onBranch = Boolean(prevBranch && prevBranch !== 'HEAD');

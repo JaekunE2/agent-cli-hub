@@ -1,7 +1,9 @@
 'use strict';
 const { context, provisional, eligible } = require('./chat-progress-context');
 const { settled, transition, report } = require('./chat-progress-state');
-const { extractProgress } = require('./chat-progress-prompt');
+const { appendProgress, extractProgress } = require('./chat-progress-prompt');
+const agyResumes = new WeakMap();
+const AGY_RESUME_PROMPT = '진행 보고 직후 턴이 조기 종료되었습니다. 남은 작업을 이어서 진행하고 최종 답변을 완료해 주세요.';
 
 // Only the authenticated dispatch path creates requests. Terminal echoes never count.
 module.exports = (hub, store, start) => {
@@ -139,11 +141,32 @@ module.exports = (hub, store, start) => {
       : info.needsInput ? 'waiting' : term.restoring ? 'reconnecting'
       : info.status === 'busy' ? 'running' : null;
     if (status && transition(row,status)) store.save(book);
-    if (!status && row.agent === 'agy' && info.status === 'idle' && !info.startupBlock &&
-        !row.candidate && !row.history.length && info.lastOutputAt >= row.startedAt && Date.now() - info.lastOutputAt > 3000) {
-      const doc = hub.index?.get?.(key);
-      if (doc?._smart?.id === row.requestId && doc._smart.agyReply &&
-          transition(row,'done',{final:true})) store.save(book);
+    if (!status && info.status === 'idle' && !info.startupBlock && !info.needsInput &&
+        info.lastOutputAt >= row.startedAt && Date.now() - info.lastOutputAt > 3000) {
+      if (row.agent === 'agy') {
+        const doc = hub.index?.get?.(key);
+        const lastReportAt = row.history.at(-1)?.at || row.startedAt;
+        if (doc?._smart?.id === row.requestId && doc._smart.agyReply) {
+          if (transition(row,'done',{final:true})) store.save(book);
+        } else if ((row.history.length > 0 || info.turnEndedAt >= row.startedAt) &&
+            Date.now() - Math.max(info.lastOutputAt, lastReportAt) > 4000) {
+          const prev = agyResumes.get(row) || { count: 0, lastAt: 0 };
+          if (row.status === 'running' && row.history.length > 0 && row.percent !== 100 && !row.candidate &&
+              !term.restoring && term.exited == null && typeof hub.writeInteractiveTerm === 'function' &&
+              prev.count < 2 && Date.now() - prev.lastAt > 10000) {
+            agyResumes.set(row, { count: prev.count + 1, lastAt: Date.now() });
+            const nudge = appendProgress(AGY_RESUME_PROMPT, row.requestId, 'tag');
+            void Promise.resolve(hub.writeInteractiveTerm(term, nudge))
+              .then((ok) => ok && new Promise((r) => setTimeout(r, 150)).then(() => hub.writeInteractiveTerm(term, '\r')))
+              .catch(() => {});
+          } else if (Date.now() - Math.max(info.lastOutputAt, lastReportAt, prev.lastAt) > 6000) {
+            if (transition(row,'done',{final:false})) store.save(book);
+          }
+        }
+      } else if (info.turnEndedAt >= row.startedAt && row.status === 'running' &&
+          Date.now() - Math.max(info.lastOutputAt, info.turnEndedAt) > 6000) {
+        if (transition(row,'done',{final:!!row.candidate})) store.save(book);
+      }
     }
   }
   return { prepare, change, observe, skipped };

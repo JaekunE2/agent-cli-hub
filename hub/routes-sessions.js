@@ -2450,6 +2450,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (out && typeof out === 'object') Object.assign(out, directHistory.update(
         directKeys(id, url.searchParams.get('termId')), url.searchParams.get('directRev'),
       ));
+      if (out && typeof out === 'object' && !out.error) {
+        const tag = crypto.createHash('sha1').update(JSON.stringify(out)).digest('base64url').slice(0, 20);
+        if (url.searchParams.get('ifTag') === tag) {
+          send(res, 200, { unchanged: true, etag: tag });
+          return true;
+        }
+        out.etag = tag;
+      }
       send(res, 200, out);
       return true;
     }

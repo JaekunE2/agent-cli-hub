@@ -71,6 +71,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 }
 try { os.setPriority(os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch {}
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { spawn } = require('child_process');
 const { WebSocketServer } = require('ws');
 const { SearchIndex } = require('./searchindex');
@@ -892,15 +893,63 @@ const uiRelease = require('./ui-release')({
   },
 });
 
+const GZIP_MIN_BYTES = 1024;
+const STATIC_CACHE = new Map();
+function acceptsGzip(req) {
+  const ae = req?.headers?.['accept-encoding'];
+  return typeof ae === 'string' && /(?:^|,)\s*gzip(?:\s*;\s*q=(?:1(?:\.0*)?|0\.\d*[1-9]\d*))?(?:\s*,|$)/i.test(ae);
+}
+function etagMatches(header, etag) {
+  if (!header || !etag) return false;
+  const clean = (s) => String(s).trim().replace(/^W\//i, '');
+  const target = clean(etag);
+  return String(header).split(',').some((part) => {
+    const p = part.trim();
+    return p === '*' || clean(p) === target;
+  });
+}
+function isCompressibleMime(mime) {
+  return /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i.test(String(mime || ''));
+}
+function cachedStaticAsset(key, buf, compressible) {
+  let entry = STATIC_CACHE.get(key);
+  if (!entry) {
+    const etag = `W/"${crypto.createHash('sha1').update(buf).digest('base64url').slice(0, 16)}"`;
+    let gz = null;
+    if (compressible && buf.length >= GZIP_MIN_BYTES) {
+      const zipped = zlib.gzipSync(buf, { level: 4 });
+      if (zipped.length < buf.length) gz = zipped;
+    }
+    entry = { etag, buf, gz };
+    if (STATIC_CACHE.size >= 300) STATIC_CACHE.delete(STATIC_CACHE.keys().next().value);
+    STATIC_CACHE.set(key, entry);
+  }
+  return entry;
+}
+
 function send(res, code, obj) {
   if (res.destroyed || res.writableEnded || res.headersSent) return;
   if (obj && typeof obj === 'object' && I18N.language() === 'en') {
     for (const k of ['error', 'note', 'warning', 'hint']) if (typeof obj[k] === 'string') obj[k] = I18N.msg(obj[k]);
     if (Array.isArray(obj.steps)) obj.steps = obj.steps.map(I18N.msg);
   }
-  const data=JSON.stringify(obj);
+  const data = JSON.stringify(obj);
+  const buf = Buffer.from(data);
+  if (buf.length >= GZIP_MIN_BYTES && acceptsGzip(res.req)) {
+    const gz = zlib.gzipSync(buf, { level: 4 });
+    if (gz.length < buf.length) {
+      res.writeHead(code, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-encoding': 'gzip',
+        'vary': 'Accept-Encoding',
+        'content-length': gz.length,
+      });
+      return res.end(gz);
+    }
+  }
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(data);
+  res.end(buf);
 }
 function body(req) {
   return new Promise((resolve) => {
@@ -965,12 +1014,62 @@ async function handleRequest(req, res) {
       return res.end('Hub UI unavailable: ' + hub.uiIssue);
     }
     const local = p === '/' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${PORT}$`).test(req.headers.host || '');
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache' });
-    if (text != null) {
-      if(p==='/'&&isGuest(req))return res.end(text.replace('<head>','<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>'));
-      return res.end(local ? text.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`) : text);
+    const mime = MIME[path.extname(file)] || 'application/octet-stream';
+    const compressible = isCompressibleMime(mime);
+    const useGzip = compressible && acceptsGzip(req);
+    if (p === '/') {
+      const html = isGuest(req)
+        ? text.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>')
+        : local
+          ? text.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
+          : text;
+      const buf = Buffer.from(html);
+      if (useGzip && buf.length >= GZIP_MIN_BYTES) {
+        const gz = zlib.gzipSync(buf, { level: 4 });
+        res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', 'content-encoding': 'gzip', vary: 'Accept-Encoding', 'content-length': gz.length });
+        return res.end(gz);
+      }
+      res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', vary: 'Accept-Encoding', 'content-length': buf.length });
+      return res.end(buf);
     }
-    return fs.createReadStream(path.join(__dirname, file)).on('error', () => res.destroy()).pipe(res);
+    if (text != null) {
+      const buf = Buffer.from(text);
+      const cacheKey = `ui:${p}:${hub.uiRevision || ''}:${url.searchParams.get('v') || ''}:${buf.length}`;
+      const entry = cachedStaticAsset(cacheKey, buf, compressible);
+      if (etagMatches(req.headers['if-none-match'], entry.etag)) {
+        res.writeHead(304, { etag: entry.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
+        return res.end();
+      }
+      const payload = useGzip && entry.gz ? entry.gz : entry.buf;
+      const headers = { 'content-type': mime, etag: entry.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding', 'content-length': payload.length };
+      if (useGzip && entry.gz) headers['content-encoding'] = 'gzip';
+      res.writeHead(200, headers);
+      return res.end(payload);
+    }
+    const absFile = path.join(__dirname, file);
+    let st;
+    try { st = await fs.promises.stat(absFile); } catch { return send(res, 404, { error: 'not found' }); }
+    const diskEtag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+    if (etagMatches(req.headers['if-none-match'], diskEtag)) {
+      res.writeHead(304, { etag: diskEtag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
+      return res.end();
+    }
+    if (compressible && st.size <= 5 * 1024 * 1024) {
+      const cacheKey = `disk:${absFile}:${diskEtag}`;
+      let entry = STATIC_CACHE.get(cacheKey);
+      if (!entry) {
+        const buf = await fs.promises.readFile(absFile);
+        entry = cachedStaticAsset(cacheKey, buf, true);
+        entry.etag = diskEtag;
+      }
+      const payload = useGzip && entry.gz ? entry.gz : entry.buf;
+      const headers = { 'content-type': mime, etag: diskEtag, 'cache-control': 'no-cache', vary: 'Accept-Encoding', 'content-length': payload.length };
+      if (useGzip && entry.gz) headers['content-encoding'] = 'gzip';
+      res.writeHead(200, headers);
+      return res.end(payload);
+    }
+    res.writeHead(200, { 'content-type': mime, etag: diskEtag, 'cache-control': 'no-cache', vary: 'Accept-Encoding', 'content-length': st.size });
+    return fs.createReadStream(absFile).on('error', () => res.destroy()).pipe(res);
   }
   if (await hub.plugins.handlePage(p, url, req, res, send)) return;
   if (!p.startsWith('/api/')) return send(res, 404, { error: 'not found' });

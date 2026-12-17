@@ -868,17 +868,38 @@ function renderSide(refreshLists = true) {
   });
   const activeTermCount = activeTerms.length + cons.length;
 
+  const favShownAbove = !sideFavsInList() && resolvedFavList.length > 0 && !favFolded;
+  const favEntryKeys = new Set(favShownAbove ? visibleFavList.flatMap((e) => [
+    ...(e.allKeys || [e.key]),
+    e.kind === 'term' ? `term:${e.item.id}` : '',
+    e.kind === 'term' && e.item.sessionId ? `sid:${e.item.sessionId}` : '',
+  ]).filter(Boolean) : []);
+  const notFavAbove = (entry) => !favShownAbove || !sessionKeysForEntry(entry).some((k) => favEntryKeys.has(k));
+
+  const attentionKeySet = new Set([...replies, ...attention].map((item) => item.key).filter(Boolean));
   const baseTerms = rf === 'live' ? activeTerms : terms;
-  const termNeedsAttention = (t) => !!(sideAttentionReason(t) || (t.exited === null && ['not-sent', 'uncertain'].includes(t.queuedChatState)) || (t.exited === null && t.needsInput));
-  const termIsDone = (t) => {
+  const termNeedsAttention = (t) => {
     const meta = termStatusMeta(t, now);
-    return (state.unreadTerms.has(String(t.id)) && meta.state !== 'busy') || meta.outcome === 'done';
+    if (sideAttentionReason(t)) return true;
+    if (t.exited === null && (['not-sent', 'uncertain'].includes(t.queuedChatState) || t.needsInput)) return true;
+    if (typeof chatSendRecovery !== 'undefined' && chatSendRecovery.get(`term:${t.id}`)?.error) return true;
+    if (meta.state !== 'exited' && (meta.outcome === 'failed' || meta.outcome === 'interrupted')) return true;
+    return attentionKeySet.has(`term:${t.id}`) || (!!t.sessionId && attentionKeySet.has(`recent:${t.sessionId}`));
   };
-  const statusAttentionCnt = baseTerms.filter(termNeedsAttention).length;
-  const statusBusyCnt = baseTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const statusDoneCnt = baseTerms.filter(termIsDone).length;
+  const termIsBusy = (t) => !termNeedsAttention(t) && termStatusMeta(t, now).state === 'busy';
+  const termIsDone = (t) => {
+    if (termNeedsAttention(t)) return false;
+    const meta = termStatusMeta(t, now);
+    if (meta.state === 'busy') return false;
+    return state.unreadTerms.has(String(t.id)) || (meta.state === 'idle' && !meta.needsInput && !meta.outcome && !meta.dormant);
+  };
+  const visibleBaseTerms = baseTerms.filter((t) => notFavAbove({ kind: 'term', item: t }));
+  const visibleCons = cons.filter((c) => notFavAbove({ kind: 'console', item: c }));
+  const statusAttentionCnt = visibleBaseTerms.filter(termNeedsAttention).length;
+  const statusBusyCnt = visibleBaseTerms.filter(termIsBusy).length + visibleCons.filter((c) => consoleStateOf(c) === 'busy').length;
+  const statusDoneCnt = visibleBaseTerms.filter(termIsDone).length;
   const shownTerms = sf === 'attention' ? baseTerms.filter(termNeedsAttention)
-    : sf === 'busy' ? baseTerms.filter((t) => termStateOf(t) === 'busy')
+    : sf === 'busy' ? baseTerms.filter(termIsBusy)
     : sf === 'done' ? baseTerms.filter(termIsDone)
     : baseTerms;
   const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy')
@@ -889,13 +910,6 @@ function renderSide(refreshLists = true) {
     ...shownCons.map(c => sessionOfConsole(c)?.sessionId),
   ].filter(Boolean));
   const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
-  const favShownAbove = !sideFavsInList() && resolvedFavList.length > 0 && !favFolded;
-  const favEntryKeys = new Set(favShownAbove ? visibleFavList.flatMap((e) => [
-    ...(e.allKeys || [e.key]),
-    e.kind === 'term' ? `term:${e.item.id}` : '',
-    e.kind === 'term' && e.item.sessionId ? `sid:${e.item.sessionId}` : '',
-  ]).filter(Boolean) : []);
-  const notFavAbove = (entry) => !favShownAbove || !sessionKeysForEntry(entry).some((k) => favEntryKeys.has(k));
   const combinedLive = [
     ...shownTerms.map((t) => ({ kind: 'term', rank: SIDE_LIVE_RANK[termStateOf(t)] ?? 9, item: t })),
     ...shownCons.map((c) => ({ kind: 'console', rank: SIDE_LIVE_RANK[consoleStateOf(c)] ?? 9, item: c })),

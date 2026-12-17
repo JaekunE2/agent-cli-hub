@@ -252,7 +252,8 @@ function createSystemRoutes(hub) {
     if (p === '/api/system/update/apply' && req.method === 'POST') {
       const b = await body(req);
       try {
-        await hub.hubUpdater.applyUpdate({ stash: Boolean(b.stash), force: Boolean(b.force) });
+        const started = await hub.hubUpdater.applyUpdate({ stash: Boolean(b.stash), force: Boolean(b.force) });
+        started?.done?.catch(() => {});
         send(res, 202, { ok: true, started: true });
       } catch (e) {
         send(res, e.code || 400, { error: e.message, dirtyFiles: e.dirtyFiles, atRisk: e.atRisk });
@@ -261,7 +262,8 @@ function createSystemRoutes(hub) {
     }
     if (p === '/api/system/update/rollback' && req.method === 'POST') {
       try {
-        await hub.hubUpdater.rollbackUpdate();
+        const started = await hub.hubUpdater.rollbackUpdate();
+        started?.done?.catch(() => {});
         send(res, 202, { ok: true, started: true });
       } catch (e) {
         send(res, e.code || 400, { error: e.message, dirtyFiles: e.dirtyFiles });
