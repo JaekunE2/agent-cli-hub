@@ -1072,13 +1072,14 @@ async function handleRequest(req, res) {
     return fs.createReadStream(absFile).on('error', () => res.destroy()).pipe(res);
   }
   if (p.startsWith('/local-proxy/')) {
-    const lm = /^\/local-proxy\/(\d{4,5})\/([A-Za-z0-9]+)(\/.*)?$/.exec(p);
+    const lm = /^\/local-proxy\/(\d{4,5})\/([A-Za-z0-9-]+)(\/.*)?$/.exec(p);
     if (!lm) return send(res, 400, { error: 'invalid local proxy path' });
     const port = Number(lm[1]);
     const tok = lm[2];
     const origin = req.headers.origin;
     const originOk = !origin || origin === `http://${req.headers.host}` || origin === `https://${req.headers.host}`;
-    if (tok !== TOKEN || !originOk || isGuest(req)) return send(res, 401, { error: 'bad token' });
+    const tokOk = isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
+    if (!tokOk) return send(res, 401, { error: 'bad token' });
     if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(hub.ptyPort)) {
       return send(res, 403, { error: 'port not allowed' });
     }
@@ -1093,6 +1094,7 @@ async function handleRequest(req, res) {
     const up = http.request({ hostname: '127.0.0.1', port, path: pathAndQuery, method: req.method, headers }, (r) => {
       const h = { ...r.headers };
       delete h.connection;
+      delete h['x-frame-options'];
       if (typeof h.location === 'string') {
         const loc = h.location.replace(new RegExp(`^http://(?:127\\.0\\.0\\.1|localhost):${port}(?=/|$)`, 'i'), '');
         if (loc.startsWith('/')) h.location = base + loc;
