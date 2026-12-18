@@ -1796,6 +1796,16 @@ function viewAppearance({ focusSection = '' } = {}) {
             ${terminalShellChoices.map(([kind, name]) => `<option value="${kind}">${esc(name)}</option>`).join('')}
           </select>
         </section>
+        <section class="settings-group" aria-labelledby="sgStaleDays">
+          <div><h2 id="sgStaleDays"><label for="sideStaleDays">${ICO.folder}<span>장기 미사용 기준</span></label></h2>
+            <small class="muted">좌측 목록에서 자동 접힘</small></div>
+          <select id="sideStaleDays" aria-label="장기 미사용 기준">
+            <option value="7">7일 (1주)</option>
+            <option value="14">14일 (2주 · 기본)</option>
+            <option value="30">30일 (1개월)</option>
+            <option value="0">사용 안 함</option>
+          </select>
+        </section>
       </div>
       ${localFolderUI() ? `<section class="settings-group" aria-labelledby="sgEverything">
         <div class="settings-group-hd"><h2 id="sgEverything">파일 검색</h2><span class="badge" data-find-badge>확인 중…</span></div>
@@ -1920,6 +1930,20 @@ function viewAppearance({ focusSection = '' } = {}) {
     try { localStorage.setItem('ach-motion', motion.value); }
     catch { toast('모션 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
   };
+  const staleSel = $('#sideStaleDays', view);
+  if (staleSel) {
+    let savedDays = '14';
+    try {
+      const raw = localStorage.getItem('ach-side-stale-days');
+      if (raw !== null && ['0', '7', '14', '30'].includes(raw)) savedDays = raw;
+    } catch {}
+    staleSel.value = savedDays;
+    staleSel.onchange = () => {
+      try { localStorage.setItem('ach-side-stale-days', staleSel.value); } catch {}
+      renderSide();
+      toast(staleSel.value === '0' ? '장기 미사용 자동 분류를 껐습니다.' : `장기 미사용 기준을 ${staleSel.value}일로 변경했습니다.`);
+    };
+  }
   const localSlot = $('[data-local-server-settings]', view);
   if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
   if(focusSection==='chbook')$('#settingsCHBookGroup',view)?.scrollIntoView({block:'start'});

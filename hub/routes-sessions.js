@@ -1809,12 +1809,30 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
 
     if (p === '/api/term/seen' && req.method === 'POST') {
       const b = await body(req);
+      const seenMap = loadTermSeen();
+      const now = Date.now();
+      let changed = false;
+      if (b?.all === true) {
+        const at = Math.max(now, Number(b?.at) || now);
+        for (const t of hub.terms.values()) {
+          if (t.exited !== null) continue;
+          const stamp = Math.max(at, Number(t.turnEndedAt || t.lastOutputAt || 0) + 1);
+          const tk = `term:${t.id}`;
+          if (stamp > (seenMap.get(tk) || 0)) { seenMap.set(tk, stamp); changed = true; }
+          const sid = parentSession(hub, t);
+          if (sid && validSessionId(sid)) {
+            const sk = `sid:${sid}`;
+            if (stamp > (seenMap.get(sk) || 0)) { seenMap.set(sk, stamp); changed = true; }
+          }
+        }
+        if (changed) { saveTermSeen(seenMap); overviewStale(); }
+        send(res, 200, { ok: true, all: true, seenAt: at });
+        return true;
+      }
       const id = b?.id != null ? String(b.id).trim() : '';
       const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : '';
-      const at = Number(b?.at) || Date.now();
+      const at = Number(b?.at) || now;
       if (!id && !sid) { send(res, 400, { error: 'id or sessionId required' }); return true; }
-      const seenMap = loadTermSeen();
-      let changed = false;
       if (id && /^\d+$/.test(id)) {
         const k = `term:${id}`;
         if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }

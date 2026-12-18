@@ -751,10 +751,12 @@ function renderSide(refreshLists = true) {
         const isSel = curKind === 'term' && String(state.sel.id) === String(t.id);
         const unread = !meta.outcome && state.unreadTerms.has(String(t.id));
         const isBr = !!t.branch?.isBranch;
+        const favAct = termActivityTs(t);
+        const favAge = meta.state !== 'busy' && favAct ? `<span data-session-age>${esc(ago(favAct))}</span>` : '';
         const favAliasKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${t.id}`].filter(Boolean))];
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
           ${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}
-          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}</span></button>
+          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}${favAge}</span></button>
           <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'sid') {
@@ -958,6 +960,7 @@ function renderSide(refreshLists = true) {
         t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="서브에이전트 활동 바로 보기 (${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
         branchTagHTML(t.branch, true),
         subKindTag,
+        st !== 'busy' && lastActivity ? `<span data-session-age>${esc(ago(lastActivity))}</span>` : '',
       ].filter(Boolean).join('');
       const closeTermBtn = t.operator
         ? ''
@@ -1167,6 +1170,57 @@ function renderSide(refreshLists = true) {
 
   const recFolded = folded.has('recent') && !fTerms.length;
   let recentRows = '';
+  const readSideStaleDays = () => {
+    try {
+      const raw = localStorage.getItem('ach-side-stale-days');
+      if (raw === null || raw === '') return 14;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : 14;
+    } catch { return 14; }
+  };
+  const staleDays = readSideStaleDays();
+  const STALE_THRESHOLD_MS = staleDays > 0 ? staleDays * 24 * 3600 * 1000 : 0;
+  const entryActivityTs = (entry) => {
+    if (entry.kind === 'term') return termActivityTs(entry.item, recentMap);
+    if (entry.kind === 'recent') return Number(entry.item?.mtime || 0);
+    return now;
+  };
+  const entryIsStale = (entry) => {
+    if (!STALE_THRESHOLD_MS) return false;
+    if (entry.kind === 'console') return false;
+    if (entryBusy(entry)) return false;
+    if (entry.kind === 'term') {
+      const t = entry.item;
+      if (curKind === 'term' && String(state.sel.id) === String(t.id)) return false;
+      if (termNeedsAttention(t) || state.unreadTerms.has(String(t.id))) return false;
+    } else if (entry.kind === 'recent') {
+      const r = entry.item;
+      if ((curKind === 'recent' || curKind === 'structured') && state.sel.id === r.sessionId) return false;
+      if (liveRecord(r)) return false;
+    }
+    const ts = entryActivityTs(entry);
+    return ts > 0 && (now - ts) >= STALE_THRESHOLD_MS;
+  };
+  const freshEntries = [];
+  const staleEntries = [];
+  for (const entry of unifiedEntries) {
+    if (!fTerms.length && entryIsStale(entry)) staleEntries.push(entry);
+    else freshEntries.push(entry);
+  }
+  const renderStaleFolder = () => {
+    if (!staleEntries.length) return '';
+    const orderedStale = [...staleEntries].sort((a, b) => entryActivityTs(b) - entryActivityTs(a));
+    const staleOpen = !!state.sideStaleOpen;
+    return `<div class="sgrp-block" data-sgrp-id="_stale_old">
+      <div class="sgrp-hd" title="${staleDays}일 이상 미사용 세션 (설정에서 기간 변경 가능)">
+        <button type="button" class="ghost icon-btn sgrp-fold" data-stale-fold="1" aria-expanded="${staleOpen}" aria-label="장기 미사용 ${staleOpen ? '접기' : '펼치기'}">${staleOpen ? ICO.chevDown : ICO.chevRight}</button>
+        <span class="sgrp-name" data-stale-fold="1" style="cursor:pointer">장기 미사용</span>
+        <span class="srow-meta">${orderedStale.length}</span>
+      </div>
+      ${staleOpen ? `<div class="sgrp-body">${renderBranchRows('_stale', orderedStale, '_stale')}</div>` : ''}
+    </div>`;
+  };
+
   if (!recFolded) {
     if (!unifiedEntries.length && (!hasCustomGroups || filtering)) {
       recentRows = `<div class="srow-empty">${rf === 'live' ? '활성 대화 · 터미널 없음' : '최근 기록 없음'}</div>`;
@@ -1174,7 +1228,7 @@ function renderSide(refreshLists = true) {
       const pjGroups = new Map();
       const customBuckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
-      for (const entry of unifiedEntries) {
+      for (const entry of freshEntries) {
         const pj = projectForEntry(entry);
         if (showBranchFolders && assignedGroupForEntry(entry)?.hidden) continue;
         if (pj) {
@@ -1202,11 +1256,12 @@ function renderSide(refreshLists = true) {
         const orderedUngrouped = sortEntriesForBucket(ungrouped, '_ungrouped', sgData, recentMap);
         chunks.push(`<div class="sgrp-block" data-sgrp-id="_ungrouped"><div class="sgrp-lbl">${hasCustomGroups ? '미분류' : '일반 대화 · 터미널'}</div>${renderUngrouped(orderedUngrouped)}</div>`);
       }
+      if (staleEntries.length) chunks.push(renderStaleFolder());
       recentRows = chunks.join('');
     } else if (hasCustomGroups) {
       const buckets = new Map(sgData.groups.map((g) => [g.id, []]));
       const ungrouped = [];
-      for (const entry of unifiedEntries) {
+      for (const entry of freshEntries) {
         const cg = assignedGroupForEntry(entry);
         if (cg && buckets.has(cg.id)) buckets.get(cg.id).push(entry);
         else ungrouped.push(entry);
@@ -1232,10 +1287,11 @@ function renderSide(refreshLists = true) {
           ${ugFolded ? '' : `<div class="sgrp-body">${renderUngrouped(orderedUngrouped) || '<div class="srow-empty" style="padding-left:22px">미분류 세션 없음</div>'}</div>`}
         </div>`);
       }
+      if (staleEntries.length) chunks.push(renderStaleFolder());
       recentRows = chunks.join('');
     } else {
-      const orderedFlat = sortEntriesForBucket(unifiedEntries, '_ungrouped', sgData, recentMap);
-      recentRows = renderUngrouped(orderedFlat);
+      const orderedFlat = sortEntriesForBucket(freshEntries, '_ungrouped', sgData, recentMap);
+      recentRows = renderUngrouped(orderedFlat) + renderStaleFolder();
     }
     if (!recentRows && filtering) recentRows = '<div class="srow-empty">일치하는 세션이 없습니다.</div>';
     const hiddenGroupCount = sgData.groups.filter((g) => g.hidden).length;
@@ -1260,7 +1316,7 @@ function renderSide(refreshLists = true) {
         <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
       </span>
     </div>
-    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div><div class="side-status-chips" role="group" aria-label="세션 상태 빠른 필터">${sChip('', '전체')}${sChip('attention', '확인 필요', statusAttentionCnt)}${sChip('busy', '실행 중', statusBusyCnt)}${sChip('done', '완료', statusDoneCnt)}</div><div class="side-history">${recentRows}</div>`}
+    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div><div class="side-status-chips" role="group" aria-label="세션 상태 빠른 필터">${sChip('', '전체')}${sChip('attention', '확인 필요', statusAttentionCnt)}${sChip('busy', '실행 중', statusBusyCnt)}${sChip('done', '완료', statusDoneCnt)}${state.unreadTerms.size ? `<button type="button" class="side-status-chip" data-mark-all-seen="1" title="미확인 완료 표시를 모두 확인 처리">✓ 전체 확인 <span class="seg-cnt">${state.unreadTerms.size}</span></button>` : ''}</div><div class="side-history">${recentRows}</div>`}
   </div>`;
 
   // Section 4: Autonomous Research (collapsible; only when active)
@@ -1594,6 +1650,24 @@ $('#side')?.addEventListener('click', async (e) => {
     state.termFilter = tfBtn.dataset.tfilt;
     renderSide();
     if (state.sel.kind === 'terms') paintTermsBody();
+    return;
+  }
+  const staleFoldBtn = e.target.closest('[data-stale-fold]');
+  if (staleFoldBtn) {
+    e.stopPropagation();
+    state.sideStaleOpen = !state.sideStaleOpen;
+    renderSide();
+    return;
+  }
+  const markAllBtn = e.target.closest('[data-mark-all-seen]');
+  if (markAllBtn) {
+    e.stopPropagation();
+    const count = state.unreadTerms.size;
+    state.unreadTerms.clear();
+    updateDocTitle();
+    renderSide();
+    void api('/api/term/seen', { method: 'POST', body: { all: true, at: Date.now() } }).catch(() => {});
+    if (count) toast(`미확인 완료 ${count}건을 모두 확인 처리했습니다.`);
     return;
   }
   const sfBtn = e.target.closest('[data-sfilt]');
