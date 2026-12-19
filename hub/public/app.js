@@ -145,10 +145,13 @@ function viewSearch() {
   const gen = viewGen;
   const S = state.search;
   setBar(`<h2 style="flex:none">${ICO.search} 전체 검색</h2><input id="sq" class="btn-sm search-query" aria-label="전체 대화 검색어" type="search" value="${esc(S.q)}" placeholder="검색어 (공백 = AND)"><button class="primary btn-sm" id="sGo">검색</button>`);
-  const advanced = Number(!!S.cwd) + Number(!!S.auto);
+  const advanced = Number(!!S.cwd) + Number(!!S.auto) + Number(!!S.code) + Number(!!S.regex) + Number(!!S.days);
   const filterBar = `<div class="subtoolbar search-tools">
     <div class="filters">
       <select id="sRole" class="btn-sm" aria-label="화자 필터"><option value="all">전체</option><option value="user">내 입력</option><option value="assistant">에이전트 답변·명령</option></select>
+      <select id="sDays" class="btn-sm" aria-label="기간 필터"><option value="">기간 전체</option><option value="1">24시간</option><option value="7">최근 7일</option><option value="30">최근 30일</option></select>
+      <label><input type="checkbox" id="sCode" ${S.code ? 'checked' : ''}> 코드만</label>
+      <label><input type="checkbox" id="sRegex" ${S.regex ? 'checked' : ''}> 정규식</label>
       <label><input type="checkbox" id="sScreens" ${S.screens ? 'checked' : ''}> 열린 창 화면</label>
     </div>
     <details class="search-extra" ${S.details ? 'open' : ''}><summary>상세 조건 <span>${advanced || ''}</span></summary>
@@ -165,12 +168,16 @@ function viewSearch() {
   </div>`;
   $('#view').innerHTML = `${filterBar}<div id="searchBody" class="results">${S.q ? '검색 중…' : '<div class="empty" style="padding:12px 0">검색 예시 · 빌드 오류</div>'}</div>`;
   $('#sRole').value = S.role;
+  $('#sDays').value = S.days || '';
   const go = () => {
     S.details = $('.search-extra').open;
-    Object.assign(S, { q: $('#sq').value.trim(), role: $('#sRole').value, cwd: $('#sCwd').value.trim(), screens: $('#sScreens').checked, auto: $('#sAuto').checked });
+    Object.assign(S, { q: $('#sq').value.trim(), role: $('#sRole').value, days: $('#sDays').value, code: $('#sCode').checked, regex: $('#sRegex').checked, cwd: $('#sCwd').value.trim(), screens: $('#sScreens').checked, auto: $('#sAuto').checked });
     select({ kind: 'search' });
   };
   const scope = [S.role === 'user' ? '내 입력' : S.role === 'assistant' ? '에이전트 답변·명령' : '모든 화자',
+    S.days ? `최근 ${S.days}일` : '전체 기간',
+    ...(S.code ? ['코드 블록만'] : []),
+    ...(S.regex ? ['정규식'] : []),
     S.cwd || '모든 폴더', S.screens ? '열린 창 포함' : '대화만', S.auto ? '자동 실행 포함' : '자동 실행 제외'];
   $('#searchScope').textContent = scope.join(' · ');
   const body = $('#searchBody');
@@ -181,6 +188,9 @@ function viewSearch() {
   };
   $('#resetSearch').onclick = () => {
     $('#sRole').value = 'all';
+    $('#sDays').value = '';
+    $('#sCode').checked = false;
+    $('#sRegex').checked = false;
     $('#sCwd').value = '';
     $('#sAuto').checked = false;
     $('#sScreens').checked = true;
@@ -189,7 +199,7 @@ function viewSearch() {
   };
   $('#sGo').onclick = go;
   $('#sq').onkeydown = $('#sCwd').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) go(); };
-  $('#sRole').onchange = $('#sScreens').onchange = $('#sAuto').onchange = e => {
+  $('#sRole').onchange = $('#sDays').onchange = $('#sCode').onchange = $('#sRegex').onchange = $('#sScreens').onchange = $('#sAuto').onchange = e => {
     const id = e.target.id;
     go();
     requestAnimationFrame(() => document.getElementById(id)?.focus({ preventScroll: true }));
@@ -198,6 +208,9 @@ function viewSearch() {
   if (!S.q) { setTimeout(() => $('#sq')?.focus(), 0); return; }
 
   const params = new URLSearchParams({ q: S.q, role: S.role, cwd: S.cwd, auto: S.auto ? '1' : '0', screens: S.screens ? '1' : '0' });
+  if (S.code) params.set('code', '1');
+  if (S.regex) params.set('regex', '1');
+  if (S.days && Number(S.days) > 0) params.set('since', String(Date.now() - Number(S.days) * 86400_000));
   const back = state.sel.restoreScroll && S.lastQuery === String(params) && S.result;
   (back ? Promise.resolve(back) : api('/api/search?' + params, { requireOk: true })).then((d) => {
     if (gen !== viewGen) return;
@@ -566,6 +579,8 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
       { icon: ICO.share || ICO.branch || ICO.settings, title: '세션 공유 · 스냅샷 / Secret Gist / E2EE 릴레이', sub: '인바운드 노출 없는 안전한 공유 링크 및 HTML 내보내기', keys: 'share export snapshot gist relay e2ee 공유 내보내기 스냅샷 릴레이 링크', run: () => window.openSessionShareDrawer?.() },
       { icon: ICO.bolt || ICO.branch || ICO.settings, title: '자동화 · 세션 체인 / 플레이북 / 외부 트리거', sub: '후속 세션 자동 기동 · SKILL.md 자산화 · HMAC 웹훅', keys: 'chain playbook skill trigger webhook 자동화 체인 플레이북 스킬 트리거 웹훅', run: () => window.openAutomationDrawer?.() },
+      { icon: ICO.columns || ICO.chat || ICO.settings, title: '멀티 세션 동시 전송 · 나란히 비교', sub: 'Claude · Codex · AGY 동시 질의 후 결과 비교·채택', keys: 'compare broadcast multi agent 비교 동시전송 멀티에이전트', run: () => window.openCompareDrawer?.() },
+      { icon: ICO.download || ICO.settings, title: '설정 백업 · PC 간 마이그레이션', sub: 'UI 설정·그룹·스니펫·플레이북 JSON 내보내기/가져오기', keys: 'backup export import migrate 백업 내보내기 가져오기 마이그레이션', run: () => window.openSettingsBackupDrawer?.() },
       { icon: ICO.branch || ICO.settings, title: '현재 대화 모델 · 에이전트 전환 / 분기', sub: '같은 맥락으로 Claude · Codex · AGY 전환', keys: 'switch model agent branch 전환 모델 에이전트 분기', run: () => {
         const sid = typeof currentSessionId === 'function' ? currentSessionId() : '';
         const t = state.sel?.kind === 'term' ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id)) : null;

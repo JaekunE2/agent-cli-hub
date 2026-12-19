@@ -1155,7 +1155,7 @@ function viewTerm() {
   const runtimeTitle = [t?.account?.label, modelInfo].filter(Boolean).join(' · ');
   setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
-    <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
+    <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}${t?.tokenCost?.label ? `<span class="badge session-cost" title="${esc(t.tokenCost.detail || '')}">${esc(t.tokenCost.label)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
     `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));

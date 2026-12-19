@@ -18,6 +18,21 @@ if (!window.QUICK_TUNNEL && TOKEN && !hubCookieReady) {
     .then((r) => { if (r.ok) hubCookieReady = true; })
     .catch(() => {});
 }
+const _loadedScripts = new Map();
+window.hubLoadScript = (src) => {
+  if (!src) return Promise.reject(new Error('invalid script src'));
+  if (_loadedScripts.has(src)) return _loadedScripts.get(src);
+  const p = new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.async = true;
+    el.onload = () => resolve(true);
+    el.onerror = () => { _loadedScripts.delete(src); reject(new Error(`failed to load ${src}`)); };
+    document.head.appendChild(el);
+  });
+  _loadedScripts.set(src, p);
+  return p;
+};
 
 // Keep --app-h locked to the exact visible mobile viewport (handles Android Chrome PWA, iOS Safari & soft keyboard).
 (() => {

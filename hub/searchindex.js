@@ -747,13 +747,31 @@ class SearchIndex {
       .map((d) => ({ sessionId: d.id, agent: d.agent || 'claude', cwd: d.cwd, title: d.title, firstPrompt: d.firstPrompt, mtime: d.mtime, lastUserAt: d.lastUserAt || 0, auto: !!d.auto }));
   }
 
-  search(q, { role = 'all', limitSessions = 60, perSession = 6, session = '', after = -1, includeAuto = false, cwd = '', agent = '', hidden = new Set() } = {}) {
-    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length) return [];
+  search(q, { role = 'all', limitSessions = 60, perSession = 6, session = '', after = -1, includeAuto = false, cwd = '', agent = '', hidden = new Set(), since = 0, until = 0, codeOnly = false, regex = false } = {}) {
+    const rawQ = String(q || '').trim();
+    if (!rawQ) return [];
+    let regexObj = null;
+    if (regex) {
+      if (rawQ.length > 120) {
+        const err = new Error('정규식 길이는 120자 이하여야 합니다.');
+        err.code = 'INVALID_REGEX';
+        throw err;
+      }
+      try {
+        regexObj = new RegExp(rawQ, 'i');
+      } catch (cause) {
+        const err = new Error('정규식 문법이 올바르지 않습니다.');
+        err.code = 'INVALID_REGEX';
+        err.cause = cause;
+        throw err;
+      }
+    }
+    const terms = regex ? [] : rawQ.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!regex && !terms.length) return [];
     const results = [];
     const cwdLow = cwd.toLowerCase();
     // A query that looks like a session id (or its prefix) finds that session itself.
-    const idTerms = terms.filter((t) => /^[0-9a-f][0-9a-f-]{5,35}$/.test(t));
+    const idTerms = !regex ? terms.filter((t) => /^[0-9a-f][0-9a-f-]{5,35}$/.test(t)) : [];
     const idHits = [];
     if (idTerms.length && !session) {
       for (const d of this.docs.values()) {
@@ -763,10 +781,13 @@ class SearchIndex {
         }
       }
     }
+    const minTs = Number(since) > 0 ? Number(since) : 0;
+    const maxTs = Number(until) > 0 ? Number(until) : 0;
     for (const d of this.docs.values()) {
       if ((session && d.id !== session) || hidden.has(d.id) || (d.auto && !includeAuto)) continue;
       if (agent && (d.agent || 'claude') !== agent) continue;
       if (cwdLow && !(d.cwd || '').toLowerCase().includes(cwdLow)) continue;
+      if (minTs && (d.mtime || 0) < minTs) continue;
       const meta = `${d.title || ''} ${d.cwd || ''}`.toLowerCase();
       const hits = [];
       let total = 0;
@@ -774,12 +795,20 @@ class SearchIndex {
         const m = d.msgs[i];
         if (role === 'user' && m.role !== 'user') continue;
         if (role === 'assistant' && m.role !== 'assistant') continue;
+        const msgTs = Number(m.ts || d.mtime || 0);
+        if (minTs && msgTs < minTs) continue;
+        if (maxTs && msgTs > maxTs) continue;
+        if (codeOnly && !String(m.text || '').includes('```')) continue;
         const low = m.text.toLowerCase();
-        // every term must appear in the message, or in the session title/folder
-        if (!terms.every((t) => low.includes(t) || meta.includes(t))) continue;
-        if (!terms.some((t) => low.includes(t))) continue;
+        if (regexObj) {
+          if (!regexObj.test(m.text)) continue;
+        } else {
+          // every term must appear in the message, or in the session title/folder
+          if (!terms.every((t) => low.includes(t) || meta.includes(t))) continue;
+          if (!terms.some((t) => low.includes(t))) continue;
+        }
         total++;
-        if (i > after && hits.length < perSession) hits.push({ i, role: m.role, ts: m.ts, snippet: snippet(m.text, low, terms) });
+        if (i > after && hits.length < perSession) hits.push({ i, role: m.role, ts: m.ts, snippet: snippet(m.text, low, terms, regexObj) });
       }
       if (total) results.push({ sessionId: d.id, agent: d.agent || 'claude', auto: !!d.auto, title: d.title, firstPrompt: d.firstPrompt, cwd: d.cwd, mtime: d.mtime, total, hits });
     }
@@ -789,9 +818,14 @@ class SearchIndex {
   }
 }
 
-function snippet(text, low, terms) {
+function snippet(text, low, terms, regexObj = null) {
   let pos = -1;
-  for (const t of terms) { const p = low.indexOf(t); if (p >= 0 && (pos < 0 || p < pos)) pos = p; }
+  if (regexObj) {
+    const m = regexObj.exec(text);
+    if (m) pos = m.index;
+  } else {
+    for (const t of terms) { const p = low.indexOf(t); if (p >= 0 && (pos < 0 || p < pos)) pos = p; }
+  }
   const a = Math.max(0, pos - 90), b = Math.min(text.length, pos + 190);
   return (a > 0 ? '…' : '') + text.slice(a, b).replace(/\s+/g, ' ') + (b < text.length ? '…' : '');
 }

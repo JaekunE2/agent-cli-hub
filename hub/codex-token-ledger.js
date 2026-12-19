@@ -3,7 +3,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const CA = require('./codex-accounts');
-const { rolloutRoots, retryFileOp, readState, saveState, restoreWeeklyObservations, stateSignature } = require('./codex-token-storage');
+const { rolloutRoots, retryFileOp, readState, saveState, restoreWeeklyObservations, stateSignature, SHARD_THRESHOLD } = require('./codex-token-storage');
 const { reportTokens } = require('./codex-token-report');
 const { watchRollouts } = require('./codex-token-watcher');
 const { restoreEndedUsage } = require('./codex-token-recovery');
@@ -39,7 +39,8 @@ async function watchCodexTokens({ usageDir, getUsage, onError = console.error, f
     const restore = (async () => {
       const observations = await restoreWeeklyObservations(state);
       const ended = await restoreEndedUsage(state, roots);
-      if (observations || ended) await saveState(file, state);
+      const needsShard = state.sharded !== true && Object.keys(state.events || {}).length > SHARD_THRESHOLD;
+      if (observations || ended || needsShard) await saveState(file, state);
     })().catch(onError);
     const stop = watchRollouts({ roots, state, file, getUsage, onError, ready: restore });
     return async () => { try { await stop(); } finally { await unlock(); } };

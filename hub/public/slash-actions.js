@@ -203,6 +203,29 @@ function openSlashNotice(text) {
   };
 }
 
+function expandSnippetVars(template, ctx = {}) {
+  const cwd = String(ctx.cwd || '');
+  const folder = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd : '';
+  const map = {
+    date: new Date().toISOString().slice(0, 10),
+    cwd,
+    folder,
+    agent: String(ctx.agent || ''),
+    session: String(ctx.session || ''),
+    ...(ctx.vars && typeof ctx.vars === 'object' ? ctx.vars : {}),
+  };
+  return String(template || '').replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (m, k) => (
+    Object.prototype.hasOwnProperty.call(map, k) && map[k] !== '' ? String(map[k]) : m
+  ));
+}
+if (typeof window !== 'undefined') window.expandSnippetVars = expandSnippetVars;
+
+const SNIPPET_STARTERS = [
+  { name: '코드리뷰', title: '버그·보안·회귀 점검', prompt: '[{{date}}] {{folder}} 변경 사항을 리뷰해 주세요.\n1) 버그·회귀 위험 2) 보안·데이터 유실 위험 3) 누락된 테스트 4) 간단한 요약' },
+  { name: '테스트커밋', title: '검증 후 커밋·푸시', prompt: '{{folder}}의 수정 사항에 대해 구문 검사 및 관련 테스트를 실행해 통과 확인 후 커밋·푸시해 주세요.' },
+  { name: '버그분석', title: '원인 분석 후 최소 수정', prompt: '{{folder}}에서 발생하는 오류의 근본 원인을 재현·분석하고 최소 범위로 수정한 뒤 테스트로 검증해 주세요.' },
+];
+
 async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillPrompt = '') {
   const drawer = openDrawer({
     title: '사용자 / 프롬프트 스니펫',
@@ -214,7 +237,11 @@ async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillP
         <input name="title" maxlength="80" placeholder="짧은 설명 (선택)" style="flex:1">
       </div>
       <textarea name="prompt" rows="3" maxlength="8000" placeholder="불러올 프롬프트 내용을 입력하세요" required>${esc(prefillPrompt.slice(0, 8000))}</textarea>
-      <div class="row" style="justify-content:flex-end">
+      <div class="ums" style="margin:0">변수 지원: <code>{{date}}</code> <code>{{cwd}}</code> <code>{{folder}}</code> <code>{{agent}}</code> <code>{{session}}</code></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between">
+        <div class="row" style="gap:4px;flex-wrap:wrap">
+          ${SNIPPET_STARTERS.map((st, idx) => `<button type="button" class="ghost btn-sm" data-sn-starter="${idx}">${esc(st.name)}</button>`).join('')}
+        </div>
         <button type="submit" class="primary btn-sm">스니펫 저장</button>
       </div>
     </form>
@@ -222,6 +249,16 @@ async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillP
   });
   const form = $('[data-sn-form]', drawer);
   const listEl = $('[data-sn-list]', drawer);
+  const currentCtx = () => {
+    const t = typeof state !== 'undefined' && state?.sel?.kind === 'term'
+      ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id))
+      : null;
+    return {
+      cwd: t?.cwd || '',
+      agent: t?.agent || '',
+      session: t ? (typeof termLabel === 'function' ? termLabel(t) : t.title || t.id) : '',
+    };
+  };
   let current = [];
   const renderList = (snippets = []) => {
     current = snippets;
@@ -244,6 +281,16 @@ async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillP
     renderList(r.snippets || []);
   };
   await reload();
+  form.onclick = (e) => {
+    const btn = e.target.closest('[data-sn-starter]');
+    if (!btn) return;
+    const st = SNIPPET_STARTERS[Number(btn.dataset.snStarter)];
+    if (!st) return;
+    form.elements.name.value = st.name;
+    form.elements.title.value = st.title;
+    form.elements.prompt.value = st.prompt;
+    form.elements.prompt.focus();
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
@@ -263,7 +310,7 @@ async function openSlashSnippetsDrawer(prefillName = '', insert = null, prefillP
     const entry = name && current.find(item => item.name === name);
     if (entry && insert) {
       drawer.close();
-      insert(entry.prompt);
+      insert(expandSnippetVars(entry.prompt, currentCtx()));
       return;
     }
     const del = e.target.closest('[data-sn-del]')?.dataset.snDel;

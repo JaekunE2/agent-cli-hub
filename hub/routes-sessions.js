@@ -1859,6 +1859,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           item.status !== 'busy' && !item.needsInput && !item.startupBlock && !interrupted
           && Number(item.lastInputAt || 0) > 0 && doneAt > Number(item.lastInputAt || 0) && doneAt > seenAt
         );
+        if (item.sessionId) {
+          const doc = index.get(item.sessionId);
+          if (doc?.tokens?.total > 0) {
+            item.tokenCost = require('./session-cost').summarizeSessionTokens(item.agent, doc.tokens);
+          }
+        }
         const c = subCache.get(String(item.id));
         if (c && nowMs - c.at < 2500) {
           if (c.val) item.subagents = c.val;
@@ -3199,7 +3205,19 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const q = (url.searchParams.get('q') || '').trim();
       if (!q) { send(res, 200, { sessions: [], screens: [] }); return true; }
       const t0 = Date.now();
-      const opts = { role: url.searchParams.get('role') || 'all', includeAuto: url.searchParams.get('auto') === '1', cwd: url.searchParams.get('cwd') || '', agent: url.searchParams.get('agent') || '', hidden: projects.hidden() };
+      const sinceRaw = Number(url.searchParams.get('since') || 0);
+      const untilRaw = Number(url.searchParams.get('until') || 0);
+      const opts = {
+        role: url.searchParams.get('role') || 'all',
+        includeAuto: url.searchParams.get('auto') === '1',
+        cwd: url.searchParams.get('cwd') || '',
+        agent: url.searchParams.get('agent') || '',
+        since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0,
+        until: Number.isFinite(untilRaw) && untilRaw > 0 ? untilRaw : 0,
+        codeOnly: url.searchParams.get('code') === '1',
+        regex: url.searchParams.get('regex') === '1',
+        hidden: projects.hidden(),
+      };
       const session = url.searchParams.get('session');
       if (session) {
         const after = Number(url.searchParams.get('after'));
@@ -3209,7 +3227,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         }
         Object.assign(opts, { session, after, perSession: 20 });
       }
-      const sessions = index.search(q, opts).map((s) => {
+      let rawSessions;
+      try {
+        rawSessions = index.search(q, opts);
+      } catch (err) {
+        if (err?.code === 'INVALID_REGEX') { send(res, 400, { error: err.message }); return true; }
+        throw err;
+      }
+      const sessions = rawSessions.map((s) => {
         const branch = conversationBranches.branchMetaFor({ sessionId: s.sessionId, lookupTitleFn: (id) => sessionDisplayTitle(id, index.get(id)) });
         return { ...s, title: conversationBranches.getTitle(s.sessionId) || branch?.branchTitle || conversationBranches.baseTitle(s.sessionId, s.title), ...(branch ? { branch } : {}) };
       });

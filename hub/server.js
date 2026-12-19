@@ -879,7 +879,7 @@ const STATIC = {
   '/project-board.js': 'public/project-board.js', '/project-task-form.js': 'public/project-task-form.js', '/project-flow.js': 'public/project-flow.js',
   '/project-time-rows.js': 'public/project-time-rows.js', '/project-timeline.js': 'public/project-timeline.js',
   '/project-time-totals.js': 'public/project-time-totals.js',
-  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/automation-ui.js': 'public/automation-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
+  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/automation-ui.js': 'public/automation-ui.js', '/compare-ui.js': 'public/compare-ui.js', '/backup-ui.js': 'public/backup-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
   '/chbook-rows.js': 'public/chbook-rows.js',
@@ -927,19 +927,32 @@ function etagMatches(header, etag) {
 function isCompressibleMime(mime) {
   return /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i.test(String(mime || ''));
 }
+const STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+let staticCacheBytes = 0;
 function cachedStaticAsset(key, buf, compressible) {
   let entry = STATIC_CACHE.get(key);
-  if (!entry) {
-    const etag = `W/"${crypto.createHash('sha1').update(buf).digest('base64url').slice(0, 16)}"`;
-    let gz = null;
-    if (compressible && buf.length >= GZIP_MIN_BYTES) {
-      const zipped = zlib.gzipSync(buf, { level: 4 });
-      if (zipped.length < buf.length) gz = zipped;
-    }
-    entry = { etag, buf, gz };
-    if (STATIC_CACHE.size >= 300) STATIC_CACHE.delete(STATIC_CACHE.keys().next().value);
+  if (entry) {
+    // Refresh LRU position
+    STATIC_CACHE.delete(key);
     STATIC_CACHE.set(key, entry);
+    return entry;
   }
+  const etag = `W/"${crypto.createHash('sha1').update(buf).digest('base64url').slice(0, 16)}"`;
+  let gz = null;
+  if (compressible && buf.length >= GZIP_MIN_BYTES) {
+    const zipped = zlib.gzipSync(buf, { level: 4 });
+    if (zipped.length < buf.length) gz = zipped;
+  }
+  const bytes = buf.length + (gz ? gz.length : 0);
+  entry = { etag, buf, gz, bytes };
+  while (STATIC_CACHE.size > 0 && (STATIC_CACHE.size >= 300 || staticCacheBytes + bytes > STATIC_CACHE_MAX_BYTES)) {
+    const oldestKey = STATIC_CACHE.keys().next().value;
+    const oldest = STATIC_CACHE.get(oldestKey);
+    STATIC_CACHE.delete(oldestKey);
+    staticCacheBytes = Math.max(0, staticCacheBytes - (oldest?.bytes || 0));
+  }
+  STATIC_CACHE.set(key, entry);
+  staticCacheBytes += bytes;
   return entry;
 }
 
@@ -1067,7 +1080,20 @@ function buildUiBundle(kind, version) {
     }
     parts.push(kind === 'js' ? `/* ${route} */\n${src}\n;` : `/* ${route} */\n${src}`);
   }
-  const buf = Buffer.from(parts.join('\n'));
+  let joined = parts.join('\n');
+  try {
+    const esbuild = require('esbuild');
+    const transformed = esbuild.transformSync(joined, {
+      loader: kind,
+      minify: true,
+      target: 'es2020',
+      legalComments: 'none',
+    });
+    if (transformed?.code && transformed.code.length < joined.length) joined = transformed.code;
+  } catch (err) {
+    logServerError(`bundle-minify:${kind}`, err);
+  }
+  const buf = Buffer.from(joined);
   return cachedStaticAsset(cacheKey, buf, true);
 }
 function rewriteIndexWithBundles(html, version) {
@@ -1280,6 +1306,21 @@ async function handleRequest(req, res) {
     }
     return send(res, 200, { ok: true, cookie: hasValidSessionCookie(req) || (!isGuest(req) && (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN)) });
   }
+  if (p === '/api/system/memory' && req.method === 'GET') {
+    const mem = process.memoryUsage();
+    const mb = (n) => Math.round((n / (1024 * 1024)) * 10) / 10;
+    const liveTerms = [...(hub.terms?.values?.() || [])].filter((t) => t && t.exited === null).length;
+    return send(res, 200, {
+      ok: true,
+      rssMB: mb(mem.rss),
+      heapUsedMB: mb(mem.heapUsed),
+      heapTotalMB: mb(mem.heapTotal),
+      staticCacheEntries: STATIC_CACHE.size,
+      staticCacheMB: mb(staticCacheBytes),
+      indexedDocs: index.docs?.size || 0,
+      liveTerms,
+    });
+  }
   if (p === '/api/system/storage' && req.method === 'GET') {
     const targets = [
       { id: 'uploads', dir: path.join(__dirname, 'uploads') },
@@ -1372,6 +1413,13 @@ async function handleRequest(req, res) {
         sessionDisplayTitle, transcript: sessionRoutes.transcript, send, body, authed,
       });
       if (await hub._shareRoutes.handle(p, url, req, res)) return;
+    }
+    if (p.startsWith('/api/system/backup/')) {
+      hub._backupRoutes ||= require('./routes-backup').createBackupRoutes({
+        hub, baseDir: __dirname, send, body, authed,
+        local: (r) => require('./schedule-api-input').localAccess(r),
+      });
+      if (await hub._backupRoutes.handle(p, url, req, res)) return;
     }
     if ((p.startsWith('/api/chains') || p.startsWith('/api/playbook/') || p.startsWith('/api/triggers/'))
       && await getAutomationRoutes().handle(p, url, req, res)) return;
