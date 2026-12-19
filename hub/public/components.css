@@ -2518,3 +2518,43 @@ html:not([data-motion=standard]) :is(.term-live-pill.busy,[data-chat-conn],.nt-t
 .v-quality [data-result] { border-top:1px solid var(--line); }
 .v-quality li, [data-skill-report] li { margin-block:6px; line-height:1.55; overflow-wrap:anywhere; }
 .v-quality ul { padding-inline-start:20px; }
+
+/* ---------- UX enhancements: Clean Chat, Message Pins, Turn Proof Pills, Plan Checklist ---------- */
+.chat-clean-mode .msg.tool,
+.chat-clean-mode .toolgrp,
+.chat-clean-mode .tool-group { display: none !important; }
+.chat-ux-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  background: var(--bg2, var(--surface, rgba(20, 24, 34, 0.92)));
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-size: 12px;
+}
+.msg-pinned {
+  outline: 1px solid var(--acc, #5b8cff);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+.turn-proof-pill {
+  font-size: 11px;
+  padding: 1px 6px;
+}
+.plan-check-card {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: var(--bg2, rgba(255, 255, 255, 0.03));
+  font-size: 12.5px;
+}
+.plan-check-card summary { cursor: pointer; font-weight: 600; }
+.plan-check-list { display: flex; flex-direction: column; gap: 5px; margin: 8px 0; }
+.plan-check-item { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
+.plan-check-acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }

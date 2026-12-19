@@ -1495,6 +1495,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       let toolBuf = [];
       let turnToolCount = 0;
       let turnHasEdits = false;
+      let turnEditedFiles = new Set();
+      let turnTestStatus = '';
+      const CLEAN_CHAT_KEY = 'ach.cleanChatMode';
+      const PINS_KEY = 'ach.pinnedMsgs.v1';
+      const readCleanMode = () => { try { return localStorage.getItem(CLEAN_CHAT_KEY) === '1'; } catch { return false; } };
+      const readAllPins = () => { try { const p = JSON.parse(localStorage.getItem(PINS_KEY) || '{}'); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
+      const getPins = () => { const all = readAllPins(); return Array.isArray(all[curSid]) ? all[curSid] : []; };
+      const savePins = (arr) => { try { const all = readAllPins(); all[curSid] = [...new Set(arr)].sort((a, b) => a - b).slice(-30); localStorage.setItem(PINS_KEY, JSON.stringify(all)); } catch {} };
+      const pinSet = new Set(getPins());
+      const cleanModeOn = readCleanMode();
+      v.classList.toggle('chat-clean-mode', cleanModeOn);
       let lastUserTs = 0;
       let unreadInserted = false;
       const branchChipsHTML = (gi) => {
@@ -1505,7 +1516,20 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const flushTools = () => {
         if (!toolBuf.length) return;
         turnToolCount += toolBuf.length;
-        if (toolBuf.some((x) => /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || '')))) turnHasEdits = true;
+        if (toolBuf.some((x) => /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || '')))) {
+          turnHasEdits = true;
+          for (const x of toolBuf) {
+            const fm = /(?:[A-Za-z]:\\|\/)?(?:[\w.-]+[\\/])*([\w.-]+\.(?:js|cjs|mjs|ts|tsx|jsx|css|html|json|py|md|yml|yaml|toml))\b/.exec(String(x.m.text || ''));
+            if (fm && /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || ''))) turnEditedFiles.add(fm[1]);
+          }
+        }
+        for (const x of toolBuf) {
+          const tStr = String(x.m.text || '');
+          if (/\b(?:node\s+--test|npm\s+test|pytest|cargo\s+test|go\s+test)\b/i.test(tStr)) {
+            if (/\b(?:fail\s+[1-9]|[1-9]\d*\s+failing|AssertionError|exit code [1-9])\b/i.test(tStr)) turnTestStatus = 'fail';
+            else if (/\b(?:pass|0 failed|ok)\b/i.test(tStr) && turnTestStatus !== 'fail') turnTestStatus = 'pass';
+          }
+        }
         const tgKey = String(toolBuf[0].gi);
         const isOpen = openToolIds.has(tgKey);
         const toolBranches = toolBuf.map((x) => branchChipsHTML(x.gi)).filter(Boolean).join('');
@@ -1580,6 +1604,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const quoteBtn = `<button class="ghost icon-btn btn-sm" data-quote-mi="${k}" aria-label="이 메시지 참조" title="이 메시지 참조">${ICO.reply}</button>`;
         const forkBtn = `<button class="ghost icon-btn btn-sm" data-fork-mi="${k}" aria-label="이 지점에서 분기 만들기" title="이 지점에서 분기 만들기">${ICO.branch}</button>`;
         const editBtn = m.role === 'user' ? `<button class="ghost icon-btn btn-sm" data-edit-mi="${k}" aria-label="이 메시지 수정" title="이 메시지 수정 · 재실행">${ICO.edit}</button>` : '';
+        const isPinned = pinSet.has(gi);
+        const pinBtn = `<button class="ghost icon-btn btn-sm" data-pin-gi="${gi}" aria-pressed="${isPinned}" aria-label="${isPinned ? '핀 해제' : '메시지 핀 고정'}" title="${isPinned ? '핀 해제' : '메시지 핀 고정'}">${isPinned ? '📍' : '📌'}</button>`;
         const editedBadge = m.edited ? `<span class="badge">수정됨</span>` : '';
         const branchOriginNote = gi === 0 && d.lineage?.parent
           ? `<div class="msg-branch-origin">${ICO.branch} <span>분기 시작 · 원본 #${d.lineage.parent.atIndex + 1}${d.lineage.parent.editedText ? ` · 요청: ${esc(String(d.lineage.parent.editedText).replace(/\s+/g, ' ').trim().slice(0, 80))}` : ''}</span></div>`
@@ -1594,11 +1620,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           resultRequest = rawTxt;
           turnToolCount = 0;
           turnHasEdits = false;
+          turnEditedFiles = new Set();
+          turnTestStatus = '';
           lastUserTs = dt && !Number.isNaN(dt.getTime()) ? dt.getTime() : 0;
           const reference = window.messageQuote.parse(rawTxt);
           const bodyHtml = (reference ? window.messageQuote.html(reference, `data-reference-index="${reference.index}"`) : '') +
             linkUrls(linkPaths(hl(reference?.rest ?? rawTxt, terms)));
-          parts.push(`<div class="msg user${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
+          parts.push(`<div class="msg user${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${pinBtn}${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
         } else {
           if (!unreadInserted && initialSeenGi >= 0 && gi > initialSeenGi) {
             unreadInserted = true;
@@ -1622,12 +1650,21 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           const work = chatWorkCardHTML(workResult, openWorkIds.has(workResult?.id));
           const details = work || usage ? `<div class="msg-details-strip">${work}${usage}</div>` : '';
           const elapsedMs = lastUserTs && dt && !Number.isNaN(dt.getTime()) ? Math.max(0, dt.getTime() - lastUserTs) : 0;
+          if (!turnTestStatus) {
+            if (/(?:SYNTAX OK|테스트 통과|pass(?:ed)?\s+\d+,\s*fail\s+0|\b0\s+fail(?:ed|ing)\b)/i.test(rawTxt)) turnTestStatus = 'pass';
+            else if (/(?:테스트 실패|exit code [1-9]|\b[1-9]\d*\s+fail(?:ed|ing)\b)/i.test(rawTxt)) turnTestStatus = 'fail';
+          }
           const turnFoot = window.HUB_UX?.buildTurnFooterHTML
-            ? window.HUB_UX.buildTurnFooterHTML({ elapsedMs, toolCount: turnToolCount, hasEdits: turnHasEdits, gi, ts: m.ts || '' })
+            ? window.HUB_UX.buildTurnFooterHTML({ elapsedMs, toolCount: turnToolCount, hasEdits: turnHasEdits, gi, ts: m.ts || '', editedFiles: [...turnEditedFiles], testStatus: turnTestStatus })
+            : '';
+          const planCard = k >= d.messages.length - 3 && window.HUB_UX?.buildPlanChecklistHTML
+            ? window.HUB_UX.buildPlanChecklistHTML(rawTxt, gi)
             : '';
           turnToolCount = 0;
           turnHasEdits = false;
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
+          turnEditedFiles = new Set();
+          turnTestStatus = '';
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
         }
         const nextTs = toMs(d.messages[k + 1]?.ts);
         emitDirectAfter(gi, nextTs);
@@ -1645,8 +1682,108 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         : '';
       const previousPreviews = new Map([...msgsHost.querySelectorAll('.msg.assistant[data-gi] > .msg-col > .chat-result-previews')]
         .map(group => [Number(group.closest('[data-gi]').dataset.gi), group]));
-      ChatFeed.patch(msgsHost, [lineageBanner, olderBanner, ...parts,
+      const pinnedArr = [...pinSet].sort((a, b) => a - b);
+      const uxTopbar = `<div class="chat-ux-topbar" data-chat-ux-topbar>
+        <button type="button" class="btn-sm${cleanModeOn ? ' primary' : ' ghost'}" data-chat-clean-toggle aria-pressed="${cleanModeOn}">핵심 대화만</button>
+        ${pinnedArr.length ? `<span class="ums" style="margin:0">핀 ${pinnedArr.length}:</span>${pinnedArr.map((pGi) => `<button type="button" class="ghost btn-sm" data-pin-jump="${pGi}" style="padding:1px 6px">#${pGi + 1}</button>`).join('')}<button type="button" class="btn-sm" data-pin-playbook="1" style="padding:1px 7px">핀→플레이북</button><button type="button" class="ghost btn-sm" data-pin-clear="1" style="padding:1px 6px">해제</button>` : ''}
+      </div>`;
+      ChatFeed.patch(msgsHost, [uxTopbar, lineageBanner, olderBanner, ...parts,
         !parts.length && '<div class="empty">메시지 없음</div>', more]);
+      const cleanBtn = $('[data-chat-clean-toggle]', msgsHost);
+      if (cleanBtn) {
+        cleanBtn.onclick = () => {
+          const next = !readCleanMode();
+          try { localStorage.setItem(CLEAN_CHAT_KEY, next ? '1' : '0'); } catch {}
+          v.classList.toggle('chat-clean-mode', next);
+          cleanBtn.classList.toggle('primary', next);
+          cleanBtn.classList.toggle('ghost', !next);
+          cleanBtn.setAttribute('aria-pressed', String(next));
+        };
+      }
+      for (const pb of msgsHost.querySelectorAll('[data-pin-gi]')) {
+        pb.onclick = () => {
+          const pGi = Number(pb.dataset.pinGi);
+          const cur = getPins();
+          const next = cur.includes(pGi) ? cur.filter((x) => x !== pGi) : [...cur, pGi];
+          savePins(next);
+          container._triggerPoll?.();
+        };
+      }
+      for (const jb of msgsHost.querySelectorAll('[data-pin-jump]')) {
+        jb.onclick = () => {
+          const el = msgsHost.querySelector(`[data-gi="${jb.dataset.pinJump}"]`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          else toast('해당 메시지는 현재 페이지 범위에 없습니다.');
+        };
+      }
+      const pinClear = $('[data-pin-clear]', msgsHost);
+      if (pinClear) pinClear.onclick = () => { savePins([]); container._triggerPoll?.(); };
+      const pinPlaybook = $('[data-pin-playbook]', msgsHost);
+      if (pinPlaybook) {
+        pinPlaybook.onclick = async () => {
+          const chosen = d.messages
+            .map((m, idx) => ({ role: m.role, text: m.text, gi: b + idx }))
+            .filter((m) => pinSet.has(m.gi));
+          if (!chosen.length) { toast('현재 화면에 표시된 핀 메시지가 없습니다.'); return; }
+          try {
+            const draft = await api('/api/playbook/draft', {
+              method: 'POST', requireOk: true,
+              body: { name: `pinned-${String(curSid || 'session').slice(0, 8)}`, messages: chosen },
+            });
+            const dlg = openDrawer({
+              title: '핀 메시지 → 플레이북 저장',
+              focus: true,
+              bodyHTML: `<div style="display:flex;flex-direction:column;gap:8px">
+                <input class="btn-sm" data-ppb-slug value="${esc(draft.slug || '')}" placeholder="영문 slug">
+                <textarea class="btn-sm" data-ppb-content rows="12" style="font-family:var(--mono);resize:vertical">${esc(draft.content || '')}</textarea>
+                <div class="row" style="justify-content:flex-end"><button type="button" class="primary btn-sm" data-ppb-save>Vault 스킬로 저장</button></div>
+              </div>`,
+            });
+            $('[data-ppb-save]', dlg).onclick = async () => {
+              const saved = await api('/api/playbook/save', {
+                method: 'POST', requireOk: true,
+                body: { slug: $('[data-ppb-slug]', dlg).value.trim(), content: $('[data-ppb-content]', dlg).value },
+              });
+              dlg.close();
+              toast(`플레이북 저장됨: ${saved.slug}/SKILL.md`);
+            };
+          } catch (err) { toast(err.message || '플레이북 추출 실패', 4000, 'danger'); }
+        };
+      }
+      for (const db of msgsHost.querySelectorAll('[data-turn-open-diff]')) {
+        db.onclick = () => {
+          if (typeof openCodeDrawer === 'function') openCodeDrawer();
+          else document.querySelector('#bar [data-dock-toggle="code"]')?.click();
+        };
+      }
+      const collectPlanText = (card) => {
+        const picked = [...card.querySelectorAll('[data-plan-idx]:checked')].map((el) => el.dataset.planText).filter(Boolean);
+        return picked.length ? `아래 선택된 계획 항목만 순서대로 진행해 주세요:\n${picked.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '';
+      };
+      for (const stBtn of msgsHost.querySelectorAll('[data-plan-stage]')) {
+        stBtn.onclick = () => {
+          const text = collectPlanText(stBtn.closest('[data-plan-card]'));
+          if (!text) { toast('1개 이상 항목을 선택하세요.'); return; }
+          if (typeof stageReviewInChat === 'function') stageReviewInChat(text, [], artifactChatTarget());
+          else { const ta = document.querySelector('[data-chat-prompt]'); if (ta) { ta.value = text; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); } }
+          toast('선택한 계획 항목을 입력창에 넣었습니다.');
+        };
+      }
+      for (const runBtn of msgsHost.querySelectorAll('[data-plan-run]')) {
+        runBtn.onclick = async () => {
+          const text = collectPlanText(runBtn.closest('[data-plan-card]'));
+          if (!text) { toast('1개 이상 항목을 선택하세요.'); return; }
+          const tid = tCur?.id || (state?.sel?.kind === 'term' ? state.sel.id : '');
+          if (!tid) { toast('실행 중인 터미널이 없습니다.'); return; }
+          if (!await confirmHubAction({ title: '선택한 계획 실행', target: `t:${tid}`, detail: text.slice(0, 300), action: '실행' })) return;
+          runBtn.disabled = true;
+          try {
+            await api('/api/term/send', { method: 'POST', requireOk: true, body: { id: String(tid), text, submit: true } });
+            toast('선택한 계획 항목을 전송했습니다.');
+          } catch (err) { toast(err.message || '전송 실패', 4000, 'danger'); }
+          finally { runBtn.disabled = false; }
+        };
+      }
       void window.HUB_UX?.hydrateTurnCheckpoints?.(msgsHost, d.cwd || tCur?.cwd || '', curSid);
       if (!jump && latestReply >= 0) {
         const reply = b + latestReply;

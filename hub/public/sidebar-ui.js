@@ -611,6 +611,9 @@ window.acknowledgeAttention = (item) => {
 
 function sideAttentionReason(term) {
   if (term.exited !== null || term.startupHandling || term.startupBlock === 'hooks-running') return '';
+  if (term.stallReason?.label && !['aborted', 'test_fail'].includes(term.stallReason.code)) {
+    return term.stallReason.label;
+  }
   if (term.responseKind === 'approval') return '승인 필요';
   if (term.responseKind === 'selection') return '선택 필요';
   if (term.startupBlock === 'login') return '로그인 필요';
@@ -877,7 +880,7 @@ function renderSide(refreshLists = true) {
   const attentionSection = (label, items) => items.length ? `<section class="ssec side-attention"><div class="ssec-hd">
     <span class="ssec-title">${label} <span class="badge lim">${items.length}</span></span></div>
     <div class="side-attention-list">${items.map(item => {
-      const canQuickApprove = item.reason === '승인 필요' && /^term:\d+$/.test(item.key || '');
+      const canQuickApprove = String(item.reason || '').startsWith('승인 필요') && /^term:\d+$/.test(item.key || '');
       const tid = canQuickApprove ? item.key.slice(5) : '';
       const quickBtns = canQuickApprove
         ? `<span class="row" style="gap:3px;flex-shrink:0"><button type="button" class="btn-sm primary" data-quick-approve="${esc(tid)}" data-quick-key="enter" title="승인 (Enter)" style="padding:2px 6px;font-size:11px">승인</button><button type="button" class="btn-sm" data-quick-approve="${esc(tid)}" data-quick-key="esc" title="거절/취소 (Esc)" style="padding:2px 6px;font-size:11px">거절</button></span>`
@@ -1006,7 +1009,8 @@ function renderSide(refreshLists = true) {
       const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
-        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
+        !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
         t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="서브에이전트 활동 바로 보기 (${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',

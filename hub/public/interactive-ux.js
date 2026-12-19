@@ -171,18 +171,63 @@ window.HUB_UX = (() => {
   }
 
   // ---------- #4 & #16 Turn Completion Summary Footer + Checkpoint Actions ----------
-  function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, hasEdits = false, gi = -1, ts = '' }) {
-    if (!toolCount && elapsedMs < 3000) return '';
+  function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, hasEdits = false, gi = -1, ts = '', editedFiles = null, testStatus = '' }) {
+    const fileList = Array.isArray(editedFiles) ? editedFiles.filter(Boolean) : [];
+    if (!toolCount && !fileList.length && !testStatus && elapsedMs < 3000) return '';
     const bits = [];
     if (elapsedMs >= 1000 && elapsedMs < 3600_000) {
       bits.push(`${(elapsedMs / 1000).toFixed(1)}초`);
     }
     if (toolCount > 0) bits.push(`도구 ${toolCount}건`);
-    if (!bits.length) return '';
+    const proof = [];
+    if (fileList.length > 0) {
+      proof.push(`<span class="badge turn-proof-pill" title="${safeEsc(fileList.slice(0, 10).join('\n'))}">파일 ${fileList.length}개 수정</span>`);
+    } else if (hasEdits) {
+      proof.push('<span class="badge turn-proof-pill">파일 수정됨</span>');
+    }
+    if (testStatus === 'pass') proof.push('<span class="badge ok turn-proof-pill">테스트 통과</span>');
+    else if (testStatus === 'fail') proof.push('<span class="badge warn turn-proof-pill">테스트 실패</span>');
+    const diffBtn = (hasEdits || fileList.length > 0)
+      ? '<button type="button" class="ghost btn-sm" data-turn-open-diff style="padding:1px 6px;font-size:11px">Diff</button>'
+      : '';
     return `<div class="turn-ux-foot" data-turn-gi="${gi}" data-turn-ts="${safeEsc(ts)}" data-turn-edits="${hasEdits ? '1' : '0'}">
-      <span class="turn-ux-meta">✓ 완료 · ${safeEsc(bits.join(' · '))}</span>
-      <span class="turn-ux-acts" data-turn-ck-host></span>
+      <span class="turn-ux-meta">✓ 완료${bits.length ? ` · ${safeEsc(bits.join(' · '))}` : ''}${proof.length ? ` ${proof.join(' ')}` : ''}</span>
+      <span class="turn-ux-acts" data-turn-ck-host>${diffBtn}</span>
     </div>`;
+  }
+
+  function extractPlanSteps(text) {
+    const raw = String(text || '');
+    if (!raw.trim()) return [];
+    const lines = raw.split(/\r?\n/);
+    const checkboxSteps = [];
+    const numberedSteps = [];
+    let inFence = false;
+    for (const line of lines) {
+      if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const cb = /^\s*[-*]\s+\[\s\]\s+(.{3,200})$/.exec(line);
+      if (cb) { checkboxSteps.push(cb[1].replace(/\*\*|`/g, '').trim()); continue; }
+      const num = /^\s*\d{1,2}[.)]\s+(.{4,200})$/.exec(line);
+      if (num) numberedSteps.push(num[1].replace(/\*\*|`/g, '').trim());
+    }
+    if (checkboxSteps.length >= 2) return checkboxSteps.slice(0, 12);
+    const hasPlanCue = /계획|단계|순서|진행|체크리스트|제안|\bplan\b|\bsteps?\b|\bproposal\b/i.test(raw);
+    if (hasPlanCue && numberedSteps.length >= 3) return numberedSteps.slice(0, 12);
+    return [];
+  }
+
+  function buildPlanChecklistHTML(text, gi = -1) {
+    const steps = extractPlanSteps(text);
+    if (!steps.length) return '';
+    return `<details class="plan-check-card" data-plan-card="${gi}">
+      <summary>계획 체크리스트 (${steps.length}단계) — 선택 항목만 실행</summary>
+      <div class="plan-check-list">${steps.map((s, idx) => `<label class="plan-check-item"><input type="checkbox" checked data-plan-idx="${idx}" data-plan-text="${safeEsc(s)}"><span>${safeEsc(s)}</span></label>`).join('')}</div>
+      <div class="plan-check-acts">
+        <button type="button" class="btn-sm" data-plan-stage="${gi}">선택 항목 입력창에 넣기</button>
+        <button type="button" class="primary btn-sm" data-plan-run="${gi}">선택 항목 바로 실행</button>
+      </div>
+    </details>`;
   }
 
   async function getGitReviewCached(cwd, force = false) {
@@ -1317,6 +1362,8 @@ window.HUB_UX = (() => {
     buildToolGroupSummaryHTML,
     openToolFile,
     buildTurnFooterHTML,
+    extractPlanSteps,
+    buildPlanChecklistHTML,
     hydrateTurnCheckpoints,
     invalidateGit: (cwd) => gitCache.delete(String(cwd).toLowerCase()),
     syncQuestionRail,

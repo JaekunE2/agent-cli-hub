@@ -1865,6 +1865,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             item.tokenCost = require('./session-cost').summarizeSessionTokens(item.agent, doc.tokens);
           }
         }
+        const liveTerm = hub.terms.get(String(item.id));
+        const stall = require('./stall-reason').classifyStallReason(
+          { ...item, startupHandling: liveTerm?.startupHandling },
+          liveTerm?.buf ? String(liveTerm.buf).slice(-1400) : '',
+        );
+        if (stall) item.stallReason = stall;
         const c = subCache.get(String(item.id));
         if (c && nowMs - c.at < 2500) {
           if (c.val) item.subagents = c.val;
