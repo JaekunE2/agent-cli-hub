@@ -107,9 +107,9 @@ function sessionStartupBlock(screen) {
   if (/TERM is set to ["']dumb["']/i.test(bottom) && /Continue anyway\?\s*\[y\/N\]/i.test(lines.at(-1))) return 'term-dumb';
   if (isFolderTrustPrompt(lines.slice(-24))) return 'folder-trust';
   if (/(?:Sign in with (?:ChatGPT|Google)|Login with Google|Select an authentication method)/i.test(bottom)) return 'login';
-  if (/^\s*(?:[│┃?❯›>─ -]+\s*)?(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
+  if (/^[\s│┃?❯›>─-]*(?:Do you want to (?:proceed|make this edit|create|allow|run)|Allow Codex to|Allow (?:once|always)\b)\b/im.test(bottom)) return 'permission';
   if (/(?:\[(?:y\/N|Y\/n)\]|\(y\/n\))\s*$/i.test(lines.at(-1))) return 'confirmation';
-  if (/^\s*(?:[│┃?❯›>─ -]+\s*)?Press Enter to continue[.!…]*\s*$/im.test(lines.at(-1))) return 'confirmation';
+  if (/^[\s│┃?❯›>─-]*Press Enter to continue[.!…]*\s*$/i.test(lines.at(-1))) return 'confirmation';
   if (/enter select · esc back/i.test(lines.at(-1)) && /\bKeep current model\b/i.test(bottom)) return 'confirmation';
   const selected = lines.findLastIndex(line => /^\s*[›❯>](?:\s|$)/.test(line));
   if (selected >= Math.max(0, lines.length - 14) && /^\s*[›❯>]\s+\S/.test(lines[selected])
@@ -1185,6 +1185,8 @@ function createTermManager(hub) {
   }
 
   async function saveTermsState() {
+    // A partial snapshot must never replace the last complete recovery state.
+    if (!ptyHostPid) return;
     try {
       const cons = ((await hub.helperCall({ op: 'list' })).consoles) || [];
       const live = hub.liveSessions();
@@ -1215,6 +1217,7 @@ function createTermManager(hub) {
         });
       }
       for (const t of terms.values()) if (t.meta.projectTask) hub.rememberProjectTerm(t);
+      if (!ptyHostPid) return;
       fs.writeFileSync(TERMS_STATE + '.tmp', JSON.stringify({ savedAt: new Date().toISOString(), termSeq, terms: list }, null, 1));
       fs.renameSync(TERMS_STATE + '.tmp', TERMS_STATE);
     } catch (e) { console.error('[pty] save state', e.message); }
@@ -1469,12 +1472,15 @@ function createTermManager(hub) {
     const eventUrl = new URL(`ws://127.0.0.1:${PTY_PORT}/events`);
     eventUrl.searchParams.set('t', token);
     if (inf.snapshot) eventUrl.searchParams.set('snapshot', '1');
-    const ev = new WebSocketClient(eventUrl, { handshakeTimeout: 5000 });
+    const ev = new WebSocketClient(eventUrl, { handshakeTimeout: 15000 });
     let attached;
     const ready = new Promise((resolve) => { attached = resolve; });
     // An open socket without a snapshot cannot receive input reliably.
+    // Time out a stalled transfer, not a large snapshot still making progress.
+    let receiving = true;
     const deadline=setTimeout(()=>ev.terminate(),60000);
     const markReady = () => {
+      receiving = false;
       clearTimeout(deadline);
       ptyHostPid = inf.pid;
       ptyHibernation = inf.hibernation === true;
@@ -1485,7 +1491,10 @@ function createTermManager(hub) {
     ev.on('open', () => { if (!inf.snapshot) markReady(); });
     ev.on('message', (m) => {
       let e; try { e = JSON.parse(m); } catch { return; }
-      if (e.type === 'snapshot') return restore(e.term, e.buf);
+      if (e.type === 'snapshot') {
+        if (receiving) deadline.refresh();
+        return restore(e.term, e.buf);
+      }
       if (e.type === 'snapshot-ready') return markReady();
       const t = terms.get(e.id);
       if (e.type === 'spawned') return restore(e.term);

@@ -59,4 +59,33 @@ test('includes .exe deliverables as main artifacts and isolates workspace scans 
   assert.ok(!pathsA.includes(noiseExe), 'apphost.exe should be excluded');
   assert.ok(!pathsA.includes(otherReport), 'sibling session transcript file should not bleed into sess-a');
   assert.ok(!pathsA.includes(laterReport), 'file modified after sess-a ended should not be included');
+
+  const sibling = index.get('sess-b').msgs[0];
+  sibling.text = 'removed reference';
+  assert.ok((await store.list('sess-a', { fresh: true })).some(x => x.path === otherReport),
+    'editing the same message invalidates cached sibling paths');
+  sibling.text = `Created ${otherReport}`;
+  assert.ok(!(await store.list('sess-a', { fresh: true })).some(x => x.path === otherReport));
+});
+
+test('a pending artifact stat does not block the event loop or reorder results', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-stat-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = Array.from({ length: 12 }, (_, i) => path.join(dir, 'report' + i + '.pdf'));
+  const index = new Map([['session', { cwd: dir, msgs: files.map(file => ({ text: '`' + file + '`' })) }]]);
+  index.updateFile = async () => {};
+  const store = artifacts({ dir, index, terms: new Map(), termSessionId: () => '' });
+  let active = 0, peak = 0;
+  const stat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async file => {
+    if (!files.includes(file)) return stat(file);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  });
+  const missing = [];
+  await store.list('session', { missing });
+  assert.ok(peak > 0 && peak <= 8);
+  assert.deepEqual(missing.map(x => x.path), files);
 });

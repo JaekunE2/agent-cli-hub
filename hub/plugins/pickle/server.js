@@ -32,6 +32,7 @@ const { spawn } = require('child_process');
 const { createSessions } = require('./sessions');
 const { createFiles, parseMultipart } = require('./files');
 const { createAndroid } = require('./android');
+const { createHandoffs } = require('./handoff');
 
 const STATUSES = ['open', 'doing', 'done', 'blocked', 'dropped'];
 const STATUS_KO = { open: '대기', doing: '진행 중', done: '완료', blocked: '막힘', dropped: '취소' };
@@ -64,8 +65,8 @@ function createStore(dir) {
   };
   // Pickle should look at a task while it is open/doing, or when the user wrote after Pickle's last message
   const waiting = (it) => {
-    const last = [...(it.messages || [])].reverse().find((m) => m.from === 'me' || m.from === 'pickle');
-    return last?.from === 'me';
+    const last = [...(it.messages || [])].reverse().find((m) => m.from === 'me' || m.from === 'pickle' || m.from === 'gpt');
+    return last?.from === 'me' || last?.from === 'gpt';   // a GPT handoff report also waits for Pickle to read it
   };
   const forPickle = (it) => ['open', 'doing'].includes(it.status) || (it.status !== 'dropped' && waiting(it));
   return {
@@ -125,6 +126,14 @@ function createStore(dir) {
       it.status = st || (it.status === 'open' ? 'doing' : it.status);
       save(); return it;
     },
+    // a report from the GPT session a handoff opened (from "gpt"; Pickle sees the task until it answers)
+    gptReply(id, text, status) {
+      const it = need(id);
+      const st = ['doing', 'done', 'blocked'].includes(status) ? status : '';
+      push(it, 'gpt', clean(text), st || undefined);
+      if (st && it.status !== 'dropped') it.status = st;
+      save(); return it;
+    },
     visit(kind) { fresh(); db.visits[kind] = now(); db.visits.last = db.visits[kind]; save(); },
     visits: () => fresh().visits,
   };
@@ -164,6 +173,14 @@ function guideText(base, sessMode = 'off') {
       `- 세션에 입력 (POST): ${base}/s/<n>/send  { "text": "..." }   · 멈춤: /s/<n>/stop   · 닫기(내가 연 세션만): /s/<n>/close`,
       '- 세션이 working 이면 끝날 때까지 기다렸다가(몇 분 간격으로 다시 보기) 답을 읽고 다음 지시를 보냅니다. needs-input 이면 사용자의 확인을 기다리는 중입니다.',
       '- 내가 연 세션과 사용자가 공유한 세션(사용자가 "전부 공유"를 켜면 사용자의 모든 세션)이 목록에 보이고 쓸 수 있습니다. 사용자의 세션에는 사용자가 맡긴 일만 보내고, 결과는 관련 작업(task)에도 답장으로 요약해 둡니다.',
+      '',
+      '## 사용량이 부족할 때: GPT(Codex)에게 남은 작업 넘기기 / Handoff',
+      `내 사용량·토큰이 부족해지면 남은 일(출석체크·웹 응모 등)을 관제의 GPT(Codex) 에이전트에게 넘길 수 있습니다${sessMode === 'ask' ? ' (사용자가 허용하면 시작)' : ''}. 관제가 Codex 세션을 열어(Dots 작업으로 추적) 같은 폰 API로 이어서 처리하고, 결과를 새 작업 대화에 "gpt" 답장으로 남깁니다.`,
+      `- 넘기기 (POST JSON): ${base}/handoff  { "title": "...", "remaining": ["남은 일 1", "남은 일 2"], "done": ["이미 끝낸 일"], "notes": "루틴 지침(앱 패키지, 버튼 글자, 순서, 광고는 adcloser_wait)", "routines": ["bridge에 저장한 루틴 이름"], "device": "phone", "task": "P3 (선택)" }`,
+      '  → { id: "H1", task: "P12", status, term }. 비밀번호·인증번호·카드번호는 적지 마세요 (적어도 자동으로 지워집니다).',
+      `- 상태: ${base}/handoff/H1 (JSON: 보고 목록, 세션, Dots 작업 상태) · 전체: ${base}/handoffs · 취소: POST ${base}/handoff/H1/cancel`,
+      `- 결과: 위 task(예: ${base}/t/P12)에 "gpt" 답장으로 붙고, 내가 답장하기 전까지 처리할 작업 목록에 보입니다. 그 task에 답장하면 GPT 세션에 알림이 가서 이어서 시킬 수 있습니다.`,
+      '- 반복 광고·출석처럼 정해진 순서는 먼저 POST /android/<기기>/api/routines 로 루틴을 저장해 두면 GPT가 그대로 돌립니다 (MCP: handoff_to_gpt, get_handoff).',
     ]),
     '',
     '## 파일 주고받기 / Files (이미지·통화 녹음·문서)',
@@ -292,8 +309,14 @@ const SESSION_TOOLS = [
     inputSchema: { type: 'object', properties: { term: { type: 'string' }, text: { type: 'string' } }, required: ['term', 'text'] } },
   { name: 'stop_session', description: 'Interrupt what the session is doing (Esc).', inputSchema: { type: 'object', properties: { term: { type: 'string' } }, required: ['term'] } },
   { name: 'close_session', description: 'Close a session you opened when its work is finished.', inputSchema: { type: 'object', properties: { term: { type: 'string' } }, required: ['term'] } },
+  { name: 'handoff_to_gpt', description: 'When your usage/tokens run low: hand the remaining work (attendance checks, web entries …) to a GPT (Codex) session on the hub. It drives the same phone API, and its reports arrive in a new task thread (from "gpt"). Never put passwords or one-time codes in it.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' }, remaining: { type: 'array', items: { type: 'string' }, description: 'what is left, one item per job' }, done: { type: 'array', items: { type: 'string' }, description: 'already finished: do not repeat' }, notes: { type: 'string', description: 'routine instructions: app package, button labels, order, ads (adcloser_wait)' }, routines: { type: 'array', items: { type: 'string' }, description: 'names of routines saved on the phone bridge' }, device: { type: 'string' }, task: { type: 'string', description: 'related task id (optional)' } }, required: ['remaining'] } },
+  { name: 'get_handoff', description: 'State of a handoff (H1): status, session, Dots job state and the GPT reports so far. Without id: all handoffs.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } } } },
 ];
 async function mcpSessionCall(sessions, name, a) {
+  if (name === 'handoff_to_gpt') { if (!sessions.handoffs) throw new Error('handoff is not available'); return sessions.handoffs.create(a, 'pickle'); }
+  if (name === 'get_handoff') { if (!sessions.handoffs) throw new Error('handoff is not available'); return a.id ? sessions.handoffs.get(a.id) : { handoffs: sessions.handoffs.list() }; }
   if (name === 'list_sessions') return sessions.list();
   if (name === 'open_session') return sessions.request({ prompt: a.prompt, title: a.title, task: a.task });
   if (name === 'read_session') return sessions.read(a.term, { screen: !!a.screen, n: Number(a.n) || 6 });
@@ -504,6 +527,22 @@ function createPickleServer({ store, getKey, publicBase, onReply, auth = null, s
         if (postedJson()) return json(res, 200, { ok: true, ...r });
         return send(res, 303, 'text/plain; charset=utf-8', 'requested', { location: `${base}/sessions` });
       }
+      // hand the rest of the work to a GPT (Codex) session: POST /handoff, GET /handoffs, GET /handoff/H1, POST /handoff/H1/cancel
+      if ((rest[0] === 'handoff' || rest[0] === 'handoffs') && sessions?.handoffs) {
+        const H = sessions.handoffs;
+        if (rest[0] === 'handoffs' && rest.length === 1 && req.method === 'GET') return json(res, 200, { handoffs: H.list() });
+        if (rest[0] === 'handoff' && rest.length === 1) {
+          if (req.method !== 'POST') return send(res, 405, 'text/plain; charset=utf-8', 'use POST JSON { title, remaining: [...], done: [...], notes, routines?, device?, task? }', { allow: 'POST' });
+          const b = parse(await readBody(req), req.headers['content-type']);
+          if (typeof b.remaining === 'string' && !/json/i.test(req.headers['content-type'] || '')) b.remaining = b.remaining.split('\n');
+          const h = await H.create(b, 'pickle');
+          return json(res, 200, { ok: true, id: h.id, task: h.task, status: h.status, ...(h.term ? { term: h.term } : {}), ...(h.error ? { error: h.error } : {}), ...(h.redacted ? { redacted: h.redacted } : {}), check: `${base}/handoff/${h.id}`, thread: `${base}/t/${h.task}` });
+        }
+        if (rest[0] === 'handoff' && /^H\d+$/i.test(rest[1] || '')) {
+          if (rest.length === 2 && req.method === 'GET') return json(res, 200, H.get(rest[1]));
+          if (rest.length === 3 && rest[2] === 'cancel' && req.method === 'POST') return json(res, 200, { ok: true, handoff: H.cancel(rest[1]) });
+        }
+      }
       if (rest[0] === 's' && /^\d+$/.test(rest[1] || '')) {
         const term = `t:${rest[1]}`;
         if (rest.length === 2 && req.method === 'GET') {
@@ -691,7 +730,21 @@ module.exports = function picklePlugin(api) {
     if (f.task) { try { const it = store.pickleReply(f.task, `${f.note ? `${f.note}\n` : ''}@${f.id}`); onReply(it); } catch (e) { api.log?.(`[pickle] upload to ${f.task}: ${e.message}`); } } else event();
   };
   const android = createAndroid(() => override().android ?? C?.android ?? null);
-  let srv = null, listenError = '', retry = null, sessPoll = null;
+  // the hub's own API (Dots dispatch / jobs / send) with its local token
+  const hubCall = async (method, p, payload) => {
+    const base = api.hub.localBaseUrl?.() || `http://127.0.0.1:${api.config.port || 7777}`;
+    const tok = api.hub.localToken?.() || (() => { try { return fs.readFileSync(path.join(api.baseDir, '.token'), 'utf8').trim(); } catch { return ''; } })();
+    const r = await fetch(`${base}${p}`, { method, headers: { 'x-token': tok, ...(payload ? { 'content-type': 'application/json' } : {}) }, ...(payload ? { body: JSON.stringify(payload) } : {}), signal: AbortSignal.timeout(120000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok && j && j.ok === undefined) j.ok = false;
+    if (!r.ok && !j.error) j.error = `HTTP ${r.status}`;
+    return j;
+  };
+  const handoffs = createHandoffs({ dir: api.dataDir, store, approvalsDir: path.join(api.baseDir, 'approvals'), tell, log: (m) => api.log?.(m),
+    getMode: sessMode, getCwd: sessCwd, hubCall, sessions, onEvent: event, notifyDotDefault: () => !!(override().handoffNotifyDot ?? C.handoffNotifyDot),
+    ccdCmd: process.platform === 'win32' ? `function ccd { & '${process.execPath}' '${path.join(api.baseDir, 'ccd.js')}' @args }` : '' });
+  sessions.handoffs = handoffs;
+  let srv = null, listenError = '', retry = null, sessPoll = null, hPoll = null;
   const listen = () => {
     srv = SHARED = createPickleServer({ store, getKey, publicBase, onReply, auth, sessions, files, onUpload, android, log: (m) => api.log?.(m) });
     srv.on('error', (e) => { listenError = e.message; api.log?.(`[pickle] listen ${host}:${port}: ${e.message}`); });
@@ -804,9 +857,11 @@ module.exports = function picklePlugin(api) {
       retry.unref?.();
       sessPoll = setInterval(() => { sessions.poll().catch((e) => api.log?.(`[pickle] sessions: ${e.message}`)); }, 5000);
       sessPoll.unref?.();
+      hPoll = setInterval(() => { handoffs.poll().catch((e) => api.log?.(`[pickle] handoffs: ${e.message}`)); }, 20000);
+      hPoll.unref?.();
     },
-    stop() { if (retry) clearInterval(retry); if (sessPoll) clearInterval(sessPoll); retry = null; sessPoll = null; if (srv && srv === SHARED) { try { srv.close(); } catch {} SHARED = null; } srv = null; },
-    overview: () => ({ pickleInbox: { waiting: store.fresh().items.filter((x) => x.status === 'open').length, doing: store.fresh().items.filter((x) => x.status === 'doing').length, asks: (sessions.data().reqs || []).filter((q) => q.status === 'pending').length } }),
+    stop() { if (retry) clearInterval(retry); if (sessPoll) clearInterval(sessPoll); if (hPoll) clearInterval(hPoll); retry = null; sessPoll = null; hPoll = null; if (srv && srv === SHARED) { try { srv.close(); } catch {} SHARED = null; } srv = null; },
+    overview: () => ({ pickleInbox: { waiting: store.fresh().items.filter((x) => x.status === 'open').length, doing: store.fresh().items.filter((x) => x.status === 'doing').length, asks: (sessions.data().reqs || []).filter((q) => q.status === 'pending').length + handoffs.list().filter((h) => h.status === 'approval').length } }),
     async handleApi(p, url, req, res, body, send) {
       if (!p.startsWith(R)) return false;
       const fail = (e) => { send(res, e.code && e.code < 600 ? e.code : 500, { error: e.message }); return true; };
@@ -821,6 +876,16 @@ module.exports = function picklePlugin(api) {
           const det = await detectTailscaleFunnel(port);
           send(res, 200, { ...det, usedPorts: det.usedPorts ? [...det.usedPorts] : [], ...info() }); return true;
         }
+        // the phone for agents on this PC (the GPT session of a handoff): /api/plugins/pickle/android/<device>/api/…  (hub token)
+        if (p === `${R}/android` || p.startsWith(`${R}/android/`)) {
+          const rest = p.slice(R.length + '/android'.length).split('/').filter(Boolean).map((x) => decodeURIComponent(x));
+          if (!android.enabled()) { send(res, 404, { error: 'android is not set up on this hub' }); return true; }
+          if (rest.length === 1 && rest[0] === 'guide') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(android.guide('', { local: true })); return true; }
+          android.handle(req, res, rest, url.search); return true;
+        }
+        if (p === `${R}/handoffs` && req.method === 'GET') { send(res, 200, { handoffs: handoffs.list() }); return true; }
+        const hm = /^\/handoff\/(H\d+)$/i.exec(p.slice(R.length));
+        if (hm && req.method === 'GET') { send(res, 200, handoffs.brief(hm[1])); return true; }
         if (req.method !== 'POST') { send(res, 405, { error: 'use POST' }); return true; }
         // the user uploads (raw bytes, ?name=&task=&note=): the file is mentioned in the task as the user's message
         if (p === `${R}/upload`) {
@@ -872,6 +937,10 @@ module.exports = function picklePlugin(api) {
           fs.writeFileSync(OVERRIDE, JSON.stringify(o, null, 1));
           send(res, 200, { ok: true, mode: sessMode(), cwd: sessCwd() }); return true;
         }
+        if (p === `${R}/handoff`) { send(res, 200, { ok: true, handoff: await handoffs.create(b, String(b.by || 'hub')) }); return true; }
+        if (p === `${R}/handoff/report`) { send(res, 200, { ok: true, ...handoffs.report(b.id, b.text, b.status, b.by) }); return true; }
+        if (p === `${R}/handoff/decide`) { send(res, 200, { ok: true, handoff: await handoffs.decide(b.id, !!b.ok) }); return true; }
+        if (p === `${R}/handoff/cancel`) { send(res, 200, { ok: true, handoff: handoffs.cancel(b.id) }); return true; }
         if (p === `${R}/status`) { send(res, 200, { ok: true, item: store.setStatus(b.id, b.status, 'me') }); return true; }
         if (p === `${R}/rotate`) { newKey(); send(res, 200, { ok: true, ...info() }); return true; }
         if (p === `${R}/login`) { if (b.clear) auth.clear(); else auth.set(b.user, b.password); send(res, 200, { ok: true, ...info() }); return true; }

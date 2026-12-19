@@ -267,10 +267,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
   }
 
   const SKIP_DIRS = new Set(['node_modules', '.git', '.hub-worktrees', '__pycache__', '.venv', 'venv', 'obj', '.next', '.cache', 'preview-cache', 'agy-logs', 'project-prompts']);
-  function scanWorkspaceModifiedFiles(cwd, sinceMs, untilMs = Infinity) {
+  async function scanWorkspaceModifiedFiles(cwd, sinceMs, untilMs = Infinity) {
     if (!cwd || !sinceMs || sinceMs < Date.now() - 7 * 86400e3) return [];
     if (path.resolve(cwd) === path.resolve(os.homedir())) return [];
-    try { if (!fs.statSync(cwd).isDirectory()) return []; } catch { return []; }
+    try { if (!(await fs.promises.stat(cwd)).isDirectory()) return []; } catch { return []; }
     const out = [];
     const threshold = sinceMs - 5000;
     const upperBound = Number.isFinite(untilMs) ? untilMs + 30_000 : Infinity;
@@ -278,7 +278,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     let visited = 0;
     while (queue.length && out.length < 80 && visited < 400) {
       const { dir: cur, depth } = queue.shift();
-      let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+      let ents; try { ents = await fs.promises.readdir(cur, { withFileTypes: true }); } catch { continue; }
       for (const e of ents) {
         visited++;
         if (visited > 400 || out.length >= 80) break;
@@ -288,13 +288,22 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
           if (depth < 3 && !SKIP_DIRS.has(e.name)) queue.push({ dir: full, depth: depth + 1 });
         } else if (e.isFile() && extRe.test(e.name) && !INTERMEDIATE_EXE_RE.test(e.name)) {
           try {
-            const st = fs.statSync(full);
+            const st = await fs.promises.stat(full);
             if (st.mtimeMs >= threshold && st.mtimeMs <= upperBound) out.push(full);
           } catch {}
         }
       }
     }
     return out;
+  }
+
+  const extracted = new WeakMap();
+  function messageCandidates(m, cwd) {
+    const old = extracted.get(m);
+    if (old && old.cwd === cwd && old.text === m.text) return old.paths;
+    const paths = candidates(m.text, cwd);
+    if (typeof m === 'object') extracted.set(m, { cwd, text: m.text, paths });
+    return paths;
   }
 
   function siblingClaimedPaths(effCwd, currentSid) {
@@ -313,7 +322,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     siblings.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
     for (const doc of siblings.slice(0, 25)) {
       for (const m of doc.msgs || []) {
-        for (const p of candidates(m.text, doc.cwd)) claimed.add(p.toLowerCase());
+        for (const p of messageCandidates(m, doc.cwd)) claimed.add(p.toLowerCase());
       }
       for (const x of store[doc.sessionId]?.pinned || []) claimed.add(x.path.toLowerCase());
     }
@@ -379,7 +388,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     const seen = new Map();
     if (d?.msgs) {
       d.msgs.forEach((m, i) => {
-        for (const p of candidates(m.text, effCwd)) {
+        for (const p of messageCandidates(m, effCwd)) {
           const k = p.toLowerCase();
           if (!seen.has(k)) seen.set(k, { path: p, source: 'auto', msg: i, role: m.role });
         }
@@ -402,22 +411,33 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       const k = bp.toLowerCase();
       if (!seen.has(k)) seen.set(k, { path: bp, source: 'auto', msg: null, role: 'assistant' });
     }
-    const siblingClaimed = siblingClaimedPaths(effCwd, sid);
-    for (const wp of scanWorkspaceModifiedFiles(effCwd, sinceMs, untilMs)) {
+    let siblingClaimed;
+    for (const wp of await scanWorkspaceModifiedFiles(effCwd, sinceMs, untilMs)) {
       const k = wp.toLowerCase();
-      if (!seen.has(k) && !siblingClaimed.has(k)) seen.set(k, { path: wp, source: 'workspace', msg: null, role: 'assistant' });
+      if (seen.has(k)) continue;
+      siblingClaimed ??= siblingClaimedPaths(effCwd, sid);
+      if (!siblingClaimed.has(k)) seen.set(k, { path: wp, source: 'workspace', msg: null, role: 'assistant' });
     }
     for (const x of e.pinned) seen.set(x.path.toLowerCase(), { path: x.path, pinId:pins.pinId(storeKey,x), source: 'pinned', title: x.title, msg: null, addedAt: x.addedAt });
     const hidden = new Set(e.hidden.map((h) => h.toLowerCase()));
     const items = [], missing = [];
+    const visible = [];
     for (const [k, it] of seen) {
       if (hidden.has(k)) continue;
       if (/[\\/]\.(?:claude|codex)[\\/]/i.test(it.path)) continue;
       if (/[\\/]data[\\/]project-prompts[\\/]/i.test(it.path)) continue;
+      visible.push(it);
+    }
+    // Bound concurrent disk reads and preserve message order for missing files.
+    const stats = [];
+    for (let i = 0; i < visible.length; i += 8) {
+      stats.push(...await Promise.all(visible.slice(i, i + 8).map(it =>
+        fs.promises.stat(it.path).catch(() => null))));
+    }
+    for (const [i, it] of visible.entries()) {
+      const st = stats[i];
       const stamp = it.msg != null ? (d?.msgs?.[it.msg] || local?.messages?.[it.msg])?.ts : null;
       const linkedAt = it.addedAt || (typeof stamp === 'number' ? stamp : Date.parse(stamp)) || undefined;
-      let st;
-      try { st = fs.statSync(it.path); } catch {}
       if (!st?.isFile()) {
         if (it.source === 'pinned' || (it.msg != null && missing.length < 100)) missing.push({ ...it, name: path.basename(it.path), linkedAt });
         continue;

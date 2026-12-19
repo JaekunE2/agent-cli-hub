@@ -5,6 +5,14 @@ const { sessionStartupBlock } = require('../term-manager');
 const { terminalResponse } = require('../terminal-response');
 
 const detect = screen => terminalResponse(screen, sessionStartupBlock(screen));
+
+test('wide terminal padding does not create a menu or hide a real one', () => {
+  const pad = ' '.repeat(512);
+  const rows = Array(12).fill(pad + 'output').join('\n');
+  assert.equal(detect(rows), '');
+  assert.equal(detect(rows + '\n' + pad + '│ › 1. Yes, proceed\n  2. No, deny\nEnter to confirm'), 'approval');
+  assert.equal(sessionStartupBlock(rows + '\n' + pad + '│ Do you want to proceed?'), 'permission');
+});
 const approval = 'Would you like to run the following command?\n  $ npm test\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently\nPress enter to confirm or esc to cancel';
 const selection = 'Which format?\n❯ 1. Table\n  2. Chart\nEnter to select';
 

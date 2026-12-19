@@ -128,48 +128,72 @@ function createAndroid(getCfg) {
       up.on('error', (e) => { if (!res.headersSent) { res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: `android bridge unreachable: ${e.message}` })); } else res.destroy(); });
       req.pipe(up);
     },
-    guide: (base) => {
+    // base = the public address (Pickle) — or, with local:true, the text for an agent on this PC that uses `ccd pickle phone`
+    guide: (base, { local = false } = {}) => {
       const c = cfg();
       const devs = c ? c.devices : [];
       const multi = devs.length > 1;
       const defId = c ? c.defaultId : 'device';
-      const list = devs.map((d) => `  - ${d.label}: ${base}/android/${d.id}/  (API: ${base}/android/${d.id}/api/…)${d.id === defId ? '  ← 기본' : ''}`).join('\n');
-      const P = multi ? `${base}/android/${defId}` : `${base}/android`;
-      return `
-## 안드로이드 기기 조작 / Android (${base}/android/)
-웹 페이지처럼 보고 누르고 입력하는 안드로이드 기기입니다.${multi ? ' 여러 기기를 선택할 수 있습니다:' : ''}
-${multi ? list + '\n' : ''}- 브라우저: ${base}/android/  (기기 선택 후) 화면 클릭=탭, 끌기=스와이프, 길게=롱프레스, 아래 버튼으로 뒤로·홈·입력·앱 실행
-- 스크립트(JSON, 같은 로그인/비밀 주소)${multi ? ` — 기기별로 ${base}/android/<기기id>/api/… , 기본 기기는 ${base}/android/api/… 도 됩니다` : ''}:
-  GET  ${P}/api/info            화면 크기, 현재 앱
-  GET  ${P}/api/screen.png      화면 캡처(PNG)
-  GET  ${P}/api/ui              화면 요소 목록 [{i,text,desc,id,clickable,editable,x,y}]
-  POST ${P}/api/tap             {"x":..,"y":..} | {"i":요소번호} | {"text":"글자 포함"}
-  POST ${P}/api/swipe           {"dir":"up|down|left|right"} | {"x1","y1","x2","y2","ms"}
-  POST ${P}/api/longpress       {"x","y","ms"}
-  POST ${P}/api/text            {"text":"..."}   (입력칸을 먼저 탭; 한글은 ADBKeyBoard 설치 후)
-  POST ${P}/api/key             {"key":"back|home|recents|enter|del|tab"}
-  GET  ${P}/api/apps            설치된 앱     POST ${P}/api/launch {"pkg":"com..."}
-  POST ${P}/api/open            {"url":"https://..."}  (브라우저/딥링크)
-  POST ${P}/api/install         본문 = APK 파일    POST ${P}/api/uninstall {"pkg"}
+      const list = devs.map((d) => `  - ${d.label}: ${local ? `--device ${d.id}` : `${base}/android/${d.id}/  (API: ${base}/android/${d.id}/api/…)`}${d.id === defId ? '  ← 기본' : ''}`).join('\n');
+      const P = local ? '' : multi ? `${base}/android/${defId}/api` : `${base}/android/api`;
+      const G = local ? 'ccd pickle phone GET ' : 'GET  ' + P;
+      const Po = local ? 'ccd pickle phone POST ' : 'POST ' + P;
+      const head = local
+        ? `## 원격 안드로이드 폰 조작 (이 PC의 에이전트용)\n모든 호출: ccd pickle phone <GET|POST|DELETE> <경로> ['<JSON>'] [--device <id>]  (관제 토큰 자동, 결과는 JSON 한 줄)\n(PowerShell에 ccd가 없으면: function ccd { & '${process.execPath}' '${require('path').join(__dirname, '..', '..', 'ccd.js')}' @args })\n${multi ? `기기:\n${list}\n` : ''}`
+        : `\n## 안드로이드 기기 조작 / Android (${base}/android/)\n웹 페이지처럼 보고 누르고 입력하는 안드로이드 기기입니다.${multi ? ' 여러 기기를 선택할 수 있습니다:' : ''}\n${multi ? list + '\n' : ''}- 브라우저: ${base}/android/  (기기 선택 후) 화면 클릭=탭, 끌기=스와이프, 길게=롱프레스, 아래 버튼으로 뒤로·홈·입력·앱 실행\n- 스크립트(JSON, 같은 로그인/비밀 주소)${multi ? ` — 기기별로 ${base}/android/<기기id>/api/… , 기본 기기는 ${base}/android/api/… 도 됩니다` : ''}:\n`;
+      return `${head}
+  ${G}/info            화면 크기, 현재 앱
+  ${G}/screen.jpg      ★ 가벼운 화면 캡처(JPEG 약 25-70KB, 기본 w=540) ?w=360 ?q=60 ?crop=x1,y1,x2,y2(기기 좌표, 일부만)
+                       이미지 좌표로 바로 탭: ${Po}/tap 에 {"x":..,"y":..,"img_w":540} (crop 했으면 "crop":"같은 값")
+                       원본 screen.png(2-4MB)는 꼭 필요할 때만. 토큰은 이미지 픽셀 수에 비례 → 확인용은 w=360·crop 권장
+  ui 가 "could not get idle state"(503)면 앱이 영상·애니메이션으로 쉬지 않는 화면(틱톡 포인트 등) → screen.jpg?w=360 사용
+  ${G}/ui?compact=1    ★ 짧은 요소 목록 [{i,t(글자),x,y,c(누름가능),e(입력칸)}]  &q=출석|포인트 (해당 글자만) &format=text (한 줄씩)
+  ${G}/ui              전체 요소 목록 [{i,text,desc,id,clickable,editable,bounds,x,y}]
+  ${Po}/tap           {"x":..,"y":..} | {"i":요소번호} | {"text":"글자 포함"}  ("a|b" = 둘 중 하나, 누를 수 있는 요소 우선)
+  ${Po}/swipe         {"dir":"up|down|left|right"} | {"x1","y1","x2","y2","ms"}
+  ${Po}/longpress     {"x","y","ms"} | {"text"}
+  ${Po}/text          {"text":"..."}   (입력칸을 먼저 탭; 한글은 ADBKeyBoard)
+  ${Po}/key           {"key":"back|home|recents|enter|del|tab"}
+  ${G}/apps            설치된 앱     ${Po}/launch {"pkg":"com..."}   ${Po}/open {"url":"https://..."}
+
+### ★ 여러 동작을 한 번에 — 왕복·토큰 절약 (POST /batch)
+  ${Po}/batch  {"steps":[ ... ], "final":"ui", "q":"포인트|잔액"}
+    → 기기 쪽에서 순서대로 실행하고 한 번만 답합니다: {ok, result, steps:[{op,ok,ms,...}], final:{마지막 화면}}  (최대 170초)
+    단계 예: {"launch":"com.app"} {"wait":2000} {"tap":"출석"} {"tap":{"x":540,"y":1200}} {"swipe":{"dir":"up"}} {"text":"..."} {"key":"back"}
+            {"wait_ui":"출석 완료|이미 출석","timeout":15}  (글자가 뜰 때까지)  {"adcloser_wait":120}  (광고 닫힘까지)
+            {"find_tap":"출석","row":"받기|GO","max_swipes":8}  (스크롤하며 찾아 탭; row=같은 줄의 버튼)  {"scroll_to":"이벤트"} (탭 없이 화면에 오게)
+            {"ui":{"q":"포인트"}}  {"web":true}  {"web_click":{"i":3}}  {"web_fill":{"selector":"#q","value":".."}}  {"web_goto":"https://.."}  {"stop_app":"com.app"}
+    제어: {"repeat":5,"until":{"ui_text":"오늘 모두 완료"},"steps":[...]}  {"if":{"ui_text":"닫기"},"then":[{"tap":"닫기"}],"else":[...]}  {"break":true}  {"stop":"이유"}
+          조건: ui_text / ui_gone / fg(앱 패키지) / web_text / last_failed, "not":true 로 반대.   {{n}} = repeat 회차
+    옵션: 단계마다 "optional":true (실패해도 계속), "delay_ms"; 전체 "delay_ms"(기본 400), "stop_on_error"(기본 true),
+          "final": ui | ui_text | ui_full | web | info | none
+### 오래 걸리는 반복(광고 N회·미션 여러 단계)은 기기 쪽 작업으로 — 결과만 받기
+  ${Po}/jobs   (batch와 같은 본문, 최대 4시간) → {id}      ${G}/jobs/<id>/wait?timeout=120  끝날 때까지 기다렸다 결과(+최근 로그)
+  ${G}/jobs  목록     ${G}/jobs/<id>?log=all     ${Po}/jobs/<id>/stop
+  작업이 도는 동안 tap 같은 단일 조작은 409(기기 사용 중)로 막힙니다.
+  루틴 저장(반복 출석·광고 패턴): ${Po}/routines {"name":"tiktok-ads","description":"..","steps":[...],"vars":{"rounds":10}}
+     ${G}/routines  목록    ${Po}/routines/<이름>/run {"vars":{"rounds":5}}  → job (짧으면 "sync":true 로 batch처럼)
 
 ### 광고 자동닫기(adcloser) 연동 — 화면 캡처/AI 판단 없이 닫힘 확인
-com.ccd.adcloser(접근성 서비스)가 광고를 닫으면 기기가 신호를 내보냅니다. 캡처해서 보지 말고 이 API로 확인하세요.
-  GET  ${P}/api/adcloser/status   현재 상태 {installed,active,count(누적 닫기),lastClosePkg,lastCloseTs,closeSeq,settleSeq,settleTs,...}
-  GET  ${P}/api/adcloser/wait     닫힘 대기(롱폴). 쿼리: ?timeout=120(초,1~180) &mode=settle|close
-       - mode=settle(기본): 마지막 닫기 후 30초간 추가 닫기가 없을 때(=한 광고 처리 완료) 반환. 광고 하나에 여러 번 닫기가 들어가도 한 번만 신호.
-       - mode=close: 닫기 1건이라도 들어오면 즉시 반환.
-       - 성공 → {"result":"closed", count, lastClosePkg, settleCount, ...}
-       - 타임아웃 → {"result":"timeout", mode, count, waitedMs} → 이때만 피클이 직접 화면 확인 후 리포트 신고.
-  권장 흐름: 광고 앱 실행 → GET /api/adcloser/wait?timeout=120 호출 → closed면 스크립트로 다음 단계, timeout이면 직접 확인.
-  --- 웹페이지(브라우저)는 CDP로 한 번에 — 스크린샷·스크롤 없이, 토큰·속도 절약 ---
-  GET  ${P}/api/web             현재 탭 전체 텍스트 {url,title,text}  (?links=1 클릭가능 목록도, ?max=N 길이제한, ?match=주소일부 탭선택)
-  GET  ${P}/api/web/tabs        열린 탭 목록 [{title,url}]
-  POST ${P}/api/web/eval        {"js":"... return 값"}   페이지에서 JS 실행해 값 받기
-  POST ${P}/api/web/click       {"selector":"CSS"} | {"text":"보이는 글자"}   요소 클릭(화면 밖이어도 됨)
-  POST ${P}/api/web/fill        {"selector":"CSS","value":"..."}   입력칸 값 채우기
-  POST ${P}/api/web/goto        {"url":"https://..."}   현재 탭 이동
-순서(앱): ui로 요소 확인 → tap/text → screen.png로 결과 확인.
-순서(웹): 브라우저에 떠 있는 페이지는 screen.png 말고 /api/web(필요하면 ?links=1)으로 본문을 한 번에 읽고, click/fill/eval로 조작하세요 — 스크롤·캡처 없이 전체가 들어와 토큰이 훨씬 적습니다. 결제·송금·본인인증·계정 비밀번호 입력은 사용자에게 먼저 물어보세요.
+  ${G}/adcloser/status   {installed,active,count,lastClosePkg,lastCloseTs,closeSeq,settleSeq,...}
+  ${G}/adcloser/wait     닫힘 대기(롱폴) ?timeout=120(1~180) &mode=settle(기본: 30초간 추가 닫기 없음)|close(첫 닫기)
+       → {"result":"closed",...} | {"result":"timeout"} → 이때만 화면 확인. batch/jobs 안에서는 {"adcloser_wait":120}
+
+### 웹페이지(브라우저)는 CDP로 — 스크린샷·스크롤 없이
+  ${G}/web             현재 탭 전체 텍스트 {url,title,text}  (?links=1 클릭 목록 [{i,tag,text,href}], ?max=N, ?match=주소일부)
+  ${G}/web/tabs        열린 탭 목록
+  ${Po}/web/click     {"i":번호} (links 목록의 i, "expect":"글자"로 바뀐 페이지 방지) | {"selector":"CSS"} | {"text":"보이는 글자"}
+  ${Po}/web/fill      {"selector":"CSS","value":".."} | {"i":번호,"value":".."}
+  ${Po}/web/eval      {"js":"... return 값"}       ${Po}/web/goto {"url":"https://..."}
+  JS alert/confirm/prompt: 자동으로 수락하고 답에 "dialogs":[{type,message,action}] 으로 알려 줍니다 (멈추지 않음).
+     거절하려면 "dialog":"dismiss" (GET 은 ?dialog=dismiss), 그대로 두려면 "leave".  ${G}/web/dialog 최근 목록,  ${Po}/web/dialog {"accept":true|false,"text":".."}
+  앱 안 웹뷰: 모든 web 호출에 ?socket=app (POST 본문은 "socket":"app"), ${G}/web/sockets 로 확인.
+     단 2026-12 실측: 틱톡 라이트(포인트)·네이버·네이버페이·타오바오는 웹뷰 디버깅이 꺼져 있어 안 됩니다(404) → ui / screen.jpg
+  파일 넣기(네이버폼 첨부 등): ${local ? 'ccd pickle phone POST /push --file <경로> [--name 파일명] [--overwrite]' : `${Po}/push?name=파일명.pdf  본문=파일 바이트 (또는 JSON {"name","b64"})`} → 폰 /sdcard/Download/
+     ${G}/files 최근 파일   ${local ? 'ccd pickle phone DELETE ' : `DELETE ${P}`}/files?name=파일명   (크롬 파일 선택 → '다운로드'에서 고름)
+순서(앱): ui?compact=1 로 요소 확인 → 할 동작을 batch 로 한 번에 → final 화면으로 결과 확인. screen.png 는 ui로 모를 때만.
+순서(웹): /web(?links=1)으로 본문을 한 번에 읽고 click {"i"} / fill / eval 로 조작.
+결제·송금·본인인증·계정 비밀번호 입력은 사용자에게 먼저 물어보세요.
 `;
     },
   };
