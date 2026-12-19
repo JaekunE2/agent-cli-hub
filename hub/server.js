@@ -1187,6 +1187,26 @@ async function handleRequest(req, res) {
     res.writeHead(200, headers);
     return res.end(payload);
   }
+  if (p === '/sw.js') {
+    const absSw = path.join(__dirname, 'public', 'sw.js');
+    try {
+      const raw = await fs.promises.readFile(absSw, 'utf8');
+      const fixedUrl = hub.chbookRelay?.getFixedUrlSync?.() || '';
+      const patched = raw.replace(
+        "const DEFAULT_RELAY_FIXED_URL = '';",
+        () => `const DEFAULT_RELAY_FIXED_URL = ${JSON.stringify(fixedUrl)};`,
+      );
+      const buf = Buffer.from(patched, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-cache',
+        'service-worker-allowed': '/',
+        'x-content-type-options': 'nosniff',
+        'content-length': buf.length,
+      });
+      return res.end(buf);
+    } catch { return send(res, 404, { error: 'sw not found' }); }
+  }
   if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg') {
     const file = p === '/' ? 'public/index.html' : STATIC[p] || 'public' + p;
     const text = uiRelease.text(p, url.searchParams.get('v'));

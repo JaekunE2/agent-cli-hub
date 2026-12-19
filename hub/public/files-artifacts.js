@@ -32,6 +32,13 @@ function hydrateSessionReferenceLinks(host) {
 function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pathThumbnail } = {}) {
   let items = [];
   let seq = 0;
+  function updateMeter(meter, percent) {
+    meter.style.setProperty('--uploaded', percent + '%');
+    meter.setAttribute('aria-valuenow', String(percent));
+    const label = percent === 100 ? '확인 중' : percent + '%';
+    meter.setAttribute('aria-label', '파일 전송 ' + label);
+    meter.lastChild.textContent = label;
+  }
 
   const paint = () => {
     onChange?.(items.some(item => item.path && !item.failed && !item.loading), items.some(item => item.loading), items.some(item => item.failed));
@@ -50,23 +57,33 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
         ? `<img class="att-thumb" src="${esc(it.thumbUrl)}" alt="">`
         : it.isDir
           ? `<span class="att-chip-ext dir">${ICO.folder || ''} FOLDER</span>`
-          : reference ? ICO.file || '' : `<span class="att-chip-ext">${esc(it.ext)}</span>`;
+          : reference ? ICO.chat : `<span class="att-chip-ext">${esc(it.ext.slice(0, 8))}</span>`;
       const meta = it.loading
-        ? '<span class="att-chip-sz">준비 중…</span>'
+        ? `<span class="att-progress" data-att-progress="${it.id}" role="progressbar" aria-label="${esc(it.name)} 준비 중"><span></span>준비 중</span>`
         : it.failed
           ? (it.isDir && typeof openFolderPickerDialog === 'function'
             ? `<button type="button" class="linkbtn" data-att-pick="${it.id}" style="font-size:11px">폴더 지정</button>`
-            : '<span class="att-chip-sz" style="color:var(--danger)">실패</span>')
+            : it.retry ? `<button type="button" class="ghost btn-sm" data-att-retry="${it.id}" aria-label="${esc(it.name)} 업로드 실패, 다시 시도">${ICO.refresh} 재시도</button>` : '<span class="att-chip-sz" style="color:var(--danger)">실패</span>')
           : (it.size ? `<span class="att-chip-sz">${esc(fmtSize(it.size))}</span>` : '');
       const rmLbl = it.isDir ? '첨부 폴더 제거' : '첨부 파일 제거';
-      const check = ready ? '<span class="att-chip-ready" role="img" aria-label="첨부 완료" title="첨부 완료">✓</span>' : '';
+      const check = ready ? `<span class="att-chip-ready" role="img" aria-label="첨부 완료" title="첨부 완료">${ICO.check}</span>` : '';
       const label = reference && it.name.toLowerCase() === reference.toLowerCase() ? '세션 참조' : it.name;
       const name = ready && !it.isDir && /\.md$/i.test(it.path)
         ? `<a href="#" class="att-chip-name artlink" data-apath="${esc(it.path)}"${reference ? ` data-session-ref="${reference}"` : ''}>${esc(label)}</a>`
         : `<span class="att-chip-name">${esc(label)}</span>`;
-      return `<span class="att-chip${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${visual}${name}${meta}${check}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">×</button></span>`;
+      return `<span class="att-chip${it.failed ? ' att-failed' : ''}${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${visual}${name}${meta}${check}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">${window.UI_ICO.close}</button></span>`;
     }).join('');
     hydrateSessionReferenceLinks(stripEl);
+    stripEl.querySelectorAll('[data-att-progress]').forEach(meter => {
+      const entry = items.find(item => item.id === Number(meter.dataset.attProgress));
+      if (entry?.percent != null) updateMeter(meter, entry.percent);
+    });
+    stripEl.querySelectorAll('[data-att-retry]').forEach(button => {
+      button.onclick = () => {
+        const entry = items.find(item => item.id === Number(button.dataset.attRetry));
+        if (entry?.failed) void entry.retry?.();
+      };
+    });
     stripEl.querySelectorAll('[data-att-pick]').forEach((b) => {
       b.onclick = () => {
         const id = Number(b.dataset.attPick);
@@ -185,19 +202,25 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
         failed: false,
       };
       items.push(entry);
-      paint();
-      toPath(f, cwd)
-        .then((p) => {
-          entry.loading = false;
-          if (p) entry.path = p;
-          else entry.failed = true;
-          paint();
-        })
-        .catch(() => {
-          entry.loading = false;
-          entry.failed = true;
-          paint();
-        });
+      entry.retry = async () => {
+        entry.loading = true;
+        entry.failed = false;
+        entry.percent = null;
+        paint();
+        try {
+          entry.path = await toPath(f, cwd, percent => {
+            entry.percent = percent;
+            const meter = stripEl?.querySelector('[data-att-progress="' + entry.id + '"]');
+            if (meter) updateMeter(meter, percent);
+          });
+        } catch { entry.path = null; }
+        if (!items.includes(entry)) return;
+        entry.loading = false;
+        entry.failed = !entry.path;
+        if (entry.path) delete entry.retry;
+        paint();
+      };
+      void entry.retry();
     }
   };
 
@@ -260,16 +283,30 @@ const quotePath = (p) => (/[\s&()'`;,]/.test(p) ? `"${p}"` : p);
 function toast(msg, ms = 4000, tone = 'default', action = null) {
   return window.showToast ? window.showToast(msg, ms, tone, action) : { remove() {} };
 }
-async function fileToPath(f, cwd) {
+async function fileToPath(f, cwd, progress) {
   const clipShot = /^image\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name) && Date.now() - f.lastModified < 60_000;
   // the original-path lookup searches THIS PC — only meaningful when the browser runs here
   if (f.size > 0 && !clipShot && !IS_MOBILE && !IS_REMOTE) {
     const r = await api('/api/locate', { method: 'POST', body: { name: f.name, size: f.size, mtime: f.lastModified, cwd } }).catch(() => ({}));
     if (r.path) return r.path;
   }
-  return uploadChatFile(f);
+  return uploadChatFile(f, cwd, progress);
 }
-async function uploadChatFile(f) {
+async function uploadChatFile(f, cwd, progress) {
+  if (typeof progress === 'function') {
+    return new Promise((resolve, reject) => {
+      const req = new XMLHttpRequest();
+      req.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
+      req.setRequestHeader('x-token', TOKEN);
+      req.responseType = 'json';
+      req.upload.onprogress = event => {
+        if (event.lengthComputable && event.total) progress(Math.floor(100 * event.loaded / event.total));
+      };
+      req.onload = () => resolve(req.status >= 200 && req.status < 300 ? req.response?.path : null);
+      req.onerror = req.ontimeout = req.onabort = () => reject(new Error('업로드 실패'));
+      req.send(f);
+    });
+  }
   const n = toast(`업로드 중: ${f.name} (${(f.size / 1e6).toFixed(1)}MB)`, 600_000);
   try {
     const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: f });

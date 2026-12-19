@@ -4,8 +4,8 @@
 // - Session notifications show the encrypted display name and status. Clicks route by ID only.
 // Nothing else is cached: the hub is live data, so it always goes to the network.
 'use strict';
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// Share the root worker lifecycle with the relay navigation handler.
+importScripts('/sw.js');
 
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);

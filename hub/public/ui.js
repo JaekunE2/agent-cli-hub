@@ -46,6 +46,9 @@
     star: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
     starFill: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
     clip: svg('<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>', 14),
+    pin: svg('<path d="M8 3h8M9 3v6l-4 5v1h14v-1l-4-5V3M12 15v6"/>'),
+    mic: svg('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/>'),
+    assistant: svg('<path d="M20 13v2a4 4 0 0 1-4 4H9l-5 3V8a4 4 0 0 1 4-4h4"/><path d="m18 2 1.3 3.7L23 7l-3.7 1.3L18 12l-1.3-3.7L13 7l3.7-1.3Z"/><path d="M8 11h3m-3 4h7"/>', 17),
     folder: svg('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>', 14),
     split: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>', 14),
     eye: svg('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>', 14),
@@ -244,6 +247,7 @@
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
     if (!point) menu.style.transformOrigin = `${rect.left + rect.width / 2 - left}px ${top < rect.top ? 'bottom' : 'top'}`;
+    if (!point && top < rect.top) menu.style.setProperty('--fold-edge', '65% 0 0 0');
     if (!point) anchorEl.setAttribute('aria-expanded', 'true');
 
     const focusables = () => [...menu.querySelectorAll('.mm-item:not(:disabled)')];

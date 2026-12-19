@@ -44,14 +44,9 @@ window.ChatProgress = (() => {
       preview?.stop();
       preview=null;
     }
-    // A Quick Tunnel can reopen an already tracked session from All.
-    // Only the current view may show its progress. Controls and hints stay Live-only.
-    if(!live() && !window.QUICK_TUNNEL){
-      active?.stop();
-      active=null;
-    }else if(!active&&current?.shell.isConnected){
-      active=open(current.shell,current.target);
-    }else active?.place();
+    // The sidebar filter controls hints, never the open conversation.
+    if(!active && current?.shell.isConnected) active=open(current.shell,current.target);
+    else active?.place();
   }
   function mount(shell, target) {
     reset();
@@ -81,20 +76,22 @@ window.ChatProgress = (() => {
     toggle.setAttribute('aria-label','SMART · AI 작업 진행률');
     toggle.title='AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
     toggle.setAttribute('aria-description',toggle.title);
-    toggle.innerHTML='SMART <i></i><b>OFF</b>';
+    toggle.innerHTML='SMART <i aria-hidden="true"></i>';
     const top = $('#bar .session-views') || $('#bar');
     const rail = shell.parentElement.querySelector('.api-chat-workspace > .pv-rail');
     const narrow = matchMedia('(max-width:760px)');
     const place=()=> {
-      if(!live())return toggle.remove();
-      (rail && narrow.matches ? rail : top).append(toggle);
+      const parent = rail && narrow.matches ? rail : top;
+      if (toggle.parentElement !== parent) parent.append(toggle);
     };
     place();
     narrow.addEventListener('change',place);
     const lifetime=new AbortController();
     let seq=0, offline=false, saving, refreshPending=false, data={available:!!target.draft,enabled:false};
     const adjust=()=>{
-      const available=shell.clientHeight-Array.from(shell.children).reduce((h,n)=>n===content||n===host?h:h+n.offsetHeight,0);
+      // Absolute chat overlays don't consume any of the flex column's height.
+      const available=scroll ? scroll.offsetHeight+host.offsetHeight :
+        shell.clientHeight-Array.from(shell.children).reduce((h,n)=>n===content||n===host?h:h+n.offsetHeight,0);
       host.style.setProperty('--space',Math.max(0,available)+'px');
       host.classList.toggle('tight',available<285);
     };
@@ -104,7 +101,7 @@ window.ChatProgress = (() => {
     const paint=()=>{
       toggle.hidden=!data.available;
       toggle.setAttribute('aria-checked',String(data.enabled));
-      $('b',toggle).textContent=data.enabled?'ON':'OFF';
+      toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
       if (data.enabled) adjust();
       const stick=scroll && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);
       view.paint(data,offline);
@@ -135,7 +132,7 @@ window.ChatProgress = (() => {
       paint();
       try {
         data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true});
-        if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.');
+        if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.').classList?.add('smart-notice');
         offline=false;
       } catch (error) {
         data=prev;

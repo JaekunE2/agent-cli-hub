@@ -60,7 +60,10 @@ function progressGroups(recent) {
     const newer=groups.at(-1).at(-1);
     const closed=request.status==='done' && request.percent===100 ||
       progressDisplayStatus(request)==='answered' && request.endedAt!=null;
-    if(newer && closed && !(request.endedAt>newer.startedAt))groups.push([]);
+    if(newer && closed && !(request.endedAt>newer.startedAt)){
+      if(groups.length===3)break;
+      groups.push([]);
+    }
     groups.at(-1).push(request);
   }
   return groups;
@@ -172,7 +175,7 @@ window.createProgressView = host => {
   function history() {
     const recent=groups.find((group,i)=>i && group[0].requestId===select.value) || groups[0];
     const items=log.hidden || recent===groups[0]?currentItems:progressTimeline(recent);
-    get('.smart-count').textContent=items.length ? '작업 내역 '+items.length : '진행 기록';
+    get('.smart-count').textContent=items.length ? '기록 '+items.length : '진행 기록';
     if(log.hidden)return;
     const options=groups.map((group,i)=>{
       const first=group.slice().reverse().find(r=>r.history?.length)?.history[0];

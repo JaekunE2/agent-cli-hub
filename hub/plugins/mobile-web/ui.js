@@ -3,7 +3,7 @@
 'use strict';
 (function registerSw() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return; // plain http (e.g. a Tailscale IP): no SW, no share target
-  navigator.serviceWorker.register('/plugins/mobile-web/sw.js', { scope: '/', updateViaCache:'none' }).catch((e) => console.warn('[sw]', e.message));
+  // app-core registers the shared worker once for the entire Hub.
   navigator.serviceWorker.addEventListener('message', async e => {
     if (e.data?.type !== 'hub-push-open' || e.source !== navigator.serviceWorker.controller) return;
     const match = /^(term|structured|gemini|recent):([\w.-]{1,200})$/.exec(e.data.target);

@@ -139,29 +139,42 @@ function homeStatsHTML() {
   const remColor = minRemaining == null ? '' : minRemaining <= 10 ? ' style="color:var(--danger)"' : minRemaining <= 30 ? ' style="color:var(--warn)"' : ' style="color:var(--ok)"';
   const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
   const gpuWait = g?.waiting?.length || 0;
+  const gpuUtil = g0?.util != null && Number.isFinite(Number(g0.util)) ? Number(g0.util) : null;
   if (!runTerms.length && !cons.length && !state.recent?.length && !state.activeApiChats?.length
       && minRemaining == null && !g0 && !gpuWait && !nextEv && !overN && !calendar?.error) {
     return '<span class="ums" data-hstats-empty>열린 세션과 예정된 일정이 없습니다.</span>';
   }
+  // Draw the small dot display separately from the animated numeric value.
+  const dots = rows => {
+    let path = '';
+    rows.forEach((row,y) => [...row].forEach((cell,x) => {
+      if (cell === '#') path += `M${x + 0.5} ${y + 0.5}h.01`;
+    }));
+    return `<svg class="h-dots" aria-hidden="true" viewBox="0 0 10 5"><path d="${path}" stroke="currentColor" stroke-width=".68" stroke-linecap="round"/></svg>`;
+  };
+  const meter = (pct, fallback) => Number.isFinite(pct)
+    ? `<span class="h-dots h-load" aria-hidden="true" style="--level:${Math.max(0,Math.min(100,pct))}%"></span>`
+    : dots(fallback);
+  const dateMark = `<time class="h-dots" datetime="${today}" aria-label="오늘 ${now.getDate()}일">${now.getDate()}</time>`;
   return `
     <button type="button" class="h-stat h-stat-term" data-hnav="terms">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>
-      <div class="h-stat-val">${runTerms.length + cons.length}개</div>
+      <div class="h-reading"><div class="h-stat-val">${runTerms.length + cons.length}개</div>${dots([' #        ','  #       ','   #      ','  #       ',' #   #####'])}</div>
       <div class="h-stat-sub">${busyN ? `실행 중 ${busyN}` : '실행 중인 세션 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${remTone === 'lo' ? 'AI 남은 한도' : 'AI 한도 임박'}</span></div>
-      <div class="h-stat-val"${remColor}>${minRemaining != null ? `${minRemaining}%` : '—'}</div>
+      <div class="h-reading"><div class="h-stat-val"${remColor}>${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
       <div class="h-stat-sub">${minRemaining != null ? `조회된 ${rems.length}개 계정 중 최저` : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}건</span>` : ''}</div>
-      <div class="h-stat-val">${calendar && !calendar.error ? todayList.length + '건' : '—'}</div>
+      <div class="h-reading"><div class="h-stat-val">${calendar && !calendar.error ? todayList.length + '건' : '—'}</div>${dateMark}</div>
       <div class="h-stat-sub">${!calendar ? '불러오는 중…' : calendar.error ? '일정 조회 실패' : nextEv ? `${nextEv.date === today ? '' : esc(nextEv.date.slice(5)) + ' · '}${nextEv.time ? esc(nextEv.time) + ' ' : ''}${esc(nextEv.title)}` : '예정된 일정 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-gpu" data-hnav="gpu">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${gpuWait ? 'warn' : 'gpu'}">${ICO.gpu}</span>${gpuWait ? `GPU 대기 ${gpuWait}건` : 'GPU 사용률'}</span></div>
-      <div class="h-stat-val">${g0 ? `${g0.util || 0}%` : '—'}</div>
+      <div class="h-reading"><div class="h-stat-val">${gpuUtil != null ? `${gpuUtil}%` : '—'}</div>${meter(gpuUtil, ['   # # #  ','  ####### ',' ##  #  ##','  ####### ','   # # #  '])}</div>
       <div class="h-stat-sub">${g0 ? `VRAM ${fmtMB(g0.usedMB)} / ${fmtMB(g0.totalMB)}` : !g ? '확인 중…' : '활성 GPU 없음'}</div>
     </button>`;
 }

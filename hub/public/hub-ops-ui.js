@@ -209,7 +209,13 @@
       if(e.target.closest('[data-ib-push]')){drw.close();return window.HubSessionPush.open();}
       if(e.target.closest('[data-ib-webhooks]')){drw.close();return openWebhookSettings();}
       const f=e.target.closest('[data-ib-f]');
-      if(f){filter=f.dataset.ibF;render();return host.querySelector('[aria-selected=true]').focus();}
+      if(f){
+        const changed=filter!==f.dataset.ibF;
+        filter=f.dataset.ibF;
+        render();
+        if(changed)host.querySelector('.ops-stack')?.classList.add('ib-filtered');
+        return host.querySelector('[aria-selected=true]').focus();
+      }
       const key=e.target.closest('[data-ib-key]')?.dataset.ibKey;
       const all=collectInboxEvents();
       const ev=all.find(a=>a.key===key);
@@ -227,6 +233,7 @@
       renderSide();
       syncInboxBadge();
       render();
+      if(clear.length)host.querySelector('.ops-stack')?.classList.add('ib-cleared');
     };
     refreshInbox=render;
     render();
@@ -813,8 +820,8 @@
         + '#dotsFloat.df-top .df-size{top:auto;bottom:0;transform:scaleY(-1);cursor:nesw-resize}'
         + '#dotsFloat.df-left.df-top .df-size{transform:scale(-1);cursor:nwse-resize}'
         + '#dotsFloat .df-hd{padding-inline:20px}@media(max-width:640px){#dotsFloat .df-size{display:none}#dotsFloat .df-hd{padding-inline:8px}}';
-      css.textContent += '#aiChatDock{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;min-height:38px;padding:0;border:1px solid var(--line);border-radius:var(--radius-md);font-size:13px;font-weight:750;color:var(--accent);background:var(--panel);touch-action:none;cursor:grab}'
-        + '#aiChatDock[aria-expanded=true],#aiChatDock:hover{border-color:var(--accent);background:var(--control-hover)}'
+      css.textContent += '#aiChatDock{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;min-height:38px;padding:0;border:1px solid transparent;border-radius:var(--radius-md);font-size:13px;font-weight:750;color:var(--muted);background:transparent;touch-action:none;cursor:grab}'
+        + '#aiChatDock[aria-expanded=true],#aiChatDock:hover{color:var(--accent);background:var(--control-hover)}'
         + '.side-hd.df-tight:has(#aiChatDock){padding-inline:6px;gap:2px}.side-hd.df-tight:has(#aiChatDock) .brand-mark{display:none}'
         + '.side-hd.df-tight:has(#aiChatDock) .brand-name{font-size:12.5px}.side-hd.df-tight:has(#aiChatDock) .brand{padding-inline:2px}'
         + '@media(max-width:760px){#aiChatDock{height:40px;width:40px}}';
@@ -828,10 +835,10 @@
           <button class="ghost btn-sm" data-pane="muse" ${relay?'':'hidden'}>Muse</button>
           <button class="ghost btn-sm" data-pane="pickle" ${relay&&window.pickleChat?'':'hidden'}>피클</button>
           <button class="ghost btn-sm" data-pane="settings" ${relay?'':'hidden'} title="대화 및 원격 연결 설정">설정</button>
-        </div><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1" title="전체 화면" aria-label="전체 화면">↗</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기">✕</button></div></div>
+        </div><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1" title="전체 화면" aria-label="전체 화면">${window.UI_ICO.external}</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기" title="닫기">${window.UI_ICO.close}</button></div></div>
         <iframe title="Dots" data-df-frame="1"></iframe>
       </div>
-      <button type="button" class="df-fab" aria-label="${relay?'AI 대화':'Dot'} 열기" title="빠른 대화 · 드래그로 위치 변경"><span aria-hidden="true" class="assistant-icon ${relay?'':'is-dot'}"></span></button>`;
+      <button type="button" class="df-fab" aria-label="${relay?'AI 대화':'Dot'} 열기" title="빠른 대화 · 드래그로 위치 변경">${window.UI_ICO.assistant}</button>`;
       document.body.appendChild(wrap);
       const fab = wrap.querySelector('.df-fab');
       const panel = wrap.querySelector('.df-panel');

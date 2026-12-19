@@ -56,12 +56,12 @@
 
     el.innerHTML = `
       <div class="hub-sticky-hd">
-        <span class="hub-sticky-pin" aria-hidden="true">📌</span>
+        <span class="hub-sticky-pin" aria-hidden="true">${window.UI_ICO.pin}</span>
         <div class="hub-sticky-title">
           <strong>업데이트 완료 · ${hEsc(titleText)}</strong>
           ${note.previousVersion ? `<span class="ums">${hEsc(note.previousVersion)} → ${hEsc(note.version)}</span>` : ''}
         </div>
-        <button type="button" class="ghost icon-btn btn-sm" data-dismiss-note aria-label="메모 닫기" title="닫기">×</button>
+        <button type="button" class="ghost icon-btn btn-sm" data-dismiss-note aria-label="메모 닫기" title="닫기">${window.UI_ICO.close}</button>
       </div>
       <div class="hub-sticky-body">${hEsc(bodyText)}</div>
       ${note.versionMismatch ? `<p class="ums hub-sticky-stash" style="color:var(--warn)">허브(${hEsc(note.versionMismatch.hub)})와 데스크톱 앱(${hEsc(note.versionMismatch.desktop)}) 버전이 다릅니다.${note.desktopAsset?.url ? ` <a href="${hEsc(note.desktopAsset.url)}" target="_blank" rel="noopener noreferrer">데스크톱 설치본 받기 ↗</a>` : ''}</p>` : ''}

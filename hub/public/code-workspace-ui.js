@@ -152,7 +152,7 @@
             <button type="button" class="btn-sm" data-cw-find-dir="next">다음</button>
             <input data-cw-replace aria-label="바꿀 내용" placeholder="바꿀 내용" hidden>
             <button type="button" class="btn-sm" data-cw-replace-btn>바꾸기</button>
-            <button type="button" class="ghost btn-sm" data-cw-close-find aria-label="찾기 닫기">×</button>
+            <button type="button" class="ghost btn-sm" data-cw-close-find aria-label="찾기 닫기">${window.UI_ICO.close}</button>
           </div>
           <div class="cw-actions row" data-cw-selection hidden>
             <button type="button" class="btn-sm" data-cw-ask="question">이 코드 질문</button>
@@ -237,7 +237,7 @@
     const renderTabs = () => {
       tabsEl.innerHTML = [...tabs.values()].map(tab => `<span class="cw-file-tab">
         <button type="button" class="btn-sm${tab === curFile ? ' primary' : ''}" aria-pressed="${tab === curFile}" data-cw-switch="${esc(tab.abs)}" title="${esc(tab.abs)}">${esc(base(tab.path))}${tab.value !== tab.savedContent ? ' ●' : ''}</button>
-        <button type="button" class="ghost btn-sm" data-cw-close-tab="${esc(tab.abs)}" aria-label="${esc(base(tab.path))} · ${closeLabel}">×</button>
+        <button type="button" class="ghost btn-sm" data-cw-close-tab="${esc(tab.abs)}" aria-label="${esc(base(tab.path))} · ${closeLabel}">${window.UI_ICO.close}</button>
       </span>`).join('');
     };
     const syncScroll = () => {
@@ -313,14 +313,14 @@
           return `<div class="cw-node">
             <div class="cw-tree-item"><button type="button" class="cw-row cw-dir" draggable="true" aria-expanded="${open}" style="padding-left:${pad}px" data-cw-dir="${esc(it.path)}">
               <span class="cw-caret">${open ? '▾' : '▸'}</span><span>${esc(it.name)}</span>
-            </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">⋯</button></div>
+            </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">${window.UI_ICO.more}</button></div>
             ${open ? renderTreeHTML(it.path, depth + 1) : ''}
           </div>`;
         }
         const isSel = curFile?.root === rootPathEl.textContent && curFile.path === it.path;
         return `<div class="cw-tree-item"><button type="button" class="cw-row cw-file${isSel ? ' on' : ''}" draggable="true" style="padding-left:${pad + 12}px" data-cw-open="${esc(it.path)}" title="${esc(it.path)}">
           <span class="cw-fname">${esc(it.name)}</span>
-        </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">⋯</button></div>`;
+        </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">${window.UI_ICO.more}</button></div>`;
       }).join('');
     };
 

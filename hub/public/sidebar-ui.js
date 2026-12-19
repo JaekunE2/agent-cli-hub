@@ -1972,7 +1972,8 @@ $('#side')?.addEventListener('dblclick', (e) => {
       document.body.classList.add('is-side-dragging');
       ghostEl = document.createElement('div');
       ghostEl.className = 'side-drag-ghost';
-      ghostEl.textContent = candidate.label;
+      ghostEl.innerHTML = candidate.type === 'group' ? ICO.folder : ICO.chat;
+      ghostEl.append(document.createTextNode(' ' + candidate.label));
       document.body.appendChild(ghostEl);
       ({ width: ghostWidth, height: ghostHeight } = ghostEl.getBoundingClientRect());
     }

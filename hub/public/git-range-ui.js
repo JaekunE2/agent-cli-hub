@@ -54,7 +54,7 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
         <div class="pg-diff-batch-item">
           <code class="pg-diff-batch-loc" title="${esc(item.where)}">${esc(item.where)}</code>
           <span class="pg-diff-batch-note" title="${esc(item.value)}">${esc(item.value)}</span>
-          <button type="button" class="ghost icon-btn btn-sm" data-gr-batch-rm="${item.id}" aria-label="코멘트 삭제" title="삭제">×</button>
+          <button type="button" class="ghost icon-btn btn-sm" data-gr-batch-rm="${item.id}" aria-label="코멘트 삭제" title="삭제">${window.UI_ICO.close}</button>
         </div>`).join('')}</div>`;
     $('[data-gr-batch-clear]', batchEl).onclick = () => {
       diffAnnotationQueue.length = 0;

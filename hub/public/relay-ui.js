@@ -109,7 +109,9 @@
 
     const reload = async () => {
       try {
-        paint(await api('/api/relay/status', { requireOk: true }));
+        const st = await api('/api/relay/status', { requireOk: true });
+        paint(st);
+        window.syncRelayFallbackSW?.();
       } catch (err) {
         errEl.hidden = false;
         errEl.textContent = err.message || '상태를 불러오지 못했습니다.';
@@ -131,6 +133,7 @@
           const next = !curStatus?.enabled;
           const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: next, relayUrl: serverInp.value.trim() || undefined } });
           paint(st);
+          window.syncRelayFallbackSW?.();
           toast(next ? '고정 URL 릴레이를 켰습니다.' : '고정 URL 릴레이를 껐습니다.');
           return;
         }
@@ -138,6 +141,7 @@
           btn.disabled = true;
           const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: !!curStatus?.enabled, relayUrl: serverInp.value.trim() } });
           paint(st);
+          window.syncRelayFallbackSW?.();
           toast('릴레이 서버 주소를 저장했습니다.');
           return;
         }

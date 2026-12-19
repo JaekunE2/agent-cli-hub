@@ -387,7 +387,7 @@ function projectForm(p) {
       const val = cwdIn.value.trim();
       if (!val) {
         statusEl.className = 'fp-status';
-        statusEl.textContent = '작업할 폴더 경로를 입력하거나 📂 폴더 선택을 눌러 지정하세요.';
+        statusEl.textContent = '작업할 폴더 경로를 입력하거나 폴더 선택을 눌러 지정하세요.';
         return;
       }
       try {
@@ -406,7 +406,7 @@ function projectForm(p) {
           statusEl.innerHTML = `<span>빈 폴더입니다 — 이 폴더에서 새 프로젝트를 시작합니다.</span>`;
         } else {
           statusEl.className = 'fp-status';
-          statusEl.innerHTML = `<span>아직 존재하지 않는 경로입니다. 📂 폴더 선택으로 기존 폴더를 고르거나 내부 projects 경로를 사용하세요.</span>`;
+          statusEl.innerHTML = `<span>아직 존재하지 않는 경로입니다. 폴더 선택으로 기존 폴더를 고르거나 내부 projects 경로를 사용하세요.</span>`;
         }
       } catch {}
     }, 220);

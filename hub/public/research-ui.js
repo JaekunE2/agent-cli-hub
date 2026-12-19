@@ -418,7 +418,7 @@ async function paintResearch(auto) {
     const card = ([f, i]) => `<div class="acard" data-rout="${i}">
         <div class="athumb">${f.kind === 'image' ? `<img loading="lazy" src="${rRawUrl(slug, f.path)}" alt="">` : `<span>${ART_ICON[f.kind] || ART_ICON.file}</span>`}</div>
         <div class="ameta"><b><button class="linkbtn" title="${esc(f.path)}">${esc(f.name)}</button></b>
-          <span class="ums">${esc(f.path.split('/').slice(0, -1).join('/') || '(루트)')} · ${fmtSize(f.size)} · ${relTime(f.mtime)}</span></div><button class="asend" data-rsend="${i}" aria-label="세션에 보내기" title="이 파일을 세션에 보내기 (경로 멘션)">↗</button></div>`;
+          <span class="ums">${esc(f.path.split('/').slice(0, -1).join('/') || '(루트)')} · ${fmtSize(f.size)} · ${relTime(f.mtime)}</span></div><button class="asend" data-rsend="${i}" aria-label="세션에 보내기" title="이 파일을 세션에 보내기 (경로 멘션)">${window.UI_ICO.arrowUpRight}</button></div>`;
     const pairs = memory.all ? outs.map((f, i) => [f, i]) : main;
     const group = memory.group === 'folder' ? artFolderGroups : artTimeline;
     const warning = d.outputErrors ? `<div class="err" role="alert">일부 경로나 파일을 읽지 못했습니다. (${Number(d.outputErrors)})</div>` : '';

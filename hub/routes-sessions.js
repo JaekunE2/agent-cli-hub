@@ -3722,7 +3722,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         try {
           await dispatchTerminalPrompt(hub, t, smart?.text || b.text, { cli: agent, nativeSlash, immediate: b.immediate, onDeliveryStage: mark,
             resend: b.resendIfMissing, preparedPrompt: b.text !== originalText,
-            repeatSubmit: false, dedupeConfirmed: true });
+            repeatSubmit: agent === 'agy', dedupeConfirmed: true });
           send(res, 200, { ok: true, immediate: !!b.immediate, ...delivery });
         } catch (e) {
           if (e instanceof WorkspaceError) throw e;

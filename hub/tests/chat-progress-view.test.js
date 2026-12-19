@@ -20,7 +20,7 @@ test('답변 종료는 마지막 추정치를 보존하며 다음 요청과 분�
   const rows=[80,55,5,65,93].map((percent,i)=>({
     startedAt:20-2*i,endedAt:21-2*i,status:'unverified',reason:'report',percent
   }));
-  assert.deepEqual(Array.from(groups(rows),g=>g[0].percent),[80,55,5,65,93]);
+  assert.deepEqual(Array.from(groups(rows),g=>g[0].percent),[80,55,5]);
   for(const reason of ['checks','reply'])assert.equal(groups([rows[0],{...rows[1],reason}]).length,1);
   assert.equal(groups([{startedAt:18},rows[1]]).length,1);
 });

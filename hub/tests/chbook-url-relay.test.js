@@ -7,6 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const zlib = require('node:zlib');
 const WebSocket = require('ws');
 const { createCHBookRelayClient } = require('../chbook-relay-client');
 
@@ -18,8 +19,33 @@ async function startMockHub() {
     const ok = req.headers['x-hub-relay-internal'] === internalSecret;
     if (!ok) { res.writeHead(401).end('unauthorized'); return; }
     if (req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<html><head><title>Hub</title></head><body><script src="/hub-bundle.js"></script></body></html>');
+      const html = '<html><head><title>Hub</title></head><body><h1>허브 정상</h1><script src="/hub-bundle.js"></script></body></html>';
+      if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+        const gz = zlib.gzipSync(Buffer.from(html, 'utf8'));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip', 'content-length': gz.length });
+        res.end(gz);
+      } else {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(html);
+      }
+      return;
+    }
+    if (req.url === '/app.js') {
+      const js = 'console.log("hub-js-ok-한글");';
+      if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+        const gz = zlib.gzipSync(Buffer.from(js, 'utf8'));
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'content-encoding': 'gzip', 'content-length': gz.length });
+        res.end(gz);
+      } else {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+        res.end(js);
+      }
+      return;
+    }
+    if (req.url === '/icon-192.png') {
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.length });
+      res.end(png);
       return;
     }
     if (req.url === '/api/echo' && req.method === 'POST') {
@@ -123,6 +149,23 @@ test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RB
     assert.ok(unpairedHtml.includes('1회용 페어링 코드'));
     assert.ok(!/accounts\.google\.com|Google\s*로그인/i.test(unpairedHtml));
 
+    // PWA manifest & icons are served cookie-less scoped to /h/:hubId/, while /api/* stays 401
+    const manifestRes = await fetch(`${baseUrl}/h/${hubId}/manifest.json`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(String(manifestRes.headers.get('content-type') || ''), /application\/manifest\+json/i);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.start_url, `/h/${hubId}/`);
+    assert.equal(manifest.scope, `/h/${hubId}/`);
+    assert.equal(manifest.id, `/h/${hubId}/`);
+    assert.equal(manifest.icons[0].src, `/h/${hubId}/icon-192.png`);
+
+    const iconRes = await fetch(`${baseUrl}/h/${hubId}/icon-192.png`);
+    assert.equal(iconRes.status, 200);
+    assert.match(String(iconRes.headers.get('content-type') || ''), /image\/png/i);
+
+    const apiNoCookie = await fetch(`${baseUrl}/h/${hubId}/api/check`);
+    assert.equal(apiNoCookie.status, 401);
+
     // Device #1 pairs with full role
     const p1 = await relay.createPairCode({ label: 'Phone', role: 'full' });
     const pair1Res = await fetch(`${baseUrl}/h/${hubId}/_pair`, {
@@ -132,6 +175,8 @@ test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RB
       body: new URLSearchParams({ code: p1.code, label: 'My Phone' }).toString(),
     });
     assert.equal(pair1Res.status, 303);
+    assert.match(pair1Res.headers.get('set-cookie'), /HttpOnly; SameSite=Lax;/);
+    assert.doesNotMatch(pair1Res.headers.get('set-cookie'), /Partitioned/);
     const cookie1 = String(pair1Res.headers.get('set-cookie') || '').split(';')[0];
     assert.ok(cookie1.startsWith(`chb_dev_${hubId}=`));
 
@@ -144,12 +189,20 @@ test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RB
     });
     assert.equal(reuseRes.status, 403);
 
-    // Device #1 loads Hub HTML with prefix shim and POSTs successfully
-    const h1 = await fetch(`${baseUrl}/h/${hubId}/`, { headers: { cookie: cookie1 } });
+    // Device #1 loads gzipped Hub HTML with prefix shim, gzipped JS, SSE 204, and POSTs successfully
+    const h1 = await fetch(`${baseUrl}/h/${hubId}/`, { headers: { cookie: cookie1, 'Accept-Encoding': 'gzip, deflate, br' } });
     assert.equal(h1.status, 200);
     const h1Html = await h1.text();
+    assert.ok(h1Html.includes('허브 정상'), 'gzipped HTML must be decompressed cleanly');
     assert.ok(h1Html.includes(`var B="/h/${hubId}";window.HUB_RELAY_BASE=B`));
     assert.ok(h1Html.includes(`src="/h/${hubId}/hub-bundle.js"`));
+
+    const js1 = await fetch(`${baseUrl}/h/${hubId}/app.js`, { headers: { cookie: cookie1, 'Accept-Encoding': 'gzip, deflate, br' } });
+    assert.equal(js1.status, 200);
+    assert.equal(await js1.text(), 'console.log("hub-js-ok-한글");');
+
+    const sse1 = await fetch(`${baseUrl}/h/${hubId}/api/events`, { headers: { cookie: cookie1 } });
+    assert.equal(sse1.status, 204);
 
     const post1 = await fetch(`${baseUrl}/h/${hubId}/api/echo`, {
       method: 'POST', headers: { cookie: cookie1, 'Content-Type': 'text/plain' }, body: 'hello-relay',
@@ -172,10 +225,11 @@ test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RB
     const pair2Res = await fetch(`${baseUrl}/h/${hubId}/_pair`, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: { 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Site': 'same-origin', 'X-Forwarded-Proto': 'https', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ code: p2.code }).toString(),
     });
     assert.equal(pair2Res.status, 303);
+    assert.match(pair2Res.headers.get('set-cookie'), /HttpOnly; Secure; SameSite=None; Partitioned;/);
     const cookie2 = String(pair2Res.headers.get('set-cookie') || '').split(';')[0];
 
     // Readonly device GET ok, POST blocked (403)

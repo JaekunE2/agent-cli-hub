@@ -1319,7 +1319,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
       <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
-      <button type="button" class="ghost btn-sm" data-chat-tools aria-label="대화 도구" aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
+      <button type="button" class="ghost btn-sm" data-chat-tools aria-label="대화 도구" title="대화 도구" aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
       <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="다음 전송 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
     </div>
     <div class="chat-me-bar" data-chat-me hidden>
@@ -1379,7 +1379,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" data-chat-prompt aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
-      <button type="button" class="ghost icon-btn btn-sm" data-chat-mic hidden aria-label="음성 입력 시작" aria-pressed="false" title="음성 입력 (STT)">🎙</button>
+      <button type="button" class="ghost icon-btn btn-sm" data-chat-mic hidden aria-label="음성 입력 시작" aria-pressed="false" title="음성 입력 (STT)">${ICO.mic}</button>
       <button type="button" class="primary chat-send-btn" aria-label="대화 전송" title="대화 전송 (Enter)">${ICO.send || '✈'}</button>
     </div>
   </div>`;
@@ -1512,7 +1512,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const renderQuick = () => {
       const list = readQuick();
       quickBarEl.innerHTML = list.map((item) => `<span class="chat-quick-chip-wrap">
-        <button type="button" class="chat-quick-chip" data-quick-text="${esc(item.text)}" title="${esc(item.text)} (클릭: 입력 · Shift+클릭: 바로 전송)">${esc(item.label)}</button>${item.builtin ? '' : `<button type="button" class="chat-quick-rm" data-quick-rm="${esc(item.id)}" aria-label="${esc(item.label)} 삭제" title="삭제">×</button>`}
+        <button type="button" class="chat-quick-chip" data-quick-text="${esc(item.text)}" title="${esc(item.text)} (클릭: 입력 · Shift+클릭: 바로 전송)">${esc(item.label)}</button>${item.builtin ? '' : `<button type="button" class="chat-quick-rm" data-quick-rm="${esc(item.id)}" aria-label="${esc(item.label)} 삭제" title="삭제">${window.UI_ICO.close}</button>`}
       </span>`).join('') + '<button type="button" class="chat-quick-chip chat-quick-add" data-quick-add title="자주 쓰는 빠른 명령 추가">+ 추가</button>';
       quickBarEl.querySelectorAll('[data-quick-text]').forEach((btn) => {
         btn.onclick = (e) => {
@@ -2782,7 +2782,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       }
       repIn.focus({ preventScroll: true });
     } catch (error) {
-      if (barHost.isConnected) toast(error.message, 4000, 'danger');
+      if (barHost.isConnected) toast(error.message, 6000, 'danger', {
+        label: '다시 시도', onClick: () => barHost.isConnected && barHost._addSessionReference(ref),
+      });
     } finally {
       loadingSessionRefs.delete(key);
       if (barHost.isConnected) updateSendAvailability();
@@ -3367,7 +3369,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         fitRep();
       }
     }
-    const html = commandDraft.map(({ kind: type, label }, index) => `<button type="button" class="badge tag c" data-remove-command="${index}" title="명령 제거">${type ? `<span>${esc(type)}</span>` : ''}<code>${esc(label)}</code><span aria-hidden="true">×</span></button>`).join('');
+    const html = commandDraft.map(({ kind: type, label }, index) => `<button type="button" class="badge tag c" data-remove-command="${index}" title="명령 제거">${type ? `<span>${esc(type)}</span>` : ''}<code>${esc(label)}</code><span aria-hidden="true">${window.UI_ICO.close}</span></button>`).join('');
     if (commandBadges.innerHTML !== html) commandBadges.innerHTML = html;
     commandStatus.hidden = !commandDraft.length;
   };

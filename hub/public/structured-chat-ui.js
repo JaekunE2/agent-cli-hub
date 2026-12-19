@@ -655,8 +655,8 @@ function mountStructuredChat(view, gen, chat) {
       <form class="chat-reply-in chat-comp-host">
         <label class="ghost icon-btn btn-sm filebtn" title="파일 첨부">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
         <textarea rows="1" aria-label="메시지" placeholder="메시지 입력" maxlength="100000"></textarea>
-        <button class="primary chat-send-btn" aria-label="대화 전송">${ICO.send || '전송'}</button>
         <button class="danger btn-sm" type="button" data-structured-stop hidden>중단</button>
+        <button class="primary chat-send-btn" aria-label="대화 전송">${ICO.send || '전송'}</button>
       </form>
     </div></div>
     ${chat.agent === 'local' ? `<div class="chat-pv-resizer" hidden role="separator" aria-orientation="vertical" aria-label="미리보기 크기 조절"></div>
@@ -776,7 +776,7 @@ function mountStructuredChat(view, gen, chat) {
     attachmentLoading = loading;
     attachmentFailed = failed;
     render();
-  }, { toPath: (file, cwd) => chat.agent === 'local' && localImageFile.test(file.name) ? uploadChatFile(file) : fileToPath(file, cwd) });
+  }, { toPath: (file, cwd, progress) => chat.agent === 'local' && localImageFile.test(file.name) ? uploadChatFile(file, cwd, progress) : fileToPath(file, cwd, progress) });
   form.dataset.reviewChat=id;
   form._stageReview = text => {
     const next=input.value+(input.value?'\n\n':'')+text;
@@ -796,7 +796,9 @@ function mountStructuredChat(view, gen, chat) {
       references.set(result.path, result.sessionId || ref.sessionId);
       if (!attached.snapshot().some(item => item.path === result.path)) attached.addPaths([{ path: result.path, name: result.title }]);
       input.focus({ preventScroll: true });
-    } catch (error) { if (form.isConnected) toast(error.message, 4000, 'danger'); }
+    } catch (error) { if (form.isConnected) toast(error.message, 6000, 'danger', {
+        label: '다시 시도', onClick: () => form.isConnected && form._addSessionReference(ref),
+      }); }
     finally { pendingReferences.delete(key); if (form.isConnected) render(); }
   };
   attachFileInput($('.chat-shell', view), null, chat.cwd, { onFiles: attached.addFiles, onPaths: attached.addPaths });

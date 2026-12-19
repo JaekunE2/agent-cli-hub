@@ -153,11 +153,23 @@ module.exports = (hub, store, start) => {
           const prev = agyResumes.get(row) || { count: 0, lastAt: 0 };
           if (row.status === 'running' && row.history.length > 0 && row.percent !== 100 && !row.candidate &&
               !term.restoring && term.exited == null && typeof hub.writeInteractiveTerm === 'function' &&
-              prev.count < 2 && Date.now() - prev.lastAt > 10000) {
+              prev.count < 3 && Date.now() - prev.lastAt > 10000) {
             agyResumes.set(row, { count: prev.count + 1, lastAt: Date.now() });
             const nudge = appendProgress(AGY_RESUME_PROMPT, row.requestId, 'tag');
             void Promise.resolve(hub.writeInteractiveTerm(term, nudge))
-              .then((ok) => ok && new Promise((r) => setTimeout(r, 150)).then(() => hub.writeInteractiveTerm(term, '\r')))
+              .then(async (ok) => {
+                if (!ok || term.exited != null) return;
+                await new Promise((r) => setTimeout(r, 350));
+                if (term.exited != null) return;
+                await hub.writeInteractiveTerm(term, '\r');
+                const seqAfterEnter = term._interactiveInputSeq;
+                await new Promise((r) => setTimeout(r, 1200));
+                if (term.exited != null || term._interactiveInputSeq !== seqAfterEnter) return;
+                const live = typeof hub.termInfo === 'function' ? hub.termInfo(term) : null;
+                if (live?.status === 'idle' && !live.needsInput && !live.startupBlock) {
+                  await hub.writeInteractiveTerm(term, '\r');
+                }
+              })
               .catch(() => {});
           } else if (Date.now() - Math.max(info.lastOutputAt, lastReportAt, prev.lastAt) > 6000) {
             if (transition(row,'done',{final:false})) store.save(book);

@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readJsonSafe, writeJsonAtomic } = require('./vault-formats');
-const {progressLimit}=require('./chat-progress-limit');
+const {progressLimit,trimHistory}=require('./chat-progress-limit');
 const { settled, transition } = require('./chat-progress-state');
 
 function progressStore(hub) {
@@ -22,7 +22,7 @@ function progressStore(hub) {
   function save(book, required = false) {
     book = book.linked || book;
     if (book.dropped) return;
-    if (book.recent.length > 15) book.recent = book.recent.filter((item,i) => i < 15 || !settled(item));
+    trimHistory(book);
     book.updatedAt = Math.max(Date.now(),(book.updatedAt || 0)+1);
     try { writeJsonAtomic(file(book.key), book); }
     catch (error) {
@@ -54,7 +54,7 @@ function progressStore(hub) {
     const key=book.key;
     retain(book);
     // In-process provider calls cannot survive a Hub restart. PTY sessions can.
-    let changed = false;
+    let changed = trimHistory(book);
     for (const row of book.recent) {
       if (row.channel !== 'terminal' && !settled(row) && !(row.status === 'waiting' &&
         hub.structuredChat?.load(key)?.pendingQuestions?.length)) changed = transition(row,'stopped') || changed;

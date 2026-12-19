@@ -32,6 +32,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   let reconnectTimer = null;
   let pingTimer = null;
   let connected = false;
+  let serverSupportsGzip = false;
   let stopping = false;
   let retries = 0;
   let lastError = '';
@@ -103,14 +104,26 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     const method = String(msg.method || 'GET');
     const reqPath = String(msg.path || '/');
     const role = msg.role === 'readonly' ? 'readonly' : 'full';
+    if (reqPath === '/api/events' || reqPath.startsWith('/api/events?')) {
+      sendJson({ type: 'http_res', reqId, status: 204, headers: {}, body: '' });
+      return;
+    }
     const bodyBuf = msg.body ? Buffer.from(String(msg.body), 'base64') : Buffer.alloc(0);
     const headers = { ...(msg.headers || {}) };
+    let clientGzip = false;
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === 'accept-encoding') {
+        if (/\bgzip\b/i.test(String(headers[k] || ''))) clientGzip = true;
+        delete headers[k];
+      }
+    }
     delete headers.host;
     delete headers.cookie;
     delete headers.connection;
     headers.host = `127.0.0.1:${port}`;
     headers['x-hub-relay-internal'] = internalSecret;
     headers['x-hub-relay-role'] = role;
+    if (serverSupportsGzip && clientGzip) headers['accept-encoding'] = 'gzip';
     if (bodyBuf.length) headers['content-length'] = String(bodyBuf.length);
 
     const up = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 25_000 }, (res) => {
@@ -225,6 +238,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         try { msg = JSON.parse(String(raw)); } catch { return; }
         if (msg.type === 'auth_ok') {
           connected = true;
+          serverSupportsGzip = Boolean(msg.supportsGzip);
           retries = 0;
           lastError = '';
           pingTimer = setInterval(() => {
@@ -253,6 +267,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
       });
       ws.on('close', () => {
         connected = false;
+        serverSupportsGzip = false;
         cleanupLocalSockets();
         if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
         if (tunnelWs === ws) tunnelWs = null;
@@ -270,6 +285,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   function disconnect() {
     clearTimers();
     connected = false;
+    serverSupportsGzip = false;
     cleanupLocalSockets();
     if (tunnelWs) {
       const ws = tunnelWs;
@@ -376,7 +392,18 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     disconnect();
   }
 
-  return { status, toggle, createPairCode, revokeDevice, connect, disconnect, startIfEnabled, stop, isConnected: () => connected };
+  function getFixedUrlSync() {
+    try {
+      const cfg = loadCfg();
+      const chCfg = hub?.chbook?.getConfig?.() || {};
+      const hubId = String(cfg.hubId || chCfg.hubId || '').trim();
+      if (!hubId) return '';
+      const base = cfg.relayUrl || normalizeRelayBase(chCfg.url || DEFAULT_RELAY_URL);
+      return `${base}/h/${encodeURIComponent(hubId)}/`;
+    } catch { return ''; }
+  }
+
+  return { status, toggle, createPairCode, revokeDevice, connect, disconnect, startIfEnabled, stop, getFixedUrlSync, isConnected: () => connected };
 }
 
 module.exports = { createCHBookRelayClient, normalizeRelayBase, wsUrlFor };

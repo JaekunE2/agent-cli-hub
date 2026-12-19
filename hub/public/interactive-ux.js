@@ -212,8 +212,8 @@ window.HUB_UX = (() => {
       if (num) numberedSteps.push(num[1].replace(/\*\*|`/g, '').trim());
     }
     if (checkboxSteps.length >= 2) return checkboxSteps.slice(0, 12);
-    const hasPlanCue = /계획|단계|순서|진행|체크리스트|제안|\bplan\b|\bsteps?\b|\bproposal\b/i.test(raw);
-    if (hasPlanCue && numberedSteps.length >= 3) return numberedSteps.slice(0, 12);
+    const hasPendingAsk = /(?:진행할까요|실행할까요|적용할까요|진행해볼까요|수정할까요|구현할까요|골라주시면|선택해\s*주시면|원하시는\s*(?:번호|항목)|말씀해\s*주시면|원하시면\s*(?:바로|진행|적용)|승인해\s*주시면|\b(?:shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+proceed|approve\s+this\s+plan|confirm\s+to\s+proceed)\b)/i.test(raw); const hasPlanHeading = /(?:실행\s*계획|구현\s*계획|작업\s*계획|수정\s*계획|진행\s*계획|적용\s*계획|다음\s*단계|체크리스트|개선안|할\s*일\s*목록|\b(?:implementation\s+plan|action\s+plan|execution\s+plan|next\s+steps|todo\s+list)\b)/i.test(raw); const isCompletedReport = /(?:^|\n)\s*#{1,4}\s*(?:적용\s*내용|변경\s*내용|수정\s*내용|구현\s*내용|검증\s*결과|완료\s*요약|작업\s*결과)/i.test(raw) || (/(?:완료했습니다|적용했습니다|수정했습니다|구현했습니다|검증했습니다|반영했습니다)/.test(raw) && !/(?:다음\s*단계|남은\s*작업|추가로\s*진행)/.test(raw)); const actionableSteps = numberedSteps.filter((s) => !/(?:완료됨|통과|PASS\b|적용됨|수정됨|반영됨)$/.test(s)); const hasPlanCue = hasPendingAsk && hasPlanHeading && !isCompletedReport && actionableSteps.length >= 2;
+    if (hasPlanCue) return actionableSteps.slice(0, 12);
     return [];
   }
 
@@ -683,8 +683,8 @@ window.HUB_UX = (() => {
       : `${((hit.entry.ms || 0) / 1000).toFixed(1)}초`;
     pill.classList.toggle('is-done', !hit.running);
     pill.innerHTML = hit.running
-      ? `<span class="dot busy" style="width:7px;height:7px"></span><span>@${safeEsc(ag)} 실행 중 · ${safeEsc(sec)}</span><span>↗</span>`
-      : `<span>✓ @${safeEsc(ag)} 완료 (${safeEsc(sec)}) · 보기</span><span>↗</span>`;
+      ? `<span class="dot busy" style="width:7px;height:7px"></span><span>@${safeEsc(ag)} 실행 중 · ${safeEsc(sec)}</span><span>${window.UI_ICO.arrowUpRight}</span>`
+      : `<span>${window.UI_ICO.check} @${safeEsc(ag)} 완료 (${safeEsc(sec)}) · 보기</span><span>${window.UI_ICO.arrowUpRight}</span>`;
     pill.onclick = () => {
       if (hit.entry.termId && (state?.terms || []).some((t) => String(t.id) === String(hit.entry.termId))) {
         select({ kind: 'term', id: String(hit.entry.termId) }, 'dock', true);
@@ -754,7 +754,7 @@ window.HUB_UX = (() => {
       <span class="hub-done-txt"><b>${safeEsc(title || `t:${termId}`)}</b> · ${safeEsc(statusTxt)}</span>
       <button type="button" class="btn-sm primary" data-done-go>바로 보기</button>
       <button type="button" class="ghost icon-btn btn-sm" data-done-close aria-label="닫기">${(window.UI_ICO || {}).close || '✕'}</button>`;
-    el.classList.add('show');
+    el.classList.add('show'); window.hubVfx?.notify?.(nextState === 'input' || nextState === 'approval' ? 'approval' : 'done', el);
     el.querySelector('[data-done-go]').onclick = () => {
       el.classList.remove('show');
       select({ kind: 'term', id: String(termId) }, 'dock', true);
@@ -1139,7 +1139,7 @@ window.HUB_UX = (() => {
         document.body.append(bar);
       }
       bar.className = 'hub-net-bar show ok';
-      bar.innerHTML = '<span>✓ 연결 복구 · 최신 상태 동기화됨</span>';
+      bar.innerHTML = '<span>✓ 연결 복구 · 최신 상태 동기화됨</span>'; window.hubVfx?.notify?.('reconnect', bar);
       clearTimeout(netHideTimer);
       netHideTimer = setTimeout(() => { bar?.classList.remove('show'); }, 2600);
     }

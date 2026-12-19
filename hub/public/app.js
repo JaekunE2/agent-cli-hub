@@ -102,6 +102,16 @@ function select(sel, tab, persistTab = false) {
   }
   renderSide();
   window.ACH_PREVIEW?.setActiveController(null);
+  const runView = () => {
+    if (sel.kind === 'schedules') return viewSchedules();
+    if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : sel.focusSection });
+    if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
+    if (sel.kind === 'structured' && typeof viewStructuredChat === 'function') return viewStructuredChat(sel);
+    return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
+  };
+  if (booted && pageChanged && !window.hubMotion.reduced() && typeof document.startViewTransition === 'function') {
+    try { document.startViewTransition(() => { runView(); }); return; } catch {}
+  }
   if (pageChanged && !window.hubMotion.reduced()) {
     const session = ['term', 'recent', 'console', 'operator'].includes(sel.kind);
     const view = $('#view');
@@ -109,11 +119,7 @@ function select(sel, tab, persistTab = false) {
     view._enter = view.animate([{ opacity: session ? .92 : .78 }, { opacity: 1 }],
       { duration: session ? 110 : 150, easing: 'ease-out' });
   }
-  if (sel.kind === 'schedules') return viewSchedules();
-  if (sel.kind === 'appearance' || sel.kind === 'operator') return viewAppearance({ focusSection: sel.kind === 'operator' ? 'operator' : sel.focusSection });
-  if (sel.kind === 'gemini' && typeof viewGeminiChat === 'function') return viewGeminiChat(sel);
-  if (sel.kind === 'structured' && typeof viewStructuredChat === 'function') return viewStructuredChat(sel);
-  return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
+  return runView();
 }
 
 function setBar(html) {
@@ -1572,7 +1578,7 @@ function bindPreferenceGroups(view, focus) {
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
-    sgRemote: [ICO.server, 'Tailscale · Cloudflare 임시 접속', 'tailscale cloudflare 터널 임시 wireguard 원격 네트워크 외부 접속 포트'],
+    sgRemote: [ICO.server, 'Tailscale · Cloudflare · 고정 URL 릴레이', 'tailscale cloudflare 터널 임시 wireguard 원격 네트워크 외부 접속 포트 relay 릴레이 고정주소'],
     sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
     sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
@@ -1792,14 +1798,28 @@ function mountRemoteAccess(box){
       if(!s.locked){lock(false);sync()}
     }catch(e){
       if(form){lock(false);sync();msg.textContent=e.message||'적용에 실패했습니다.'}
-      else{
+      else if(e?.status===403){
+        badge.textContent='PC 전용';
+        vpn.hidden=https.hidden=true;
+        msg.textContent='VPN · HTTPS 포트 변경은 Hub PC에서만 할 수 있습니다.';
+        api('/api/remote').then(info=>{
+          if(!box.isConnected||!info)return;
+          const urls=(info.urls||[]).filter(Boolean);
+          if(urls.length){
+            badge.textContent='원격 연결됨';
+            box.querySelector('[data-https]').textContent=urls.join(' · ');
+          }
+        }).catch(()=>{});
+      }else{
         badge.textContent='확인 필요';
-        msg.textContent='Hub PC에서 서버 재시작 후 설정을 열어 주세요.';
+        msg.textContent=e?.status===404?'Hub PC에서 서버 재시작 후 설정을 열어 주세요.':(e?.message||'외부 접속 설정을 불러오지 못했습니다.');
         vpn.hidden=https.hidden=true;
       }
     }
   }
   for(const form of [vpn,https])form.onsubmit=e=>{e.preventDefault();run(form)};
+  const relayBtn=box.querySelector('[data-open-remote-relay]');
+  if(relayBtn)relayBtn.onclick=()=>window.openCHBookRelayDrawer?.();
   run();
 }
 
@@ -1815,18 +1835,42 @@ function viewAppearance({ focusSection = '' } = {}) {
       </div>
 
       <div class="settings-basics">
-        <div class="settings-caption"><strong>자주 쓰는 설정</strong><span class="muted" role="status" data-quick-status>이 기기에 바로 저장</span></div>
+        <div class="settings-caption"><strong>자주 쓰는 설정</strong><span class="muted" role="status" data-quick-status>웹 · 모바일 · PWA 자동 동기화</span></div>
         <section class="settings-group" aria-labelledby="sgTheme">
-          <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 테마</label></h2>
-          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option></select>
+          <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 색상 테마</label></h2>
+          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="black">블랙 (OLED)</option></select>
+        </section>
+        <section class="settings-group" aria-labelledby="sgStyle">
+          <div><h2 id="sgStyle"><label for="hubStyle">${ICO.spark} 스타일 · VFX</label></h2>
+            <small class="muted">라이트·다크·블랙 모든 색상 테마와 조합됩니다.</small></div>
+          <select id="hubStyle"><option value="default">기본 (앰버 도트)</option><option value="sakuga">Sakuga VFX</option></select>
+        </section>
+        <section class="settings-group" aria-labelledby="sgVfx">
+          <div><h2 id="sgVfx"><label for="hubVfx">${ICO.bolt || ICO.spark} 시각 특수효과 (VFX)</label></h2>
+            <small class="muted">클릭·전송·완료·오류 시 임팩트·스피드라인·파티클과 모바일 진동을 제공합니다.</small></div>
+          <select id="hubVfx"><option value="vivid">뚜렷하게</option><option value="subtle">은은하게</option><option value="off">끄기</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgMotion">
-          <div><h2 id="sgMotion"><label for="motionMode">모션 효과</label></h2>
+          <div><h2 id="sgMotion"><label for="motionMode">${ICO.spark} 모션 효과</label></h2>
             <small class="muted" id="motionHelp">시스템의 모션 감소 설정을 우선합니다.</small></div>
           <select id="motionMode" aria-describedby="motionHelp">
             <option value="standard">표준</option><option value="soft">약하게</option><option value="off">끄기</option>
           </select>
         </section>
+        <section class="settings-group" aria-labelledby="sgAlertCue">
+          <div><h2 id="sgAlertCue"><label for="hubAlertCue">${ICO.bell || ICO.spark} 중요 이벤트 알림음 · 진동</label></h2>
+            <small class="muted">승인 대기·작업 완료·전송 실패·연결 복구 시에만 울립니다 (일상 클릭 무음).</small></div>
+          <select id="hubAlertCue"><option value="off">끄기 (기본)</option><option value="important">중요할 때만</option></select>
+        </section>
+        <div class="fx-test-bar" id="fxTestBar" aria-label="FX 실시간 미리보기">
+          <span class="fx-test-label">FX 즉시 시험</span>
+          <div class="fx-test-btns">
+            <button type="button" class="ghost" data-fx-test="send">전송</button>
+            <button type="button" class="ghost" data-fx-test="approval">승인</button>
+            <button type="button" class="ghost" data-fx-test="done">완료</button>
+            <button type="button" class="ghost" data-fx-test="error">실패</button>
+          </div>
+        </div>
         <section class="settings-group" aria-labelledby="sgAppearance">
           <div><h2 id="sgAppearance"><label for="hubFont">${ICO.font} 전체 글꼴</label></h2><small class="muted" id="fontPreview">한글 Aa 0123</small></div>
           <select id="hubFont" aria-describedby="fontPreview">
@@ -1895,6 +1939,10 @@ function viewAppearance({ focusSection = '' } = {}) {
           <small data-https></small>
           <div role="status"></div>
           <div id="quickTunnel" class="quick-tunnel" hidden></div>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
+            <span class="ums" style="margin:0">CHBook 고정 URL 릴레이 (최대 2대 · QR 페어링)</span>
+            <button type="button" class="btn-sm" data-open-remote-relay>고정 URL 릴레이 열기</button>
+          </div>
         </div>
       </section>
       <section class="settings-group" id="settingsCHBookGroup" aria-labelledby="sgCHBook">
@@ -1979,14 +2027,39 @@ function viewAppearance({ focusSection = '' } = {}) {
   mountQuickTunnel($('#quickTunnel',view));
   const theme = $('#hubTheme', view);
   theme.value = document.documentElement.dataset.theme || 'system';
-  theme.onchange = () => applyTheme(theme.value);
+  theme.onchange = () => applyTheme(theme.value, { user: true, el: theme });
+  const style = $('#hubStyle', view);
+  if (style) {
+    style.value = document.documentElement.dataset.style || 'default';
+    style.onchange = () => applyStyle(style.value, { user: true, el: style });
+  }
+  const vfx = $('#hubVfx', view);
+  if (vfx) {
+    vfx.value = window.hubVfx?.level() || 'vivid';
+    vfx.onchange = () => applyVfx(vfx.value, { user: true, el: vfx });
+  }
   const motion = $('#motionMode', view);
   motion.value = document.documentElement.dataset.motion;
   motion.onchange = () => {
     window.hubMotion.setMotion(motion.value);
     try { localStorage.setItem('ach-motion', motion.value); }
     catch { toast('모션 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
+    pushUiPrefs({ motion: motion.value });
   };
+  const alertCue = $('#hubAlertCue', view);
+  if (alertCue) {
+    alertCue.value = window.hubVfx?.alertCue?.() || 'off';
+    alertCue.onchange = () => applyAlertCue(alertCue.value, { user: true, el: alertCue });
+  }
+  const fxBar = $('#fxTestBar', view);
+  if (fxBar) {
+    fxBar.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('[data-fx-test]');
+      if (!btn) return;
+      e.stopPropagation();
+      window.hubVfx?.notify?.(btn.dataset.fxTest, btn);
+    });
+  }
   const staleSel = $('#sideStaleDays', view);
   if (staleSel) {
     let savedDays = '14';
@@ -2412,31 +2485,522 @@ function viewAppearance({ focusSection = '' } = {}) {
   };
 }
 
-// ---------- Theme Switcher (System / Light / Dark) ----------
-function applyTheme(mode) {
-  const m = mode === 'light' || mode === 'dark' ? mode : 'system';
+// ---------- Unified 2-Axis Theme (System / Light / Dark / Black) x Style (Default / Sakuga VFX) + SFX ----------
+const HUB_THEMES = {
+  system: { label: '시스템 자동', short: '시스템', scheme: 'light dark', color: '#1f1f23', icon: () => ICO.monitor },
+  light:  { label: '라이트', short: '라이트', scheme: 'light', color: '#f6f7f9', icon: () => ICO.sun },
+  dark:   { label: '다크', short: '다크', scheme: 'dark', color: '#0c0e13', icon: () => ICO.moon },
+  black:  { label: '블랙 (OLED)', short: '블랙', scheme: 'dark', color: '#000000', icon: () => ICO.moon },
+};
+const HUB_THEME_ORDER = ['system', 'light', 'dark', 'black'];
+const HUB_STYLES = {
+  default: { label: '기본 (앰버 도트)', short: '기본' },
+  sakuga:  { label: 'Sakuga VFX', short: 'Sakuga' },
+};
+
+function resolveEffectiveTheme() {
+  const t = document.documentElement.dataset.theme;
+  if (t === 'light' || t === 'dark' || t === 'black') return t;
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function syncThemeColorMeta() {
+  const metaTheme = $('meta[name="theme-color"]');
+  if (!metaTheme) return;
+  const rawTheme = document.documentElement.dataset.theme || 'system';
+  const style = document.documentElement.dataset.style || 'default';
+  if (style === 'sakuga') {
+    const eff = resolveEffectiveTheme();
+    metaTheme.content = eff === 'black' ? '#000000' : (eff === 'light' ? '#fafafa' : '#0c0c0d');
+    return;
+  }
+  metaTheme.content = (HUB_THEMES[rawTheme] || HUB_THEMES.system).color;
+}
+
+// Theme x Style Interactive Visual VFX Engine (Ink Impact Frames, Speedlines, Particles)
+const hubVfx = (() => {
+  let _level = 'vivid'; // 'vivid' | 'subtle' | 'off'
+  let _lastAt = 0;
+
+  const PROFILES = {
+    'default:light': { mode: 'dot',    primary: '#b24924', secondary: '#d97706', ringR: 28, rayLen: 22, count: 6, dur: 380 },
+    'default:dark':  { mode: 'dot',    primary: '#f08a59', secondary: '#fbbf24', ringR: 32, rayLen: 26, count: 6, dur: 400 },
+    'default:black': { mode: 'dot',    primary: '#ff8c52', secondary: '#ffd166', ringR: 34, rayLen: 28, count: 7, dur: 380 },
+    'sakuga:light':  { mode: 'sakuga', primary: '#0a0a0a', secondary: '#525252', ringR: 38, rayLen: 38, count: 8, dur: 340 },
+    'sakuga:dark':   { mode: 'sakuga', primary: '#f5f5f5', secondary: '#a3a3a3', ringR: 40, rayLen: 42, count: 8, dur: 340 },
+    'sakuga:black':  { mode: 'sakuga', primary: '#ffffff', secondary: '#cccccc', ringR: 44, rayLen: 46, count: 10, dur: 320 },
+  };
+
+  function getProfileKey() {
+    const style = document.documentElement.dataset.style === 'sakuga' ? 'sakuga' : 'default';
+    return `${style}:${resolveEffectiveTheme()}`;
+  }
+
+  function canRun() {
+    if (_level === 'off') return false;
+    if (window.hubMotion?.reduced?.()) return false;
+    return typeof document !== 'undefined' && !!document.body && typeof Element !== 'undefined' && !!Element.prototype.animate;
+  }
+
+  function spawnAnim(el, keyframes, opts) {
+    document.body.append(el);
+    let cleaned = false;
+    const cleanup = () => { if (!cleaned) { cleaned = true; el.remove(); } };
+    try {
+      const anim = el.animate(keyframes, opts);
+      anim.onfinish = anim.oncancel = cleanup;
+      setTimeout(cleanup, (opts.duration || 360) + (opts.delay || 0) + 120);
+    } catch {
+      cleanup();
+    }
+  }
+
+  function emit(x, y, kind = 'click') {
+    if (!canRun()) return false;
+    const now = Date.now();
+    if (now - _lastAt < 45) return false;
+    _lastAt = now;
+
+    const spec = PROFILES[getProfileKey()] || PROFILES['default:dark'];
+    const strong = kind === 'send' || kind === 'switch';
+    const subtle = _level === 'subtle';
+    const scale = (subtle ? 0.72 : 1) * (strong ? 1.28 : 1);
+    const baseOpacity = subtle ? 0.65 : 0.95;
+    const dur = spec.dur;
+
+    // 1. Impact Ring (double concentric ring on strong Sakuga actions)
+    const ringCount = (spec.mode === 'sakuga' && strong && !subtle) ? 2 : 1;
+    for (let r = 0; r < ringCount; r++) {
+      const size = Math.round(spec.ringR * 2 * scale * (1 + r * 0.28));
+      const ring = document.createElement('span');
+      ring.className = 'vfx-ring';
+      ring.setAttribute('aria-hidden', 'true');
+      ring.style.width = `${size}px`;
+      ring.style.height = `${size}px`;
+      ring.style.left = `${x - size / 2}px`;
+      ring.style.top = `${y - size / 2}px`;
+      ring.style.borderColor = r === 0 ? spec.primary : spec.secondary;
+      spawnAnim(ring, [
+        { transform: 'scale(0.18)', opacity: baseOpacity },
+        { transform: 'scale(1)', opacity: 0 },
+      ], { duration: dur + r * 70, delay: r * 45, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    }
+
+    // 2. Radial Speedlines (Sakuga always; Default on strong send/switch)
+    const rayTotal = spec.mode === 'sakuga'
+      ? Math.max(4, Math.round((strong ? spec.count + 2 : spec.count) * (subtle ? 0.6 : 1)))
+      : (strong ? (subtle ? 4 : 6) : 0);
+    for (let i = 0; i < rayTotal; i++) {
+      const angleDeg = (360 / rayTotal) * i + (i % 2 ? 11 : -7);
+      const len = Math.round(spec.rayLen * scale * (i % 2 ? 0.72 : 1.08));
+      const ray = document.createElement('span');
+      ray.className = 'vfx-ray';
+      ray.setAttribute('aria-hidden', 'true');
+      ray.style.left = `${x}px`;
+      ray.style.top = `${y - 1}px`;
+      ray.style.width = `${len}px`;
+      ray.style.background = `linear-gradient(90deg, ${i % 2 ? spec.secondary : spec.primary}, transparent)`;
+      spawnAnim(ray, [
+        { transform: `rotate(${angleDeg}deg) translateX(6px) scaleX(0.35)`, opacity: baseOpacity },
+        { transform: `rotate(${angleDeg}deg) translateX(${Math.round(len * 0.75)}px) scaleX(1.15)`, opacity: baseOpacity * 0.85, offset: 0.45 },
+        { transform: `rotate(${angleDeg}deg) translateX(${Math.round(len * 1.45)}px) scaleX(0.15)`, opacity: 0 },
+      ], { duration: Math.round(dur * 0.88), easing: 'cubic-bezier(0.12, 0.9, 0.25, 1)' });
+    }
+
+    // 3. Kinetic Shards (Sakuga) or Luminous Dots (Default)
+    const pCount = Math.max(3, Math.round((strong ? spec.count : Math.ceil(spec.count * 0.7)) * (subtle ? 0.6 : 1)));
+    for (let i = 0; i < pCount; i++) {
+      const p = document.createElement('span');
+      p.className = spec.mode === 'sakuga' ? 'vfx-shard' : 'vfx-dot';
+      p.setAttribute('aria-hidden', 'true');
+      const ang = (Math.PI * 2 * i) / pCount + (spec.mode === 'sakuga' ? 0.28 : 0.15);
+      const dist = (spec.mode === 'sakuga' ? 30 : 24) * scale * (0.75 + (i % 3) * 0.22);
+      const dx = Math.cos(ang) * dist;
+      const dy = Math.sin(ang) * dist;
+      p.style.left = `${x - 3}px`;
+      p.style.top = `${y - 3}px`;
+      p.style.background = i % 2 === 0 ? spec.primary : spec.secondary;
+      spawnAnim(p, [
+        { transform: 'translate(0, 0) scale(1.15) rotate(0deg)', opacity: baseOpacity },
+        { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(0.15) rotate(${spec.mode === 'sakuga' ? 135 : 45}deg)`, opacity: 0 },
+      ], { duration: dur + (i % 3) * 40, easing: 'cubic-bezier(0.2, 0.85, 0.3, 1)' });
+    }
+    return true;
+  }
+
+  function burstEl(el, kind = 'switch') {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return false;
+    return emit(r.left + r.width / 2, r.top + r.height / 2, kind);
+  }
+
+  // Mobile Haptics (safe no-op on desktop / unsupported iOS Safari)
+  const HAPTIC_PATTERNS = {
+    click: 8,
+    tab: 8,
+    switch: 10,
+    send: 12,
+    attach: [10, 24, 10],
+    done: [14, 38, 18],
+    approval: [20, 55, 20],
+    error: [32, 32, 32],
+    reconnect: [12, 24, 12],
+  };
+  function haptic(kind = 'click') {
+    if (_level === 'off' && _alertCue === 'off') return false;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return false;
+    try { return !!navigator.vibrate(HAPTIC_PATTERNS[kind] || 10); } catch { return false; }
+  }
+
+  // Important-Event Audio Cue (OFF by default; only approval / done / error / reconnect)
+  let _alertCue = 'off'; // 'off' | 'important'
+  let _audioCtx = null;
+  let _lastCueAt = 0;
+  let _cueChan = null;
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      _cueChan = new BroadcastChannel('ach-cue-dedup');
+      _cueChan.onmessage = (ev) => {
+        if (ev?.data?.at && ev.data.at > _lastCueAt) _lastCueAt = ev.data.at;
+      };
+    }
+  } catch {}
+
+  const CUE_NOTES = {
+    approval:  [[540, 130, 0], [540, 130, 175]],
+    done:      [[523.25, 110, 0], [659.25, 110, 110], [784, 150, 220]],
+    error:     [[390, 120, 0], [260, 160, 135]],
+    reconnect: [[330, 120, 0], [495, 160, 140]],
+  };
+  function playCue(kind) {
+    if (_alertCue !== 'important') return false;
+    const seq = CUE_NOTES[kind];
+    if (!seq) return false;
+    const now = Date.now();
+    if (now - _lastCueAt < 450) return false;
+    _lastCueAt = now;
+    try { _cueChan?.postMessage({ kind, at: now }); } catch {}
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try {
+      if (!_audioCtx) _audioCtx = new AC();
+      if (_audioCtx.state === 'suspended') _audioCtx.resume().catch(() => {});
+      const base = _audioCtx.currentTime + 0.008;
+      for (const [hz, durMs, delayMs] of seq) {
+        const osc = _audioCtx.createOscillator();
+        const gain = _audioCtx.createGain();
+        const t0 = base + delayMs / 1000;
+        const dur = durMs / 1000;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(hz, t0);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(0.075, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(_audioCtx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  // PWA App Badge helper
+  let _lastBadge = -1;
+  function setBadge(count) {
+    const n = Math.max(0, Math.floor(Number(count) || 0));
+    if (n === _lastBadge) return;
+    _lastBadge = n;
+    try {
+      if (n > 0 && typeof navigator?.setAppBadge === 'function') navigator.setAppBadge(n).catch(() => {});
+      else if (n === 0 && typeof navigator?.clearAppBadge === 'function') navigator.clearAppBadge().catch(() => {});
+    } catch {}
+  }
+
+  function edgePulse() {
+    if (!canRun() || _level !== 'vivid') return;
+    if (document.documentElement.dataset.style !== 'sakuga') return;
+    const edge = document.createElement('span');
+    edge.className = 'vfx-edge-pulse';
+    edge.setAttribute('aria-hidden', 'true');
+    spawnAnim(edge, [
+      { opacity: 0.85 },
+      { opacity: 0 },
+    ], { duration: 150, easing: 'ease-out' });
+  }
+
+  function sweepLatestReply() {
+    if (!canRun()) return;
+    const cards = document.querySelectorAll('.chat-msg.assistant, .msg.assistant');
+    const last = cards.length ? cards[cards.length - 1] : null;
+    if (!last) return;
+    last.classList.remove('vfx-reply-sweep');
+    void last.offsetWidth;
+    last.classList.add('vfx-reply-sweep');
+    setTimeout(() => last.classList.remove('vfx-reply-sweep'), 760);
+  }
+
+  function notify(kind = 'done', anchorEl = null) {
+    const vfxKind = (kind === 'done' || kind === 'approval' || kind === 'reconnect') ? 'switch' : (kind === 'attach' ? 'click' : 'send');
+    if (anchorEl) burstEl(anchorEl, vfxKind);
+    else if (typeof window !== 'undefined') emit(Math.round(window.innerWidth / 2), 68, vfxKind);
+    if (kind === 'send' || kind === 'done' || kind === 'approval') edgePulse();
+    if (kind === 'done') sweepLatestReply();
+    haptic(kind);
+    playCue(kind);
+  }
+
+  return {
+    level: () => _level,
+    setLevel: (v) => { _level = ['vivid', 'subtle', 'off'].includes(v) ? v : 'vivid'; },
+    alertCue: () => _alertCue,
+    setAlertCue: (v) => { _alertCue = v === 'important' ? 'important' : 'off'; },
+    profile: getProfileKey,
+    profiles: Object.keys(PROFILES),
+    emit,
+    burstEl,
+    edgePulse,
+    sweepLatestReply,
+    haptic,
+    playCue,
+    notify,
+    setBadge,
+  };
+})();
+window.hubVfx = hubVfx;
+
+// Cross-Device (Web / Mobile / PWA) Shared UI Preferences Sync
+let _uiPrefsSyncAt = 0;
+let _prefsChan = null;
+try {
+  if (typeof BroadcastChannel === 'function') {
+    _prefsChan = new BroadcastChannel('ach-ui-prefs');
+    _prefsChan.onmessage = (ev) => {
+      if (ev?.data && typeof ev.data === 'object') applyRemoteUiPrefs(ev.data);
+    };
+  }
+} catch {}
+
+function pushUiPrefs(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const stamped = { ...patch, updatedAt: Date.now() };
+  _uiPrefsSyncAt = stamped.updatedAt;
+  try { _prefsChan?.postMessage(stamped); } catch {}
+  if (typeof api === 'function') {
+    void api('/api/ui-prefs', { method: 'POST', body: patch }).catch(() => {});
+  }
+}
+
+function applyRemoteUiPrefs(prefs) {
+  if (!prefs || typeof prefs !== 'object') return;
+  const ts = Number(prefs.updatedAt || 0);
+  if (ts && ts < _uiPrefsSyncAt) return;
+  if (ts) _uiPrefsSyncAt = ts;
+  if (prefs.style && Object.hasOwn(HUB_STYLES, prefs.style)) applyStyle(prefs.style, { remote: true });
+  if (prefs.theme && Object.hasOwn(HUB_THEMES, prefs.theme)) applyTheme(prefs.theme, { remote: true });
+  if (prefs.vfx && ['vivid', 'subtle', 'off'].includes(prefs.vfx)) applyVfx(prefs.vfx, { remote: true });
+  if (prefs.alertCue && ['important', 'off'].includes(prefs.alertCue)) applyAlertCue(prefs.alertCue, { remote: true });
+  if (prefs.motion && ['standard', 'soft', 'off'].includes(prefs.motion)) {
+    window.hubMotion?.setMotion?.(prefs.motion);
+    try { localStorage.setItem('ach-motion', prefs.motion); } catch {}
+    const mEl = $('#motionMode');
+    if (mEl) mEl.value = prefs.motion;
+  }
+}
+
+function applyAlertCue(mode, opts = {}) {
+  const m = mode === 'important' ? 'important' : 'off';
+  hubVfx.setAlertCue(m);
+  const pref = $('#hubAlertCue');
+  if (pref) pref.value = m;
+  try { localStorage.setItem('ach-alert-cue', m); } catch {}
+  if (opts.user) {
+    if (m === 'important') hubVfx.notify('done', opts.el || pref);
+    pushUiPrefs({ alertCue: m });
+  }
+}
+
+function applyVfx(mode, opts = {}) {
+  const m = ['vivid', 'subtle', 'off'].includes(mode) ? mode : 'vivid';
+  hubVfx.setLevel(m);
+  const pref = $('#hubVfx');
+  if (pref) pref.value = m;
+  try { localStorage.setItem('ach-vfx', m); } catch {}
+  if (opts.user) {
+    if (m !== 'off') { hubVfx.burstEl(opts.el || pref, 'switch'); hubVfx.haptic('switch'); }
+    pushUiPrefs({ vfx: m });
+  }
+}
+
+function applyStyle(mode, opts = {}) {
+  const m = Object.hasOwn(HUB_STYLES, mode) ? mode : 'default';
+  if (m === 'default') delete document.documentElement.dataset.style;
+  else document.documentElement.dataset.style = m;
+  const pref = $('#hubStyle');
+  if (pref) pref.value = m;
+  try { localStorage.setItem('ach-style', m); } catch {}
+  syncThemeColorMeta();
+  if (opts.user) {
+    hubVfx.burstEl(opts.el || pref, 'switch');
+    hubVfx.haptic('switch');
+    pushUiPrefs({ style: m });
+  }
+}
+
+function applyTheme(mode, opts = {}) {
+  const m = Object.hasOwn(HUB_THEMES, mode) ? mode : 'system';
+  const spec = HUB_THEMES[m];
   if (m === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = m;
   const pref = $('#hubTheme');
   if (pref) pref.value = m;
   const metaScheme = $('meta[name="color-scheme"]');
-  if (metaScheme) metaScheme.content = m === 'system' ? 'light dark' : m;
+  if (metaScheme) metaScheme.content = spec.scheme;
+  syncThemeColorMeta();
   try { localStorage.setItem('ach-theme', m); } catch {}
   const btn = $('#btnTheme');
   if (btn) {
-    btn.innerHTML = m === 'dark' ? ICO.moon : m === 'light' ? ICO.sun : ICO.monitor;
-    const lbl = m === 'dark' ? '다크' : m === 'light' ? '라이트' : '시스템';
-    btn.title = `테마: ${lbl} (클릭하여 전환)`;
-    btn.setAttribute('aria-label', `테마 전환 (현재: ${lbl})`);
+    btn.innerHTML = spec.icon();
+    btn.title = `테마: ${spec.short} (클릭하여 전환)`;
+    btn.setAttribute('aria-label', `테마 전환 (현재: ${spec.short})`);
+  }
+  if (opts.user) {
+    hubVfx.burstEl(opts.el || btn || pref, 'switch');
+    hubVfx.haptic('switch');
+    pushUiPrefs({ theme: m });
   }
 }
+
 function cycleTheme() {
   const cur = (() => { try { return localStorage.getItem('ach-theme') || 'system'; } catch { return 'system'; } })();
-  const next = cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system';
-  applyTheme(next);
-  toast(`테마를 ${next === 'dark' ? '다크' : next === 'light' ? '라이트' : '시스템 자동'} 모드로 변경했습니다`, 2200);
+  const idx = HUB_THEME_ORDER.indexOf(cur);
+  const next = HUB_THEME_ORDER[(idx + 1) % HUB_THEME_ORDER.length];
+  applyTheme(next, { user: true, el: $('#btnTheme') });
+  toast(`테마를 ${HUB_THEMES[next].label} 모드로 변경했습니다`, 2200);
 }
-applyTheme((() => { try { return localStorage.getItem('ach-theme') || 'system'; } catch { return 'system'; } })());
+
+// Boot theme + style + visual VFX + alert cue (migrate legacy ach-theme='sakuga' to dark + sakuga style)
+(() => {
+  let savedTheme = 'system';
+  let savedStyle = 'default';
+  let savedVfx = 'vivid';
+  let savedAlertCue = 'off';
+  try {
+    const rawTheme = localStorage.getItem('ach-theme');
+    const rawStyle = localStorage.getItem('ach-style');
+    const rawVfx = localStorage.getItem('ach-vfx');
+    const rawCue = localStorage.getItem('ach-alert-cue');
+    if (rawTheme === 'sakuga') {
+      savedTheme = 'dark';
+      savedStyle = 'sakuga';
+    } else {
+      if (rawTheme) savedTheme = rawTheme;
+      if (rawStyle) savedStyle = rawStyle;
+    }
+    if (rawVfx) savedVfx = rawVfx;
+    if (rawCue) savedAlertCue = rawCue;
+  } catch {}
+  applyStyle(savedStyle);
+  applyTheme(savedTheme);
+  applyVfx(savedVfx);
+  applyAlertCue(savedAlertCue);
+})();
+
+// Global delegated Visual VFX + Haptic trigger for buttons, sends, tabs, switches, file attach
+document.addEventListener('click', (e) => {
+  if (hubVfx.level() === 'off') return;
+  const t = e.target && e.target.closest ? e.target.closest('button, .srow-open, .nav-item, .tab, .h-stat') : null;
+  if (!t || t.disabled || t.id === 'btnTheme') return;
+  let kind = 'click';
+  if (t.matches('.chat-send-btn, #btnSend, #tsend')) kind = 'send';
+  else if (t.matches('.smart-switch')) kind = 'switch';
+  else if (t.matches('.session-views .seg button, .srow-open, .nav-item, .tab')) kind = 'tab';
+  if (e.clientX || e.clientY) hubVfx.emit(e.clientX, e.clientY, kind);
+  else hubVfx.burstEl(t, kind);
+  if (kind === 'send') hubVfx.edgePulse();
+  if (kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
+}, { passive: true });
+document.addEventListener('change', (e) => {
+  const inp = e.target;
+  if (inp && inp.tagName === 'INPUT' && inp.type === 'file' && inp.files && inp.files.length > 0) {
+    hubVfx.notify('attach', inp.closest('label, .chat-reply-in, .chat-controls') || inp);
+  }
+}, { passive: true });
+
+// Mobile PWA Elastic Pull-to-Refresh (top of #view, safe with terminal/chat scrolling)
+(() => {
+  if (typeof window === 'undefined' || !('ontouchstart' in window)) return;
+  let startY = 0;
+  let pulling = false;
+  let triggered = false;
+  let pill = null;
+
+  function ensurePill() {
+    if (pill && pill.isConnected) return pill;
+    pill = document.createElement('div');
+    pill.className = 'ptr-pill';
+    pill.setAttribute('aria-hidden', 'true');
+    pill.textContent = '↓ 당겨서 새로고침';
+    document.body.append(pill);
+    return pill;
+  }
+
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    const view = $('#view');
+    if (!view || view.scrollTop > 0) return;
+    const target = e.target;
+    if (target?.closest?.('.xterm, .chat-scroll, textarea, input, select, .drw, .dlg')) return;
+    startY = e.touches[0].clientY;
+    pulling = true;
+    triggered = false;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!pulling || e.touches.length !== 1) return;
+    const dy = e.touches[0].clientY - startY;
+    if (dy < 16) {
+      if (pill) { pill.style.opacity = '0'; pill.style.transform = 'translate(-50%, -48px) scale(0.86)'; }
+      return;
+    }
+    const damped = Math.min(82, (dy - 16) * 0.48);
+    const el = ensurePill();
+    el.style.opacity = String(Math.min(1, damped / 46));
+    el.style.transform = `translate(-50%, ${Math.round(damped - 28)}px) scale(${(0.9 + Math.min(0.1, damped / 640)).toFixed(3)})`;
+    const ready = damped >= 54;
+    if (ready !== triggered) {
+      triggered = ready;
+      el.classList.toggle('ready', ready);
+      el.textContent = ready ? '↻ 놓으면 새로고침' : '↓ 당겨서 새로고침';
+      if (ready) hubVfx.haptic('click');
+    }
+  }, { passive: true });
+
+  const endPull = () => {
+    if (!pulling) return;
+    pulling = false;
+    const shouldRefresh = triggered;
+    triggered = false;
+    if (pill) {
+      pill.style.opacity = '0';
+      pill.style.transform = 'translate(-50%, -48px) scale(0.86)';
+      pill.classList.remove('ready');
+    }
+    if (shouldRefresh) {
+      hubVfx.notify('reconnect', pill);
+      void refreshOverview?.();
+      void refreshRecent?.();
+      void window.__hubSyncUiPrefs?.();
+    }
+  };
+  document.addEventListener('touchend', endPull, { passive: true });
+  document.addEventListener('touchcancel', endPull, { passive: true });
+})();
 
 $('#brandHome').onclick = (e) => {
   e.stopPropagation();
@@ -2696,9 +3260,10 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   };
   setTimeout(() => { void checkDailyTokenBudget(); }, 4500);
   setInterval(whenShown(() => { void checkDailyTokenBudget(); }), 120000);
-  void api('/api/ui-prefs').then((r) => {
+  const syncSharedUiPrefs = () => api('/api/ui-prefs').then((r) => {
     const prefs = r?.prefs;
     if (!prefs || typeof prefs !== 'object') return;
+    applyRemoteUiPrefs(prefs);
     let changed = false;
     if (Number.isFinite(Number(prefs.sideStaleDays)) && Number(prefs.sideStaleDays) >= 0) {
       const next = String(Math.floor(Number(prefs.sideStaleDays)));
@@ -2723,6 +3288,16 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     }
     if (changed) renderSide();
   }).catch(() => {});
+  window.__hubSyncUiPrefs = syncSharedUiPrefs;
+  void syncSharedUiPrefs();
+  setInterval(whenShown(() => { void syncSharedUiPrefs(); }), 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void syncSharedUiPrefs();
+  });
+  setInterval(whenShown(() => {
+    const attention = (state.terms || []).filter((t) => t && (t.state === 'input' || t.state === 'approval')).length;
+    hubVfx.setBadge(attention);
+  }), 5000);
   api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
   window.HUB_OPS?.syncDelegationApprovals?.();
   setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshResearch(); }), 10000);
@@ -2816,6 +3391,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     },
     delegation: (event) => {
       window.HUB_OPS?.syncDelegationApprovals?.(event);
+    },
+    'ui-prefs': (event) => {
+      if (event?.prefs) applyRemoteUiPrefs(event.prefs);
     },
   });
   state.chatEventsOnline = () => state.transcriptEvents && eventsOnline();

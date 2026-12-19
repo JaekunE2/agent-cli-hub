@@ -362,7 +362,7 @@
     const wrap = document.createElement('div');
     wrap.className = 'ast-lightbox';
     wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true'); wrap.setAttribute('aria-label', '스크린샷');
-    wrap.innerHTML = `<img alt=""><button type="button" class="x" aria-label="닫기">×</button>${shots.length > 1 ? `<button type="button" class="p" aria-label="이전">‹</button><button type="button" class="n" aria-label="다음">›</button>` : ''}`;
+    wrap.innerHTML = `<img alt=""><button type="button" class="x" aria-label="닫기">${window.UI_ICO.close}</button>${shots.length > 1 ? `<button type="button" class="p" aria-label="이전">${window.UI_ICO.chevLeft}</button><button type="button" class="n" aria-label="다음">${window.UI_ICO.chevRight}</button>` : ''}`;
     const img = wrap.querySelector('img');
     const prevFocus = document.activeElement;
     const flip = (from, reverse) => {
@@ -645,7 +645,7 @@
     let pop = document.getElementById('astUpdPop');
     if (!list.length) { pop?.remove(); return; }
     if (!pop) { pop = document.createElement('div'); pop.id = 'astUpdPop'; pop.className = 'ast-upd-pop'; pop.setAttribute('role', 'status'); document.body.appendChild(pop); }
-    pop.innerHTML = `<div class="ast-upd-pop-head"><b>앱 업데이트 ${list.length}개</b><button type="button" class="btn-sm" data-u="close" aria-label="닫기">×</button></div>
+    pop.innerHTML = `<div class="ast-upd-pop-head"><b>앱 업데이트 ${list.length}개</b><button type="button" class="btn-sm" data-u="close" aria-label="닫기">${window.UI_ICO.close}</button></div>
       ${list.map((x) => `<div class="ast-upd-item" data-uid="${esc(x.id)}">
         <div><strong>${esc(x.name)}</strong> <span class="ums">${esc(x.installed || '?')} → ${esc(x.available.version || '새 버전')}</span></div>
         <div class="ast-upd-btns">

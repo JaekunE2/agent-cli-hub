@@ -27,6 +27,8 @@ const fixture=require('./browser-fixture');
       await click('next');
       await p.waitForFunction(()=>document.activeElement.dataset.cal==='next');
       assert.match(await p.textContent('.cal-selected h2'),/2027/);
+      assert.equal(await p.locator('.cal-month').evaluate(el=>getComputedStyle(el).animationName),
+        await p.evaluate(()=>hubMotion.reduced())?'none':'hub-month');
       assert(await p.locator('.cal-top').evaluate(el=>el.scrollWidth<=el.clientWidth));
       await click('prev');
       await p.click('[data-cal-day="2026-12-25"]');

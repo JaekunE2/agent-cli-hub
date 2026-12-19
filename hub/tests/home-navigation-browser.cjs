@@ -22,6 +22,18 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     p.setDefaultTimeout(4200);
     await p.goto(app.url + '/#home');
     await p.waitForFunction(() => booted && !!window.HubSidebarApps);
+    await p.click('#mBrandHome');
+    const status = p.locator('#srvStatusPop');
+    for (const width of [390, 412, 320, 390]) {
+      await p.setViewportSize({ width, height: 844 });
+      await p.waitForFunction(() => {
+        const el = document.querySelector('#srvStatusPop');
+        const r = el.getBoundingClientRect();
+        return r.left === 8 && innerWidth - r.right === 8 && el.scrollWidth === el.clientWidth;
+      });
+    }
+    await p.keyboard.press('Escape');
+    await status.waitFor({ state: 'detached' });
     await p.evaluate(() => {
       state.favs = new Set(state.terms.slice(0, 6).map(t => 'term:' + t.id));
       renderSide();

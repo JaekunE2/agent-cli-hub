@@ -326,7 +326,7 @@ function paintServerStatusPopover(pop) {
   const swapAccs = state.agySwapAccounts || [];
   const activeSwap = swapAccs.find((a) => a.active);
   const agySelectHTML = swapAccs.length > 1
-    ? `<select id="popAgySwap" class="btn-sm" style="flex:none;max-width:136px" aria-label="Antigravity 활성 계정 전환">${swapAccs.map((a) => `<option value="${esc(a.email)}" ${a.active ? 'selected' : ''}>${a.active ? '● ' : ''}${esc(a.name || a.email.replace(/@.*/, ''))}</option>`).join('')}</select>`
+    ? `<select id="popAgySwap" class="btn-sm" aria-label="Antigravity 활성 계정 전환">${swapAccs.map((a) => `<option value="${esc(a.email)}" ${a.active ? 'selected' : ''}>${a.active ? '● ' : ''}${esc(a.name || a.email.replace(/@.*/, ''))}</option>`).join('')}</select>`
     : (agyOk ? '<span class="badge ok">연결됨</span>' : '');
   const summary = !hubOk ? (state.hubAuthRequired ? '채팅 전송 중단 · 접속 인증이 필요합니다.' : '채팅 전송 중단 · 허브 PC에서 start.bat 또는 ccd up을 실행하세요.')
     : !ptyOk ? '터미널 입력 중단 · 자동 재연결 중입니다.'
@@ -416,18 +416,22 @@ function toggleServerStatusPopover(anchor) {
   anchor?.setAttribute('aria-expanded','true');
   paintServerStatusPopover(pop);
   document.body.appendChild(pop);
-  if (anchor) {
+  const position = () => {
+    if (!anchor) return;
     const r = anchor.getBoundingClientRect();
     const minTop = document.documentElement.classList.contains('is-tauri') ? 38 : 8;
-    const maxLeft = Math.max(8, window.innerWidth - 348);
+    const maxLeft = Math.max(8, document.documentElement.clientWidth - pop.offsetWidth - 8);
     pop.style.top = `${Math.max(minTop, Math.round(r.bottom + 6))}px`;
     pop.style.maxHeight = `calc(100dvh - ${pop.style.top} - 8px)`;
     pop.style.left = `${Math.min(maxLeft, Math.max(8, Math.round(r.left)))}px`;
-  }
+  };
+  position();
+  window.addEventListener('resize', position);
   const closePop = pop.closePopover = () => {
     anchor?.setAttribute('aria-expanded','false');
     document.removeEventListener('click', onDoc, true);
     document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', position);
     pop.remove();
   };
   const onDoc = (e) => {
@@ -516,7 +520,7 @@ function openLocalProxyModal(rawUrl, proxiedUrl) {
       <button type="button" class="ghost btn-sm" data-lp-vp="768px" aria-pressed="false" title="태블릿 (768px)">태블릿</button>
       <button type="button" class="ghost btn-sm" data-lp-vp="390px" aria-pressed="false" title="모바일 (390px)">모바일</button>
     </span>
-    <button type="button" class="ghost btn-sm" data-lp-reload title="새로고침" aria-label="새로고침">↻</button>
+    <button type="button" class="ghost btn-sm" data-lp-reload title="새로고침" aria-label="새로고침">${window.UI_ICO.refresh}</button>
     <a class="ghost btn-sm" href="${esc(proxiedUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">새 탭 ↗</a>
     <button type="button" class="ghost icon-btn btn-sm" data-lp-close aria-label="닫기">${ICO.close}</button>
   </div>
@@ -808,6 +812,7 @@ async function refreshOverview() {
     state.hubAuthRequired = e.status === 401;
     state.hubDown = true;
   }
+  window.maybeShowRelayFallbackOverlay?.(state.hubDown, state.hubAuthRequired);
 
   // Detect busy → idle / exited transitions for subtle completion indicator & notification
   const now = Date.now();
@@ -1389,8 +1394,8 @@ function selKey() {
   return ['home', 'terms', 'projects', 'search', 'usage', 'gpu', 'calendar', 'vault'].includes(s.kind) ? s.kind : `${s.kind}:${s.id}`;
 }
 const AG_SVG = {
-  claude: '<img src="/icon-claude.png" alt="Claude">',
-  codex: '<img src="/icon-openai.png" alt="ChatGPT">',
+  claude: '<img src="./icon-claude.png" alt="Claude">',
+  codex: '<img src="./icon-openai.png" alt="ChatGPT">',
   agy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="agG" x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34A853"/><stop offset="35%" stop-color="#FBBC05"/><stop offset="68%" stop-color="#EA4335"/><stop offset="100%" stop-color="#4285F4"/></linearGradient></defs><path d="M4.2 19.5C6.8 11.8 9.2 4.5 12 4.5s5.2 7.3 7.8 15c.3.9-.6 1.6-1.4 1.1-2.5-1.6-4.4-2.4-6.4-2.4s-3.9.8-6.4 2.4c-.8.5-1.7-.2-1.4-1.1Z" fill="url(#agG)"/></svg>',
   gflow: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="gfG" x1="3" y1="21" x2="21" y2="3" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/></linearGradient></defs><path d="M12 2.5l2.1 5.9 5.9 2.1-5.9 2.1L12 18.5l-2.1-5.9L4 10.5l5.9-2.1L12 2.5Z" fill="url(#gfG)"/><circle cx="18.5" cy="18.5" r="2.2" fill="#4285F4"/></svg>',
   bot: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 3v5M9 3h6"/><circle cx="9" cy="14" r="1.2" fill="currentColor"/><circle cx="15" cy="14" r="1.2" fill="currentColor"/><path d="M9.5 17.5h5"/></svg>',
@@ -1508,3 +1513,223 @@ const foldBtnHTML = (sec, isFolded, label) => {
   const foldAria = isEnUI() ? `${isFolded ? 'Expand' : 'Collapse'} ${label}` : `${label} ${isFolded ? '펼치기' : '접기'}`;
   return `<button class="ghost icon-btn ssec-fold" data-sec-fold="${sec}" aria-expanded="${!isFolded}" aria-label="${esc(foldAria)}" title="${esc(foldAria)}">${isFolded ? ICO.chevRight : ICO.chevDown}</button>`;
 };
+
+(function initRelayFallbackSW() {
+  const RELAY_FIXED_KEY = 'ach-relay-fixed-url';
+  const isRelayContext = Boolean(window.HUB_RELAY || window.HUB_RELAY_BASE || location.pathname.startsWith('/h/'));
+  const isLocalHost = /^(?:127\.0\.0\.1|localhost|\[::1\])$/i.test(location.hostname || '');
+  const isValidRelayUrl = (raw) => {
+    try {
+      const u = new URL(String(raw || ''));
+      return u.protocol === 'https:' && /^\/h\/[a-z0-9-]{4,40}\/?$/i.test(u.pathname);
+    } catch { return false; }
+  };
+  let lastMeta = null;
+  let swReg = null;
+  let overlayDismissed = false;
+  let downCount = 0;
+
+  const getSavedFixedUrl = () => {
+    if (lastMeta?.enabled === false) return '';
+    if (lastMeta && isValidRelayUrl(lastMeta.fixedUrl)) return lastMeta.fixedUrl;
+    try {
+      const raw = localStorage.getItem(RELAY_FIXED_KEY) || '';
+      return isValidRelayUrl(raw) ? raw : '';
+    } catch { return ''; }
+  };
+
+  window.maybeShowRelayFallbackOverlay = (isDown, authRequired) => {
+    if (isRelayContext || isLocalHost) return;
+    const existing = document.getElementById('hubRelaySwitchOverlay');
+    if (existing?.querySelector('iframe')) return;
+    if (!isDown) {
+      downCount = 0;
+      overlayDismissed = false;
+      existing?.remove();
+      return;
+    }
+    if (authRequired || overlayDismissed) return;
+    const fixedUrl = getSavedFixedUrl();
+    if (!fixedUrl) return;
+    downCount += 1;
+    if (existing || downCount < 1) return;
+
+    let relayOrigin = '';
+    let relayHost = '';
+    try {
+      const parsed = new URL(fixedUrl);
+      relayOrigin = parsed.origin;
+      relayHost = parsed.host;
+    } catch { return; }
+
+    const wrap = document.createElement('div');
+    wrap.id = 'hubRelaySwitchOverlay';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-label', '접속 경로 전환');
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(15,17,23,.82);backdrop-filter:blur(6px)';
+    wrap.innerHTML = `<div style="width:100%;max-width:420px;background:var(--card,#171a23);color:var(--tx,#e8ecf4);border:1px solid var(--line,#262b3a);border-radius:16px;padding:22px;box-shadow:0 16px 40px rgba(0,0,0,.35);font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans KR',sans-serif">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
+        <div style="width:34px;height:34px;border-radius:9px;background:rgba(91,140,255,.16);color:var(--acc,#5b8cff);display:grid;place-items:center;font-weight:800">H</div>
+        <div>
+          <div style="font-size:17px;font-weight:700">Agent CLI Hub</div>
+          <div data-ro-sub style="font-size:12.5px;color:var(--sub,#9aa4b8)">접속 경로 확인 중…</div>
+        </div>
+      </div>
+      <div style="height:6px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;margin:10px 0 14px">
+        <div data-ro-bar style="height:100%;width:45%;background:var(--acc,#5b8cff);border-radius:999px;transition:width .35s ease"></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border:1px solid rgba(251,191,36,.45);border-radius:9px">
+          <div style="min-width:0"><div style="font-weight:600;font-size:13px">1. 기본 주소 연결 끊김</div><div style="font-size:11.5px;color:var(--sub,#9aa4b8);word-break:break-all">${esc(location.host)} · Tailscale 꺼짐 / 응답 없음</div></div>
+          <span style="font-size:11px;font-weight:600;color:#fbbf24;white-space:nowrap">연결 안 됨</span>
+        </div>
+        <div data-ro-s2 style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border:1px solid rgba(91,140,255,.5);border-radius:9px">
+          <div style="min-width:0"><div style="font-weight:600;font-size:13px">2. 고정 URL 릴레이(다른 기기 접속) 확인</div><div style="font-size:11.5px;color:var(--sub,#9aa4b8);word-break:break-all">${esc(relayHost)}</div></div>
+          <span data-ro-s2b style="font-size:11px;font-weight:600;color:#5b8cff;white-space:nowrap">확인 중…</span>
+        </div>
+        <div data-ro-s3 style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 11px;border:1px solid var(--line,#262b3a);border-radius:9px">
+          <div style="min-width:0"><div style="font-weight:600;font-size:13px">3. 고정 URL 허브로 전환</div><div style="font-size:11.5px;color:var(--sub,#9aa4b8);word-break:break-all">${esc(fixedUrl)}</div></div>
+          <span data-ro-s3b style="font-size:11px;font-weight:600;color:var(--sub,#9aa4b8);white-space:nowrap">대기 중</span>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" data-ro-connect style="display:flex;align-items:center;justify-content:center;min-height:40px;border-radius:9px;background:var(--acc,#5b8cff);color:#fff;font-weight:600;font-size:13.5px;text-decoration:none">앱 안에서 릴레이 연결</button>
+        <button type="button" data-ro-cancel style="min-height:38px;border-radius:9px;border:1px solid var(--line,#262b3a);background:transparent;color:var(--tx,#e8ecf4);font-weight:600;font-size:13px;cursor:pointer">취소 (기본 주소 대기)</button>
+      </div>
+    </div>`;
+    document.body.appendChild(wrap);
+
+    let cancelled = false;
+    function openRelay() {
+      if (cancelled || !wrap.isConnected) return;
+      cancelled = true;
+      const frame = document.createElement('iframe');
+      frame.title = 'Agent CLI Hub 릴레이';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads');
+      frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:Canvas';
+      frame.src = fixedUrl;
+      wrap.style.padding = '0';
+      wrap.replaceChildren(frame);
+      frame.focus();
+    }
+    wrap.querySelector('[data-ro-connect]').addEventListener('click', openRelay);
+    wrap.querySelector('[data-ro-cancel]')?.addEventListener('click', () => {
+      cancelled = true;
+      overlayDismissed = true;
+      wrap.remove();
+    });
+    const bar = wrap.querySelector('[data-ro-bar]');
+    const sub = wrap.querySelector('[data-ro-sub]');
+    const s2 = wrap.querySelector('[data-ro-s2]');
+    const s2b = wrap.querySelector('[data-ro-s2b]');
+    const s3 = wrap.querySelector('[data-ro-s3]');
+    const s3b = wrap.querySelector('[data-ro-s3b]');
+    if (bar) bar.style.width = '75%';
+
+    let pending = false, retry, failures = 0;
+    const checkRelay = () => {
+      if (pending || cancelled || !wrap.isConnected || document.hidden) return;
+      pending = true;
+      clearTimeout(retry);
+      if (s2b) s2b.textContent = '확인 중…';
+      if (sub) sub.textContent = '릴레이 연결을 확인하고 있습니다.';
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+      fetch(`${relayOrigin}/api/health`, { mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+        .then(() => {
+          if (t) clearTimeout(t);
+          if (cancelled || !wrap.isConnected) return;
+          if (s2) s2.style.borderColor = 'rgba(52,211,153,.55)';
+          if (s2b) { s2b.style.color = '#34d399'; s2b.textContent = '연결 확인됨'; }
+          if (s3) s3.style.borderColor = 'rgba(91,140,255,.55)';
+          if (s3b) { s3b.style.color = '#5b8cff'; s3b.textContent = '연결 중…'; }
+          if (bar) bar.style.width = '100%';
+          if (sub) sub.textContent = '앱 안에서 릴레이 연결 중…';
+          setTimeout(openRelay, 500);
+        })
+        .catch(() => {
+          if (t) clearTimeout(t);
+          if (cancelled || !wrap.isConnected) return;
+          pending = false;
+          retry = setTimeout(checkRelay, Math.min(15000, 1500 * 2 ** failures++));
+          if (s2) s2.style.borderColor = 'rgba(248,113,113,.55)';
+          if (s2b) { s2b.style.color = '#f87171'; s2b.textContent = '네트워크 없음'; }
+          if (sub) sub.textContent = '연결을 다시 확인합니다. 인터넷 연결을 확인해 주세요.';
+        });
+    };
+    wrap.retryRelay = checkRelay;
+    checkRelay();
+  };
+
+  if (isRelayContext) return;
+
+  const postMeta = (target) => {
+    if (!target || !lastMeta) return;
+    try { target.postMessage({ type: 'SET_RELAY_FALLBACK', ...lastMeta }); } catch {}
+  };
+  const pushToAll = () => {
+    if (!lastMeta) return;
+    postMeta(navigator.serviceWorker?.controller);
+    if (swReg) {
+      postMeta(swReg.active);
+      postMeta(swReg.waiting);
+      postMeta(swReg.installing);
+    }
+  };
+  window.syncRelayFallbackSW = async () => {
+    try {
+      const st = await api('/api/relay/status');
+      if (st?.ok && isValidRelayUrl(st.fixedUrl)) {
+        lastMeta = { fixedUrl: st.fixedUrl, enabled: Boolean(st.enabled) };
+        try { if (st.enabled) localStorage.setItem(RELAY_FIXED_KEY, st.fixedUrl); else localStorage.removeItem(RELAY_FIXED_KEY); } catch {}
+        pushToAll();
+      }
+    } catch {}
+  };
+
+  const retryVisibleRelay = () => document.getElementById('hubRelaySwitchOverlay')?.retryRelay?.();
+  window.addEventListener('online', retryVisibleRelay);
+  window.addEventListener('pageshow', retryVisibleRelay);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      retryVisibleRelay();
+      overlayDismissed = false;
+      void refreshOverview?.();
+    }
+  });
+
+  if (!('serviceWorker' in navigator)) {
+    void window.syncRelayFallbackSW();
+    return;
+  }
+  navigator.serviceWorker.addEventListener('message', event => {
+    if (event.source !== navigator.serviceWorker.controller || event.data?.type !== 'RELAY_TARGET') return;
+    const url = event.data.fixedUrl;
+    if (lastMeta || !isValidRelayUrl(url)) return;
+    try { localStorage.setItem(RELAY_FIXED_KEY, url); } catch {}
+    if (state.hubDown) window.maybeShowRelayFallbackOverlay(true, state.hubAuthRequired);
+  });
+  const syncController = () => {
+    pushToAll();
+    navigator.serviceWorker.controller?.postMessage({ type: 'GET_RELAY_FALLBACK' });
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', syncController);
+  syncController();
+  const register = url => navigator.serviceWorker.register(url, { scope: '/', updateViaCache: 'none' });
+  register('/plugins/mobile-web/sw.js').catch(() => register('/sw.js')).then((reg) => {
+    swReg = reg;
+    void reg.update().catch(() => {});
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      if (!nw) return;
+      postMeta(nw);
+      nw.addEventListener('statechange', () => {
+        if (nw.state === 'activated' || nw.state === 'installed') pushToAll();
+      });
+    });
+    pushToAll();
+    void window.syncRelayFallbackSW();
+  }).catch(() => {});
+  void window.syncRelayFallbackSW();
+})();

@@ -560,3 +560,52 @@ test('Codex clearDraft never sends Ctrl+C (\\x03) which would exit an idle Codex
   assert.equal(writes.includes('\x03'), false);
   assert.deepEqual(writes, ['\x05\x15', '\x01\x0b']);
 });
+
+test('AGY submits a long SMART prompt when composer only renders a scrolled 197-char or 652-char slice', async () => {
+  const { submitPrompt } = require('../prompt-submission');
+  const text = '끊기는것도 분석해 [Hub SMART 6e8c5cf4397704679eb1df74] ' +
+    'For this and later requests ONLY when tagged, use the current Hub SMART tag 24 hex digits as ID. '.repeat(6) +
+    'Give a separate normal final reply.';
+  const ready = '────────────────────────\n>\n────────────────────────\n? for shortcuts';
+  const running = 'esc to cancel                                  Gemini 4 Neon · medium';
+  const clippedHead = '────────────────────────\n> ' + text.slice(0, 197) + '\n────────────────────────';
+  const clippedTail = '────────────────────────\n> ' + text.slice(12, -2) + '…\n────────────────────────';
+  for (const pastedFrame of [clippedHead, clippedTail]) {
+    const writes = [];
+    const frames = [ready, pastedFrame, running];
+    await submitPrompt({
+      text, pasteMarker: 'agy', repeatSubmit: true,
+      read: () => ({ screen: frames[Math.min(writes.length, frames.length - 1)], busy: writes.length >= 2 }),
+      guard() {},
+      waitFor: async (fn) => await fn(),
+      sleep: async () => {},
+      started: (view) => view.busy,
+      write: (data) => writes.push(data),
+    });
+    assert.deepEqual(writes, [text, PTY_KEYS.enter]);
+  }
+});
+
+test('AGY retries Enter once when repeatSubmit is enabled and pasted draft remains unsubmitted', async () => {
+  const { submitPrompt } = require('../prompt-submission');
+  const text = '끊기는것도 분석해 지금 터미널에 전달하는것도 엔터가 자꾸안되고';
+  const ready = '────────────────────────\n>\n────────────────────────\n? for shortcuts';
+  const draftFrame = '────────────────────────\n> ' + text + '\n────────────────────────';
+  const running = 'esc to cancel                                  Gemini 4 Neon · medium';
+  const writes = [];
+  await submitPrompt({
+    text, pasteMarker: 'agy', repeatSubmit: true,
+    read: () => {
+      const enters = writes.filter((w) => w === PTY_KEYS.enter).length;
+      if (enters >= 2) return { screen: running, busy: true };
+      if (writes.length >= 1) return { screen: draftFrame, busy: false };
+      return { screen: ready, busy: false };
+    },
+    guard() {},
+    waitFor: async (fn) => await fn(),
+    sleep: async () => {},
+    started: (view) => view.busy,
+    write: (data) => writes.push(data),
+  });
+  assert.deepEqual(writes, [text, PTY_KEYS.enter, PTY_KEYS.enter]);
+});

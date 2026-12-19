@@ -26,10 +26,10 @@
   .chat-smart-bar { margin-bottom: 4px; gap: 4px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .chat-smart-bar .smart-chip { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11.5px; flex: none; }
   .chat-reply-in { gap: 4px; padding: 4px; }
-  .chat-reply-in textarea { font-size: 16px; min-height: 44px; max-height: min(140px, calc(var(--mobile-vh, 100dvh) * .28)); }
-  .chat-reply-in [data-chat-attach], .chat-reply-in .filebtn, .chat-reply-in [data-chat-app-pick], .chat-reply-in button.primary { width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; }
+  .chat-reply-in textarea { font-size: 16px; min-height: 40px; line-height: 1.5; padding-block: var(--sp-2); max-height: min(140px, calc(var(--mobile-vh, 100dvh) * .28)); }
+  .chat-reply-in [data-chat-attach], .chat-reply-in .filebtn, .chat-reply-in [data-chat-app-pick], .chat-reply-in button.primary { width: 44px; min-width: 44px; max-width: 44px; height: 44px; min-height: 44px; max-height: 44px; padding: 0; flex: none; overflow: hidden; }
   .chat-reply-in button.primary { font-size: 0; }
-  .chat-reply-in button.primary:not(:has(svg))::after { content: '➤'; font-size: 22px; }
+  .chat-reply-in button.primary:not(.is-sending):not(:has(svg,.typing-dots))::after { content: '➤'; font-size: 22px; }
   .chat-reply-in button.primary svg { width: 20px; height: 20px; }
   .chat-reply-in button.primary:disabled { opacity: .55; }
   .chat, .drw-body, .side { overscroll-behavior-y: contain; }
@@ -45,7 +45,13 @@
   .side .snav-sub-grip { display: none; }
   .side button.snav-item { min-height: 36px; height: 36px; padding: 0 9px; gap: 6px; font-size: 12.5px; }
   .side .snav-kbd { display: none; }
-  .side .srow { min-height: 38px; padding: 5px 9px; }
+  .side .srow { min-height: 40px; padding: 5px 9px; }
+  .side .srow-open { min-height: 36px; display: flex; align-items: center; }
+  .side .srow-star, .side .ssec-fold, .side .ssec-btn, .side-hd button { min-width: 38px; min-height: 38px; }
+  .side .snav-search-row button { min-height: 38px; }
+  .h-stats { align-items: stretch; }
+  .h-stat { height: 100%; }
+  .sheet-body, .home-groups-list, #homeGroupMetrics .sheet-body { max-height: min(56dvh, 420px); overflow-y: auto; overscroll-behavior: contain; }
   .drw-panel { height: var(--mobile-vh, 100dvh); max-height: 100%; }
   .drw-head { padding-top: max(12px, env(safe-area-inset-top)); }
   .drw-head button, .drw-foot button { min-height: 44px; min-width: 44px; }
@@ -65,7 +71,10 @@
   .chat-shell [data-structured-stop] { margin-inline-start:var(--sp-1); }
   .chat-shell .chat-conn-bar > .chat-bottom-float { max-width:40%; min-width:74px; }
   .chat-shell :is(.chat-conn-bar button, .chat-queue-panel button, [data-structured-stop], [data-live-stop], [data-live-toggle]) { min-height:38px; padding-inline:8px; }
-  .chat-shell .chat-conn-bar:has(.chat-bottom-float:not([hidden])) [data-chat-tools] span:not(.ico) { display:none; }
+  .chat-shell .chat-conn-bar [data-chat-tools] span:not(.ico) { display:none; }
+  .chat-shell .chat-conn-bar [data-chat-tools] { min-width:40px; justify-content:center; }
+  .chat-shell .chat-conn-bar :is([data-chat-tools],[data-chat-settings]) { flex:none; min-height:40px; }
+  .chat-shell .chat-conn-bar .chat-conn-pill { flex:1 1 auto; }
   .api-chat-workspace .chat-conn-bar:has(.chat-bottom-float:not([hidden])) label > span { display:none; }
   .chat-shell .chat-conn-bar select { min-height:36px; }
   .chat-shell .chat-conn-bar .chat-conn-pill { min-width:0; }
@@ -82,6 +91,6 @@
   .chat-shell .chat-queue-panel :is([data-queue-note],.chat-queue-list > li) { padding-block:var(--sp-1); }
   .chat-shell [data-structured-queue] .chat-queue-row { flex-wrap:nowrap; }
   .chat-shell [data-structured-queue] .chat-queue-text { -webkit-line-clamp:1; }
-  .chat-shell .chat-reply-in textarea { max-height:16dvh; }
+  .chat-shell .chat-reply-in textarea { max-height:clamp(72px,22dvh,128px); }
   .chat-shell .chat-reply-bar [data-structured-status].status-label-green { position:absolute; overflow:clip; white-space:nowrap; clip-path:inset(50%); width:1px; height:1px; }
 }

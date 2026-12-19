@@ -124,7 +124,7 @@ function projectReviewBadgeHTML(task, showHandoff = true) {
   if (!st && !task?.retryCount && !task?.reviewPaused) return versionBadge + wtBadge;
   const tip = task?.reviewNote ? ` title="${esc(task.reviewNote)}"` : '';
   let rev = '';
-  if (st === 'reviewing') rev = `<span class="badge warn"${tip}>🔍 자동 검토 중</span>`;
+  if (st === 'reviewing') rev = `<span class="badge warn"${tip}>${window.UI_ICO.search} 자동 검토 중</span>`;
   else if (st === 'awaiting-input') rev = task.timeline?.at(-1)?.phase === 'reply-queued'
     ? '<span class="badge">답장 접수 · 빈자리 대기</span>' : `<span class="badge warn"${tip}>답변 대기</span>`;
   else if (st === 'retry-queued') rev = `<span class="badge"${tip}>재작업 대기</span>`;
@@ -134,7 +134,7 @@ function projectReviewBadgeHTML(task, showHandoff = true) {
   else if (st === 'merge-blocked') rev = `<span class="badge lim"${tip}>병합 차단</span>`;
   else if (st === 'approved') rev = `<span class="badge ok"${tip}>✓ 검토 승인</span>`;
   else if (st === 'rejected' && task.stage === 'doing' && !task.reviewPaused && task.retryCount > 0) {
-    rev = `<span class="badge warn"${tip}>↻ 반려 재시도 ${task.retryCount}회</span>`;
+    rev = `<span class="badge warn"${tip}>${window.UI_ICO.refresh} 반려 재시도 ${task.retryCount}회</span>`;
   } else if (st === 'rejected') rev = `<span class="badge lim"${tip}>⚠ 검토 반려</span>`;
   else if (st === 'error') rev = `<span class="badge lim"${tip}>⚠ 검토 오류</span>`;
   const target = task.reviewExecution;

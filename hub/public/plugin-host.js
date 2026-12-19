@@ -107,7 +107,8 @@ window.HubPlugins = HubPlugins;
 // Built-in dedicated full-height plugin views for ChatGPT Dots, Gemini Notebook & CHBook
 function currentHubTheme() {
   const explicit = document.documentElement.getAttribute('data-theme');
-  if (explicit === 'dark' || explicit === 'light') return explicit;
+  if (explicit === 'light') return 'light';
+  if (explicit === 'dark' || explicit === 'black' || explicit === 'sakuga') return 'dark';
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 function withHubThemeParam(rawUrl) {
@@ -459,7 +460,7 @@ function addPluginNav(force = false) {
     const shownLabel = window.HubSidebarApps.displayLabel(it.key, it.label);
     const bottomCls = it.fixedBottom ? ' is-pinned-bottom' : '';
     const grip = it.fixedBottom ? '' : '<span class="snav-sub-grip" aria-hidden="true">⋮⋮</span>';
-    const editBtn = `<button type="button" class="snav-sub-edit" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="${esc(editLabel)}" aria-label="${esc(`${shownLabel} ${editLabel}`)}">✎</button>`;
+    const editBtn = `<button type="button" class="snav-sub-edit" data-side-app-edit="${esc(it.key)}" data-side-app-def="${esc(it.label)}" title="${esc(editLabel)}" aria-label="${esc(`${shownLabel} ${editLabel}`)}">${window.UI_ICO.edit}</button>`;
     return `<div class="snav-app-row"><button type="button" class="${cls}${sel ? ' sel' : ''}${bottomCls}" data-key="${esc(it.key)}" data-side-app-chip="1"${it.fixedBottom ? ' data-fixed-bottom="1"' : ' data-app-drag="1"'} title="${esc(shownLabel)}${it.fixedBottom ? ' (하단 고정)' : ' (드래그로 순서 변경)'}">${icoHtml}<span>${esc(shownLabel)}</span>${grip}</button>${editBtn}</div>`;
   }).join('');
 

@@ -82,6 +82,22 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
         }
         cur.sideStaleGroupDays = clean;
       }
+      if (typeof patch.theme === 'string' && ['system', 'light', 'dark', 'black'].includes(patch.theme)) {
+        cur.theme = patch.theme;
+      }
+      if (typeof patch.style === 'string' && ['default', 'sakuga'].includes(patch.style)) {
+        cur.style = patch.style;
+      }
+      if (typeof patch.vfx === 'string' && ['vivid', 'subtle', 'off'].includes(patch.vfx)) {
+        cur.vfx = patch.vfx;
+      }
+      if (typeof patch.motion === 'string' && ['standard', 'soft', 'off'].includes(patch.motion)) {
+        cur.motion = patch.motion;
+      }
+      if (typeof patch.alertCue === 'string' && ['important', 'off'].includes(patch.alertCue)) {
+        cur.alertCue = patch.alertCue;
+      }
+      cur.updatedAt = Date.now();
     }
     uiPrefsCache = cur;
     if (uiPrefsFile) {
@@ -103,6 +119,7 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
     if (p === '/api/ui-prefs' && req.method === 'POST') {
       const b = await body(req);
       const prefs = saveUiPrefs(b);
+      try { hub?.publishEvent?.('ui-prefs', { prefs }); } catch {}
       send(res, 200, { ok: true, prefs });
       return true;
     }

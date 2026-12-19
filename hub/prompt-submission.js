@@ -75,7 +75,14 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     const visible = compact(draft || '');
     if (!visible || PASTE_MARKER.test(draft?.trimStart() || '')) return false;
     if (expectedCompact.length <= visible.length) return false;
-    return visible.length >= (pasted ? 16 : 48) && expectedCompact.endsWith(visible);
+    if (visible.length >= (pasted ? 16 : 48) && expectedCompact.endsWith(visible)) return true;
+    if (!pasted || pasteMarker !== 'agy' || visible.length < 48) return false;
+    const core = visible.replace(/(?:\.\.\.|…)+$/, '');
+    const tailAnchor = expectedCompact.slice(-24);
+    if (tailAnchor.length >= 16 && core.includes(tailAnchor)) return true;
+    return expectedCompact.length >= 240 && core.length >= 120
+      && (expectedCompact.includes(core)
+        || (expectedCompact.includes(core.slice(0, 32)) && expectedCompact.includes(core.slice(-32))));
   };
   const freshPaste = (draft) => {
     const shown = draft?.trimStart() || '';

@@ -24,6 +24,26 @@ const path = require('node:path');
           return document.querySelectorAll('.motion-bit').length;
         });
         assert.equal(count, value === 'standard' ? 6 : 0);
+        const brand = page.locator('#mBrandHome:visible,#brandHome:visible').first();
+        await brand.click();
+        const popup = page.locator('#srvStatusPop');
+        assert.equal(await popup.evaluate(el => getComputedStyle(el).animationName),
+          value === 'standard' ? 'hub-unfold' : 'none');
+        // Sample one render so a service refresh cannot change the content between frames.
+        const positions = await popup.evaluate(el => {
+          const anim = el.getAnimations().find(a => a.animationName === 'hub-unfold');
+          const button = el.querySelector('#btnPopUsage');
+          return [0, .25, .5, .75, 1].map(f => {
+            if (anim) anim.currentTime = f * anim.effect.getTiming().duration;
+            return button.getBoundingClientRect().y;
+          });
+        });
+        assert.equal(new Set(positions).size, 1);
+        if (value === 'standard') {
+          await page.emulateMedia({ reducedMotion: 'reduce' });
+          assert.equal(await popup.evaluate(el => getComputedStyle(el).animationName), 'none');
+        }
+        await page.keyboard.press('Escape');
       }
       await page.locator('.motion-bit').first().waitFor({state:'detached'});
       if (process.env.MOTION_QA) await page.locator('[aria-labelledby=sgMotion]').screenshot({

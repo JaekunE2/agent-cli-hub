@@ -366,8 +366,9 @@ function createHubUpdater(deps = {}) {
           stashed = true;
         }
 
-        setProgress('fetch', 40, `원격 릴리즈 태그(${target.tag}) 가져오는 중…`);
+        setProgress('fetch', 40, `원격 릴리즈 태그(${target.tag}) 커밋 가져오는 중…`);
         await gitExec(['fetch', '--tags', '--force', 'origin']);
+        await gitExec(['fetch', '--force', 'origin', `refs/tags/${target.tag}:refs/tags/${target.tag}`]).catch(() => {});
 
         setProgress('checkout', 60, `${target.tag} 버전 적용 중…`);
         const onBranch = Boolean(prevBranch && prevBranch !== 'HEAD');

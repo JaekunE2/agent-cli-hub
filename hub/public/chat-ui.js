@@ -198,7 +198,7 @@ function formatLiveTermPreview(lines, maxLines = 14) {
     });
   while (cleaned.length && /^\s*[>›❯$#]\s*$/.test(cleaned[cleaned.length - 1])) cleaned.pop();
   return cleaned.join('\n')
-    .replace(/ ?\[Hub\s+SMART\s+(?:[0-9a-f]\s*){24}\](?:\s+For\s+(?:THIS\s+request\s+only:|this\s+and\s+later\s+requests\s+ONLY)[\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|$))?/g,'')
+    .replace(/ ?\[Hub\s+SMART\s+(?:[0-9a-f]\s*){24}\](?:\s+For\s+(?:THIS\s+request\s+only:|this\s+and\s+later\s+requests\s+ONLY)[\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|or\s+with\s+100\s+and\s+your\s+final\s+reply\.|$))?/g,'')
     .replace(/\[\[HUB_PROGRESS\|[0-9a-f\s]{24,36}\|[^\]]{1,430}\]\]/g,'')
     .split('\n').slice(-maxLines).join('\n').trimEnd();
 }
@@ -541,7 +541,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       <div class="sidechat-hd">
         <span class="sidechat-ttl">${ICO.chat} 사이드 채팅 <span class="badge">세션별</span></span>
         <div class="row" style="gap:4px">
-          <button type="button" class="btn-sm${sideChatPinned ? ' primary' : ' ghost'}" data-sc-pin title="우측 고정 전환">${sideChatPinned ? '📌 고정됨' : '우측 고정'}</button>
+          <button type="button" class="btn-sm${sideChatPinned ? ' primary' : ' ghost'}" data-sc-pin aria-pressed="${sideChatPinned}" title="우측 고정 전환">${ICO.pin} ${sideChatPinned ? '고정됨' : '우측 고정'}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-sc-close aria-label="사이드 채팅 닫기">${ICO.close}</button>
         </div>
       </div>
@@ -960,7 +960,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     else if (!box.style.minHeight && container.scrollTop > 0) {
       box.style.minHeight = Math.ceil(container.scrollTop + container.clientHeight) + 'px';
     }
-    const sendRow = container.closest('.chat-shell')?.querySelector('.chat-reply-in:has(.chat-send-btn)');
+    const sendRow = container.closest('.chat-shell')?.querySelector('.chat-reply-bar:has(.chat-send-btn) .chat-conn-bar');
     if (!activeWorking || interactive || !(lt || conPid)) sendRow?.querySelector('[data-live-stop]')?.remove();
     if (!activeWorking && !hint) {
       if (liveHost.innerHTML) liveHost.replaceChildren();
@@ -1132,11 +1132,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         updateLiveBubble(lastMessages);
       };
     }
-    const stopBtnEl = $('[data-live-stop]', liveHost);
+    let stopBtnEl = $('[data-live-stop]', liveHost);
     if (stopBtnEl) {
       if (sendRow) {
-        sendRow.querySelector('[data-live-stop]')?.remove();
-        sendRow.append(stopBtnEl);
+        const current = sendRow.querySelector('[data-live-stop]');
+        if (current) {
+          stopBtnEl.remove();
+          stopBtnEl = current;
+        } else {
+          sendRow.insertBefore(stopBtnEl, sendRow.querySelector('[data-chat-tools]'));
+        }
       }
       stopBtnEl.onclick = async () => {
         const target = resolveLiveTarget();
@@ -1150,6 +1155,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           container._triggerPoll?.();
         } catch (er) {
           toast(er.message || '중단 요청 실패', 4000, 'danger');
+        } finally {
           if (stopBtnEl.isConnected) stopBtnEl.disabled = false;
         }
       };
@@ -1440,6 +1446,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     } else if (sig !== lastSig) {
       const v = container;
       const restore = !box.dataset.painted && saved;
+      if (restore?.anchor) msgsHost.classList.add('reading-restored');
       const prevScrollTop = restore ? restore.top : v.scrollTop;
       const atBottom = stickyBottom;
       // Forced network refreshes never override a selection, an edit or a reader.
@@ -1475,8 +1482,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const lbl = withIndex ? `#${Number(ch.atIndex) + 1} · ${rawLbl}` : rawLbl;
         const tip = `${lbl}${ch.targetAgent ? ` (${ch.targetAgent.toUpperCase()})` : ''}`;
         return ch.childSessionId
-          ? `<button type="button" class="msg-branch-chip" data-open-branch-sid="${esc(ch.childSessionId)}" title="${esc(tip)}">${ICO.branch} <span class="br-chip-txt">${esc(lbl)}</span> ↗</button>`
-          : `<button type="button" class="msg-branch-chip" data-open-branch-term="${esc(ch.termId)}" title="${esc(tip)}">${ICO.branch} <span class="br-chip-txt">${esc(lbl)}</span> ↗</button>`;
+          ? `<button type="button" class="msg-branch-chip" data-open-branch-sid="${esc(ch.childSessionId)}" title="${esc(tip)}">${ICO.branch} <span class="br-chip-txt">${esc(lbl)}</span> ${window.UI_ICO.arrowUpRight}</button>`
+          : `<button type="button" class="msg-branch-chip" data-open-branch-term="${esc(ch.termId)}" title="${esc(tip)}">${ICO.branch} <span class="br-chip-txt">${esc(lbl)}</span> ${window.UI_ICO.arrowUpRight}</button>`;
       };
       const parentTitle = d.lineage?.parent ? (d.lineage.parent.parentTitle || d.lineage.parent.parentSessionId.slice(0, 8)) : '';
       const parentChipTxt = d.lineage?.parent ? `원본: ${parentTitle} (#${d.lineage.parent.atIndex + 1}에서 분기)` : '';
@@ -1497,15 +1504,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       let turnHasEdits = false;
       let turnEditedFiles = new Set();
       let turnTestStatus = '';
-      const CLEAN_CHAT_KEY = 'ach.cleanChatMode';
       const PINS_KEY = 'ach.pinnedMsgs.v1';
-      const readCleanMode = () => { try { return localStorage.getItem(CLEAN_CHAT_KEY) === '1'; } catch { return false; } };
       const readAllPins = () => { try { const p = JSON.parse(localStorage.getItem(PINS_KEY) || '{}'); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
       const getPins = () => { const all = readAllPins(); return Array.isArray(all[curSid]) ? all[curSid] : []; };
       const savePins = (arr) => { try { const all = readAllPins(); all[curSid] = [...new Set(arr)].sort((a, b) => a - b).slice(-30); localStorage.setItem(PINS_KEY, JSON.stringify(all)); } catch {} };
       const pinSet = new Set(getPins());
-      const cleanModeOn = readCleanMode();
-      v.classList.toggle('chat-clean-mode', cleanModeOn);
       let lastUserTs = 0;
       let unreadInserted = false;
       const branchChipsHTML = (gi) => {
@@ -1542,7 +1545,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const summaryHint = [...counts.entries()].slice(0, 3).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(', ');
         const summaryMore = counts.size > 3 ? ` 외 ${counts.size - 3}종` : '';
         const { badges = '', links = '' } = window.HUB_UX?.buildToolGroupSummaryHTML?.(toolBuf) || {};
-        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary><span>도구 실행 ${toolBuf.length}건${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span>${badges}</summary><div class="toolgrp-body" tabindex="0">${toolBuf.map((x) => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('')}</div></details>${links}${toolBranches}`);
+        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary><span>도구 실행 ${toolBuf.length}건<span class="tg-hint">${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span></span>${badges}</summary><div class="toolgrp-body" tabindex="0">${toolBuf.map((x) => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('')}</div></details>${links}${toolBranches}`);
         toolBuf = [];
       };
       let lastDay = '';
@@ -1605,7 +1608,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const forkBtn = `<button class="ghost icon-btn btn-sm" data-fork-mi="${k}" aria-label="이 지점에서 분기 만들기" title="이 지점에서 분기 만들기">${ICO.branch}</button>`;
         const editBtn = m.role === 'user' ? `<button class="ghost icon-btn btn-sm" data-edit-mi="${k}" aria-label="이 메시지 수정" title="이 메시지 수정 · 재실행">${ICO.edit}</button>` : '';
         const isPinned = pinSet.has(gi);
-        const pinBtn = `<button class="ghost icon-btn btn-sm" data-pin-gi="${gi}" aria-pressed="${isPinned}" aria-label="${isPinned ? '핀 해제' : '메시지 핀 고정'}" title="${isPinned ? '핀 해제' : '메시지 핀 고정'}">${isPinned ? '📍' : '📌'}</button>`;
+        const pinBtn = `<button class="ghost icon-btn btn-sm" data-pin-gi="${gi}" aria-pressed="${isPinned}" aria-label="${isPinned ? '핀 해제' : '메시지 핀 고정'}" title="${isPinned ? '핀 해제' : '메시지 핀 고정'}">${ICO.pin}</button>`;
         const editedBadge = m.edited ? `<span class="badge">수정됨</span>` : '';
         const branchOriginNote = gi === 0 && d.lineage?.parent
           ? `<div class="msg-branch-origin">${ICO.branch} <span>분기 시작 · 원본 #${d.lineage.parent.atIndex + 1}${d.lineage.parent.editedText ? ` · 요청: ${esc(String(d.lineage.parent.editedText).replace(/\s+/g, ' ').trim().slice(0, 80))}` : ''}</span></div>`
@@ -1683,23 +1686,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const previousPreviews = new Map([...msgsHost.querySelectorAll('.msg.assistant[data-gi] > .msg-col > .chat-result-previews')]
         .map(group => [Number(group.closest('[data-gi]').dataset.gi), group]));
       const pinnedArr = [...pinSet].sort((a, b) => a - b);
-      const uxTopbar = `<div class="chat-ux-topbar" data-chat-ux-topbar>
-        <button type="button" class="btn-sm${cleanModeOn ? ' primary' : ' ghost'}" data-chat-clean-toggle aria-pressed="${cleanModeOn}">핵심 대화만</button>
-        ${pinnedArr.length ? `<span class="ums" style="margin:0">핀 ${pinnedArr.length}:</span>${pinnedArr.map((pGi) => `<button type="button" class="ghost btn-sm" data-pin-jump="${pGi}" style="padding:1px 6px">#${pGi + 1}</button>`).join('')}<button type="button" class="btn-sm" data-pin-playbook="1" style="padding:1px 7px">핀→플레이북</button><button type="button" class="ghost btn-sm" data-pin-clear="1" style="padding:1px 6px">해제</button>` : ''}
-      </div>`;
+      const uxTopbar = pinnedArr.length
+        ? `<div class="chat-ux-topbar" data-chat-ux-topbar><span class="ums" style="margin:0">핀 ${pinnedArr.length}:</span>${pinnedArr.map((pGi) => `<button type="button" class="ghost btn-sm" data-pin-jump="${pGi}" style="padding:1px 6px">#${pGi + 1}</button>`).join('')}<button type="button" class="btn-sm" data-pin-playbook="1" style="padding:1px 7px">핀→플레이북</button><button type="button" class="ghost btn-sm" data-pin-clear="1" style="padding:1px 6px">해제</button></div>`
+        : '';
       ChatFeed.patch(msgsHost, [uxTopbar, lineageBanner, olderBanner, ...parts,
         !parts.length && '<div class="empty">메시지 없음</div>', more]);
-      const cleanBtn = $('[data-chat-clean-toggle]', msgsHost);
-      if (cleanBtn) {
-        cleanBtn.onclick = () => {
-          const next = !readCleanMode();
-          try { localStorage.setItem(CLEAN_CHAT_KEY, next ? '1' : '0'); } catch {}
-          v.classList.toggle('chat-clean-mode', next);
-          cleanBtn.classList.toggle('primary', next);
-          cleanBtn.classList.toggle('ghost', !next);
-          cleanBtn.setAttribute('aria-pressed', String(next));
-        };
-      }
       for (const pb of msgsHost.querySelectorAll('[data-pin-gi]')) {
         pb.onclick = () => {
           const pGi = Number(pb.dataset.pinGi);
@@ -2291,7 +2282,7 @@ function md(src) {
         out.push(`<div class="codeblk mermaid-card"><div class="codeblk-hd"><span>mermaid · flowchart</span><span class="row" style="gap:4px"><button type="button" data-mermaid-toggle="1">코드 보기</button><button type="button" data-preview-code="mermaid">미리보기</button><button type="button" data-copy-code="1" aria-label="코드 복사" title="코드 복사">${ICO.copy} 복사</button></span></div><div class="mermaid-host" data-mermaid-src="${esc(rawCode)}"><pre class="mdpre">${esc(rawCode)}</pre></div><pre class="mdpre mermaid-src" hidden>${esc(rawCode)}</pre></div>`);
       } else {
         const canPv = ['html', 'htm', 'svg', 'markdown', 'md'].includes(langL);
-        const pvBtn = canPv ? `<button type="button" data-preview-code="${esc(langL)}">▶ 미리보기</button>` : '';
+        const pvBtn = canPv ? `<button type="button" data-preview-code="${esc(langL)}">${window.UI_ICO.play} 미리보기</button>` : '';
         out.push(`<div class="codeblk"><div class="codeblk-hd"><span>${esc(langL || langRaw || 'code')}</span><span class="row" style="gap:4px">${pvBtn}<button type="button" data-copy-code="1" aria-label="코드 복사" title="코드 복사">${ICO.copy} 복사</button></span></div><pre class="mdpre">${esc(rawCode)}</pre></div>`);
       }
       if (i < lines.length && /^\s*```\s*$/.test(lines[i])) i++;
