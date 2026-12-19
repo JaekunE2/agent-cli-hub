@@ -1,0 +1,1379 @@
+// ---------- Embedded Xterm Mirrors, Consoles & Managed Terminals ----------
+const terminalFallbackFont = getComputedStyle(document.documentElement).getPropertyValue('--system-mono').trim();
+
+function applyTerminalFont(term, refit) {
+  if (document.documentElement.dataset.font) return;
+  document.fonts.load('13px "JetBrains Mono"').catch(() => []).then((faces) => {
+    if (!faces.length || !term.element?.isConnected) return;
+    term.options.fontFamily = getComputedStyle(document.documentElement).getPropertyValue('--mono').trim();
+    refit();
+  });
+}
+
+// Read-only mirror: the xterm keeps the pty's exact cols/rows and is scaled down
+// with CSS to fit the card, so full-screen TUIs like claude lay out correctly.
+function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
+  if (!host) return;
+  const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
+    scrollback: 0, fontFamily: terminalFallbackFont, theme: { background: '#0e0e11' } });
+  const inner = $('.mini-in', host);
+  inner.setAttribute('translate', 'no');
+  inner.classList.add('notranslate');
+  term.open(inner);
+  const ws = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`));
+  const m = { id: String(t.id), term, ws, host };
+  const output = host.parentElement?.querySelector('.mini-output');
+  const refresh = output ? () => {
+    if (m.paint || !output.isConnected || !output.getClientRects().length) return;
+    m.paint = requestAnimationFrame(() => {
+      m.paint = 0;
+      if (!output.isConnected || !term.element) return;
+      const active = term.buffer.active, lines = [];
+      for (let i = 0; i < active.length; ++i) lines.push(active.getLine(i)?.translateToString(true) || '');
+      setMiniOutput(output, lines.join('\n').trimEnd());
+    });
+  } : undefined;
+  m.refresh = refresh;
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'data') term.write(msg.data, refresh);
+    if (msg.type === 'resize') { term.resize(msg.cols, msg.rows); requestAnimationFrame(() => fitMini(m)); }
+    if (msg.type === 'exit') term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`, refresh);
+  };
+  if (track) minis.push(m);
+  requestAnimationFrame(() => fitMini(m));
+  applyTerminalFont(term, () => fitMini(m));
+  return m;
+}
+function unmountMini(m) {
+  if (m.paint) cancelAnimationFrame(m.paint);
+  try { m.ws.close(); } catch {}
+  try { m.term.dispose(); } catch {}
+  const inner = $('.mini-in', m.host); if (inner) inner.replaceChildren();
+  const index = minis.indexOf(m);
+  if (index >= 0) minis.splice(index, 1);
+}
+let miniObserver = null;
+// back to a visible home page: re-mount the cards that are on screen
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !['home', 'terms', 'projects'].includes(state.sel.kind) || !miniObserver) return;
+  for (const h of document.querySelectorAll('.mini')) { miniObserver.unobserve(h); miniObserver.observe(h); }
+});
+function fitMini(m) {
+  if (!m.host.isConnected) return;
+  m.refresh?.();
+  const inner = $('.mini-in', m.host);
+  const el = $('.xterm-screen', inner) || inner;
+  const w = el.offsetWidth || 1, h = el.offsetHeight || 1;
+  if (m.host.classList.contains('win-term-preview')) {
+    const width = m.host.clientWidth, height = m.host.clientHeight;
+    const scale = Math.min(1, width / w, height / h);
+    inner.style.transform = `translate(${(width - w * scale) / 2}px, ${(height - h * scale) / 2}px) scale(${scale})`;
+    return;
+  }
+  const s = Math.min(1, m.host.clientWidth / w);
+  inner.style.transform = `scale(${s})`;
+  m.host.style.height = Math.ceil(h * s) + 12 + 'px';
+}
+
+function paintScreen(el, r, maxLines) {
+  if (!r.ok) { el.textContent = '읽기 실패: ' + (r.error || ''); return; }
+  if (selectionIn(el)) return; // repainting would drop the user's selection
+  let lines = r.lines;
+  while (lines.length && !lines[lines.length - 1]) lines = lines.slice(0, -1);
+  if (maxLines) lines = lines.slice(-maxLines);
+  const atBottom = ChatFeed.atEnd(el);
+  const txt = lines.join('\n');
+  const terms = el.id === 'scr' ? termsOf(state.sel.hl) : [];
+  if (el.dataset.txt !== txt) {
+    el.dataset.txt = txt;
+    const line = el.id === 'scr' && state.sel.fromSearch && Number(state.sel.line);
+    const screen = Number.isInteger(line) && state.search.result?.screens?.find(c => String(c.id) === String(state.sel.id));
+    const chosen = screen?.hits?.find(h => h.line === line)?.text;
+    const selected = chosen ? lines.reduce((best, value, i) => value.trim().startsWith(chosen)
+      && (best < 0 || Math.abs(i - line) < Math.abs(best - line)) ? i : best, -1) : -1;
+    if (selected >= 0) {
+      el.innerHTML = lines.map((value,i) => i === selected ? `<span data-console-match>${hl(value, terms)}</span>` : hl(value, terms)).join('\n');
+    } else if (terms.length) el.innerHTML = hl(txt, terms); else el.textContent = txt;
+    const match = selected >= 0 && $('[data-console-match]', el);
+    if (chosen && !match && !el.dataset.painted) toast('검색한 출력이 변경되었거나 화면을 벗어났습니다.');
+    const marks = terms.length && !el.dataset.painted ? el.querySelectorAll('mark') : [];
+    if (match && !el.dataset.painted) el.scrollTop = match.offsetTop - el.clientHeight / 2;
+    else if (marks.length && !chosen) el.scrollTop = marks[marks.length - 1].offsetTop - el.clientHeight / 2;
+    else if (atBottom || !el.dataset.painted) el.scrollTop = el.scrollHeight;
+  }
+  el.dataset.painted = '1';
+}
+
+
+function terminalInputLabel(collapsed, input) {
+  return collapsed ? `${ICO.chevUp} 입력 열기${input?.value ? ' · 초안' : ''}` : `${ICO.chevDown} 입력 접기`;
+}
+
+function terminalInputBar(managed, collapsed, keysOpen, badge = '') {
+  const keys = [['esc','Esc'],['up','↑','위로'],['down','↓','아래로'],['tab','Tab'],['shift+tab','⇧Tab','Shift+Tab'],
+    ['ctrl+c','중단','Ctrl+C · 작업 중단'],['left','←','왼쪽'],['right','→','오른쪽'],['enter','Enter']];
+  const input = managed ? 't' : 'con';
+  return `<div class="tdock-bar">
+    ${managed ? `<button type="button" class="ghost btn-sm" id="tTermIdBadge" title="${badge}" aria-label="${badge}"></button>` : ''}
+    <button type="button" id="${input}DockToggle" aria-expanded="${!collapsed}" aria-controls="${input}DockComp" class="ghost btn-sm">${terminalInputLabel(collapsed)}</button>
+    <div class="tdock-tools">
+      <button type="button" data-term-attach aria-expanded="false" aria-label="첨부" title="파일·산출물 첨부">${ICO.clip}<span>첨부</span></button>
+      <button data-copy="1" aria-label="화면 복사" title="선택한 부분 또는 화면 전체 복사">${ICO.copy}<span>복사</span></button>
+      <button type="button" id="btn${managed?'Term':'Con'}Bottom" title="터미널 최하단으로 이동" aria-label="최하단">${ICO.chevDown}<span>최하단</span></button>
+    </div>
+    <div class="tdock-keys-wrap">
+      <button type="button" class="ghost btn-sm" id="btnTuiKeys" aria-expanded="${keysOpen}" aria-controls="tuiKeysBox" title="방향키와 특수키 표시">${ICO.keyboard}<span>특수키 표시</span></button>
+      <div class="tdock-keys" id="tuiKeysBox" ${keysOpen ? '' : 'hidden'}>
+        ${keys.filter(([key])=>managed || key!=='shift+tab').map(([key,name,title])=>`<button type="button" data-key="${key}" title="${title||name}" aria-label="${title||name}">${name}</button>`).join('')}
+      </div>
+    </div>
+    <div data-term-files hidden>
+      <button type="button" class="btn-sm" data-term-browse>파일·스크린샷 선택</button>
+      <input type="file" class="fpick" multiple hidden>
+      <button type="button" class="btn-sm" id="tArt">산출물 삽입</button>
+    </div>
+  </div>`;
+}
+
+function bindTerminalBar(root, reveal) {
+  const choose = $('[data-term-files]',root), toggle = $('[data-term-attach]',root);
+  const show = open => {
+    choose.hidden = !open;
+    toggle.setAttribute('aria-expanded',String(open));
+  };
+  toggle.onclick = () => { show(choose.hidden); if (!choose.hidden) reveal(); };
+  $('[data-term-browse]',root).onclick = () => { show(false); $('.fpick',root).click(); };
+  $('#tArt',root).addEventListener('click',()=>show(false));
+  choose.addEventListener('keydown',event=>{
+    if (event.key==='Escape') { event.stopPropagation(); show(false); toggle.focus(); }
+  });
+  const btn = $('#btnTuiKeys',root);
+  const label = () => {
+    const open = btn.getAttribute('aria-expanded')==='true';
+    $('span:last-child',btn).textContent = open ? '특수키 접기' : '특수키 표시';
+  };
+  const update = btn.onclick;
+  btn.onclick = () => { update(); label(); };
+  label();
+}
+
+function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null }) {
+  if (!hostEl) return;
+  link ||= { ready:false, canSend:()=>link.ready && gen === viewGen, update:ok=>{ link.ready = !!ok; } };
+  const keysOpen = getTuiKeysOpen();
+  hostEl.innerHTML = `<div class="full">
+    <div class="scr-wrap"><pre class="screen notranslate" id="scr" translate="no">불러오는 중…</pre><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnConFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
+    <div class="term-dock">
+      ${terminalInputBar(false,!!chatHost,keysOpen)}
+      <div class="tdock-comp" id="conDockComp" ${chatHost ? 'hidden' : ''} style="flex-direction:column;align-items:stretch;gap:6px">
+        <div class="att-strip" id="cAttStrip" hidden style="margin:0;max-width:none"></div>
+        <div class="row" style="gap:6px;align-items:flex-end;width:100%">
+          <textarea id="inp" rows="1" placeholder="입력" aria-label="외부 창 입력" title="보낼 내용 입력 (Enter 전송 · Shift+Enter 줄바꿈 · 빈 칸에서 ↑↓/Esc는 창으로 전달)"></textarea>
+          <button class="${chatHost ? '' : 'primary'}" id="btnSend">터미널 전송</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+  const fullEl = $('.full', hostEl);
+  const tkBtn = $('#btnTuiKeys', fullEl), tkBox = $('#tuiKeysBox', fullEl);
+  if (tkBtn && tkBox) tkBtn.onclick = () => {
+    const next = tkBox.hidden;
+    tkBox.hidden = !next;
+    tkBtn.setAttribute('aria-expanded', String(next));
+    try { localStorage.setItem('ccd.tuiKeysOpen', next ? '1' : '0'); } catch {}
+  };
+  const inp = $('#inp', fullEl);
+  const conComp = $('#conDockComp', fullEl);
+  const conToggle = $('#conDockToggle', fullEl);
+  const setConsoleInput = (expanded) => {
+    conComp.hidden = !expanded;
+    conToggle.setAttribute('aria-expanded', String(expanded));
+    conToggle.innerHTML = terminalInputLabel(!expanded,inp);
+  };
+  conToggle.onclick = () => { setConsoleInput(conComp.hidden); if (!conComp.hidden) inp.focus(); };
+  const fitInp = () => { inp.style.height = 'auto'; inp.style.height = Math.min(140, Math.max(36, inp.scrollHeight)) + 'px'; };
+  inp.addEventListener('input', fitInp);
+  const scrEl = $('#scr', fullEl);
+  const conFloatBtn = $('#btnConFloatBottom', fullEl);
+  let unread = 0;
+  const syncConBottom = () => {
+    if (!conFloatBtn || !scrEl) return;
+    conFloatBtn.hidden = ChatFeed.atEnd(scrEl);
+    if (conFloatBtn.hidden) unread=0;
+    const label = unread ? `새 출력 ${unread}건` : '최하단';
+    $('span:last-child',conFloatBtn).textContent = label;
+    conFloatBtn.setAttribute('aria-label',label);
+  };
+  const scrollConBottom = () => {
+    if (!scrEl) return;
+    scrEl.scrollTo({ top: scrEl.scrollHeight, behavior: window.hubMotion.reduced() ? 'instant' : 'smooth' });
+    setTimeout(syncConBottom, 180);
+  };
+  if (scrEl) scrEl.addEventListener('scroll', syncConBottom, { passive: true });
+  if ($('#btnConBottom', fullEl)) $('#btnConBottom', fullEl).onclick = scrollConBottom;
+  if (conFloatBtn) conFloatBtn.onclick = scrollConBottom;
+  let reading = false, sending = false;
+  const syncInput = () => {
+    const ready = link.canSend();
+    inp.readOnly = !ready;
+    $('#btnSend',fullEl).disabled = sending || !ready;
+    fullEl.querySelectorAll('[data-key]').forEach(key => { key.disabled = !ready; });
+  };
+  syncInput();
+  const tick = async () => {
+    if (reading || gen !== viewGen || !hostEl.isConnected) return;
+    reading = true;
+    const r = await api(`/api/console/read?pid=${pid}${state.sel.fromSearch ? '&context=search' : ''}`,
+      { signal: AbortSignal.timeout(5000) }).catch(e => ({ error:e.message }));
+    reading = false;
+    if (gen !== viewGen || !hostEl.isConnected) return;
+    const previous = scrEl.dataset.txt;
+    link.update(r.ok && Array.isArray(r.lines), r.error);
+    syncInput();
+    if (link.ready) paintScreen(scrEl,r);
+    else if (previous == null) scrEl.textContent = r.error || '외부 창을 확인할 수 없습니다. 대화 기록은 계속 볼 수 있습니다.';
+    if (previous && link.ready && previous !== scrEl.dataset.txt) unread++;
+    syncConBottom();
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(tick, link.ready ? 1000 : 3000);
+  };
+  const sendKey = async (k) => {
+    try {
+      if (!link.canSend()) return;
+      await sendTerminalAction('/api/console/send', { pid, keys: [k] });
+      if (fullEl.isConnected) setTimeout(tick, 150);
+    } catch (error) { toast(error.message, 5000, 'danger'); }
+  };
+  const cAttCtl = createAttachmentStrip($('#cAttStrip', fullEl), s?.cwd);
+  const sendText = async () => {
+    if (cAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    const button = $('#btnSend', fullEl);
+    if (button.disabled || !link.canSend()) return;
+    sending = true;
+    const files = cAttCtl.snapshot();
+    const raw = inp.value;
+    const text = [...files.map(file => quotePath(file.path)), raw].filter(Boolean).join(' ');
+    button.disabled = true;
+    button.textContent = '전송 중…';
+    try {
+      await sendTerminalAction('/api/console/send', text ? { pid, text, submit: true } : { pid, keys: ['enter'] });
+      cAttCtl.discard(files);
+      if (inp.value === raw) { inp.value = ''; fitInp(); }
+      inpHist?.sent(raw, { preserveNewerDraft: true });
+      if (fullEl.isConnected) setTimeout(tick, 150);
+    } catch (error) { toast(error.message, 5000, 'danger'); }
+    finally { sending = false; syncInput(); button.textContent = '터미널 전송'; }
+  };
+  if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(inp, sendText);
+  const inpHist = window.bindPromptHistory?.(inp, s?.sessionId || `con:${pid}`, { onChange: fitInp, draftScope: 'console:' });
+  inp.onkeydown = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && !e.shiftKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); sendKey('esc'); return; }
+    if (!inp.value && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      sendKey(e.key === 'ArrowUp' ? 'up' : 'down');
+    }
+  };
+  $('#btnSend', fullEl).onclick = sendText;
+  fullEl.onclick = async (e) => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) return copyText(selectionIn(scrEl) || scrEl.textContent, copy);
+    const k = e.target.closest('[data-key]')?.dataset.key;
+    if (k && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) sendKey(k);
+  };
+  tick();
+  const addPath = (txt) => { setConsoleInput(true); inp.value += (inp.value && !inp.value.endsWith(' ') ? ' ' : '') + txt; fitInp(); inp.focus(); };
+  bindTerminalBar(fullEl,()=>setConsoleInput(true));
+  $('#tArt',fullEl).onclick=()=>pickArtifact(abs=>addPath(quotePath(abs)));
+  const addFiles = (fl, it, ent) => { setConsoleInput(true); return cAttCtl.addFiles(fl, it, ent); };
+  attachFileInput(fullEl, addPath, s?.cwd, {
+    onFiles: addFiles,
+    onPaths: (paths, entries) => { setConsoleInput(true); cAttCtl.addPaths(paths, entries); },
+  });
+  bindFilePick(fullEl, addPath, s?.cwd, { onFiles: addFiles });
+  if (!chatHost) inp.focus();
+  return { syncChatPane(next) {
+    if (!!next === !!chatHost) return;
+    chatHost = next;
+    setConsoleInput(!chatHost || !!inp.value);
+    $('#btnSend', fullEl).classList.toggle('primary', !chatHost);
+  } };
+}
+
+function viewConsole() {
+  const gen = viewGen;
+  const pid = Number(state.sel.id);
+  const c = state.consoles.find(x => Number(x.id) === pid);
+  const bound = state.sel.session || (c && sessionOfConsole(c)?.sessionId);
+  const matches = () => {
+    if (gen !== viewGen || state.sel.kind !== 'console' || Number(state.sel.id) !== pid) return false;
+    const current = state.consoles.find(x => Number(x.id) === pid);
+    const live = current && sessionOfConsole(current)?.sessionId;
+    return !!current && (!bound || !live || live === bound);
+  };
+  const s = (bound && state.live.find(item => item.sessionId === bound)) || recentSession(bound) || null;
+  const sid = bound;
+  if (sid) state.sel.session = sid;
+  const link = { ready:false, canSend:() => link.ready && matches() };
+  const isContentTab = (state.tab === 'files' && !!sid) || state.tab === 'floorplan';
+  let initialPanels = window.ACH_DOCK ? window.ACH_DOCK.getDockOpen('term', isContentTab ? null : state.tab) : ['term'];
+  if (!sid) initialPanels = initialPanels.filter((p) => p !== 'chat');
+  if (!initialPanels.length) initialPanels = ['term'];
+
+  const title = esc(c ? consoleLabel(c) : 'pid ' + state.sel.id);
+  setSessionBar(`${state.sel.fromSearch ? `<button type="button" class="ghost btn-sm session-back" data-back-results aria-label="검색 결과">${ICO.chevLeft}<span>검색 결과</span></button>` : ''}<h2 title="${title}"><span data-session-title>${title}</span></h2>`,
+    dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: !!sid, showFiles: !!sid, curTab: state.tab }),
+    `<button id="btnConMore" class="ghost icon-btn btn-sm desk" aria-label="콘솔 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    sid ? { sessionId: sid } : null, folderTarget(s || c || {}, false, true));
+
+  let dock = null;
+  $('#bar').onclick = (e) => {
+    if (e.target.closest('[data-back-results]')) return select({ kind:'search', restoreScroll:true });
+    if (e.target.closest('[data-face-toggle]')) { toggleTuiGuiFace?.(); return; }
+    const dt = e.target.closest('[data-dock-toggle]');
+    if (dt) {
+      const p = dt.dataset.dockToggle;
+      if (isContentTab || !dock) {
+        const next = new Set(initialPanels);
+        next.add(p);
+        window.ACH_DOCK?.saveDockOpen('term', [...next]);
+        return select(state.sel, 'dock', true);
+      }
+      dock.togglePanel(p);
+      return;
+    }
+    const pvSide = e.target.closest('[data-pv-side]');
+    if (pvSide) {
+      const kind = pvSide.dataset.pvSide;
+      if (isContentTab || !dock) {
+        select(state.sel, 'dock', true);
+        setTimeout(() => window.ACH_PREVIEW?.openPanel?.(kind), 60);
+        return;
+      }
+      window.ACH_PREVIEW?.togglePanel?.(kind);
+      return;
+    }
+    const b = e.target.closest('[data-tab]');
+    if (b) return select(state.sel, b.dataset.tab, true);
+    const more = e.target.closest('#btnConMore');
+    if (more) {
+      e.stopPropagation();
+      openMoreMenu(more, [
+        { label: '창 앞으로 가져오기', icon: ICO.external, onClick: () => api('/api/console/focus', { method: 'POST', body: { pid } }) },
+        sid ? { label: '다른 계정 · 에이전트로 이어하기', icon: ICO.swap, onClick: () => openSwitch(sid) } : null,
+      ]);
+    }
+  };
+  if (state.tab === 'files' && sid) return renderArtifacts(sid, gen, '', $('#view'), {name:c ? consoleLabel(c) : 'pid ' + pid, cwd:s?.cwd || c?.cwd || ''});
+  if (state.tab === 'floorplan' && typeof renderStandaloneFloorplan === 'function') {
+    return renderStandaloneFloorplan(s?.cwd || c?.cwd || '', gen, {
+      sessionId: sid || '',
+      onInsertPrompt: async (txt, submit) => {
+        if (submit) {
+          if (!matches()) throw new Error('연결된 콘솔 창을 확인할 수 없습니다.');
+          await sendTerminalAction('/api/console/send', { pid, text: txt, submit: true });
+          toast('콘솔 창에 수정 지시를 전달했습니다');
+        } else {
+          await copyText(txt);
+        }
+        select(state.sel, 'dock', true);
+      },
+    });
+  }
+
+  let winCtl = null;
+  let termCtl = null;
+  let chatMounted = false;
+  let codeMounted = false;
+  let chatScrollEl = null;
+  const ensureChatMounted = () => {
+    if (chatMounted || !sid || !dock) return;
+    chatMounted = true;
+    const mounted = mountChatWorkspace(dock.getBody('chat'), {
+      sid,
+      gen,
+      composerOpts: { consolePid: pid, consoleLink: link, agent: s?.agent || 'claude', cwd: s?.cwd || '', compact: true },
+    });
+    chatScrollEl = mounted?.scrollEl || null;
+  };
+  const ensureCodeMounted = () => {
+    if (codeMounted || !dock) return;
+    codeMounted = true;
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: s?.cwd || '' });
+  };
+
+  dock = window.ACH_DOCK.createDockWorkspace({
+    hostEl: $('#view'),
+    mode: 'term',
+    openPanels: initialPanels,
+    panelsMeta: {
+      term: { title: '터미널', icon: ICO.terminal },
+      ...(sid ? { chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted } } : {}),
+      code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
+      windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
+    },
+    onOpenChange: (openList) => {
+      syncBarDockButtons(openList);
+      if (openList.includes('chat')) ensureChatMounted();
+      if (openList.includes('code')) ensureCodeMounted();
+      termCtl?.syncChatPane(openList.includes('chat') ? chatScrollEl : null);
+    },
+  });
+
+  const identity = document.createElement('div');
+  identity.className = 'console-identity';
+  identity.innerHTML = `<strong>외부 창 · ${esc(c?.procs?.[0]?.name || c?.title || s?.agent || '콘솔')} · ${pid}</strong><span>연결 확인 중…</span>`;
+  dock.wsEl.before(identity);
+  let last = '';
+  link.update = (ok, error) => {
+    if (!identity.isConnected) return;
+    link.ready = !!ok && matches();
+    const badge = $('span',identity);
+    if (link.ready) last = new Date().toLocaleTimeString(uiLocale(), { hour12:false });
+    badge.textContent = (link.ready ? '연결됨' : '읽기 전용') + (last ? ` · ${last}` : '');
+    identity.dataset.readonly = String(!link.ready);
+    identity.title = [identity.firstElementChild.textContent, last && `마지막 수신 ${last}`, error || (!link.ready && '대상 창 확인 필요'), '보기를 닫아도 외부 창은 유지됩니다.'].filter(Boolean).join(' · ');
+    link.onChange?.();
+  };
+  if (sid && dock.isOpen('chat')) ensureChatMounted();
+  if (dock.isOpen('code')) ensureCodeMounted();
+  termCtl = mountConsoleScreen(dock.getBody('term'), { pid, gen, s, link, chatHost: chatScrollEl });
+  winCtl = window.ACH_DOCK.mountWindowsPane({
+    rootEl: dock.getBody('windows'),
+    consolePid: pid,
+    sessionId: sid || '',
+    cwd: s?.cwd || '',
+    gen,
+    isOpen: () => !!dock?.isOpen('windows'),
+    onCount: (n) => { const c = $('#bar [data-dock-win-cnt]'); if (c) c.textContent = n > 0 ? String(n) : ''; },
+  });
+}
+
+const PTY_KEYS = { enter: '\r', esc: '\x1b', tab: '\t', 'shift+tab': '\x1b[Z', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C', 'ctrl+c': '\x03' };
+async function sendTerminalAction(endpoint, body) {
+  const result = await api(endpoint, { method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(45000) });
+  if(!result?.ok)throw Object.assign(new Error(result?.error || '입력 전달을 확인하지 못했습니다.'),{delivery:result?.delivery});
+  return result;
+}
+
+async function copyText(text, button) {
+  if (!text) return toast('복사할 내용이 없습니다');
+  try {
+    let copied = false;
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+    }
+    if (!copied) {
+      const focused = document.activeElement;
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      try {
+        ta.select();
+        if (!document.execCommand('copy')) throw new Error('클립보드에 쓸 수 없습니다.');
+      } finally {
+        ta.remove();
+        focused?.focus({ preventScroll: true });
+      }
+    }
+    if (button?.isConnected) {
+      button.classList.add('copy-success');
+      clearTimeout(button._copyTimer);
+      button._copyTimer = setTimeout(() => button.classList.remove('copy-success'), 1400);
+    }
+    toast(`복사됨 (${text.length.toLocaleString()}자)`);
+  } catch (e) { toast('복사 실패: ' + e.message); }
+}
+// selected text inside el (for the plain-text console screens)
+const selectionIn = (el) => { const sel = window.getSelection(); return sel && !sel.isCollapsed && el && el.contains(sel.anchorNode) ? sel.toString() : ''; };
+let termInputCollapsed = false;
+try { termInputCollapsed = localStorage.getItem('ccd.dockCollapsed') === '1'; } catch {}
+function getTuiKeysOpen() {
+  try {
+    const v = localStorage.getItem('ccd.tuiKeysOpen');
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch {}
+  return IS_MOBILE && window.innerHeight>570;
+}
+
+function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = null, embedded = false }) {
+  if (!hostEl) return;
+  const termId = t?.id || state.sel.id;
+  const copyIdLabel = '터미널 ID 복사';
+  const copyIdTooltip = esc(`${copyIdLabel} (t:${termId})`);
+  let dockCollapsed = chatHost ? true : termInputCollapsed;
+  const keysOpen = getTuiKeysOpen();
+  hostEl.innerHTML = `<div class="full"><div class="tool-stream-host" id="termToolStreamHost" hidden></div><div id="termwrap"><div class="termhint" id="termConnectionStatus" role="status" hidden></div><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnTermFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
+    <div class="term-dock">
+      ${terminalInputBar(true,dockCollapsed,keysOpen,copyIdTooltip)}
+      <div class="tdock-comp" id="tDockComp" ${dockCollapsed ? 'hidden' : ''} style="flex-direction:column;align-items:stretch;gap:6px">
+        <div class="att-strip" id="tAttStrip" hidden style="margin:0;max-width:none"></div>
+        <div class="row" style="gap:6px;align-items:flex-end;width:100%">
+          <textarea id="tin" rows="1" aria-label="터미널 프롬프트" placeholder="입력" title="터미널 프롬프트 · Enter 전송" enterkeyhint="send"></textarea>
+          <button class="${chatHost ? '' : 'primary'}" id="tsend" title="터미널에 프롬프트 전송 (Enter)">터미널 전송</button>
+        </div>
+      </div>
+    </div></div>`;
+
+  const fullEl = $('.full', hostEl);
+  const wrapEl = $('#termwrap', fullEl);
+  wrapEl.setAttribute('translate', 'no');
+  wrapEl.classList.add('notranslate');
+  const termTsHost = $('#termToolStreamHost', fullEl);
+  const termTsCtl = (termTsHost && window.ACH_TOOL_STREAM)
+    ? window.ACH_TOOL_STREAM.mountToolStreamBar(termTsHost, {
+        termId: String(termId || ''),
+        sessionId: (typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : t?.sessionId) || '',
+        cwd: t?.cwd || '',
+        gen,
+      })
+    : null;
+  termTsCtl?.setVisible(!chatHost);
+  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: { background: '#0e0e11' } });
+  if (!embedded) xterm = screen;
+  const fit = new FitAddon.FitAddon();
+  screen.loadAddon(fit);
+  screen.open(wrapEl);
+  const termIdBadge = $('#tTermIdBadge', fullEl);
+  termIdBadge.textContent = `t:${termId}`;
+  termIdBadge.setAttribute('aria-label', `t:${termId} · 터미널 ID 복사`);
+  termIdBadge.onclick = () => copyText(`t:${termId}`);
+  const termFloatBtn = $('#btnTermFloatBottom', fullEl);
+  let bottomRaf = 0, unread = 0;
+  const noteOutput = () => {
+    const buf=screen.buffer?.active;
+    if (buf && buf.baseY > buf.viewportY) unread++;
+  };
+  const syncTermBottom = () => {
+    if (bottomRaf) return;
+    bottomRaf = requestAnimationFrame(() => {
+      bottomRaf = 0;
+      if (!termFloatBtn || !screen || disposed) return;
+      const buf = screen.buffer?.active;
+      const up = buf && buf.baseY > buf.viewportY;
+      termFloatBtn.hidden = !up;
+      if (!up) unread = 0;
+      const label = unread ? `새 출력 ${unread}건` : '최하단';
+      $('span:last-child',termFloatBtn).textContent = label;
+      termFloatBtn.setAttribute('aria-label',label);
+    });
+  };
+  const scrollTermBottom = () => {
+    if (!screen) return;
+    screen.scrollToBottom();
+    syncTermBottom();
+    if (!IS_MOBILE) screen.focus();
+  };
+  if ($('#btnTermBottom', fullEl)) $('#btnTermBottom', fullEl).onclick = scrollTermBottom;
+  if (termFloatBtn) termFloatBtn.onclick = scrollTermBottom;
+  screen.onScroll(syncTermBottom);
+  screen.onWriteParsed(syncTermBottom);
+
+  let hintAt = 0;
+  wrapEl.addEventListener('wheel', (e) => {
+    if (e.deltaY >= 0 || screen.buffer.active.viewportY > 0 || Date.now() - hintAt < 8000) return;
+    hintAt = Date.now();
+    const h = document.createElement('div');
+    h.className = 'termhint';
+    h.innerHTML = '터미널에는 화면 한 장 분량만 남습니다 (Windows 콘솔 특성). 이전 대화는 <button class="linkbtn" data-htab="chat">"채팅 창" 패널 함께 열기</button>';
+    h.querySelectorAll('[data-htab]').forEach((b) => (b.onclick = () => (onHintTab ? onHintTab(b.dataset.htab) : select(state.sel, b.dataset.htab, true))));
+    wrapEl.appendChild(h);
+    setTimeout(() => h.remove(), 7000);
+  }, { passive: true });
+
+  const connectionNote = $('#termConnectionStatus', fullEl);
+  let detectedResume = null;
+  let resumeBannerShown = false;
+  const detectResumeFromText = (raw) => {
+    const clean = String(raw || '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
+    if (t?.agent === 'codex') {
+      const mCodex = /To continue this session,\s*run:\s*(?:\r?\n)+\s*codex\s+resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mCodex) return { kind: 'codex', sessionId: mCodex[1] };
+    }
+    if (t?.agent === 'claude') {
+      const mClaude = /\bclaude\s+--resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mClaude) return { kind: 'claude', sessionId: mClaude[1] };
+    }
+    if (t?.agent === 'agy') {
+      const mAgy = /\bagy\s+--conversation\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+      if (mAgy) return { kind: 'agy', sessionId: mAgy[1] };
+    }
+    return null;
+  };
+  const resumeSessionAction = async (info, btn, idleLabel) => {
+    btn.disabled = true;
+    btn.textContent = '세션 여는 중…';
+    try {
+      if (!exited && termId) {
+        await api('/api/term/close', { method: 'POST', body: { id: termId } }).catch(() => {});
+      }
+      const res = await api('/api/term/new', {
+        method: 'POST',
+        body: {
+          kind: info.kind,
+          cwd: t?.cwd || '',
+          resume: info.sessionId,
+          ...(t?.account?.id ? { account: t.account.id } : {}),
+        },
+      });
+      if (res?.id) {
+        select({ kind: 'term', id: res.id }, embedded ? 'split' : undefined);
+      } else {
+        throw new Error('새 터미널 ID를 받지 못했습니다');
+      }
+    } catch (err) {
+      toast(err?.message || '세션을 이어서 열지 못했습니다', 4000, 'danger');
+      btn.disabled = false;
+      btn.textContent = idleLabel;
+    }
+  };
+  const makeResumeBannerContent = (targetEl, info) => {
+    targetEl.replaceChildren();
+    const span = document.createElement('span');
+    span.textContent = `${info.kind} 세션이 종료/정지되었습니다 (${info.sessionId.slice(0, 8)})`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'background:var(--accent);color:var(--on-accent);border:0;border-radius:6px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer;margin-left:8px';
+    btn.textContent = '이 세션 이어서 실행 ↻';
+    btn.onclick = () => resumeSessionAction(info, btn, '이 세션 이어서 실행 ↻');
+    targetEl.append(span, btn);
+  };
+  let chatResumeEl = null;
+  const syncChatResumeBanner = (info) => {
+    const parent = chatHost?.parentElement;
+    if (!parent) return;
+    if (!chatResumeEl || !chatResumeEl.isConnected) {
+      chatResumeEl = parent.querySelector('#chatResumeBanner') || document.createElement('div');
+      chatResumeEl.id = 'chatResumeBanner';
+      chatResumeEl.setAttribute('role', 'status');
+      chatResumeEl.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:6px 12px;padding:8px 12px;border-radius:8px;background:var(--panel);color:var(--text);border:1px solid var(--line-strong);font-size:12.5px';
+      const compHost = parent.querySelector('.composer, .chat-comp, [data-chat-comp]');
+      if (compHost && compHost.parentElement === parent) parent.insertBefore(chatResumeEl, compHost);
+      else chatHost.after(chatResumeEl);
+    }
+    makeResumeBannerContent(chatResumeEl, info);
+    chatResumeEl.hidden = false;
+  };
+  const showResumeBanner = (info) => {
+    if (!info?.sessionId) return;
+    resumeBannerShown = true;
+    if (connectionNote) {
+      connectionNote.style.background = 'var(--panel)';
+      connectionNote.style.color = 'var(--text)';
+      connectionNote.style.border = '1px solid var(--line-strong)';
+      connectionNote.style.boxShadow = '0 6px 20px rgba(0,0,0,0.28)';
+      makeResumeBannerContent(connectionNote, info);
+      connectionNote.hidden = false;
+    }
+    syncChatResumeBanner(info);
+  };
+  const showConnection = (message) => {
+    if (!message && resumeBannerShown) return;
+    resumeBannerShown = false;
+    connectionNote.style.background = '';
+    connectionNote.style.color = '';
+    connectionNote.style.border = '';
+    connectionNote.style.boxShadow = '';
+    connectionNote.textContent = message;
+    connectionNote.hidden = !message;
+    if (chatResumeEl) chatResumeEl.hidden = true;
+  };
+  let ws, disposed = false, connected = false, exited = t?.exited != null;
+  let polling = false, httpReady = false, cursor = '', inputChain = Promise.resolve();
+  let pendingInput = '', inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
+  let lastHttpInputAt = 0;
+  const current = () => !disposed && gen === viewGen && wrapEl.isConnected;
+  const visible = () => !document.hidden && wrapEl.offsetParent !== null;
+  let wasVisible;
+  const streamPath = '/api/term/stream';
+  const refreshOutput = () => {
+    clearTimeout(pollTimer);
+    if (pollInFlight) refreshAfterPoll = true;
+    else pollTimer = setTimeout(poll, 0);
+  };
+  const sendHttp = (payload) => {
+    inputChain = inputChain.then(async () => {
+      if (!current() || exited) return;
+      if (!httpReady) throw new Error('터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
+      await api(streamPath, { method: 'POST', body: { id: termId, ...payload }, signal: AbortSignal.timeout(10000), requireOk: true });
+      if (payload.data) {
+        lastHttpInputAt = Date.now();
+        refreshOutput();
+      }
+    }).catch(error => { if (current()) toast(error.message, 5000, 'danger'); });
+    return inputChain;
+  };
+  const flushInput = () => {
+    clearTimeout(inputTimer);
+    inputTimer = undefined;
+    if (!current() || exited || inputInFlight || !pendingInput) return;
+    const data = pendingInput;
+    pendingInput = '';
+    inputInFlight = true;
+    sendHttp({ data }).finally(() => {
+      inputInFlight = false;
+      flushInput();
+    });
+  };
+  const send = (data) => {
+    if (!current() || !visible()) return false;
+    if (data.length > 400_000) {
+      toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
+      return false;
+    }
+    if (!exited && httpReady) {
+      if (pendingInput.length + data.length > 400_000) flushInput();
+      if (pendingInput.length + data.length > 400_000) {
+        toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
+        return false;
+      }
+      pendingInput += data;
+      if (/[\r\n\x03]/.test(data)) flushInput();
+      else inputTimer ??= setTimeout(flushInput, 16);
+      return true;
+    }
+    if (exited || ws?.readyState !== WebSocket.OPEN) {
+      showConnection(exited ? '종료된 터미널입니다.' : '터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
+      return false;
+    }
+    ws.send(JSON.stringify({ type: 'input', data }));
+    return true;
+  };
+  let lastCols = 0, lastRows = 0, resizeTimer = 0, awaitingSnapshot = false;
+  const resize = () => {
+    if (!current()) return;
+    const show = visible();
+    if (show !== wasVisible) {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'viewer', visible: show }));
+      wasVisible = show;
+    }
+    if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
+    try { fit.fit(); } catch {}
+    if (!screen || (screen.cols === lastCols && screen.rows === lastRows) ||
+        (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
+    lastCols = screen.cols;
+    lastRows = screen.rows;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
+    else if (httpReady) {
+      flushInput();
+      sendHttp({ cols: screen.cols, rows: screen.rows });
+    }
+  };
+  const scheduleResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 80);
+  };
+  applyTerminalFont(screen, resize);
+  const layoutObserver = new ResizeObserver(scheduleResize);
+  layoutObserver.observe(wrapEl);
+  const showExit = (code) => {
+    exited = true;
+    screen?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
+    const fallbackSid = (typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : t?.sessionId) || '';
+    const info = detectedResume || (fallbackSid && ['codex', 'claude', 'agy'].includes(t?.agent)
+      ? { kind: t.agent, sessionId: fallbackSid } : null);
+    if (info && (code !== 0 || detectedResume)) showResumeBanner(info);
+  };
+  const poll = async () => {
+    if (!current() || exited || !polling || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const qs = new URLSearchParams({ id: termId, cursor, ...(visible() ? {} : { hidden: '1' }) });
+      const reply = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.timeout(5000) });
+      if (!current() || !polling) return;
+      const needsResize = !httpReady;
+      httpReady = true;
+      cursor = reply.cursor;
+      if (reply.reset && connected) screen?.write('\x1bc');
+      connected = true;
+      if (needsResize || reply.reset) {
+        awaitingSnapshot = true;
+        if (reply.cols > 0 && reply.rows > 0) screen.resize(reply.cols, reply.rows);
+        lastCols = 0; lastRows = 0;
+        screen.write(reply.data || '', () => {
+          if (!current() || !polling) return;
+          awaitingSnapshot = false;
+          resize();
+        });
+      } else if (reply.data) { noteOutput(); screen?.write(reply.data); }
+      if (reply.data) chatHost?._notifyOutput?.();
+      showConnection('');
+      if (reply.exited != null) { showExit(reply.exited); return; }
+    } catch (error) {
+      httpReady = false;
+      awaitingSnapshot = false;
+      if (current() && polling) showConnection(error.message);
+    } finally {
+      pollInFlight = false;
+      if (current() && !exited && polling) {
+        // HTTP fallback (no WebSocket, e.g. behind a relay that drops upgrades): poll fast enough that output does not lag visibly
+        const delay = !httpReady ? 2000 : refreshAfterPoll ? 0 : Date.now() - lastHttpInputAt < 1200 ? 80 : document.hidden ? 1500 : 300;
+        refreshAfterPoll = false;
+        pollTimer = setTimeout(poll, delay);
+      }
+    }
+  };
+  let retryWsTimer = 0;
+  let pendingWriteChunks = [], writeRaf = 0;
+  const flushScreenWrite = () => {
+    writeRaf = 0;
+    if (!pendingWriteChunks.length || !current()) { pendingWriteChunks = []; return; }
+    const data = pendingWriteChunks.join('');
+    pendingWriteChunks = [];
+    noteOutput();
+    screen?.write(data);
+    chatHost?._notifyOutput?.();
+  };
+  const queueScreenWrite = (data) => {
+    if (!data) return;
+    const hit = detectResumeFromText(data);
+    if (hit) detectedResume = hit;
+    pendingWriteChunks.push(data);
+    if (!writeRaf) writeRaf = requestAnimationFrame(flushScreenWrite);
+  };
+  const connect = (upgradeFromPoll = false) => {
+    if (!current() || exited || (httpReady && !upgradeFromPoll)) return;
+    clearTimeout(retryWsTimer);
+    const socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}`));
+    if (!upgradeFromPoll) ws = socket;
+    if (!embedded && !upgradeFromPoll) xws = socket;
+    const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
+    let opened = false, receivedSnapshot = false;
+    socket.onopen = () => {
+      clearTimeout(timeout);
+      if (!current()) { try { socket.close(); } catch {} return; }
+      // Finish already accepted HTTP keystrokes before switching transports.
+      if (polling && (inputInFlight || pendingInput)) { socket.close(); return; }
+      if (upgradeFromPoll && ws && ws !== socket) { try { ws.close(); } catch {} }
+      ws = socket;
+      if (!embedded) xws = socket;
+      opened = true;
+      clientIncident('WebSocket', termId, '연결됨');
+      polling = false;
+      httpReady = false;
+      awaitingSnapshot = true;
+      clearTimeout(pollTimer);
+      if (connected) screen?.write('\x1bc');
+      connected = true;
+      wasVisible = undefined;
+      lastCols = 0; lastRows = 0;
+      showConnection('');
+    };
+    socket.onmessage = (m) => {
+      if (!current() || socket !== ws) return;
+      const msg = JSON.parse(m.data);
+      if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
+      if (msg.type === 'data' && !receivedSnapshot) {
+        receivedSnapshot = true;
+        detectedResume ||= detectResumeFromText(msg.data);
+        screen.write(msg.data || '', () => {
+          if (!current() || socket !== ws) return;
+          awaitingSnapshot = false;
+          resize();
+          chatHost?._notifyOutput?.();
+        });
+      } else if (msg.type === 'data') queueScreenWrite(msg.data);
+      if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
+      if (msg.type === 'exit') {
+        flushScreenWrite();
+        showExit(msg.code);
+        void refreshOverview();
+        chatHost?._notifyOutput?.();
+      }
+    };
+    socket.onclose = event => {
+      clearTimeout(timeout);
+      if (!current() || exited) return;
+      clientIncident('WebSocket', termId, '연결 종료 · ' + event.code);
+      if (upgradeFromPoll && socket !== ws) {
+        if (polling) retryWsTimer = setTimeout(() => connect(true), 10_000);
+        return;
+      }
+      awaitingSnapshot = false;
+      showConnection('터미널 연결이 끊겼습니다. 재연결 중…');
+      setTimeout(() => connect(false), opened ? 500 : 1500);
+      if (!opened && !polling) {
+        polling = true;
+        poll();
+        retryWsTimer = setTimeout(() => connect(true), 10_000);
+      }
+    };
+  };
+  connect();
+  screen.onData(send);
+  let pasteWithShift = false;
+  screen.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown') return true;
+    const k = e.key.toLowerCase();
+    if (t?.agent === 'codex' && e.ctrlKey && !e.altKey && !e.shiftKey && k === 'r') { e.preventDefault(); return false; }
+    if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || screen.hasSelection())) { copyText(screen.getSelection()); screen.clearSelection(); return false; }
+    if ((e.ctrlKey || e.metaKey) && k === 'v') { pasteWithShift = !!e.shiftKey; return false; }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (k === 'j' || e.code === 'KeyO')) return false;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === 'k' || k === 'p')) return false;
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && (k === 'i' || k === 'm' || k === 'f' || e.code === 'Backquote' || /^Digit[1-4]$/.test(e.code))) return false;
+    if ((e.altKey || e.ctrlKey) && !e.metaKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) return false;
+    if ((e.altKey || e.ctrlKey) && !e.metaKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return false;
+    return true;
+  });
+  wrapEl.addEventListener('contextmenu', (e) => { if (screen?.hasSelection()) { e.preventDefault(); copyText(screen.getSelection()); screen.clearSelection(); } });
+
+  const tin = $('#tin', fullEl);
+  const comp = $('#tDockComp', fullEl);
+  const fitTin = () => {
+    if (!tin) return;
+    tin.style.height = 'auto';
+    tin.style.height = Math.min(140, Math.max(36, tin.scrollHeight)) + 'px';
+  };
+  const dockToggle = $('#tDockToggle', fullEl);
+  const setInputCollapsed = (collapsed) => {
+    dockCollapsed = collapsed;
+    if (!chatHost) {
+      termInputCollapsed = dockCollapsed;
+      try { localStorage.setItem('ccd.dockCollapsed', dockCollapsed ? '1' : '0'); } catch {}
+    }
+    comp.hidden = dockCollapsed;
+    dockToggle.innerHTML = terminalInputLabel(dockCollapsed,tin);
+    dockToggle.setAttribute('aria-expanded', String(!dockCollapsed));
+  };
+  tin.addEventListener('input', () => { if (dockCollapsed && tin.value) setInputCollapsed(false); fitTin(); });
+  dockToggle.onclick = () => {
+    setInputCollapsed(!dockCollapsed);
+    setTimeout(() => { resize(); if (dockCollapsed && !IS_MOBILE) screen?.focus(); else if (!dockCollapsed) tin.focus(); }, 30);
+  };
+  const tkBtn = $('#btnTuiKeys', fullEl), tkBox = $('#tuiKeysBox', fullEl);
+  if (tkBtn && tkBox) tkBtn.onclick = () => {
+    const next = tkBox.hidden;
+    tkBox.hidden = !next;
+    tkBtn.setAttribute('aria-expanded', String(next));
+    try { localStorage.setItem('ccd.tuiKeysOpen', next ? '1' : '0'); } catch {}
+    setTimeout(resize, 30);
+  };
+  bindTerminalBar(fullEl,()=>setInputCollapsed(false));
+  const tAttCtl = createAttachmentStrip($('#tAttStrip', fullEl), t?.cwd);
+  const insert = (txt) => {
+    if (dockCollapsed) {
+      if (!send(txt.endsWith(' ') ? txt : txt + ' ')) return;
+      if (!IS_MOBILE) screen?.focus();
+      toast('터미널에 파일 경로를 입력했습니다');
+      return;
+    }
+    tin.value += (tin.value && !tin.value.endsWith(' ') ? ' ' : '') + txt;
+    fitTin();
+    tin.focus();
+  };
+  const onTermFiles = (files, items, entries) => {
+    if (dockCollapsed) return false;
+    tAttCtl.addFiles(files, items, entries);
+    return true;
+  };
+  attachFileInput(fullEl, insert, t?.cwd, {
+    onFiles: onTermFiles,
+    onPaths: (paths, entries) => {
+      if (dockCollapsed) return false;
+      tAttCtl.addPaths(paths, entries);
+    },
+    shouldPassCtrlV: (e, dt, files) => {
+      const shifted = pasteWithShift;
+      pasteWithShift = false;
+      return !IS_REMOTE && !IS_MOBILE && !shifted && !!t?.agent && (files.length > 0 || !dt?.getData('text/plain'));
+    },
+    sendCtrlV: () => send('\x16'),
+  });
+  let termSubmitting = false;
+  let lastTermSentText = '';
+  let lastTermSentAt = 0;
+  const submit = async () => {
+    const submitBtn = $('#tsend', fullEl);
+    if (termSubmitting || submitBtn.disabled) return toast('이전 입력을 전송 중입니다.');
+    if (exited) return toast('종료된 터미널입니다. 세션을 재개해 주세요.', 4000, 'danger');
+    if (slash?.dispatch()) return;
+    slash?.close();
+    const typed = tin.value;
+    const nativeCommand = slash?.native(typed.trim());
+    if (!nativeCommand?.tui && !dockCollapsed && tAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    const files = !nativeCommand?.tui && !dockCollapsed ? tAttCtl.snapshot() : [];
+    const attPaths = files.map(file => quotePath(file.path));
+    const v = [...attPaths, typed].filter(Boolean).join(' ');
+    const sendText = nativeCommand
+      ? (attPaths.length
+          ? `${nativeCommand.command} ${[...attPaths, nativeCommand.text.slice(nativeCommand.command.length).trim()].filter(Boolean).join(' ')}`
+          : nativeCommand.text)
+      : v;
+    const now = Date.now();
+    if (!v) {
+      if (now - lastTermSentAt < 600) return;
+      send('\r');
+      return;
+    }
+    if (v === lastTermSentText && now - lastTermSentAt < 1500) {
+      return toast('방금 보낸 내용입니다. 다시 보내려면 잠시 후 Enter를 누르세요.');
+    }
+    termSubmitting = true;
+    lastTermSentText = v;
+    lastTermSentAt = now;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '전송 중…';
+    const cursor = chatSendCursor(chatHost);
+    try {
+      const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
+      const r = await sendTerminalAction('/api/term/send', {
+        id: termId, expectedStartedAt: t?.startedAt, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+        nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
+      });
+      tAttCtl.discard(files);
+      if (tin.value === typed) { tin.value = ''; fitTin(); }
+      tinHist?.sent(typed, { preserveNewerDraft: true });
+      if (r.queued) { toast('전송 대기열에 추가했습니다.'); void refreshOverview(); }
+      else if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
+    } catch (err) {
+      lastTermSentAt = 0;
+      toast(err.message, 5000, 'danger');
+      return;
+    } finally {
+      termSubmitting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = '터미널 전송';
+    }
+    if (nativeCommand?.tui && !IS_MOBILE) screen?.focus();
+  };
+  const slash = typeof bindSlashPicker === 'function' ? bindSlashPicker(tin, () => {
+    const term = state.terms.find(item => String(item.id) === String(termId)) || t;
+    return {
+      term, sid: resolveTermSessionId(term), cwd: term?.cwd || '', agent: term?.agent, accountId: term?.account?.id,
+      openChatAction: (action, args) => {
+        if (!chatHost?.getClientRects().length) {
+          if (onHintTab) onHintTab();
+          else $('#bar [data-dock-toggle="chat"]')?.click();
+        }
+        openSlashChatAction(action, args, $('#view .chat-comp-host'), $('#view .chat-scroll'));
+      },
+    };
+  }, submit) : null;
+  // after the slash picker, so an open picker keeps ↑/↓ for its own list
+  const tinHist = window.bindPromptHistory?.(tin, resolveTermSessionId(t) || `term:${termId}`, { onChange: fitTin, draftScope: 'terminal:' });
+  $('#tsend', fullEl).onclick = submit;
+  $('#tArt', fullEl).onclick = () => pickArtifact((abs) => insert(quotePath(abs)));
+  if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(tin, submit);
+  tin.onkeydown = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && !e.shiftKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); send(PTY_KEYS.esc); if (!IS_MOBILE) screen?.focus(); return; }
+    if (!tin.value) {
+      if (e.key === 'ArrowUp' && !e.altKey && !e.shiftKey) { e.preventDefault(); send(PTY_KEYS.up); return; }
+      if (e.key === 'ArrowDown' && !e.altKey && !e.shiftKey) { e.preventDefault(); send(PTY_KEYS.down); return; }
+      if (e.key === 'Tab') { e.preventDefault(); send(e.shiftKey ? PTY_KEYS['shift+tab'] : PTY_KEYS.tab); return; }
+    }
+    // ↑/↓ in the box recall sent prompts (bindPromptHistory); Alt+↑/↓ always go to the terminal (menus, CLI history)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      send(e.key === 'ArrowUp' ? PTY_KEYS.up : PTY_KEYS.down);
+    }
+  };
+  fullEl.addEventListener('click', (e) => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) {
+      if (screen?.hasSelection()) { copyText(screen.getSelection(), copy); screen.clearSelection(); return; }
+      const b = screen.buffer.active, lines = [];
+      for (let i = 0; i < b.length; i++) lines.push(b.getLine(i)?.translateToString(true) ?? '');
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      return copyText(lines.join('\n'), copy);
+    }
+    const k = e.target.closest('[data-key]')?.dataset.key;
+    if (k && PTY_KEYS[k] && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) {
+      send(PTY_KEYS[k]);
+      if (!IS_MOBILE) screen?.focus();
+    }
+  });
+  bindFilePick(fullEl, insert, t?.cwd, { onFiles: onTermFiles });
+  const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
+  const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
+  const cleanupTermListeners = () => {
+    clearTimeout(retryWsTimer);
+    clearTimeout(resizeTimer);
+    if (bottomRaf) { cancelAnimationFrame(bottomRaf); bottomRaf = 0; }
+    if (writeRaf) { cancelAnimationFrame(writeRaf); writeRaf = 0; }
+    layoutObserver.disconnect();
+    window.removeEventListener('resize', onResizeEv);
+    window.removeEventListener('focus', onResizeEv);
+    document.removeEventListener('visibilitychange', onVisEv);
+  };
+  window.addEventListener('resize', onResizeEv);
+  window.addEventListener('focus', onResizeEv);
+  document.addEventListener('visibilitychange', onVisEv);
+  const syncChatPane = (next) => {
+    if (!!next === !!chatHost) return;
+    chatHost = next;
+    termTsCtl?.setVisible(!chatHost);
+    setInputCollapsed(!tin.value && (chatHost ? true : termInputCollapsed));
+    $('#tsend', fullEl).classList.toggle('primary', !chatHost);
+  };
+  setTimeout(() => {
+    if (gen !== viewGen) return;
+    resize();
+    if (!current() || !visible() || IS_MOBILE || document.querySelector('.drw-backdrop, dialog[open]') || document.activeElement?.matches('input, textarea, [contenteditable=true]')) return;
+    if (chatHost) $('textarea', chatHost.parentElement)?.focus();
+    else screen?.focus();
+  }, 60);
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    cleanupTermListeners();
+    clearTimeout(inputTimer);
+    clearTimeout(pollTimer);
+    ws?.close();
+    screen.dispose();
+  };
+  return { resize, syncChatPane, dispose, focus: () => screen.focus() };
+}
+
+function viewTerm() {
+  const gen = viewGen;
+  const id = String(state.sel.id);
+  clearTimeout(chatPollTimer);
+  const t = state.terms.find(x => String(x.id) === id);
+  const sid = resolveTermSessionId(t);
+  const artSid = sid || (t ? `term:${t.id}` : '');
+  const ag = t?.agent || (t?.codex ? 'codex' : t?.agy ? 'agy' : t?.claude ? 'claude' : null);
+
+  const pj = projectOfTerm(t);
+  const isContentTab = state.tab === 'files' || state.tab === 'floorplan';
+  let initialPanels = window.ACH_DOCK ? window.ACH_DOCK.getDockOpen('term', isContentTab ? null : state.tab) : ['term', 'chat'];
+  if (!ag && !sid) initialPanels = ['term'];
+  else if (!initialPanels.length) initialPanels = ['term'];
+
+  const title = esc(t ? termLabel(t) : '터미널');
+  const projectName = esc(pj?.name || 'Project');
+  const back = state.sel.project || pj
+    ? `<button id="btnBackProject" class="ghost btn-sm session-back" aria-label="${projectName}" data-proj-id="${esc(state.sel.project || pj.id)}">${ICO.chevLeft}<span>${projectName}</span></button>`
+    : '';
+  const shortAccount = t?.account?.label ? t.account.label.replace(/\s*\([^)]*@[^)]*\)/g, '').replace(/@.*/, '').trim() : '';
+  const modelInfo = [t?.model, t?.effort].filter(Boolean).join(' · ');
+  const runtimeLabel = shortAccount || modelInfo;
+  const runtimeTitle = [t?.account?.label, modelInfo].filter(Boolean).join(' · ');
+  setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
+    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
+    <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}${t?.tokenCost?.label ? `<span class="badge session-cost" title="${esc(t.tokenCost.detail || '')}">${esc(t.tokenCost.label)}</span>` : ''}</div>`,
+    dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
+  paintActiveTermStatus();
+
+  let dock = null;
+  const doRenameTerm = () => {
+    const current = state.terms.find(term => String(term.id) === String(id));
+    if (current) renameSessionItem({ termId: id, currentTitle: termLabel(current) });
+  };
+  $('#bar h2')?.addEventListener('dblclick', doRenameTerm);
+  $('#bar').onclick = async (e) => {
+    if (e.target.closest('[data-session-share]')) {
+      window.openSessionShareDrawer?.(`term:${id}`);
+      return;
+    }
+    const remote = e.target.closest('#btnRemoteReattach');
+    if (remote) {
+      remote.disabled = true;
+      try {
+        const result = await api('/api/term/remote-reattach', { method: 'POST', requireOk: true, body: { id } });
+        await refreshOverview();
+        if (gen === viewGen) select({ kind: 'term', id: String(result.id) }, 'term');
+      } catch (error) { toast(error.message, 5000, 'danger'); }
+      finally { remote.disabled = false; }
+      return;
+    }
+    const wake = e.target.closest('#btnWakeTerm');
+    if (wake) {
+      wake.disabled = true;
+      wake.textContent = '재개 중…';
+      try {
+        const result = await api('/api/term/wake', { method: 'POST', requireOk: true, body: { id } });
+        await refreshOverview();
+        if (gen === viewGen) select({ kind: 'term', id: String(result.id) }, state.tab);
+      } catch (error) {
+        toast(error.message, 5000, 'danger');
+      } finally {
+        wake.disabled = false;
+        wake.textContent = '세션 재개';
+      }
+      return;
+    }
+    const bp = e.target.closest('#btnBackProject');
+    if (bp) {
+      const project = state.sel.project || pj?.id || t?.projectTask?.projectId;
+      const version = state.sel.projectVersion ?? pj?.tasks.find((task) => task.id === t?.projectTask?.taskId)?.version;
+      return openProject(project, state.sel.projectTab || (version ? 'terms' : undefined), version);
+    }
+    const dt = e.target.closest('[data-dock-toggle]');
+    if (dt) {
+      const p = dt.dataset.dockToggle;
+      if (isContentTab || !dock) {
+        const next = new Set(initialPanels);
+        next.add(p);
+        window.ACH_DOCK?.saveDockOpen('term', [...next]);
+        return select(state.sel, 'dock', true);
+      }
+      dock.togglePanel(p);
+      return;
+    }
+    const pvSide = e.target.closest('[data-pv-side]');
+    if (pvSide) {
+      const kind = pvSide.dataset.pvSide;
+      if (isContentTab || !dock) {
+        select(state.sel, 'dock', true);
+        setTimeout(() => window.ACH_PREVIEW?.openPanel?.(kind), 60);
+        return;
+      }
+      window.ACH_PREVIEW?.togglePanel?.(kind);
+      return;
+    }
+    const tb = e.target.closest('[data-tab]');
+    if (tb) return select(state.sel, tb.dataset.tab, true);
+    if (e.target.closest('[data-face-toggle]')) {
+      if (typeof toggleTuiGuiFace === 'function') return toggleTuiGuiFace();
+      return;
+    }
+    const more = e.target.closest('#btnTermMore');
+    if (more) {
+      e.stopPropagation();
+      return openMoreMenu(more, [
+        t?.cwd ? {heading:t.cwd} : null,
+        sessionAccountItem(more, sid, String(id)),
+        t?.cwd ? (!IS_REMOTE
+          ? {
+              label: '탐색기에서 폴더 열기',
+              icon: ICO.folder,
+              onClick: async () => {
+                const r = await api('/api/fs/open-dir', { method: 'POST', body: { path: t.cwd } }).catch((er) => ({ error: er.message }));
+                if (r?.error) return toast(r.error, 4000, 'danger');
+                toast('탐색기에서 폴더를 열었습니다 (PC)');
+              },
+            }
+          : { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(t.cwd) }) : null,
+        t?.cwd ? {
+          label: '새 명령창 열기 · cmd',
+          icon: ICO.terminal,
+          onClick: async () => {
+            const nt = await api('/api/term/new', { method: 'POST', body: { kind: 'cmd', cwd: t.cwd } }).catch((er) => ({ error: er.message }));
+            if (nt?.error || !nt?.id) return toast(nt?.error || 'cmd를 열지 못했습니다', 4000, 'danger');
+            await refreshOverview();
+            select({ kind: 'term', id: nt.id });
+          },
+        } : null,
+        { divider: true },
+        { heading:`터미널 t:${id} · ${t?.operator ? '관제 세션' : t && closedHistoryId(t) ? '종료 시 대화 기록 삭제' : '대화 기록 유지'}` },
+        {
+          disabled: !!t?.operator,
+          label: '터미널 종료',
+          icon: ICO.trash,
+          tone: 'danger',
+          onClick: () => confirmAndCloseTerm(id),
+        },
+      ]);
+    }
+  };
+  if (state.tab === 'files') return renderArtifacts(artSid, gen, t?.id || '');
+  if (state.tab === 'floorplan' && typeof renderStandaloneFloorplan === 'function') {
+    const termCwd = t?.cwd || pj?.cwd || '';
+    return renderStandaloneFloorplan(termCwd, gen, {
+      sessionId: artSid || sid || '',
+      onInsertPrompt: async (txt, submit) => {
+        if (submit) {
+          await sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, text: txt, submit: true });
+          toast('터미널에 수정 지시를 전달했습니다');
+          select(state.sel, 'dock', true);
+        } else {
+          window.ACH_DOCK?.saveDockOpen('term', ['term', ...initialPanels.filter((p) => p !== 'term')]);
+          select(state.sel, 'dock', true);
+          setTimeout(() => {
+            const inp = $('#tin');
+            if (inp) {
+              inp.value = (inp.value ? inp.value + ' ' : '') + txt;
+              inp.dispatchEvent(new Event('input'));
+              inp.focus();
+            }
+          }, 80);
+        }
+      },
+    });
+  }
+
+  let termCtl = null;
+  let winCtl = null;
+  let chatMounted = false;
+  let codeMounted = false;
+  let chatScrollEl = null;
+
+  const ensureTermMounted = () => {
+    if (termCtl || !dock) return;
+    termCtl = mountManagedTermScreen(dock.getBody('term'), {
+      t,
+      gen,
+      chatHost: dock.isOpen('chat') ? chatScrollEl : null,
+      onHintTab: () => dock?.togglePanel('chat', true),
+    });
+  };
+  const ensureChatMounted = () => {
+    if (chatMounted || !dock) return;
+    chatMounted = true;
+    const mounted = mountChatWorkspace(dock.getBody('chat'), {
+      sid,
+      gen,
+      composerOpts: { termId: t?.id || state.sel.id, agent: ag || 'claude', cwd: t?.cwd || pj?.cwd || '', compact: true },
+    });
+    chatScrollEl = mounted?.scrollEl || null;
+  };
+  let progressOnTerm = false;
+  function syncProgress(panes) {
+    if (!window.QUICK_TUNNEL || !t || t.projectTask || t.operator || t.research || !dock) return;
+    const terminalOnly = panes.includes('term') && !panes.includes('chat');
+    if (terminalOnly === progressOnTerm) return;
+    if (terminalOnly) ensureTermMounted();
+    const shell = terminalOnly ? $('#termwrap',dock.getBody('term'))?.parentElement : chatScrollEl?.parentElement;
+    if (!shell) return;
+    progressOnTerm = terminalOnly;
+    window.ChatProgress?.mount(shell,{termId:id,...(t.startedAt && {startedAt:t.startedAt}),...(sid && {sessionId:sid})});
+  }
+  const ensureCodeMounted = () => {
+    if (codeMounted || !dock) return;
+    codeMounted = true;
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: t?.cwd || pj?.cwd || '' });
+  };
+
+  dock = window.ACH_DOCK.createDockWorkspace({
+    hostEl: $('#view'),
+    mode: 'term',
+    openPanels: initialPanels,
+    panelsMeta: {
+      term: { title: '터미널', icon: ICO.terminal, onShow: () => {
+        ensureTermMounted();
+        setTimeout(() => termCtl?.resize(), 30);
+      } },
+      chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted },
+      code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
+      windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
+    },
+    onOpenChange: (openList) => {
+      syncBarDockButtons(openList);
+      if (openList.includes('chat')) ensureChatMounted();
+      if (openList.includes('code')) ensureCodeMounted();
+      termCtl?.syncChatPane(openList.includes('chat') ? chatScrollEl : null);
+      syncProgress(openList);
+    },
+  });
+
+  if (dock.isOpen('chat')) ensureChatMounted();
+  if (dock.isOpen('code')) ensureCodeMounted();
+  if (dock.isOpen('term')) ensureTermMounted();
+  syncProgress(initialPanels);
+  winCtl = window.ACH_DOCK.mountWindowsPane({
+    rootEl: dock.getBody('windows'),
+    termId: t?.id || state.sel.id,
+    sessionId: t?.sessionId || '',
+    cwd: t?.cwd || pj?.cwd || '',
+    gen,
+    isOpen: () => !!dock?.isOpen('windows'),
+    onCount: (n) => { const c = $('#bar [data-dock-win-cnt]'); if (c) c.textContent = n > 0 ? String(n) : ''; },
+  });
+}

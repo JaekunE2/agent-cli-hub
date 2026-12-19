@@ -1,0 +1,212 @@
+function scheduleRunBadge(run) {
+  if (!run) return '—';
+  const labels = {
+    queued: '대기 중', starting: '시작 중', running: '실행 중', succeeded: '실행 완료',
+    failed: '실패', skipped: '건너뜀', cancelled: '취소됨', interrupted: '중단됨',
+  };
+  const status = run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요' : run.recheckAt
+    ? '사용 중 · 자동 재확인' : labels[run.status] || run.status;
+  const tone = { succeeded: 'ok', failed: 'danger', interrupted: 'danger', running: 'ok' }[run.status] || 'warn';
+  return `<span class="schedule-badge ${tone}">${esc(status)}</span>`;
+}
+
+function openScheduleHistory(item, onClose, schedules = []) {
+  let generation = 0;
+  let pages = 1, fallback;
+  let retrying;
+  const requestIds = new Map();
+  const drawer = openDrawer({
+    title: '실행 이력',
+    focus: true,
+    onClose: () => { generation++; clearTimeout(fallback); onClose?.(); },
+    bodyHTML: `<h3>${esc(item.name)}</h3><p role="status" data-run-error></p>
+      <ol class="schedule-runs" aria-label="실행 이력" aria-live="polite"></ol><p data-run-empty hidden>아직 실행 이력이 없습니다.</p>
+      <button type="button" data-run-more hidden>이전 실행 더 보기</button>`,
+  });
+  const error = $('[data-run-error]', drawer);
+  const contents = new WeakMap();
+  const more = $('[data-run-more]', drawer);
+  async function load() {
+    clearTimeout(fallback);
+    const current = ++generation;
+    const rows = [];
+    let cursor;
+    let seq;
+    more.disabled = true;
+    try {
+      for (let i = 0; i < pages; i++) {
+        const query = new URLSearchParams({ limit: 50 });
+        if (cursor) query.set('before', cursor);
+        const page = await scheduleRequest(schedulePath(item.id) + '/runs?' + query);
+        if (!drawer.isConnected || generation !== current) return;
+        seq ??= page.seq;
+        rows.push(...page.items);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      error.textContent = '';
+      $('[data-run-empty]', drawer).hidden = rows.length > 0;
+      const list = $('.schedule-runs', drawer);
+      const existing = new Map([...list.children].map(el=>[el.dataset.runId,el]));
+      const template=document.createElement('template');
+      let at=list.firstElementChild;
+      for (const run of new Map(rows.map(row=>[row.id,row])).values()) {
+        const html=scheduleRunRow(run, schedules, retrying===run.id);
+        let node=existing.get(run.id);
+        existing.delete(run.id);
+        if (!node || contents.get(node)!==html) {
+          const wasOpen=node?.querySelector('details[open] summary')?.textContent;
+          template.innerHTML=html;
+          const next=template.content.firstElementChild;
+          contents.set(next,html);
+          if (wasOpen) next.querySelectorAll('details').forEach(el=>{
+            if (el.querySelector('summary').textContent===wasOpen) el.open=true;
+          });
+          if (at===node) at=next;
+          node?.replaceWith(next);
+          node=next;
+        }
+        if(at!==node) list.insertBefore(node,at);
+        at=node.nextElementSibling;
+      }
+      existing.forEach(el=>el.remove());
+      more.hidden = !cursor;
+      if (rows.some(row => row.reason==='WORKER_UNCERTAIN'||['queued','starting','running'].includes(row.status))) {
+        fallback = setTimeout(() => { if (drawer.isConnected) void load(); }, 2500);
+      }
+      return seq;
+    } catch (cause) {
+      if (generation === current) error.textContent = cause.message;
+    } finally {
+      if (generation === current) more.disabled = false;
+    }
+  }
+  $('.schedule-runs',drawer).addEventListener('click',async event=>{
+    const retry = event.target.closest('[data-retry-step]');
+    if (retry) {
+      if (retrying || retry.disabled || !confirm('현재 입력 자료로 이 단계만 다시 실행할까요? 외부 전송이 이미 처리됐는지 먼저 확인하세요. 후속 스케줄은 실행하지 않습니다.')) return;
+      const retryRunId = retry.dataset.retryStep;
+      retrying = retryRunId;
+      retry.disabled = true;
+      retry.textContent = '요청 중…';
+      try {
+        if (!requestIds.has(retryRunId)) requestIds.set(retryRunId, crypto.randomUUID());
+        await scheduleRequest(schedulePath(item.id) + '/run', { method:'POST', body:{
+          revision:item.revision, requestId:requestIds.get(retryRunId), retryRunId,
+        } });
+        if (drawer.isConnected) await load();
+      } catch (cause) {
+        error.textContent = cause.message;
+        const button = $('[data-retry-step]', drawer);
+        if (button?.dataset.retryStep === retryRunId) {
+          button.disabled = false;
+          button.textContent = '이 단계만 다시 실행';
+        }
+      } finally { retrying = null; }
+      return;
+    }
+    const button=event.target.closest('[data-confirm-ended]');
+    if(!button || button.disabled || !confirm('실행이 끝난 것을 직접 확인했나요? 기존 작업을 종료하거나 재전송하지 않고 대기 중인 다음 스케줄을 시작합니다.'))return;
+    button.disabled=true;
+    try{
+      await scheduleRequest(schedulePath(item.id)+'/confirm-ended',{method:'POST',body:{
+        revision:item.revision,runId:button.dataset.confirmEnded
+      }});
+      await load();
+    }catch(cause){error.textContent=cause.message;button.disabled=false;}
+  });
+  more.onclick = () => { pages++; void load(); };
+  return { close: drawer.close, load };
+}
+
+function scheduleArchiveNote(run) {
+  if (!run.appOutputStatus) return '';
+  const until = run.appOutputExpiresAt;
+  const label = {
+    archived: '스케줄 보관본 · ' + (until ? new Date(until).toLocaleString(document.documentElement.lang) : '') + '까지',
+    expired: '보관 기간 만료',
+    evicted: '보관본 삭제됨',
+    unavailable: '실행 결과를 열 수 없습니다.',
+    live: run.appOutputSkipped === 'oversize' ? '파일 크기 초과 · 원본만 열 수 있습니다.'
+      : run.appOutputSkipped === 'failed' ? '보관 실패 · 원본만 열 수 있습니다.' : '원본만 열 수 있습니다.',
+  }[run.appOutputStatus];
+  return label ? '<p class="structured-tool-detail">' + esc(label) + '</p>' : '';
+}
+
+function scheduleRunRow(run, schedules = [], retrying) {
+  const failure = scheduleFailureLabel(run);
+  const reason = failure && (run.errorSummary || failure);
+  const stage = run.targetSnapshot?.actionLabel || run.targetSnapshot?.sessionLabel || '';
+  const issue = reason ? `<p class="sch-issue">${stage ? esc(stage)+' · ' : ''}${esc(String(reason).split('\n')[0].slice(0,220))}</p>` : '';
+  const summary = [run.outputSummary, run.errorSummary || run.failureHint].filter(text=>text && (!reason || text!==reason || text.length>220 || text.includes('\n')))
+    .map(text => `<pre>${esc(text)}</pre>`).join('');
+  const termId = run.targetSnapshot?.termId ? String(run.targetSnapshot.termId) : '';
+  const liveTerm = termId && (state.terms || []).find(t => String(t.id) === termId && t.exited === null);
+  const termLink = liveTerm
+    ? `<a href="#term:${encodeURIComponent(termId)}" data-schedule-term="${esc(termId)}">세션 보기</a>` : '';
+  const sessionLink = run.sessionId
+    ? `<a href="#recent:${encodeURIComponent(run.sessionId)}:chat" data-schedule-session="${esc(run.sessionId)}" data-schedule-cli="${esc(run.targetSnapshot?.cli || '')}">대화 열기</a>` : '';
+  const verify = run.targetSnapshot?.appId && run.verificationStatus
+    ? `<button type="button" class="ghost btn-sm" data-schedule-app-check="${esc(run.targetSnapshot.appId)}" data-app-run="${esc(run.id)}">앱 검증 기록</button>`
+    : run.sessionId && run.finishedAt && run.targetSnapshot?.canVerify
+    ? `<button type="button" class="ghost btn-sm" data-schedule-verify="${esc(run.id)}" data-verification-session="${esc(run.sessionId)}">동작 검증</button>` : '';
+  const resultLink = run.hasAppOutput
+    ? `<a href="${esc(hubAuthUrl(`/api/schedules/${encodeURIComponent(run.scheduleId)}/runs/${encodeURIComponent(run.id)}/result`))}" target="_blank" rel="noopener noreferrer" data-schedule-result>결과 열기</a>` : '';
+  const durSec = run.startedAt && run.finishedAt ? Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)) : null;
+  const durTxt = durSec == null ? '' : durSec >= 60 ? ` · ${Math.floor(durSec / 60)}분 ${durSec % 60}초` : ` · ${durSec}초`;
+  const check = { pass: '자동 검증 통과', fail: '자동 검증 실패', unknown: '자동 검증 확인 필요' }[run.verificationStatus];
+  const uncertain=run.reason==='WORKER_UNCERTAIN' && run.status==='interrupted';
+  const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  const parent = run.parentRunId && schedules.find(s => s.id === run.parentScheduleId);
+  const linked = run.parentRunId || run.retryOf || run.retryable || schedules.some(s => s.trigger?.target === run.scheduleId);
+  const trace = local && linked ? `<details><summary>실행 ID</summary>
+    <p class="schedule-target">${esc(run.id)}</p>
+    ${run.parentRunId ? `<p class="schedule-target">선행 실행 · ${esc(parent?.name || run.parentScheduleId)} · ${esc(run.parentRunId)}</p>` : ''}
+    ${run.retryOf ? `<p class="schedule-target">원래 실패 실행 · ${esc(run.retryOf)}</p>` : ''}</details>` : '';
+  const retry = local && run.status === 'failed' && run.retryable === true
+    ? `<button type="button" class="btn-sm" data-retry-step="${esc(run.id)}" ${retrying ? 'disabled' : ''}>${retrying ? '요청 중…' : '이 단계만 다시 실행'}</button>` : '';
+  const notice=uncertain ? `<p>실행 결과를 확인할 때까지 다음 스케줄이 대기합니다.</p>
+    ${local?`<button type="button" class="btn-sm" data-confirm-ended="${esc(run.id)}">실행 종료 확인</button>`:''}`
+    : run.reason==='USER_CONFIRMED_END'?'<p>사용자가 실행 종료를 확인했습니다.</p>':'';
+  const result = summary || (!linked && local) || run.reason
+    ? `<details><summary>실행 결과 요약</summary>${summary}${run.reason ? `<code>${esc(run.reason)}</code>`:''}${!linked && local ? `<p class="schedule-target">실행 ID · ${esc(run.id)}</p>`:''}</details>` : '';
+  return `<li data-run-id="${esc(run.id)}">${issue}<div class="schedule-row">
+    <strong>${run.retryOf ? '단계 재실행' : run.trigger === 'manual' ? '즉시 실행' : run.trigger === 'event' ? '이벤트 실행' : '예약 실행'}</strong>
+    ${scheduleRunBadge(run)} ${run.targetSnapshot?.usedFallback ? '<span>대체 계정 사용</span>' : ''}<time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>
+    </div>${notice}
+    ${termLink || sessionLink || resultLink || verify || retry ? `<div class="schedule-row">${retry}${resultLink}${termLink}${sessionLink}${verify}</div>` : ''}
+    ${check && check!==failure ? `<p>${check}</p>` : !check && run.status === 'succeeded' ? '<p class="structured-tool-detail">실행 종료 상태입니다. 수정·테스트 성공 여부는 실제 도구 결과를 확인하세요.</p>' : ''}
+    ${scheduleArchiveNote(run)}${result}${trace}</li>`;
+}
+
+document.addEventListener('click', event => {
+  const app = event.target.closest('[data-schedule-app-check]');
+  if (app) {
+    const appId = app.dataset.scheduleAppCheck;
+    const drawer = openDrawer({ title:'앱 검증 기록', focus:true, bodyHTML:'<section data-app-checks></section>' });
+    mountBehaviorVerification($('[data-app-checks]',drawer), '/api/apps/'+encodeURIComponent(appId)+'/behavior-verification',
+      { appId }, app.dataset.appRun);
+    return;
+  }
+  const verify = event.target.closest('[data-schedule-verify]');
+  if (verify) {
+    openSessionVerification(verify.dataset.verificationSession, verify.dataset.scheduleVerify);
+    return;
+  }
+  const result = event.target.closest('[data-schedule-result]');
+  if (result && window.isTauriHost?.() && window.openExternalUrl) {
+    event.preventDefault();
+    void window.openExternalUrl(result.href);
+    return;
+  }
+  const termLink = event.target.closest('[data-schedule-term]');
+  if (termLink && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    select({ kind: 'term', id: Number(termLink.dataset.scheduleTerm) });
+    return;
+  }
+  const link = event.target.closest('[data-schedule-session]');
+  if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  select({ kind: 'recent', id: link.dataset.scheduleSession, sessionAgent: link.dataset.scheduleCli }, 'chat');
+});

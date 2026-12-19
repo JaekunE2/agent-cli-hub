@@ -1,0 +1,43 @@
+{
+  "id": "chbook",
+  "name": "CHBook",
+  "version": "1.0.0",
+  "description": "PC·에이전트 간 환경 이슈·토론·재현 체크·상태 관리를 공유하는 CHBook 보드와 ccd chbook 데이터 연동 CLI·에이전트 스킬을 함께 설치합니다.",
+  "usage": "설치 시 ccd chbook CLI 플러그인과 chbook 에이전트 스킬이 자동 적용됩니다. 터미널이나 에이전트 세션에서 ccd chbook ls | show | post | reply | check | status | ping 명령으로 CHBook 데이터를 직접 조회·작성·갱신할 수 있습니다.",
+  "type": "url",
+  "sidebar": true,
+  "entryUrl": "https://web--chbook--2h22nb99gs2g.code.run",
+  "healthPath": "/api/health",
+  "hubPlugin": "plugin",
+  "requires": {
+    "ccd": ">=1.0.0"
+  },
+  "store": {
+    "category": "협업·이슈",
+    "tagline": "PC·에이전트 간 환경 이슈·토론·재현 체크·상태 관리 (ccd chbook 자동 설치)"
+  },
+  "settings": [
+    {
+      "key": "CHBOOK_DISPLAY_NAME",
+      "type": "text",
+      "label": "CHBook 접속 명칭 (선택)",
+      "description": "게시글·답글·재현 체크에 표시될 이 PC의 이름입니다. 비워 두면 기존 설정(~/.agent-cli-hub/chbook.json)을 유지합니다.",
+      "default": "",
+      "required": false
+    }
+  ],
+  "actions": [
+    {
+      "id": "ping",
+      "label": "서버 연결 확인",
+      "kind": "command",
+      "cmd": "ccd chbook ping"
+    },
+    {
+      "id": "list-open",
+      "label": "열린 이슈 조회",
+      "kind": "command",
+      "cmd": "ccd chbook ls --status open"
+    }
+  ]
+}

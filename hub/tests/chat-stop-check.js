@@ -1,0 +1,46 @@
+'use strict';
+const assert=require('node:assert/strict');
+
+module.exports=async function testStop(browser,app){
+  const p=await browser.newPage({viewport:{width:390,height:750}});
+  p.setDefaultTimeout(6000);
+  const t={id:'2',agent:'agy',exited:null,startedAt:1000,lastInputAt:Date.now(),status:'busy',
+    title:'Active',cwd:'D:/demo',sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000002'};
+  const messages=[{role:'user',text:'첫 요청',ts:new Date().toISOString()}];
+  const errors=[];
+  p.on('pageerror',error=>errors.push(error.message));
+  await p.route('**/api/overview*',r=>r.fulfill({json:{terms:[t],live:[],consoles:[]}}));
+  await p.route('**/api/term/read?*',r=>r.fulfill({json:{ok:true,...t,lines:[]}}));
+  await p.route('**/api/transcript?*',r=>r.fulfill({json:{messages,total:messages.length}}));
+  await p.goto(app.url+'/?t=fixture&open=t:2&tab=chat');
+  const live=p.locator('#chatLiveHost .msg-live,[data-live-stop]');
+  await p.locator('[data-live-stop]').waitFor();
+  const poll=()=>p.evaluate(()=>document.querySelector('.chat-scroll')._triggerPoll());
+  t.status='idle';
+  t.turnStoppedAt=Date.now();
+  await poll();
+  assert.equal(await live.count(),0,'stop must immediately clear busy UI and the stop button');
+  await p.evaluate(()=>refreshOverview());
+  await poll();
+  assert.equal(await live.count(),0,'unanswered user row must not restore waiting UI');
+  await p.evaluate(()=>{recordPendingChatMessage(document.querySelector('.chat-scroll'),{termId:'2',text:'두 번째 요청'});});
+  await poll();
+  assert.ok(await live.count());
+  t.lastInputAt=Date.now();
+  t.status='busy';
+  delete t.turnStoppedAt;
+  await poll();
+  assert.ok(await live.count());
+  t.status='idle';
+  t.turnStoppedAt=Date.now();
+  await p.evaluate(()=>refreshOverview());
+  await p.waitForFunction(()=>!document.querySelector('[data-live-stop]'),null,{timeout:1500});
+  assert.equal(await live.count(),0);
+  assert.equal(await p.locator('.msg-pending .msg-meta').innerText(),'작업 중단');
+  messages.push({role:'user',text:'두 번째 요청',ts:new Date().toISOString()});
+  await poll();
+  assert.equal(await p.locator('.msg-pending').count(),0);
+  assert.equal(await live.count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS stopped chat body, delayed transcript and next request');
+};

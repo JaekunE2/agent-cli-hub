@@ -5,12 +5,13 @@
 // session id), and parking on usage limits until the real reset time.
 const fs = require('fs');
 const path = require('path');
-const P = require('../research-harness/lib/project');
-const RG = require('../research-harness/lib/reviewgate');
+const P = require('./harness').lib('project');
+const RG = require('./harness').lib('reviewgate');
 const { serve: serveFile, kindOf } = require('./artifacts');
+const { windowParentOf } = require('./window-parent');
 
 module.exports = function research(d) {
-  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, readTerm, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl } = d;
+  const { terms, createTerm, liveSessions, helperCall, index, aiUsage, sleep, SUBMIT_DELAY, termInfo, tokenAccounts, notify, switchCandidates, publicUrl, dispatchPrompt } = d;
   const resumes = new Map(); // dir -> [timestamps]
   const lastNudge = new Map(); // dir -> ms
   const woke = new Map(); // dir -> ms of last wake-up
@@ -31,7 +32,15 @@ module.exports = function research(d) {
     return { live: false };
   }
   async function sendTo(loc, text) {
-    if (loc.term) { loc.term.proc.write(text); await sleep(SUBMIT_DELAY); loc.term.proc.write('\r'); return true; }
+    if (loc.term) {
+      try {
+        await dispatchPrompt(loc.term, text);
+        return true;
+      } catch (error) {
+        log(loc.term.research, 'could not confirm terminal delivery: ' + error.message);
+        return false;
+      }
+    }
     if (loc.console) {
       await helperCall({ op: 'send', pid: loc.console.id, text });
       await sleep(SUBMIT_DELAY + Math.min(6000, text.length * 6)); // long texts need time to land in a console
@@ -40,12 +49,7 @@ module.exports = function research(d) {
     }
     return false;
   }
-  const ready = (t) => {
-    const s = readTerm(t, 40).join('\n');
-    return !/trust this folder|Do you trust/i.test(s) && /\? for shortcuts|bypass permissions|auto mode|accept edits|^\s*[>❯]\s*$/m.test(s);
-  };
-
-  function spawnDirector(dir, st, { resume, message }) {
+  function spawnDirector(dir, st, { resume, message, windowParent }) {
     const cap = String(hc().autopilot?.stop_hook_block_cap ?? 200);
     const args = [...(resume && st.director_session_id ? ['--resume', st.director_session_id] : []), '--dangerously-skip-permissions'];
     const env = { RESEARCH_ROLE: 'director', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: cap };
@@ -54,33 +58,11 @@ module.exports = function research(d) {
       const acc = tokenAccounts().find((a) => a.id === st.director_account);
       if (acc) { try { env.CLAUDE_CODE_OAUTH_TOKEN = acc.token(); account = { id: acc.id, label: acc.label }; } catch {} }
     }
-    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir });
+    const t = createTerm({ cwd: dir, cmd: 'claude.exe', args, title: `🔬 ${st.project}`, env, account, research: dir, windowParent });
     t.research = dir;
-    (async () => {
-      let trusted = false;
-      for (let i = 0; i < 90 && t.exited === null; i++) {
-        await sleep(700);
-        // The folder was scaffolded by the harness from its own template at the user's
-        // request (dashboard "new research"), so its workspace-trust prompt is answered
-        // here — only for harness projects (research/state.json exists), only once.
-        if (!trusted && /trust this folder/i.test(readTerm(t, 40).join('\n')) && fs.existsSync(path.join(dir, 'research', 'state.json'))) {
-          // The default is "No, exit". Only press Enter once the cursor is confirmed on
-          // "Yes, I trust" — an arrow key sent before the menu takes input can land as a bare Esc.
-          await sleep(1200);
-          for (let k = 0; k < 6 && t.exited === null; k++) {
-            const scr = readTerm(t, 40).join('\n');
-            if (!/trust this folder/i.test(scr)) break;
-            if (/❯\s*Yes, I trust/i.test(scr)) { t.proc.write('\r'); trusted = true; log(dir, 'accepted workspace trust for harness project folder'); break; }
-            t.proc.write('\x1b[B'); await sleep(800);
-          }
-          if (!trusted) log(dir, 'could not confirm the trust choice; left the prompt for the user');
-          trusted = true; // never retry blindly
-          continue;
-        }
-        if (ready(t)) { await sleep(800); t.proc.write(message); await sleep(SUBMIT_DELAY); t.proc.write('\r'); log(dir, `director ${resume ? 'resumed' : 'started'} in t:${t.id}`); return; }
-      }
-      log(dir, `director t:${t.id} never became ready`);
-    })();
+    sendTo({ term: t }, message).then(delivered => {
+      if (delivered) log(dir, `director ${resume ? 'resumed' : 'started'} in t:${t.id}`);
+    });
     return t;
   }
 
@@ -161,10 +143,10 @@ module.exports = function research(d) {
   // A director whose Claude account is at the usage limit used to sleep until the reset (a weekly limit = days).
   // Instead: pick the account with the most headroom (both 5 h and weekly under the soft limit), close the
   // director cleanly (/exit — the transcript is on disk), and resume the same conversation under that account.
-  // Opt-in: harness config autopilot.auto_switch_account = true (your own accounts only). At most every 10 min per project.
+  // Off with harness config autopilot.auto_switch_account = false. At most every 10 min per project.
   const switchTried = new Map();
   async function autoSwitch(dir, st, loc, usage) {
-    if (hc().autopilot?.auto_switch_account !== true || !switchCandidates) return false;
+    if (hc().autopilot?.auto_switch_account === false || !switchCandidates) return false;
     const now = Date.now();
     if (now - (switchTried.get(dir) || 0) < 10 * 60e3) return false;
     switchTried.set(dir, now);
@@ -244,10 +226,10 @@ module.exports = function research(d) {
   // Research artifacts worth showing (newest first): docs, LaTeX, results, figures, videos, papers.
   const OUT_EXT = /\.(md|tex|bib|json|py|yaml|yml|csv|txt|png|jpe?g|gif|webp|svg|pdf|sh|ps1|mp4|webm|mov|html?|ply|glb|obj|docx|xlsx|pptx)$/i;
   const OUT_SKIP = /^(\.git|\.claude|node_modules|__pycache__|checkpoints|data|wandb|\.venv)$/;
-  function listOutputs(dir) {
+  function listOutputs(dir, errors) {
     const out = [];
     const walk = (d, depth) => {
-      let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+      let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { errors.count++; return; }
       for (const e of ents) {
         if (OUT_SKIP.test(e.name)) continue;
         const p = path.join(d, e.name);
@@ -256,7 +238,7 @@ module.exports = function research(d) {
         try {
           const st = fs.statSync(p);
           out.push({ path: path.relative(dir, p).replace(/\\/g, '/'), name: e.name, ext: path.extname(e.name).slice(1).toLowerCase(), kind: kindOf(e.name), size: st.size, mtime: st.mtimeMs });
-        } catch {}
+        } catch { errors.count++; }
       }
     };
     walk(dir, 0);
@@ -268,6 +250,17 @@ module.exports = function research(d) {
   }
   const bySlug = (slug) => P.listProjects().find((p) => p.state.slug === slug || path.basename(p.dir) === slug);
 
+  // the review-gate evaluation reads every review / benchmark file of a project (~30-70 ms each, synchronous):
+  // reuse it until the project's state changes, at most a minute
+  const gateCache = new Map();
+  function gateOf(dir, st) {
+    const k = `${st.updated_at || ''}|${st.phase || ''}`;
+    const hit = gateCache.get(dir);
+    if (hit && hit.k === k && Date.now() - hit.at < 60_000) return hit.g;
+    const g = RG.evaluate(dir, st);
+    gateCache.set(dir, { k, at: Date.now(), g });
+    return g;
+  }
   async function summary(p, cons) {
     const st = p.state;
     const loc = locate(p.dir, st, cons);
@@ -278,7 +271,7 @@ module.exports = function research(d) {
       updated_at: st.updated_at, gates: st.gates, workers: st.workers || [], questions: unreadQ, goal: st.config?.goal || 'P9_review',
       result: st.result || null, result_summary: st.result_summary || null, lineage: st.lineage || null, children: st.children || [],
       // P9 review loop progress (rounds, latest verdict, blind benchmark rank, what is still missing)
-      review: (st.phase === 'P9_review' || fs.existsSync(path.join(p.dir, 'research', 'reviews'))) && RG.applies(st) ? (() => { try { const g = RG.evaluate(p.dir, st); return { rounds: g.rounds, max: g.cfg.max_review_rounds, recommendation: g.recommendation, min: g.cfg.min_recommendation, bench: g.bench, maxRank: g.cfg.benchmark_max_rank, passed: g.passed, reasons: g.reasons, stalled: g.stalled }; } catch { return null; } })() : null,
+      review: (st.phase === 'P9_review' || fs.existsSync(path.join(p.dir, 'research', 'reviews'))) && RG.applies(st) ? (() => { try { const g = gateOf(p.dir, st); return { rounds: g.rounds, max: g.cfg.max_review_rounds, recommendation: g.recommendation, min: g.cfg.min_recommendation, bench: g.bench, maxRank: g.cfg.benchmark_max_rank, passed: g.passed, reasons: g.reasons, stalled: g.stalled }; } catch { return null; } })() : null,
       director: loc.live ? { term: loc.term?.id || null, console: loc.console?.id || null, busy: loc.s?.status === 'busy', sessionId: loc.s?.sessionId || st.director_session_id } : null,
     };
   }
@@ -292,13 +285,19 @@ module.exports = function research(d) {
       const pr = bySlug(url.searchParams.get('slug'));
       if (!pr) return send(404, { error: 'no such project' });
       const r = path.join(pr.dir, 'research');
+      const errors = { count: 0 };
+      const outputs = listOutputs(pr.dir, errors);
+      const savedAt = {};
+      for (const key of ['PLAN', 'REPORT', 'FINAL', 'DECISIONS', 'FAILED']) {
+        try { savedAt[key] = fs.statSync(path.join(r, key + '.md')).mtimeMs; } catch {}
+      }
       return send(200, {
         ...(await summary(pr, await consoles())),
         created_at: pr.state.created_at, config: pr.state.config || {}, phases: P.PHASES,
         brief: headFile(path.join(r, 'BRIEF.md'), 120), report: tailFile(path.join(r, 'REPORT.md'), 300), journal: tailFile(path.join(r, 'JOURNAL.md'), 200),
         plan: headFile(path.join(r, 'PLAN.md'), 400), questions: tailFile(path.join(r, 'QUESTIONS.md'), 80), inbox: tailFile(path.join(r, 'INBOX.md'), 40),
         decisions: tailFile(path.join(r, 'DECISIONS.md'), 80), failed: tailFile(path.join(r, 'FAILED.md'), 60), final: headFile(path.join(r, 'FINAL.md'), 200),
-        harnessLog: tailFile(path.join(r, '.harness.log'), 20), outputs: listOutputs(pr.dir),
+        harnessLog: tailFile(path.join(r, '.harness.log'), 20), outputs, outputErrors: errors.count, savedAt,
       });
     }
     // raw bytes for the viewer (video range requests, PDF, images); only output-type files inside the project
@@ -353,7 +352,7 @@ module.exports = function research(d) {
       try { pr = P.createProject({ name: b.name, direction: b.direction, venue: b.venue, approvalGates: b.approvalGates || [], goal: b.goal, root, kind: b.kind, parents: b.parents || [] }); } catch (e) { return send(400, { error: e.message }); }
       const kick = pr.state.lineage?.kind === 'derived' ? ' 이 프로젝트는 파생 연구입니다 — BRIEF.md의 "기반 연구"를 먼저 읽으세요.'
         : pr.state.lineage?.kind === 'synthesis' ? ' 이 프로젝트는 여러 연구를 분석하는 종합 논문입니다 — BRIEF.md의 "기반 연구들"과 CLAUDE.md의 Project types를 먼저 읽으세요.' : '';
-      const t = spawnDirector(pr.dir, pr.state, { resume: false,
+      const t = spawnDirector(pr.dir, pr.state, { resume: false, windowParent: windowParentOf(d, b.windowParent),
         message: `[KICKOFF] 자율 연구를 시작합니다. CLAUDE.md(운영 매뉴얼)와 research/BRIEF.md를 읽고 P1부터 진행하세요.${kick} 사용자 입력을 기다리지 말고 계속 진행합니다.` });
       return send(200, { ok: true, slug: pr.slug, dir: pr.dir, term: termInfo(t) });
     }

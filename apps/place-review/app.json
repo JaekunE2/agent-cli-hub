@@ -1,0 +1,77 @@
+{
+  "id": "place-review",
+  "name": "Naver Place Review",
+  "version": "1.0.0",
+  "description": "AI가 네이버 MY플레이스 영수증·음식 사진 첨부, 태그 선택, 리뷰 입력 및 등록까지 제어할 수 있는 Playwright 기반 Hub 내부 도구입니다.",
+  "usage": "1. [첫 로그인 (--seed)] 액션으로 네이버 로그인·2FA를 1회 통과해 브라우저 프로필에 세션을 저장합니다.\n2. AI 세션이나 Dots에서 `ccd place-review` 명령으로 영수증 첨부, 태그·리뷰 입력, 등록 및 결과 스크린샷 확인을 실행합니다.",
+  "type": "command",
+  "sidebar": true,
+  "hubPlugin": "hub-plugin",
+  "requires": { "ccd": ">=1.0.0" },
+  "store": {
+    "category": "생산성·자동화",
+    "tagline": "네이버 MY플레이스 영수증·사진 리뷰 AI 제어 껍데기 (Hub CLI)"
+  },
+  "settings": [
+    {
+      "key": "NAVER_ID",
+      "type": "text",
+      "label": "네이버 아이디",
+      "description": "세션 만료 시 자동 입력에 사용할 네이버 아이디입니다."
+    },
+    {
+      "key": "NAVER_PW",
+      "type": "secret",
+      "label": "네이버 비밀번호",
+      "description": "Hub 비밀 저장소(secrets)에 분리 보관됩니다."
+    },
+    {
+      "key": "NAVER_ID_SELECTOR",
+      "type": "text",
+      "label": "아이디 입력 엘리먼트",
+      "default": "input[name='id'], #id",
+      "description": "로그인 페이지의 아이디 입력창 CSS 선택자"
+    },
+    {
+      "key": "NAVER_PW_SELECTOR",
+      "type": "text",
+      "label": "비밀번호 입력 엘리먼트",
+      "default": "input[name='pw'], #pw",
+      "description": "로그인 페이지의 비밀번호 입력창 CSS 선택자"
+    },
+    {
+      "key": "NAVER_LOGIN_BTN_SELECTOR",
+      "type": "text",
+      "label": "로그인 버튼 엘리먼트",
+      "default": "#log\\.login, button[type='submit']",
+      "description": "로그인 버튼 CSS 선택자"
+    },
+    {
+      "key": "NAVER_KEEP_LOGIN",
+      "type": "bool",
+      "label": "로그인 상태 유지 체크",
+      "default": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "status",
+      "label": "로그인·프로필 상태 확인",
+      "kind": "command",
+      "cmd": "python -X utf8 scripts/place_browser.py status"
+    },
+    {
+      "id": "seed-login",
+      "label": "첫 로그인 (--seed)",
+      "kind": "command",
+      "cmd": "python -X utf8 scripts/place_browser.py seed-login",
+      "timeoutSec": 300
+    },
+    {
+      "id": "snapshot",
+      "label": "MY플레이스 화면 스냅샷",
+      "kind": "command",
+      "cmd": "python -X utf8 scripts/place_browser.py snapshot"
+    }
+  ]
+}

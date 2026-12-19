@@ -1,0 +1,17 @@
+[
+[1151,0,"  async relayContext() {","    const page = await this.requirePage()","    const tick = await this._composerTick(page, { evaluateCalls: 0 })","    if (tick.text.trim() || tick.stop || !this._isAppOrigin(page.url())) throw Error()","    const snapshot = [this._statusCache?.viewerId, await this._readChat(3)]","    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')","  }",""],
+[1115,0,"    this.freshPage = null"],
+[857,0,"          if (hasAnchor && txt) {","            if (timings.first_text === undefined) mark('first_text')","            onPreview?.(txt)","          }"],
+[832,1,"      const hasAnchor = typeof snap.anchoredIndex === 'number' && snap.anchoredIndex >= before"],
+[828,0,"      if (checkTurn.rejected) return { rejected:checkTurn.rejected, dispatched:true }","      if (snap.count <= before && (matched || pollStats.ticks % 4 === 1)) {","        const turn = await checkTurn().catch(() => null)","        if (turn) {","          if (!acknowledged) { acknowledged = true; onAccepted?.() }","          if (turn.reply) {","            matched = true","            snap.anchoredIndex = before","            snap.anchoredText = turn.reply","            snap.stop = turn.stop","          }","        }","      }","      if (acknowledged && !matched && !lastText && snap.count <= before && Date.now()-t0>45000 && (checkTurn.serviceError || (!started && !snap.stop)))","        return {timedOut:true,dispatched:true,serviceError:checkTurn.serviceError}"],
+[795,0,"    const checkTurn = this._checkTurn = await watchTurn(p, SELECTORS, prompt)","    let acknowledged = false, matched = false"],
+[755,0,"    await beforeFill?.()"],
+[754,0,"    const fresh = this.freshPage","    this.freshPage = null","    if (fresh?.page === p && fresh.url === p.url() && !await p.locator(SELECTORS.message).count()) freshThread = true"],
+[719,1,"  async _runBody(prompt, { timeoutMs = 240000, newThread = false, onDelta, onPreview, onAccepted, beforeFill, onReady, onDispatched, files, chat } = {}) {"],
+[699,0,"      this._checkTurn?.dispose()","      this._checkTurn = null"],
+[475,0,"        if (await p.locator(SELECTORS.message).count()) return { ok: true, url: p.url() }","        this.freshPage = { page: p, url: p.url() }"],
+[465,0,"    this.freshPage = null"],
+[322,0,"    monitor(this.page)"],
+[162,1,"        const obs = new MutationObserver(() => {","          if (!t) t = setTimeout(() => { t = null; if (window.__museCapObs === obs) snap() }, 30)","        })"],
+[29,0,"import {watchTurn} from './turn.mjs'","import {monitor} from './connection.mjs'"]
+]
