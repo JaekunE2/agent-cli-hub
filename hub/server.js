@@ -1055,7 +1055,6 @@ hub.chbookRelay = require('./chbook-relay-client').createCHBookRelayClient({
   hub, port: PORT, internalSecret: RELAY_INTERNAL_SECRET,
 });
 hub.chbookRelay.startIfEnabled();
-server.on('close', () => hub.chbookRelay?.stop?.());
 
 const hubEvents = require('./hub-events').createHubEvents();
 hub.publishEvent = hubEvents.publish;
@@ -1160,7 +1159,7 @@ const server = http.createServer((req,res)=>{
   });
 });
 const quickTunnel=require('./quick-tunnel')(server);
-server.on('close',()=>quickTunnel.stop());
+server.on('close',()=>{quickTunnel.stop();hub.chbookRelay?.stop?.();});
 async function handleRequest(req, res) {
   let url;
   try { url=new URL(req.url, `http://${req.headers.host}`); }
