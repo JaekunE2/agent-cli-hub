@@ -950,17 +950,26 @@ function send(res, code, obj) {
   const data = JSON.stringify(obj);
   const buf = Buffer.from(data);
   if (buf.length >= GZIP_MIN_BYTES && acceptsGzip(res.req)) {
-    const gz = zlib.gzipSync(buf, { level: 4 });
-    if (gz.length < buf.length) {
-      res.writeHead(code, {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'content-encoding': 'gzip',
-        'vary': 'Accept-Encoding',
-        'content-length': gz.length,
-      });
-      return res.end(gz);
+    const finishGzip = (gz) => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      if (gz && gz.length < buf.length) {
+        res.writeHead(code, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': 'gzip',
+          'vary': 'Accept-Encoding',
+          'content-length': gz.length,
+        });
+        return res.end(gz);
+      }
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(buf);
+    };
+    if (buf.length >= 65536) {
+      zlib.gzip(buf, { level: 4 }, (err, gz) => finishGzip(err ? null : gz));
+      return;
     }
+    return finishGzip(zlib.gzipSync(buf, { level: 4 }));
   }
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(buf);

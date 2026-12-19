@@ -564,6 +564,13 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
+      { icon: ICO.branch || ICO.settings, title: '현재 대화 모델 · 에이전트 전환 / 분기', sub: '같은 맥락으로 Claude · Codex · AGY 전환', keys: 'switch model agent branch 전환 모델 에이전트 분기', run: () => {
+        const sid = typeof currentSessionId === 'function' ? currentSessionId() : '';
+        const t = state.sel?.kind === 'term' ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id)) : null;
+        if (!sid) return toast('먼저 전환할 대화를 선택하세요.');
+        if (typeof openBranchDialog === 'function') openBranchDialog({ sid, agent: t?.agent || 'claude', cwd: t?.cwd || '' });
+        else if (typeof openSwitch === 'function') openSwitch(sid);
+      } },
       { icon: ICO.chart, title: 'AI 사용량', sub: '설정', keys: 'usage ai 사용량 한도 설정 settings', run: () => select({ kind: 'usage' }) },
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
@@ -2640,6 +2647,32 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   booted = true;
   bootedAt = Date.now();
   window.HUB_OPS?.syncInboxBadge?.();
+  const checkDailyTokenBudget = async () => {
+    let budget = 0;
+    try { budget = Number(localStorage.getItem('ach-daily-token-budget') || 0); } catch {}
+    if (!(budget > 0)) return;
+    try {
+      const res = await api('/api/codex/tokens');
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const rows = Array.isArray(res?.daily) ? res.daily : (Array.isArray(res?.byDay) ? res.byDay : []);
+      const todayRow = rows.find((x) => String(x?.day || x?.date || '').startsWith(todayKey));
+      const used = Number(todayRow?.total ?? todayRow?.tokens ?? res?.today?.total ?? 0);
+      if (!(used > 0)) return;
+      const pct = Math.round((used / budget) * 100);
+      const level = pct >= 100 ? 100 : pct >= 80 ? 80 : 0;
+      if (!level) return;
+      const warnKey = `ach-budget-warn-${todayKey}-${level}`;
+      if (sessionStorage.getItem(warnKey)) return;
+      sessionStorage.setItem(warnKey, '1');
+      toast(
+        `일일 토큰 예산 ${level >= 100 ? '초과' : '임박'} (${pct}% · ${used.toLocaleString()} / ${budget.toLocaleString()})`,
+        6000,
+        level >= 100 ? 'danger' : 'default',
+      );
+    } catch {}
+  };
+  setTimeout(() => { void checkDailyTokenBudget(); }, 4500);
+  setInterval(whenShown(() => { void checkDailyTokenBudget(); }), 120000);
   void api('/api/ui-prefs').then((r) => {
     const prefs = r?.prefs;
     if (!prefs || typeof prefs !== 'object') return;

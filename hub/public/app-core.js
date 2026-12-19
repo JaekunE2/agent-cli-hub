@@ -481,13 +481,20 @@ function openLocalProxyModal(rawUrl, proxiedUrl) {
   d.className = 'pj-dialog';
   d.style.cssText = 'width:min(1180px,calc(100vw - 16px));height:min(88dvh,calc(100dvh - 20px));max-width:none;max-height:none;padding:0;overflow:hidden;display:flex;flex-direction:column';
   d.setAttribute('aria-label', `원격 로컬 미리보기 · ${rawUrl}`);
-  d.innerHTML = `<div class="dlg-head" style="padding:8px 10px;border-bottom:1px solid var(--line);gap:8px;flex-shrink:0">
-    <span class="ums" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0" title="${esc(rawUrl)}">${esc(rawUrl)}</span>
+  d.innerHTML = `<div class="dlg-head" style="padding:8px 10px;border-bottom:1px solid var(--line);gap:6px;flex-shrink:0;flex-wrap:wrap">
+    <span class="ums" style="flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0" title="${esc(rawUrl)}">${esc(rawUrl)}</span>
+    <span class="row" role="group" aria-label="화면 크기" style="gap:2px;flex-shrink:0">
+      <button type="button" class="ghost btn-sm" data-lp-vp="100%" aria-pressed="true" title="데스크톱">PC</button>
+      <button type="button" class="ghost btn-sm" data-lp-vp="768px" aria-pressed="false" title="태블릿 (768px)">태블릿</button>
+      <button type="button" class="ghost btn-sm" data-lp-vp="390px" aria-pressed="false" title="모바일 (390px)">모바일</button>
+    </span>
     <button type="button" class="ghost btn-sm" data-lp-reload title="새로고침" aria-label="새로고침">↻</button>
     <a class="ghost btn-sm" href="${esc(proxiedUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">새 탭 ↗</a>
     <button type="button" class="ghost icon-btn btn-sm" data-lp-close aria-label="닫기">${ICO.close}</button>
   </div>
-  <iframe src="${esc(proxiedUrl)}" title="${esc(rawUrl)}" style="flex:1;width:100%;height:100%;border:0;background:var(--bg)"></iframe>`;
+  <div style="flex:1;min-height:0;display:flex;justify-content:center;background:var(--bg-alt,var(--bg));overflow:auto">
+    <iframe src="${esc(proxiedUrl)}" title="${esc(rawUrl)}" style="flex:none;width:100%;max-width:100%;height:100%;border:0;background:var(--bg);transition:width .16s ease"></iframe>
+  </div>`;
   document.body.append(d);
 
   let closedByPop = false;
@@ -511,6 +518,13 @@ function openLocalProxyModal(rawUrl, proxiedUrl) {
       try { history.back(); } catch {}
     }
   };
+  d.querySelectorAll('[data-lp-vp]').forEach((btn) => {
+    btn.onclick = () => {
+      const f = d.querySelector('iframe');
+      if (f) f.style.width = btn.dataset.lpVp;
+      d.querySelectorAll('[data-lp-vp]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    };
+  });
   d.querySelector('[data-lp-close]').onclick = () => { if (d.open) d.close(); };
   d.querySelector('[data-lp-reload]').onclick = () => {
     const f = d.querySelector('iframe');

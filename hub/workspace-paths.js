@@ -28,13 +28,33 @@ function localPath(value) {
   return path.resolve(value);
 }
 
+let _cachedFixedDrives = null;
+let _cachedFixedDrivesAt = 0;
+const FIXED_DRIVES_TTL_MS = 10 * 60_000;
+
 async function folderInspector() {
   const fixed = new Set();
   if (windows) {
-    const command = "[IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq Fixed | ForEach-Object Name";
-    const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
-      { windowsHide: true, timeout: 5000 });
-    for (const root of stdout.split(/\s+/)) if (root) fixed.add(key(root));
+    if (_cachedFixedDrives && Date.now() - _cachedFixedDrivesAt < FIXED_DRIVES_TTL_MS) {
+      for (const d of _cachedFixedDrives) fixed.add(d);
+    } else {
+      const command = "[IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq Fixed | ForEach-Object Name";
+      try {
+        const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+          { windowsHide: true, timeout: 12000 });
+        for (const root of stdout.split(/\s+/)) if (root) fixed.add(key(root));
+        if (fixed.size) {
+          _cachedFixedDrives = [...fixed];
+          _cachedFixedDrivesAt = Date.now();
+        }
+      } catch (err) {
+        if (_cachedFixedDrives) {
+          for (const d of _cachedFixedDrives) fixed.add(d);
+        } else {
+          throw err;
+        }
+      }
+    }
   }
 
   // The overview resolves every session's folder (and each ancestor for trust rules) several times per poll:
