@@ -1,0 +1,52 @@
+name: Hub CI
+
+on:
+  push:
+    branches: [dev_side, main]
+  pull_request:
+    branches: [dev_side, main]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Syntax check core Hub files
+        shell: pwsh
+        run: |
+          $files = @(
+            'server.js',
+            'quick-gate.js',
+            'routes-sessions.js',
+            'routes-projects.js',
+            'routes-system.js',
+            'hub-update.js',
+            'office-bundle.js',
+            'prompt-submission.js',
+            'queued-chat.js',
+            'chat-progress-prompt.js',
+            'chat-progress-terminal.js',
+            'public/app.js',
+            'public/app-core.js',
+            'public/chat-ui.js',
+            'public/chat-composer.js',
+            'public/sidebar-ui.js',
+            'public/hub-event-client.js',
+            'public/hub-update-ui.js'
+          )
+          foreach ($f in $files) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Run unit tests
+        run: npm test

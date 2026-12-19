@@ -1052,7 +1052,34 @@ function viewTranscript() {
 
 const chatLaunchPrefs = new Map();
 
-const chatSendRecovery = new Map();
+const CHAT_RECOVERY_KEY = 'ach-chat-send-recovery-v1';
+const chatSendRecovery = (() => {
+  const map = new Map();
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(CHAT_RECOVERY_KEY) || '[]');
+    if (Array.isArray(raw)) {
+      for (const [k, v] of raw) {
+        if (typeof k === 'string' && v && typeof v === 'object' && v.error) {
+          map.set(k, { ...v, sending: false });
+        }
+      }
+    }
+  } catch {}
+  const persist = () => {
+    try {
+      const saved = [...map.entries()]
+        .filter(([, v]) => v && v.error)
+        .slice(-20)
+        .map(([k, v]) => [k, { ...v, sending: false }]);
+      sessionStorage.setItem(CHAT_RECOVERY_KEY, JSON.stringify(saved));
+    } catch {}
+  };
+  const origSet = map.set.bind(map);
+  const origDel = map.delete.bind(map);
+  map.set = (k, v) => { const r = origSet(k, v); persist(); return r; };
+  map.delete = (k) => { const r = origDel(k); if (r) persist(); return r; };
+  return map;
+})();
 let pendingReviewDraft;
 
 function stageReviewInChat(text, attachment, target = null, { navigate = false } = {}) {

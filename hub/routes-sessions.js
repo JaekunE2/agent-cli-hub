@@ -655,12 +655,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return { pluginState, attention, activeApiChats, structuredStates, features: { deliveryReceipts: true, deliveryLookup: true, launchReceipts: true, agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, projectExecutionV2: true, projectExecutionV3: true, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, uiRevision:hub.uiRevision, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
-  const termSeenFile = path.join(baseDir, 'data', 'term-seen.json');
+  const termSeenFile = baseDir ? path.join(baseDir, 'data', 'term-seen.json') : '';
   let termSeenCache = null;
   function loadTermSeen() {
     if (termSeenCache) return termSeenCache;
     const map = new Map();
-    try {
+    if (termSeenFile) try {
       const raw = JSON.parse(fs.readFileSync(termSeenFile, 'utf8'));
       if (raw && typeof raw === 'object') {
         for (const [k, v] of Object.entries(raw)) {
@@ -675,11 +675,84 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     try {
       const entries = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 400);
       termSeenCache = new Map(entries);
+      if (!termSeenFile) return;
       fs.mkdirSync(path.dirname(termSeenFile), { recursive: true });
       const tmp = `${termSeenFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
       fs.renameSync(tmp, termSeenFile);
     } catch {}
+  }
+
+  const uiPrefsFile = baseDir ? path.join(baseDir, 'data', 'ui-prefs.json') : '';
+  let uiPrefsCache = null;
+  function loadUiPrefs() {
+    if (uiPrefsCache) return uiPrefsCache;
+    let obj = {};
+    if (uiPrefsFile) try {
+      const raw = JSON.parse(fs.readFileSync(uiPrefsFile, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) obj = raw;
+    } catch {}
+    uiPrefsCache = obj;
+    return obj;
+  }
+  function saveUiPrefs(patch) {
+    const cur = { ...loadUiPrefs() };
+    if (patch && typeof patch === 'object') {
+      if (patch.sideStaleDays !== undefined) {
+        const n = Number(patch.sideStaleDays);
+        if (Number.isFinite(n) && n >= 0 && n <= 365) cur.sideStaleDays = Math.floor(n);
+      }
+      if (patch.sideStaleGroupDays && typeof patch.sideStaleGroupDays === 'object' && !Array.isArray(patch.sideStaleGroupDays)) {
+        const clean = {};
+        for (const [k, v] of Object.entries(patch.sideStaleGroupDays)) {
+          if (typeof k !== 'string' || !k || k.length > 100) continue;
+          const n = Number(v);
+          if (Number.isFinite(n) && n >= 0 && n <= 365) clean[k] = Math.floor(n);
+        }
+        cur.sideStaleGroupDays = clean;
+      }
+    }
+    uiPrefsCache = cur;
+    if (uiPrefsFile) try {
+      fs.mkdirSync(path.dirname(uiPrefsFile), { recursive: true });
+      const tmp = `${uiPrefsFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(cur, null, 2), 'utf8');
+      fs.renameSync(tmp, uiPrefsFile);
+    } catch {}
+    return cur;
+  }
+
+  function pruneOldExitedTerms() {
+    if (!hub.terms || typeof hub.forgetTerm !== 'function') return 0;
+    const MAX_EXITED_AGE_MS = 48 * 3600 * 1000;
+    const MAX_EXITED_KEEP = 15;
+    const now = Date.now();
+    const candidates = [];
+    for (const t of hub.terms.values()) {
+      if (t.exited === null) continue;
+      if (t.clients?.size) continue;
+      if (t.meta?.operator || t.meta?.projectTask || t.meta?.projectMerge || t.hibernation) continue;
+      const lastAt = Number(t.turnEndedAt || t.lastOutputAt || t.lastInputAt || t.startedAt || 0);
+      candidates.push({ t, lastAt });
+    }
+    if (!candidates.length) return 0;
+    candidates.sort((a, b) => b.lastAt - a.lastAt);
+    let removed = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const { t, lastAt } = candidates[i];
+      if (i >= MAX_EXITED_KEEP || (lastAt > 0 && now - lastAt > MAX_EXITED_AGE_MS)) {
+        try {
+          hub.forgetTerm(t);
+          removed++;
+        } catch {}
+      }
+    }
+    if (removed > 0) overviewStale();
+    return removed;
+  }
+  if (baseDir && typeof setTimeout === 'function') {
+    setTimeout(() => { try { pruneOldExitedTerms(); } catch {} }, 15_000).unref?.();
+    setInterval(() => { try { pruneOldExitedTerms(); } catch {} }, 10 * 60_000).unref?.();
   }
 
   function overviewSnapshot() {
@@ -1804,6 +1877,17 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const targetCwd = String(url.searchParams.get('cwd') || '').trim();
       const wantDiff = url.searchParams.get('diff') === '1';
       send(res, 200, await readSessionGitSummary(targetCwd, wantDiff));
+      return true;
+    }
+
+    if (p === '/api/ui-prefs' && req.method === 'GET') {
+      send(res, 200, { ok: true, prefs: loadUiPrefs() });
+      return true;
+    }
+    if (p === '/api/ui-prefs' && req.method === 'POST') {
+      const b = await body(req);
+      const prefs = saveUiPrefs(b);
+      send(res, 200, { ok: true, prefs });
       return true;
     }
 

@@ -499,7 +499,7 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 .msg.user + .msg.assistant, .msg.assistant + .msg.user, .toolgrp + .msg.user, .msg.user + .toolgrp { margin-top: 14px; }
 .chat-day { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 11.5px; font-weight: 600; margin: 6px 0 2px; }
 .chat-day::before, .chat-day::after { content: ''; flex: 1; height: 1px; background: var(--line); }
-.msg { margin: 0; position: relative; min-width: 0; max-width: 100%; }
+.msg { margin: 0; position: relative; min-width: 0; max-width: 100%; content-visibility: auto; contain-intrinsic-size: auto 120px; }
 .msg.target { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 14px; }
 
 /* User message */

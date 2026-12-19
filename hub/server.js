@@ -3,6 +3,7 @@
 if (require('./i18n').takeOver(module)) return;
 const I18N = require('./i18n');
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -134,7 +135,20 @@ const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const BRANCH_STORE_FILE = path.join(__dirname, '.branches.json');
 const BRANCH_BACKUP_DIR = path.join(__dirname, '.session-backups');
 const CONFIG_FILE = path.join(__dirname, 'config.json');
-const CONFIG = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return {}; } })();
+let configCache = { sig: '', data: null };
+function readHubConfig() {
+  try {
+    const st = fs.statSync(CONFIG_FILE);
+    const sig = `${st.size}:${Math.trunc(st.mtimeMs)}`;
+    if (configCache.data && configCache.sig === sig) return configCache.data;
+    const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    configCache = { sig, data };
+    return data;
+  } catch {
+    return configCache.data || {};
+  }
+}
+const CONFIG = readHubConfig();
 const PY = process.env.CCD_PYTHON || CONFIG.python || 'python';
 const TOKEN_FILE = path.join(__dirname, '.token');
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(18).toString('hex'));
@@ -312,7 +326,7 @@ if (INSTANCE.main) {
 }
 
 function makeGpuQ() {
-  const config = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })();
+  const config = readHubConfig();
   return require('./gpu')({
     dir: __dirname, file: PORT === 7777 ? 'gpu-queue.json' : `gpu-queue-${PORT}.json`, config, pidAlive: hub.pidAlive, describePid, readOnly: !INSTANCE.gpuGrant,
     describeTerm(id) {
@@ -346,11 +360,11 @@ function makeResearch() {
   } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') console.error('[research]', e.message); return null; }
 }
 function makeCalendar() {
-  const config = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })();
+  const config = readHubConfig();
   return require('./calendar')({ config, port: PORT, readOnly: !INSTANCE.calendarWrite, sources: () => hub.plugins.collect('calendarSources').flat() });
 }
 function makeDrive() {
-  const config = (() => { try { return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch { return CONFIG; } })();
+  const config = readHubConfig();
   return require('./gdrive').createDriveSync({ baseDir: __dirname, port: PORT, config });
 }
 function makeApps() {
@@ -988,6 +1002,62 @@ hub.watchEventGit = require('./hub-event-sampling').watchHubEvents({
 const { writeInteractiveTerm } = require('./interactive-term-input');
 hub.writeInteractiveTerm = (t, data) => writeInteractiveTerm(hub, t, data);
 
+function buildUiBundle(kind, version) {
+  const indexHtml = uiRelease.text('/', version);
+  if (!indexHtml) return null;
+  const tagRe = kind === 'js'
+    ? /<script\s+src="(\/[^"?#]+\.js)(?:\?[^"]*)?"\s*><\/script>/gi
+    : /<link\s+rel="stylesheet"\s+href="(\/[^"?#]+\.css)(?:\?[^"]*)?"\s*>/gi;
+  const routes = [];
+  for (const m of indexHtml.matchAll(tagRe)) routes.push(m[1]);
+  if (!routes.length) return null;
+  const cacheKey = `bundle:${kind}:${hub.uiRevision || ''}:${version || ''}`;
+  const existing = STATIC_CACHE.get(cacheKey);
+  if (existing) return existing;
+  const parts = [];
+  for (const route of routes) {
+    let src = uiRelease.text(route, version);
+    if (src == null) {
+      const rel = STATIC[route] || (route.startsWith('/plugins/') ? route.slice(1) : 'public' + route);
+      try { src = fs.readFileSync(path.join(__dirname, rel), 'utf8'); } catch { return null; }
+    }
+    parts.push(kind === 'js' ? `/* ${route} */\n${src}\n;` : `/* ${route} */\n${src}`);
+  }
+  const buf = Buffer.from(parts.join('\n'));
+  return cachedStaticAsset(cacheKey, buf, true);
+}
+function rewriteIndexWithBundles(html, version) {
+  const vq = version ? `?v=${encodeURIComponent(version)}` : '';
+  const jsRe = /<script\s+src="\/[^"?#]+\.js(?:\?[^"]*)?"\s*><\/script>/gi;
+  const cssRe = /<link\s+rel="stylesheet"\s+href="\/[^"?#]+\.css(?:\?[^"]*)?"\s*>/gi;
+  let out = html;
+  const jsBundle = buildUiBundle('js', version);
+  if (jsBundle) {
+    const jsVer = vq ? `${vq}&h=${jsBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}` : `?h=${jsBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`;
+    const jsMatches = [...out.matchAll(jsRe)];
+    if (jsMatches.length > 1) {
+      let inserted = false;
+      out = out.replace(jsRe, () => {
+        if (!inserted) { inserted = true; return `<script src="/hub-bundle.js${jsVer}"></script>`; }
+        return '';
+      });
+    }
+  }
+  const cssBundle = buildUiBundle('css', version);
+  if (cssBundle) {
+    const cssVer = vq ? `${vq}&h=${cssBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}` : `?h=${cssBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`;
+    const cssMatches = [...out.matchAll(cssRe)];
+    if (cssMatches.length > 1) {
+      let inserted = false;
+      out = out.replace(cssRe, () => {
+        if (!inserted) { inserted = true; return `<link rel="stylesheet" href="/hub-bundle.css${cssVer}">`; }
+        return '';
+      });
+    }
+  }
+  return out;
+}
+
 const server = http.createServer((req,res)=>{
   res.on('error',err=>{
     if(!['ECONNRESET','EPIPE'].includes(err.code))logServerError('http-response',err);
@@ -1006,6 +1076,27 @@ async function handleRequest(req, res) {
   catch { return send(res,400,{error:'Invalid URL'}); }
   const p = url.pathname;
   if (p === '/office-editor.js') return require('./office-bundle')(req,res);
+  if (p === '/hub-bundle.js' || p === '/hub-bundle.css') {
+    const kind = p.endsWith('.js') ? 'js' : 'css';
+    const entry = buildUiBundle(kind, url.searchParams.get('v'));
+    if (!entry) return send(res, 404, { error: 'bundle unavailable' });
+    if (etagMatches(req.headers['if-none-match'], entry.etag)) {
+      res.writeHead(304, { etag: entry.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
+      return res.end();
+    }
+    const useGzip = acceptsGzip(req) && entry.gz;
+    const payload = useGzip ? entry.gz : entry.buf;
+    const headers = {
+      'content-type': kind === 'js' ? 'application/javascript; charset=utf-8' : 'text/css; charset=utf-8',
+      etag: entry.etag,
+      'cache-control': 'no-cache',
+      vary: 'Accept-Encoding',
+      'content-length': payload.length,
+    };
+    if (useGzip) headers['content-encoding'] = 'gzip';
+    res.writeHead(200, headers);
+    return res.end(payload);
+  }
   if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg') {
     const file = p === '/' ? 'public/index.html' : STATIC[p] || 'public' + p;
     const text = uiRelease.text(p, url.searchParams.get('v'));
@@ -1018,11 +1109,12 @@ async function handleRequest(req, res) {
     const compressible = isCompressibleMime(mime);
     const useGzip = compressible && acceptsGzip(req);
     if (p === '/') {
+      const bundled = rewriteIndexWithBundles(text, url.searchParams.get('v'));
       const html = isGuest(req)
-        ? text.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>')
+        ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>')
         : local
-          ? text.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
-          : text;
+          ? bundled.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
+          : bundled;
       const buf = Buffer.from(html);
       if (useGzip && buf.length >= GZIP_MIN_BYTES) {
         const gz = zlib.gzipSync(buf, { level: 4 });
@@ -1135,6 +1227,56 @@ async function handleRequest(req, res) {
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (p === '/api/system/storage' && req.method === 'GET') {
+    const targets = [
+      { id: 'uploads', dir: path.join(__dirname, 'uploads') },
+      { id: 'agy-logs', dir: path.join(__dirname, 'data', 'agy-logs') },
+      { id: 'code-history', dir: path.join(__dirname, 'data', 'code-history') },
+      { id: 'office-cache', dir: path.join(__dirname, 'data', '.office-cache') },
+    ];
+    const scanDir = async (dir) => {
+      let bytes = 0, files = 0;
+      const stack = [dir];
+      while (stack.length) {
+        const cur = stack.pop();
+        let ents;
+        try { ents = await fs.promises.readdir(cur, { withFileTypes: true }); } catch { continue; }
+        for (const ent of ents) {
+          const full = path.join(cur, ent.name);
+          if (ent.isDirectory()) stack.push(full);
+          else if (ent.isFile()) {
+            try { const st = await fs.promises.stat(full); bytes += st.size; files++; } catch {}
+          }
+        }
+      }
+      return { bytes, files };
+    };
+    const items = await Promise.all(targets.map(async (t) => ({ id: t.id, ...(await scanDir(t.dir)) })));
+    return send(res, 200, { ok: true, items });
+  }
+  if (p === '/api/system/storage/cleanup' && req.method === 'POST') {
+    const b = await body(req);
+    const cacheDir = path.join(__dirname, 'data', '.office-cache');
+    const days = Math.max(0, Math.min(365, Math.floor(Number(b?.days) || 30)));
+    const dryRun = Boolean(b?.dryRun);
+    const cutoff = days > 0 ? Date.now() - days * 86400_000 : Infinity;
+    let removedFiles = 0, freedBytes = 0;
+    let ents;
+    try { ents = await fs.promises.readdir(cacheDir, { withFileTypes: true }); } catch { ents = []; }
+    for (const ent of ents) {
+      if (!ent.isFile()) continue;
+      const full = path.join(cacheDir, ent.name);
+      try {
+        const st = await fs.promises.stat(full);
+        if (st.mtimeMs < cutoff) {
+          if (!dryRun) await fs.promises.unlink(full);
+          removedFiles++;
+          freedBytes += st.size;
+        }
+      } catch {}
+    }
+    return send(res, 200, { ok: true, dryRun, days, targets: ['office-cache'], removedFiles, freedBytes });
+  }
   if(p==='/api/remote/quick'){
     if(CONFIG.remote==='off'||PORT!==DEFAULT_PORT||!require('./schedule-api-input').localAccess(req)
       ||req.headers['x-token']!==TOKEN||req.headers['x-forwarded-for']||req.headers['tailscale-user-login'])
@@ -1195,6 +1337,41 @@ server.on('upgrade', (req, sock, head) => {
   let url;
   try { url=new URL(req.url, `http://${req.headers.host}`); }
   catch { return sock.destroy(); }
+  if (url.pathname.startsWith('/local-proxy/')) {
+    const lm = /^\/local-proxy\/(\d{4,5})\/([A-Za-z0-9-]+)(\/.*)?$/.exec(url.pathname);
+    if (!lm) return sock.destroy();
+    const port = Number(lm[1]);
+    const tok = lm[2];
+    const origin = req.headers.origin;
+    const originOk = !origin || origin === `http://${req.headers.host}` || origin === `https://${req.headers.host}`;
+    const tokOk = isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
+    if (!tokOk || !Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(hub.ptyPort)) {
+      return sock.destroy();
+    }
+    const targetPath = `${lm[3] || '/'}${url.search}`;
+    const upstream = net.connect(port, '127.0.0.1', () => {
+      const hdrs = [];
+      hdrs.push(`${req.method || 'GET'} ${targetPath} HTTP/1.1`);
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const k = req.rawHeaders[i];
+        const v = req.rawHeaders[i + 1];
+        const kl = k.toLowerCase();
+        if (kl === 'host') hdrs.push(`Host: 127.0.0.1:${port}`);
+        else if (kl === 'origin') continue;
+        else hdrs.push(`${k}: ${v}`);
+      }
+      upstream.write(hdrs.join('\r\n') + '\r\n\r\n');
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(sock);
+      sock.pipe(upstream);
+    });
+    const destroyBoth = () => { try { upstream.destroy(); } catch {} try { sock.destroy(); } catch {} };
+    upstream.on('error', destroyBoth);
+    sock.on('error', destroyBoth);
+    sock.on('close', () => { try { upstream.destroy(); } catch {} });
+    upstream.on('close', () => { try { sock.destroy(); } catch {} });
+    return;
+  }
   if (hookTransport.handleUpgrade(wss, req, sock, head, url, authed)) return;
   if (url.pathname === '/ws/events' && isGuest(req)) {
     return wss.handleUpgrade(req, sock, head, hubEvents.connectSocket);

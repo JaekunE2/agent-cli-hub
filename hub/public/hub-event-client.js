@@ -2,15 +2,43 @@
 
 window.startHubEvents = (handlers) => {
   let heartbeat;
+  let retryTimer;
+  let activeController;
   let online = false;
+  let retries = 0;
+  let stopped = false;
+
   function receive(block) {
     const frame = /^event: ([\w-]+)\ndata: (.+)$/m.exec(block);
     if (!frame) return;
-    if (frame[1] === 'ready') online = true;
+    if (frame[1] === 'ready') {
+      online = true;
+      retries = 0;
+    }
     try { void Promise.resolve(handlers[frame[1]]?.(JSON.parse(frame[2]))).catch(() => {}); } catch {}
   }
+
+  const scheduleReconnect = (immediate = false) => {
+    clearTimeout(retryTimer);
+    if (stopped) return;
+    if (immediate) {
+      retries = 0;
+      retryTimer = setTimeout(() => { void loop(); }, 50);
+      return;
+    }
+    const base = Math.min(8000, 1000 * (2 ** Math.min(retries, 3)));
+    retries++;
+    const jitter = Math.floor(Math.random() * 400);
+    retryTimer = setTimeout(() => { void loop(); }, base + jitter);
+  };
+
   const loop = async () => {
+    if (stopped) return;
+    if (activeController) {
+      try { activeController.abort(); } catch {}
+    }
     const controller = new AbortController();
+    activeController = controller;
     const resetHeartbeat = () => {
       clearTimeout(heartbeat);
       heartbeat = setTimeout(() => controller.abort(), 28000);
@@ -18,10 +46,10 @@ window.startHubEvents = (handlers) => {
     resetHeartbeat();
     try {
       if (window.QUICK_TUNNEL) {
-        await new Promise(resolve => {
+        await new Promise((resolve) => {
           const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-          const socket = new WebSocket(protocol+'//'+location.host+'/ws/events');
-          socket.onmessage = event => { resetHeartbeat(); receive(event.data); };
+          const socket = new WebSocket(protocol + '//' + location.host + '/ws/events');
+          socket.onmessage = (event) => { resetHeartbeat(); receive(event.data); };
           socket.onclose = resolve;
           controller.signal.onabort = () => {
             socket.onmessage = null;
@@ -54,13 +82,21 @@ window.startHubEvents = (handlers) => {
     } catch {
       // Refresh timers cover unavailable streams until the next connection.
     } finally {
+      if (activeController === controller) activeController = null;
       const wasOnline = online;
       online = false;
       if (wasOnline) handlers.disconnected?.();
       clearTimeout(heartbeat);
-      setTimeout(loop, 5000);
+      if (!stopped && !activeController) scheduleReconnect(false);
     }
   };
+
+  const wake = () => {
+    if (stopped || document.hidden) return;
+    if (!online) scheduleReconnect(true);
+  };
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('online', wake);
   void loop();
   return () => online;
 };

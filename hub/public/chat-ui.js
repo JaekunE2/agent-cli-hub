@@ -1411,7 +1411,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
       if (!cached) window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
       const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
-      const sig = `${JSON.stringify([d.messages, d.capabilities, d.cwd])}:${d.total || 0}:${d.base || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
+      const payloadSig = d.etag ? `etag:${d.etag}` : JSON.stringify([d.messages, d.capabilities, d.cwd]);
+      const sig = `${payloadSig}:${d.total || 0}:${d.base || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
       return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork, directSessionKey };
     };
     const renderTranscriptBody = (d, { sig, base, persistentVerification, verification, pendingWork, directSessionKey }) => {

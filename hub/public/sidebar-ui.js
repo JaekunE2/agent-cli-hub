@@ -287,6 +287,7 @@ function setSideStaleGroupDays(groupId, rawValue) {
     if (Number.isFinite(n) && n >= 0) map[groupId] = n;
   }
   try { localStorage.setItem('ach-side-stale-group-days', JSON.stringify(map)); } catch {}
+  void api('/api/ui-prefs', { method: 'POST', body: { sideStaleGroupDays: map } }).catch(() => {});
 }
 
 function openSessionGroupModal(focusGroupId = '') {

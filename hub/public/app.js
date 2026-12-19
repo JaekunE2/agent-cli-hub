@@ -772,17 +772,32 @@ document.addEventListener('keydown', e => {
     } else return;
   } else if ((altOnly || ctrlOnly) && e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row =>
-      /^(term|recent|console):/.test(row.dataset.key) && !row.closest('[hidden]'));
-    const keys = [...new Set(rows.map(row => row.dataset.key))];
-    if (!keys.length) return;
-    const current = keys.indexOf(`${state.sel.kind}:${state.sel.id}`);
-    const next = e.key === 'ArrowDown' ? current + 1 : (current < 0 ? keys.length : current) - 1;
-    if (next < 0 || next >= keys.length) {
+      /^(term|recent|console|structured|gemini):/.test(row.dataset.key || '') && !row.closest('[hidden]'));
+    if (!rows.length) return;
+    const focusedRow = document.activeElement?.closest?.('#side .srow[data-key]');
+    let current = (focusedRow && focusedRow.classList.contains('sel')) ? rows.indexOf(focusedRow) : -1;
+    if (current < 0 && Number.isInteger(window._lastSideNavIdx) && rows[window._lastSideNavIdx]?.classList.contains('sel')) {
+      current = window._lastSideNavIdx;
+    }
+    if (current < 0) current = rows.findIndex(row => row.classList.contains('sel'));
+    if (current < 0 && state.sel?.id != null) {
+      const directKey = `${state.sel.kind}:${state.sel.id}`;
+      const recentKey = `recent:${state.sel.id}`;
+      current = rows.findIndex(row => row.dataset.key === directKey || row.dataset.key === recentKey);
+    }
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    let next = current < 0 ? (step > 0 ? 0 : rows.length - 1) : current + step;
+    if (next < 0 || next >= rows.length) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
-    rows.find(row => row.dataset.key === keys[next])?.click();
+    window._lastSideNavIdx = next;
+    const target = rows[next];
+    const btn = target.querySelector('.srow-open') || target;
+    btn.focus?.({ preventScroll: true });
+    btn.click();
+    target.scrollIntoView?.({ block: 'nearest' });
   } else return;
   e.preventDefault();
   e.stopPropagation();
@@ -1940,6 +1955,7 @@ function viewAppearance({ focusSection = '' } = {}) {
     staleSel.value = savedDays;
     staleSel.onchange = () => {
       try { localStorage.setItem('ach-side-stale-days', staleSel.value); } catch {}
+      void api('/api/ui-prefs', { method: 'POST', body: { sideStaleDays: Number(staleSel.value) } }).catch(() => {});
       renderSide();
       toast(staleSel.value === '0' ? '장기 미사용 자동 분류를 껐습니다.' : `장기 미사용 기준을 ${staleSel.value}일로 변경했습니다.`);
     };
@@ -2540,6 +2556,30 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   booted = true;
   bootedAt = Date.now();
   window.HUB_OPS?.syncInboxBadge?.();
+  void api('/api/ui-prefs').then((r) => {
+    const prefs = r?.prefs;
+    if (!prefs || typeof prefs !== 'object') return;
+    let changed = false;
+    if (Number.isFinite(Number(prefs.sideStaleDays)) && Number(prefs.sideStaleDays) >= 0) {
+      const next = String(Math.floor(Number(prefs.sideStaleDays)));
+      try {
+        if (localStorage.getItem('ach-side-stale-days') !== next) {
+          localStorage.setItem('ach-side-stale-days', next);
+          changed = true;
+        }
+      } catch {}
+    }
+    if (prefs.sideStaleGroupDays && typeof prefs.sideStaleGroupDays === 'object') {
+      const next = JSON.stringify(prefs.sideStaleGroupDays);
+      try {
+        if (localStorage.getItem('ach-side-stale-group-days') !== next) {
+          localStorage.setItem('ach-side-stale-group-days', next);
+          changed = true;
+        }
+      } catch {}
+    }
+    if (changed) renderSide();
+  }).catch(() => {});
   api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
   window.HUB_OPS?.syncDelegationApprovals?.();
   setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshResearch(); }), 10000);

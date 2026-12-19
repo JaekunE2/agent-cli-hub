@@ -69,9 +69,12 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     if (block) return block;
     if (term.restoring || draft === null) return 'CLI 입력창을 확인하지 못했습니다.';
     const prompt = entry?.prompt ?? entry?.text;
-    const ownDraft = entry?.retry && (draft === prompt.trimEnd() ||
+    const compactBase = (v) => String(v || '').replace(/\s+\[Hub SMART [a-f0-9]{24}\][\s\S]*$/i, '').replace(/[\s\u00b7]/g, '');
+    const sameWrappedDraft = !!draft && !!prompt && compactBase(draft) === compactBase(prompt);
+    const hasSmartDraft = /\[Hub SMART [a-f0-9]{24}\]/i.test(draft || '');
+    const ownDraft = (entry?.retry && (draft === prompt.trimEnd() || sameWrappedDraft ||
       (extractProgress(term._pendingPromptDraft?.text).text === prompt && term._pendingPromptDraft.draft === draft
-        && term._pendingPromptDraft.inputSeq === term._interactiveInputSeq));
+        && term._pendingPromptDraft.inputSeq === term._interactiveInputSeq))) || (hasSmartDraft && sameWrappedDraft);
     return draft && !isPlaceholder(draft) && !ownDraft
       ? 'CLI 입력창에 제출되지 않은 다른 내용이 있습니다. 터미널에서 내용을 확인하세요.' : '';
   }

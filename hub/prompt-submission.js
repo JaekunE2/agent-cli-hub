@@ -58,9 +58,14 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   const expected = unwrap(text);
   const matched = (draft) => draft != null && unwrap(draft) === expected;
   const compact = (value) => value.replace(/[\s\u00b7]/g, '');
+  const stripSmart = (value) => String(value || '').replace(/\s+\[Hub SMART [a-f0-9]{24}\][\s\S]*$/i, '');
   const expectedCompact = compact(text);
+  const expectedBaseCompact = compact(stripSmart(text));
   const renderedMatch = (draft) => matched(draft) || (!!draft && !PASTE_MARKER.test(draft.trimStart())
     && compact(draft) === expectedCompact);
+  const sameOwnSmartDraft = (draft) => !!draft && !PASTE_MARKER.test(draft.trimStart())
+    && /\[Hub SMART [a-f0-9]{24}\]/i.test(draft)
+    && !!expectedBaseCompact && compact(stripSmart(draft)) === expectedBaseCompact;
   const wrappedRetry = (draft) => resend && (pasteMarker === 'codex' || pasteMarker === 'agy') && draft?.includes('\n')
     && new RegExp('^' + draft.split(/\n/).map((line) => line.trim()).filter(Boolean)
       .map((line) => line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(' *') + '$').test(expected);
@@ -110,11 +115,11 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   if (view.draft == null && !await waitFor(hasComposer, recoverInput ? 2500 : 5000, 150)
     && await recoverInput?.()) await waitFor(hasComposer, 2500, 150);
   let draft = view.draft;
-  const alreadyPresent = matched(draft) || wrappedRetry(draft) || (!!draft && draft === previousDraft)
+  const alreadyPresent = matched(draft) || (resend && renderedMatch(draft)) || wrappedRetry(draft) || (!!draft && draft === previousDraft)
     || (explicitDraft && draft && (freshPaste(draft) || (!PASTE_MARKER.test(draft.trimStart()) && expected.endsWith(unwrap(draft)))));
   if (!alreadyPresent) {
     if (draft && !isPlaceholder(draft)) {
-      if (clearDraft && !explicitDraft) {
+      if ((clearDraft || sameOwnSmartDraft(draft)) && !explicitDraft) {
         await write('\x05\x15');
         let cleared = await waitFor(async () => {
           view = await current();
