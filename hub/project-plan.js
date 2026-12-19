@@ -357,6 +357,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
 
 const AGY_FAMILY_EFFORTS = {
   'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+  'gemini-helium': ['low', 'medium', 'high', 'xhigh'],
   'gemini-4-carbon': ['low', 'medium', 'high'],
   'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
   'gemini-4-argon': ['low', 'medium', 'high'],
