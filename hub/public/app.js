@@ -563,6 +563,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       } },
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
+      { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
       { icon: ICO.chart, title: 'AI 사용량', sub: '설정', keys: 'usage ai 사용량 한도 설정 settings', run: () => select({ kind: 'usage' }) },
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
@@ -1821,6 +1822,17 @@ function viewAppearance({ focusSection = '' } = {}) {
             <option value="0">사용 안 함</option>
           </select>
         </section>
+        <section class="settings-group" aria-labelledby="sgTokenBudget">
+          <div><h2 id="sgTokenBudget"><label for="dailyTokenBudget">${ICO.bell || ICO.settings}<span>일일 토큰 예산 알림</span></label></h2>
+            <small class="muted">서버 동기화 기준값</small></div>
+          <select id="dailyTokenBudget" aria-label="일일 토큰 예산 알림">
+            <option value="0">사용 안 함</option>
+            <option value="1000000">100만 토큰</option>
+            <option value="5000000">500만 토큰</option>
+            <option value="10000000">1,000만 토큰</option>
+            <option value="30000000">3,000만 토큰</option>
+          </select>
+        </section>
       </div>
       ${localFolderUI() ? `<section class="settings-group" aria-labelledby="sgEverything">
         <div class="settings-group-hd"><h2 id="sgEverything">파일 검색</h2><span class="badge" data-find-badge>확인 중…</span></div>
@@ -1958,6 +1970,20 @@ function viewAppearance({ focusSection = '' } = {}) {
       void api('/api/ui-prefs', { method: 'POST', body: { sideStaleDays: Number(staleSel.value) } }).catch(() => {});
       renderSide();
       toast(staleSel.value === '0' ? '장기 미사용 자동 분류를 껐습니다.' : `장기 미사용 기준을 ${staleSel.value}일로 변경했습니다.`);
+    };
+  }
+  const budgetSel = $('#dailyTokenBudget', view);
+  if (budgetSel) {
+    let savedBudget = '0';
+    try {
+      const raw = localStorage.getItem('ach-daily-token-budget');
+      if (raw !== null && ['0', '1000000', '5000000', '10000000', '30000000'].includes(raw)) savedBudget = raw;
+    } catch {}
+    budgetSel.value = savedBudget;
+    budgetSel.onchange = () => {
+      try { localStorage.setItem('ach-daily-token-budget', budgetSel.value); } catch {}
+      void api('/api/ui-prefs', { method: 'POST', body: { dailyTokenBudget: Number(budgetSel.value) } }).catch(() => {});
+      toast(budgetSel.value === '0' ? '일일 토큰 예산 알림을 껐습니다.' : `일일 토큰 예산 기준을 ${Number(budgetSel.value).toLocaleString()} 토큰으로 저장했습니다.`);
     };
   }
   const localSlot = $('[data-local-server-settings]', view);
@@ -2528,6 +2554,64 @@ $('#btnSideMore').onclick = (e) => {
   ]);
 };
 
+window.openWorkspaceRulesDialog = async function openWorkspaceRulesDialog(explicitCwd = '') {
+  const curTerm = state.sel?.kind === 'term' ? (state.terms || []).find((t) => String(t.id) === String(state.sel.id)) : null;
+  const curRec = state.sel?.kind === 'recent' ? (state.recent || []).find((r) => r.sessionId === state.sel.id) : null;
+  const cwd = explicitCwd || curTerm?.cwd || curRec?.cwd || '';
+  if (!cwd) return toast('먼저 작업 폴더가 있는 세션을 선택하세요.');
+  let data;
+  try {
+    data = await api(`/api/workspace/rules?cwd=${encodeURIComponent(cwd)}`, { requireOk: true });
+  } catch (err) {
+    return toast(err.message || '규칙 파일을 불러오지 못했습니다.', 4000, 'danger');
+  }
+  const files = data.files || [];
+  const available = data.available || ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.cursorrules'];
+  let activePath = files[0]?.path || available[0];
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const d = document.createElement('dialog');
+  d.className = 'pj-dialog';
+  d.style.cssText = 'width:min(760px,calc(100vw - 24px));max-height:88dvh';
+  d.setAttribute('aria-label', '프로젝트 규칙 · 메모리 편집');
+  const paint = () => {
+    const names = [...new Set([...available, ...files.map((f) => f.path)])];
+    const opts = names.map((n) => `<option value="${esc(n)}"${n === activePath ? ' selected' : ''}>${esc(n)}${byPath.has(n) ? '' : ' (새 파일)'}</option>`).join('');
+    d.innerHTML = `<form style="display:flex;flex-direction:column;gap:10px">
+      <div class="dlg-head"><h3 style="margin:0">프로젝트 규칙 · 메모리 편집</h3><button type="button" class="ghost icon-btn btn-sm" data-wr-close aria-label="닫기">${ICO.close}</button></div>
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <select data-wr-file class="btn-sm" aria-label="규칙 파일">${opts}</select>
+        <span class="ums" style="margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(cwd)}">${esc(cwd)}</span>
+      </div>
+      <textarea data-wr-text rows="16" style="width:100%;font-family:var(--font-mono,monospace);font-size:12.5px;line-height:1.5">${esc(byPath.get(activePath) || '')}</textarea>
+      <div class="dlg-foot">
+        <button type="button" data-wr-close>닫기</button>
+        <button type="submit" class="primary">저장</button>
+      </div>
+    </form>`;
+    d.querySelectorAll('[data-wr-close]').forEach((b) => { b.onclick = () => d.close(); });
+    d.querySelector('[data-wr-file]').onchange = (ev) => {
+      byPath.set(activePath, d.querySelector('[data-wr-text]').value);
+      activePath = ev.target.value;
+      paint();
+    };
+    d.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const content = d.querySelector('[data-wr-text]').value;
+      try {
+        await api('/api/workspace/rules', { method: 'POST', body: { cwd, path: activePath, content }, requireOk: true });
+        byPath.set(activePath, content);
+        toast(`${activePath} 저장 완료`);
+      } catch (err) {
+        toast(err.message || '저장 실패', 4000, 'danger');
+      }
+    };
+  };
+  document.body.append(d);
+  d.onclose = () => d.remove();
+  paint();
+  d.showModal();
+};
+
 // ---------- boot ----------
 function selectionFromHash() {
   const hm = /^#([a-z-]+)(?::([^:]+)(?::([a-z]+)(?::(\d+\.\d+\.\d+))?)?)?$/.exec(location.hash || '');
@@ -2577,6 +2661,9 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
           changed = true;
         }
       } catch {}
+    }
+    if (Number.isFinite(Number(prefs.dailyTokenBudget)) && Number(prefs.dailyTokenBudget) >= 0) {
+      try { localStorage.setItem('ach-daily-token-budget', String(Math.floor(Number(prefs.dailyTokenBudget)))); } catch {}
     }
     if (changed) renderSide();
   }).catch(() => {});

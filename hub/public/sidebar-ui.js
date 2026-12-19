@@ -876,8 +876,15 @@ function renderSide(refreshLists = true) {
   const { replies, attention } = attentionItems();
   const attentionSection = (label, items) => items.length ? `<section class="ssec side-attention"><div class="ssec-hd">
     <span class="ssec-title">${label} <span class="badge lim">${items.length}</span></span></div>
-    <div class="side-attention-list">${items.map(item => `<button type="button" class="ghost srow-main srow-open" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
-      <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>`).join('')}</div></section>` : '';
+    <div class="side-attention-list">${items.map(item => {
+      const canQuickApprove = item.reason === '승인 필요' && /^term:\d+$/.test(item.key || '');
+      const tid = canQuickApprove ? item.key.slice(5) : '';
+      const quickBtns = canQuickApprove
+        ? `<span class="row" style="gap:3px;flex-shrink:0"><button type="button" class="btn-sm primary" data-quick-approve="${esc(tid)}" data-quick-key="enter" title="승인 (Enter)" style="padding:2px 6px;font-size:11px">승인</button><button type="button" class="btn-sm" data-quick-approve="${esc(tid)}" data-quick-key="esc" title="거절/취소 (Esc)" style="padding:2px 6px;font-size:11px">거절</button></span>`
+        : '';
+      return `<div class="row" style="gap:4px;align-items:center"><button type="button" class="ghost srow-main srow-open" style="flex:1;min-width:0" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
+      <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>${quickBtns}</div>`;
+    }).join('')}</div></section>` : '';
   let h = `${navigation}${attentionSection('내 응답 필요', replies)}${attentionSection('확인 필요', attention)}<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('projects', pjFolded, '프로젝트')}
@@ -1786,6 +1793,21 @@ $('#side')?.addEventListener('click', async (e) => {
           document.querySelector(`#side .fav.on[data-fav="${CSS.escape(key)}"]`), true);
       })
       .catch((er) => toast(er.message, 5000, 'danger'));
+    return;
+  }
+  const quickApproveBtn = e.target.closest('[data-quick-approve]');
+  if (quickApproveBtn) {
+    e.stopPropagation();
+    const tid = quickApproveBtn.dataset.quickApprove;
+    const key = quickApproveBtn.dataset.quickKey;
+    quickApproveBtn.disabled = true;
+    void api('/api/term/send', { method: 'POST', body: { id: tid, keys: [key] } })
+      .then(() => {
+        toast(key === 'enter' ? '승인(Enter) 전송됨' : '거절(Esc) 전송됨');
+        setTimeout(() => void refreshOverview?.(), 400);
+      })
+      .catch((err) => toast(err.message || '전송 실패', 4000, 'danger'))
+      .finally(() => { if (quickApproveBtn.isConnected) quickApproveBtn.disabled = false; });
     return;
   }
   const it = e.target.closest('[data-key]');

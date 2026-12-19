@@ -702,6 +702,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const n = Number(patch.sideStaleDays);
         if (Number.isFinite(n) && n >= 0 && n <= 365) cur.sideStaleDays = Math.floor(n);
       }
+      if (patch.dailyTokenBudget !== undefined) {
+        const n = Number(patch.dailyTokenBudget);
+        if (Number.isFinite(n) && n >= 0 && n <= 1_000_000_000) cur.dailyTokenBudget = Math.floor(n);
+      }
       if (patch.sideStaleGroupDays && typeof patch.sideStaleGroupDays === 'object' && !Array.isArray(patch.sideStaleGroupDays)) {
         const clean = {};
         for (const [k, v] of Object.entries(patch.sideStaleGroupDays)) {
@@ -1888,6 +1892,62 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const b = await body(req);
       const prefs = saveUiPrefs(b);
       send(res, 200, { ok: true, prefs });
+      return true;
+    }
+
+    if (p === '/api/workspace/rules' && (req.method === 'GET' || req.method === 'POST')) {
+      const RULE_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.cursorrules'];
+      const isAllowedRuleRel = (rel) => {
+        const norm = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm || norm.includes('..')) return false;
+        if (RULE_FILES.includes(norm)) return true;
+        return /^\.cursor\/rules\/[A-Za-z0-9._-]+\.(?:md|mdc)$/i.test(norm);
+      };
+      const reqBody = req.method === 'POST' ? await body(req) : null;
+      const rawCwd = req.method === 'POST' ? String(reqBody?.cwd || '') : String(url.searchParams.get('cwd') || '');
+      const cwd = rawCwd && path.isAbsolute(rawCwd) && fs.existsSync(rawCwd) ? path.resolve(rawCwd) : '';
+      if (!cwd) { send(res, 400, { error: '유효한 작업 폴더(cwd)가 필요합니다.' }); return true; }
+      if (req.method === 'GET') {
+        const found = [];
+        for (const rel of RULE_FILES) {
+          const full = path.resolve(cwd, rel);
+          if (!full.startsWith(cwd + path.sep)) continue;
+          try {
+            const st = fs.statSync(full);
+            if (!st.isFile() || st.size > 512 * 1024) continue;
+            found.push({ path: rel, exists: true, size: st.size, mtimeMs: Math.trunc(st.mtimeMs), content: fs.readFileSync(full, 'utf8') });
+          } catch {}
+        }
+        const rulesDir = path.join(cwd, '.cursor', 'rules');
+        try {
+          for (const name of fs.readdirSync(rulesDir)) {
+            const rel = `.cursor/rules/${name}`;
+            if (!isAllowedRuleRel(rel)) continue;
+            const full = path.resolve(cwd, rel);
+            try {
+              const st = fs.statSync(full);
+              if (!st.isFile() || st.size > 512 * 1024) continue;
+              found.push({ path: rel, exists: true, size: st.size, mtimeMs: Math.trunc(st.mtimeMs), content: fs.readFileSync(full, 'utf8') });
+            } catch {}
+          }
+        } catch {}
+        send(res, 200, { ok: true, cwd, files: found, available: RULE_FILES });
+        return true;
+      }
+      const rel = String(reqBody?.path || '').replace(/\\/g, '/');
+      if (!isAllowedRuleRel(rel)) { send(res, 400, { error: '허용되지 않은 규칙 파일 경로입니다.' }); return true; }
+      const content = typeof reqBody?.content === 'string' ? reqBody.content : null;
+      if (content === null || Buffer.byteLength(content, 'utf8') > 512 * 1024) {
+        send(res, 400, { error: '내용이 올바르지 않거나 512KB를 초과합니다.' });
+        return true;
+      }
+      const full = path.resolve(cwd, rel);
+      if (!full.startsWith(cwd + path.sep)) { send(res, 403, { error: '작업 폴더 밖에는 저장할 수 없습니다.' }); return true; }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      const tmp = `${full}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, content, 'utf8');
+      fs.renameSync(tmp, full);
+      send(res, 200, { ok: true, cwd, path: rel, size: Buffer.byteLength(content, 'utf8') });
       return true;
     }
 
