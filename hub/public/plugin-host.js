@@ -617,7 +617,7 @@ HubPlugins.register({
       const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
       mountDedicatedFrame(
         '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block"></span> ChatGPT Dots',
-        `/api/dots/app?t=${encodeURIComponent(tok)}`,
+        typeof hubAuthUrl === 'function' ? hubAuthUrl('/api/dots/app') : `/api/dots/app?t=${encodeURIComponent(tok)}`,
         'chatgpt-dots'
       );
     },

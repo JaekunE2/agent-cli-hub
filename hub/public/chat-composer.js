@@ -386,7 +386,8 @@ window.HUB_DIRECT_CLI = (() => {
     const renderDirectBody = (raw) => {
       const text = String(raw || '');
       const mediaHtml = [];
-      const tokParam = typeof TOKEN === 'string' && TOKEN ? `&t=${encodeURIComponent(TOKEN)}` : '';
+      const tokParam = (typeof window.hubAuthUrl === 'function' && window.hubAuthUrl('/api/gflow/media?file=x') === '/api/gflow/media?file=x')
+        ? '' : (typeof TOKEN === 'string' && TOKEN ? `&t=${encodeURIComponent(TOKEN)}` : '');
       const toMediaSrc = (u) => {
         const s = String(u || '').trim();
         const m1 = /^\/uploads\/gflow\/([a-z0-9._/-]+)$/i.exec(s);

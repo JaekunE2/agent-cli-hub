@@ -433,7 +433,7 @@ function openFileSearchActions(cwd, file) {
       const item = await api(`/api/code/preview?${qs}`, { requireOk: true });
       if (!drawer.isConnected) return;
       drawer.close();
-      if (preview) return openArtifact(null, item, `/api/code/preview?${qs}&raw=1&t=${encodeURIComponent(TOKEN)}`);
+      if (preview) return openArtifact(null, item, hubAuthUrl(`/api/code/preview?${qs}&raw=1`));
       if (selected) stageReviewInChat('', [item.path], selected, { navigate: true });
     } catch (error) { status.textContent = error.message; }
   };
@@ -564,6 +564,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
+      { icon: ICO.share || ICO.branch || ICO.settings, title: '세션 공유 · 스냅샷 / Secret Gist / E2EE 릴레이', sub: '인바운드 노출 없는 안전한 공유 링크 및 HTML 내보내기', keys: 'share export snapshot gist relay e2ee 공유 내보내기 스냅샷 릴레이 링크', run: () => window.openSessionShareDrawer?.() },
       { icon: ICO.branch || ICO.settings, title: '현재 대화 모델 · 에이전트 전환 / 분기', sub: '같은 맥락으로 Claude · Codex · AGY 전환', keys: 'switch model agent branch 전환 모델 에이전트 분기', run: () => {
         const sid = typeof currentSessionId === 'function' ? currentSessionId() : '';
         const t = state.sel?.kind === 'term' ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id)) : null;

@@ -283,7 +283,7 @@
 
     try {
       const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-      ws = new WebSocket(`${wsProto}://${location.host}/ws/tool-activity?${qs}&t=${TOKEN}`);
+      ws = new WebSocket(hubAuthUrl(`${wsProto}://${location.host}/ws/tool-activity?${qs}`));
       ws.onmessage = (msgEv) => {
         if (closed || !hostEl.isConnected) { cleanup(); return; }
         let msg;

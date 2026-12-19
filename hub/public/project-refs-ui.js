@@ -18,7 +18,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
   if (!cached) host.innerHTML = '<div class="empty">산출물을 불러오는 중…</div>';
 
   const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
-  const fileUrl = (name) => `/api/projects/refs/file?${query}&name=${encodeURIComponent(name)}&t=${encodeURIComponent(authTok())}&_t=${Date.now()}`;
+  const fileUrl = (name) => hubAuthUrl(`/api/projects/refs/file?${query}&name=${encodeURIComponent(name)}&_t=${Date.now()}`);
 
   const uploadFileObj = async (file) => {
     const b64 = await new Promise((resolve, reject) => {

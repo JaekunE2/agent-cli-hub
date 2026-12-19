@@ -1428,7 +1428,8 @@ function createTermManager(hub) {
       fresh = inf.pid === child.pid && !inf.terms.length;
     }
     let savedState;
-    try { savedState = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); } catch {}
+    try { savedState = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); }
+    catch (err) { if (err?.code !== 'ENOENT') console.warn('[term-manager] terms state read failed:', err?.message || err); }
     const checkpoints = new Map((savedState?.terms || []).map(item => [item.id, item]));
     const restore = (x, buf) => {
       const existing = terms.get(x.id);
@@ -1620,7 +1621,8 @@ function createTermManager(hub) {
   // Group references outlive closed terminals; never give a new session their old ID.
   {
     let saved = {};
-    try { saved = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); } catch {}
+    try { saved = JSON.parse(fs.readFileSync(TERMS_STATE, 'utf8')); }
+    catch (err) { if (err?.code !== 'ENOENT') console.warn('[term-manager] saved terms read failed:', err?.message || err); }
     const groups = loadSessionGroups();
     const keys = [...Object.keys(groups.assignments), ...Object.values(groups.groupOrders).flat(), ...loadFavs()];
     const projectIds = (projects?.list?.() || []).flatMap(project => [

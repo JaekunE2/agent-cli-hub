@@ -140,7 +140,7 @@
       dlg.style.width = 'min(1040px, 95vw)';
       dlg.setAttribute('aria-label', w.title || '창 미리보기');
       const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
-      const shotUrl = () => `/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=1280&t=${encodeURIComponent(authTok())}&ts=${Date.now()}`;
+      const shotUrl = () => hubAuthUrl(`/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=1280&ts=${Date.now()}`);
       dlg.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
         <div class="dlg-head">
           <div style="min-width:0"><h3 style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(w.title)}</h3><small class="ums" style="margin:0">${esc(w.exe)} · ${w.rect.width}×${w.rect.height}</small></div>
@@ -224,7 +224,7 @@
         const authTok = typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || '');
         const shotHtml = w.minimized
           ? `<div class="win-shot-empty"><span>창이 최소화되어 있어 화면을 캡처할 수 없습니다.</span><button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}">${UI_ICO.external} 창 복원 · 앞으로</button></div>`
-          : `<img src="/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=${widthParam}&t=${encodeURIComponent(authTok)}&ts=${snapNonce}" alt="${esc(w.title)}" loading="lazy">`;
+          : `<img src="${esc(hubAuthUrl(`/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=${widthParam}&ts=${snapNonce}`))}" alt="${esc(w.title)}" loading="lazy">`;
         return `<article class="win-card${singleMode ? ' win-single' : ''}">
           <div class="win-card-hd">${originBadge}<span class="win-card-title" title="${esc(w.title)}">${esc(w.title)}</span><span class="badge">${esc(w.exe)}</span>
             ${w.closable ? `<button type="button" class="ghost icon-btn btn-sm" data-win-end-hwnd="${esc(w.hwnd)}" title="창 종료" aria-label="창 종료">${UI_ICO.close}</button>` : ''}

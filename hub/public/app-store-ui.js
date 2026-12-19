@@ -31,7 +31,7 @@
     return `<svg viewBox="0 0 140 110" aria-hidden="true">${shapes[kind] || shapes.empty}</svg>`;
   };
   const hue = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
-  const assetUrl = (u) => (u && u.startsWith('/api/') ? `${u}&t=${encodeURIComponent(TOKEN)}` : u || '');
+  const assetUrl = (u) => (u && u.startsWith('/api/') ? hubAuthUrl(u) : u || '');
   const icon = (e, size = 'md', attrs = '') => (e.icon
     ? `<span class="ast-icon ast-icon-${size}" ${attrs}><img src="${esc(assetUrl(e.icon))}" alt="" loading="lazy" decoding="async"></span>`
     : `<span class="ast-icon ast-icon-${size} ast-icon-ph" style="--h:${hue(e.name)}" aria-hidden="true" ${attrs}>${esc(String(e.name || '?').trim().slice(0, 1).toUpperCase())}</span>`);

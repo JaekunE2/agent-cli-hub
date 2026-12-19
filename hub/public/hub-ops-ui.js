@@ -391,7 +391,7 @@
     const kind = { schedules:'스케줄', apps:'앱', projects:'프로젝트', recent:'산출물', sessions:'세션' }[r.kind];
     const label = [kind, r.agent, stateLabel, check, new Date(r.at).toLocaleString(uiLocale())].filter(Boolean).join(' · ');
     const result = r.kind==='schedules' && r.result
-      ? `<a class="btn-sm" href="/api/schedules/${encodeURIComponent(r.id)}/runs/${encodeURIComponent(r.run)}/result?t=${encodeURIComponent(TOKEN)}" target="_blank" rel="noopener noreferrer">결과 열기</a>` : '';
+      ? `<a class="btn-sm" href="${esc(hubAuthUrl(`/api/schedules/${encodeURIComponent(r.id)}/runs/${encodeURIComponent(r.run)}/result`))}" target="_blank" rel="noopener noreferrer">결과 열기</a>` : '';
     return `<div class="ops-row">
       <button type="button" class="ops-row-main" data-work="${i}">
         <strong>${esc([r.title,r.action].filter(Boolean).join(' · '))}</strong>
@@ -1020,7 +1020,7 @@
         }
         const target=panes[current];
         if(!target.hasAttribute('src')) target.src={
-          dot:'/api/dots/app?float=1&t='+token,
+          dot: hubAuthUrl('/api/dots/app?float=1'),
           muse:'/app-ai-relay/'+token+'/muse/',
           pickle:'/app-ai-relay/'+token+'/?pickle&compact=1',
           settings:'/app-ai-relay/'+token+'/?settings&compact=1'

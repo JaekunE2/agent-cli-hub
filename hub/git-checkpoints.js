@@ -78,7 +78,7 @@ function createGitCheckpoints({ dataDir } = {}) {
     return { ok: true, root, checkpoints: list };
   }
 
-  async function createCheckpoint(cwd, { label = '', source = 'manual', termId = '', dedupe = false, distinct = false } = {}) {
+  async function createCheckpoint(cwd, { label = '', source = 'manual', termId = '', sessionId = '', msgIndex = null, dedupe = false, distinct = false } = {}) {
     const root = await resolveRepoRoot(cwd);
     const key = repoKey(root);
     const now = Date.now();
@@ -142,6 +142,8 @@ function createGitCheckpoints({ dataDir } = {}) {
           dirtyCount,
           source,
           termId: termId ? String(termId) : '',
+          sessionId: sessionId ? String(sessionId) : '',
+          msgIndex: Number.isInteger(msgIndex) && msgIndex >= 0 ? msgIndex : null,
           label: String(label || (source === 'backup' ? '복원 전 자동 백업' : source === 'turn' ? '턴 시작 스냅샷' : '수동 체크포인트')).slice(0, 120),
           createdAt: Date.now(),
         };

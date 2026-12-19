@@ -144,7 +144,8 @@ function readHubConfig() {
     const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
     configCache = { sig, data };
     return data;
-  } catch {
+  } catch (err) {
+    logServerError('config-read', err);
     return configCache.data || {};
   }
 }
@@ -153,6 +154,7 @@ const PY = process.env.CCD_PYTHON || CONFIG.python || 'python';
 const TOKEN_FILE = path.join(__dirname, '.token');
 if (!fs.existsSync(TOKEN_FILE)) fs.writeFileSync(TOKEN_FILE, crypto.randomBytes(18).toString('hex'));
 const TOKEN = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+const COOKIE_TOKEN = crypto.createHmac('sha256', TOKEN).update('hub-session-cookie').digest('hex');
 const HOOK_TOKEN = crypto.createHmac('sha256', TOKEN).update('subagent-hooks').digest('hex');
 
 const accountPrefs = createAccountPrefsStore({ cleanModelEffort });
@@ -877,7 +879,7 @@ const STATIC = {
   '/project-board.js': 'public/project-board.js', '/project-task-form.js': 'public/project-task-form.js', '/project-flow.js': 'public/project-flow.js',
   '/project-time-rows.js': 'public/project-time-rows.js', '/project-timeline.js': 'public/project-timeline.js',
   '/project-time-totals.js': 'public/project-time-totals.js',
-  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
+  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
   '/chbook-rows.js': 'public/chbook-rows.js',
@@ -981,12 +983,35 @@ function body(req) {
   });
 }
 const {isGuest}=require('./quick-gate');
+function hasValidSessionCookie(req) {
+  const raw = req.headers?.cookie;
+  if (!raw) return false;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const k = part.slice(0, eq).trim();
+    if (k !== 'hub_tok') continue;
+    const v = part.slice(eq + 1).trim();
+    if (v.length !== COOKIE_TOKEN.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(v, 'utf8'), Buffer.from(COOKIE_TOKEN, 'utf8'));
+    } catch { return false; }
+  }
+  return false;
+}
+function buildSessionCookieHeader(req) {
+  const secure = req.headers?.['x-forwarded-proto'] === 'https' || !!req.socket?.encrypted;
+  return `hub_tok=${COOKIE_TOKEN}; HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
+}
 function authed(req, url) {
   if(isGuest(req))return req.headers['x-token']==='quick-session'||url.searchParams.get('t')==='quick-session';
   const origin = req.headers.origin;
   if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return false;
-  return url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN;
+  if (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN) return true;
+  if (hasValidSessionCookie(req)) return true;
+  return false;
 }
+hub.logServerError = logServerError;
 
 const hubEvents = require('./hub-events').createHubEvents();
 hub.publishEvent = hubEvents.publish;
@@ -1125,12 +1150,14 @@ async function handleRequest(req, res) {
           ? bundled.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
           : bundled;
       const buf = Buffer.from(html);
+      const htmlHeaders = { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', vary: 'Accept-Encoding' };
+      if (!isGuest(req) && local) htmlHeaders['set-cookie'] = buildSessionCookieHeader(req);
       if (useGzip && buf.length >= GZIP_MIN_BYTES) {
         const gz = zlib.gzipSync(buf, { level: 4 });
-        res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', 'content-encoding': 'gzip', vary: 'Accept-Encoding', 'content-length': gz.length });
+        res.writeHead(200, { ...htmlHeaders, 'content-encoding': 'gzip', 'content-length': gz.length });
         return res.end(gz);
       }
-      res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', vary: 'Accept-Encoding', 'content-length': buf.length });
+      res.writeHead(200, { ...htmlHeaders, 'content-length': buf.length });
       return res.end(buf);
     }
     if (text != null) {
@@ -1236,6 +1263,12 @@ async function handleRequest(req, res) {
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (p === '/api/auth/cookie' && req.method === 'GET') {
+    if (!isGuest(req) && (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN)) {
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(req));
+    }
+    return send(res, 200, { ok: true, cookie: hasValidSessionCookie(req) || (!isGuest(req) && (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN)) });
+  }
   if (p === '/api/system/storage' && req.method === 'GET') {
     const targets = [
       { id: 'uploads', dir: path.join(__dirname, 'uploads') },
@@ -1322,6 +1355,13 @@ async function handleRequest(req, res) {
     if (await previewRoutes(p, req, res, send)) return;
     if (await structuredChatRoutes(p, url, req, res, body, send)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
+    if (p.startsWith('/api/share/')) {
+      hub._shareRoutes ||= require('./routes-share').createShareRoutes({
+        hub, baseDir: __dirname, token: TOKEN, hookToken: HOOK_TOKEN, index,
+        sessionDisplayTitle, transcript: sessionRoutes.transcript, send, body, authed,
+      });
+      if (await hub._shareRoutes.handle(p, url, req, res)) return;
+    }
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
     if (await systemRoutes.handleSystemRoutes(p, url, req, res, body, send, authed)) return;
     return send(res, 404, { error: 'unknown api' });

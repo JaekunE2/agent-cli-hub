@@ -3,7 +3,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const CA = require('./codex-accounts');
-const { rolloutRoots, retryFileOp, readState, saveState, restoreWeeklyObservations } = require('./codex-token-storage');
+const { rolloutRoots, retryFileOp, readState, saveState, restoreWeeklyObservations, stateSignature } = require('./codex-token-storage');
 const { reportTokens } = require('./codex-token-report');
 const { watchRollouts } = require('./codex-token-watcher');
 const { restoreEndedUsage } = require('./codex-token-recovery');
@@ -74,9 +74,8 @@ async function readTokens(options, file = FILE) {
 let turnIndex;
 async function readTurnTokens(ids, file = FILE) {
   if (!ids.length) return {};
-  const stat = await fs.stat(file).catch(e => { if (e.code !== 'ENOENT') throw e; return null; });
-  if (!stat) return {};
-  const signature = [file, stat.ino, stat.mtimeMs, stat.size].join(':');
+  const signature = await stateSignature(file);
+  if (!signature) return {};
   if (turnIndex?.signature !== signature) {
     const state = await readState(file);
     const turns = new Map();

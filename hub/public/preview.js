@@ -277,7 +277,7 @@
     const authTok = typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || '');
     const url = typeof window.artUrl === 'function'
       ? window.artUrl(artSid, it.path)
-      : `/api/artifact-file?session=${encodeURIComponent(artSid)}&path=${encodeURIComponent(it.path)}&t=${encodeURIComponent(authTok)}`;
+      : hubAuthUrl(`/api/artifact-file?session=${encodeURIComponent(artSid)}&path=${encodeURIComponent(it.path)}`);
 
     if (/^(csv|tsv|xlsx|docx|pptx|hwpx?|mmd|mermaid|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i.test(it.ext) && mode !== 'source' && window.openOfficeSheet)
       return window.openOfficeSheet(bodyEl,url,it);

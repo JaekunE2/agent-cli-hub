@@ -145,7 +145,7 @@ function mountSubagents(bar, params) {
   host.onkeydown = event => {
     if (event.key === 'Escape' && !list.hidden) { close(); anchor().focus(); }
   };
-  const socketUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/hooks?t=${encodeURIComponent(TOKEN)}`;
+  const socketUrl = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/hooks`);
   let ws, reconnectTimer;
   function refreshFromHook() {
     if (request.signal.aborted) return;

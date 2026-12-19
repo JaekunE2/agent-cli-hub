@@ -496,7 +496,7 @@
           const skipNote = job.skippedLarge > 0 ? ` · 50MB 초과 ${job.skippedLarge}개 제외` : '';
           doneMeta.textContent = `파일 크기 ${fmtExportBytes(job.bytes)} · 총 ${job.filesTotal}개 파일 포함 (${sec}초 소요${skipNote})`;
           donePath.textContent = isRemote ? `파일명: ${job.fileName}` : job.outputPath;
-          const dlUrl = `/api/apps/${encodeURIComponent(app.id)}/export-download?jobId=${encodeURIComponent(job.jobId)}&t=${encodeURIComponent(TOKEN)}`;
+          const dlUrl = hubAuthUrl(`/api/apps/${encodeURIComponent(app.id)}/export-download?jobId=${encodeURIComponent(job.jobId)}`);
           btnBrowserDl.href = dlUrl;
           btnBrowserDl.setAttribute('download', job.fileName || `${app.id}-share.zip`);
           if (isRemote) {
@@ -820,7 +820,7 @@
       const rawUrl = app.viewUrl || app.entryUrl;
       const isHubBuiltin = /^http:\/\/(127\.0\.0\.1|localhost):7777\/(dots-app\.html|api\/dots\/app)$/i.test(rawUrl);
       const src = isHubBuiltin
-        ? `/api/dots/app?t=${encodeURIComponent(TOKEN)}`
+        ? hubAuthUrl('/api/dots/app')
         : proxiedAppUrl(app) || rawUrl;
       box.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
@@ -838,7 +838,7 @@
     }
     const curFile = views.some((v) => v.name === selectedViewFile) ? selectedViewFile : views[0].name;
     selectedViewFile = curFile;
-    const viewUrl = `/api/apps/${encodeURIComponent(app.id)}/view/${encodeURIComponent(curFile)}?t=${encodeURIComponent(TOKEN)}`;
+    const viewUrl = hubAuthUrl(`/api/apps/${encodeURIComponent(app.id)}/view/${encodeURIComponent(curFile)}`);
     const frameUrl = window.isTauriHost?.() ? `${viewUrl}&hub_ext=1` : viewUrl;
     box.innerHTML = `
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">

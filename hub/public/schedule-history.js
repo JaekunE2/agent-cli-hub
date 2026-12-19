@@ -151,7 +151,7 @@ function scheduleRunRow(run, schedules = [], retrying) {
     : run.sessionId && run.finishedAt && run.targetSnapshot?.canVerify
     ? `<button type="button" class="ghost btn-sm" data-schedule-verify="${esc(run.id)}" data-verification-session="${esc(run.sessionId)}">동작 검증</button>` : '';
   const resultLink = run.hasAppOutput
-    ? `<a href="/api/schedules/${encodeURIComponent(run.scheduleId)}/runs/${encodeURIComponent(run.id)}/result?t=${encodeURIComponent(TOKEN)}" target="_blank" rel="noopener noreferrer" data-schedule-result>결과 열기</a>` : '';
+    ? `<a href="${esc(hubAuthUrl(`/api/schedules/${encodeURIComponent(run.scheduleId)}/runs/${encodeURIComponent(run.id)}/result`))}" target="_blank" rel="noopener noreferrer" data-schedule-result>결과 열기</a>` : '';
   const durSec = run.startedAt && run.finishedAt ? Math.max(0, Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)) : null;
   const durTxt = durSec == null ? '' : durSec >= 60 ? ` · ${Math.floor(durSec / 60)}분 ${durSec % 60}초` : ` · ${durSec}초`;
   const check = { pass: '자동 검증 통과', fail: '자동 검증 실패', unknown: '자동 검증 확인 필요' }[run.verificationStatus];

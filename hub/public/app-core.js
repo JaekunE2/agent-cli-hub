@@ -5,6 +5,19 @@ try { if (TOKEN) localStorage.setItem('ccd-token', TOKEN); else TOKEN = localSto
 // opened on this PC (127.0.0.1/localhost): the server put the token into the page — any browser profile works
 if (window.LOCAL_TOKEN && TOKEN !== window.LOCAL_TOKEN) { TOKEN = window.LOCAL_TOKEN; try { localStorage.setItem('ccd-token', TOKEN); } catch {} }
 if (qs.get('t')) { qs.delete('t'); history.replaceState(null, '', '/' + (qs.toString() ? '?' + qs : '') + location.hash); }
+let hubCookieReady = !window.QUICK_TUNNEL && !!window.LOCAL_TOKEN;
+window.hubAuthUrl = (u) => {
+  if (!u || typeof u !== 'string') return u || '';
+  if (!window.QUICK_TUNNEL && hubCookieReady) return u;
+  const tok = typeof TOKEN === 'string' ? TOKEN : '';
+  if (!tok || /[?&]t=/.test(u)) return u;
+  return `${u}${u.includes('?') ? '&' : '?'}t=${encodeURIComponent(tok)}`;
+};
+if (!window.QUICK_TUNNEL && TOKEN && !hubCookieReady) {
+  fetch('/api/auth/cookie', { headers: { 'x-token': TOKEN }, credentials: 'same-origin' })
+    .then((r) => { if (r.ok) hubCookieReady = true; })
+    .catch(() => {});
+}
 
 // Keep --app-h locked to the exact visible mobile viewport (handles Android Chrome PWA, iOS Safari & soft keyboard).
 (() => {

@@ -228,10 +228,21 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   async function savePromptCheckpoint(term, text) {
     if (!term.cwd) return;
     if (isGitWorkspace(term.cwd)) {
+      let sessionId = '';
+      let msgIndex = null;
+      try {
+        sessionId = hub.termSessionId?.(term) || '';
+        if (sessionId && validSessionId(sessionId)) {
+          const doc = index.get(sessionId);
+          if (Array.isArray(doc?.msgs) && doc.msgs.length > 0) msgIndex = doc.msgs.length - 1;
+        }
+      } catch {}
       hub.gitCheckpoints?.createCheckpoint(term.cwd, {
         label: text.trim().replace(/\s+/g, ' ').slice(0, 80),
         source: 'turn',
         termId: term.id,
+        sessionId,
+        msgIndex,
         dedupe: true,
       }).catch(() => {});
     } else {
@@ -655,76 +666,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     return { pluginState, attention, activeApiChats, structuredStates, features: { deliveryReceipts: true, deliveryLookup: true, launchReceipts: true, agy: !!hub.agyEnabled, projectApiTasks: !!hub.structuredChat, projectExecutionV2: true, projectExecutionV3: true, localLlm: !!hub.structuredChat?.localAvailable?.(), hibernation: hub.supportsHibernation?.() === true, sidebar: config.sidebar && typeof config.sidebar === 'object' ? config.sidebar : null }, live, consoles, terms: termsOut, directBusy, consoleError: cons.error, favs: hub.liveFavs(), sessionGroups, disk: diskLow, consolesOff: config.consoles === false, services, buildId, uiRevision:hub.uiRevision, accountPrefs: accountPrefs.get(), projectRevisions };
   }
 
-  const termSeenFile = baseDir ? path.join(baseDir, 'data', 'term-seen.json') : '';
-  let termSeenCache = null;
-  function loadTermSeen() {
-    if (termSeenCache) return termSeenCache;
-    const map = new Map();
-    if (termSeenFile) try {
-      const raw = JSON.parse(fs.readFileSync(termSeenFile, 'utf8'));
-      if (raw && typeof raw === 'object') {
-        for (const [k, v] of Object.entries(raw)) {
-          if (typeof v === 'number' && Number.isFinite(v) && v > 0) map.set(k, v);
-        }
-      }
-    } catch {}
-    termSeenCache = map;
-    return map;
-  }
-  function saveTermSeen(map) {
-    try {
-      const entries = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 400);
-      termSeenCache = new Map(entries);
-      if (!termSeenFile) return;
-      fs.mkdirSync(path.dirname(termSeenFile), { recursive: true });
-      const tmp = `${termSeenFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
-      fs.renameSync(tmp, termSeenFile);
-    } catch {}
-  }
-
-  const uiPrefsFile = baseDir ? path.join(baseDir, 'data', 'ui-prefs.json') : '';
-  let uiPrefsCache = null;
-  function loadUiPrefs() {
-    if (uiPrefsCache) return uiPrefsCache;
-    let obj = {};
-    if (uiPrefsFile) try {
-      const raw = JSON.parse(fs.readFileSync(uiPrefsFile, 'utf8'));
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) obj = raw;
-    } catch {}
-    uiPrefsCache = obj;
-    return obj;
-  }
-  function saveUiPrefs(patch) {
-    const cur = { ...loadUiPrefs() };
-    if (patch && typeof patch === 'object') {
-      if (patch.sideStaleDays !== undefined) {
-        const n = Number(patch.sideStaleDays);
-        if (Number.isFinite(n) && n >= 0 && n <= 365) cur.sideStaleDays = Math.floor(n);
-      }
-      if (patch.dailyTokenBudget !== undefined) {
-        const n = Number(patch.dailyTokenBudget);
-        if (Number.isFinite(n) && n >= 0 && n <= 1_000_000_000) cur.dailyTokenBudget = Math.floor(n);
-      }
-      if (patch.sideStaleGroupDays && typeof patch.sideStaleGroupDays === 'object' && !Array.isArray(patch.sideStaleGroupDays)) {
-        const clean = {};
-        for (const [k, v] of Object.entries(patch.sideStaleGroupDays)) {
-          if (typeof k !== 'string' || !k || k.length > 100) continue;
-          const n = Number(v);
-          if (Number.isFinite(n) && n >= 0 && n <= 365) clean[k] = Math.floor(n);
-        }
-        cur.sideStaleGroupDays = clean;
-      }
-    }
-    uiPrefsCache = cur;
-    if (uiPrefsFile) try {
-      fs.mkdirSync(path.dirname(uiPrefsFile), { recursive: true });
-      const tmp = `${uiPrefsFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(cur, null, 2), 'utf8');
-      fs.renameSync(tmp, uiPrefsFile);
-    } catch {}
-    return cur;
-  }
+  const workspacePrefs = require('./routes-workspace-prefs').createWorkspacePrefs({
+    hub, baseDir, parentSession, validSessionId, overviewStale,
+    onError: (scope, err) => hub.logServerError?.(scope, err),
+  });
+  const { loadTermSeen, saveTermSeen, loadUiPrefs, saveUiPrefs } = workspacePrefs;
 
   function pruneOldExitedTerms() {
     if (!hub.terms || typeof hub.forgetTerm !== 'function') return 0;
@@ -1884,111 +1830,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       return true;
     }
 
-    if (p === '/api/ui-prefs' && req.method === 'GET') {
-      send(res, 200, { ok: true, prefs: loadUiPrefs() });
-      return true;
-    }
-    if (p === '/api/ui-prefs' && req.method === 'POST') {
-      const b = await body(req);
-      const prefs = saveUiPrefs(b);
-      send(res, 200, { ok: true, prefs });
-      return true;
-    }
-
-    if (p === '/api/workspace/rules' && (req.method === 'GET' || req.method === 'POST')) {
-      const RULE_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.cursorrules'];
-      const isAllowedRuleRel = (rel) => {
-        const norm = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!norm || norm.includes('..')) return false;
-        if (RULE_FILES.includes(norm)) return true;
-        return /^\.cursor\/rules\/[A-Za-z0-9._-]+\.(?:md|mdc)$/i.test(norm);
-      };
-      const reqBody = req.method === 'POST' ? await body(req) : null;
-      const rawCwd = req.method === 'POST' ? String(reqBody?.cwd || '') : String(url.searchParams.get('cwd') || '');
-      const cwd = rawCwd && path.isAbsolute(rawCwd) && fs.existsSync(rawCwd) ? path.resolve(rawCwd) : '';
-      if (!cwd) { send(res, 400, { error: '유효한 작업 폴더(cwd)가 필요합니다.' }); return true; }
-      if (req.method === 'GET') {
-        const found = [];
-        for (const rel of RULE_FILES) {
-          const full = path.resolve(cwd, rel);
-          if (!full.startsWith(cwd + path.sep)) continue;
-          try {
-            const st = fs.statSync(full);
-            if (!st.isFile() || st.size > 512 * 1024) continue;
-            found.push({ path: rel, exists: true, size: st.size, mtimeMs: Math.trunc(st.mtimeMs), content: fs.readFileSync(full, 'utf8') });
-          } catch {}
-        }
-        const rulesDir = path.join(cwd, '.cursor', 'rules');
-        try {
-          for (const name of fs.readdirSync(rulesDir)) {
-            const rel = `.cursor/rules/${name}`;
-            if (!isAllowedRuleRel(rel)) continue;
-            const full = path.resolve(cwd, rel);
-            try {
-              const st = fs.statSync(full);
-              if (!st.isFile() || st.size > 512 * 1024) continue;
-              found.push({ path: rel, exists: true, size: st.size, mtimeMs: Math.trunc(st.mtimeMs), content: fs.readFileSync(full, 'utf8') });
-            } catch {}
-          }
-        } catch {}
-        send(res, 200, { ok: true, cwd, files: found, available: RULE_FILES });
-        return true;
-      }
-      const rel = String(reqBody?.path || '').replace(/\\/g, '/');
-      if (!isAllowedRuleRel(rel)) { send(res, 400, { error: '허용되지 않은 규칙 파일 경로입니다.' }); return true; }
-      const content = typeof reqBody?.content === 'string' ? reqBody.content : null;
-      if (content === null || Buffer.byteLength(content, 'utf8') > 512 * 1024) {
-        send(res, 400, { error: '내용이 올바르지 않거나 512KB를 초과합니다.' });
-        return true;
-      }
-      const full = path.resolve(cwd, rel);
-      if (!full.startsWith(cwd + path.sep)) { send(res, 403, { error: '작업 폴더 밖에는 저장할 수 없습니다.' }); return true; }
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      const tmp = `${full}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, content, 'utf8');
-      fs.renameSync(tmp, full);
-      send(res, 200, { ok: true, cwd, path: rel, size: Buffer.byteLength(content, 'utf8') });
-      return true;
-    }
-
-    if (p === '/api/term/seen' && req.method === 'POST') {
-      const b = await body(req);
-      const seenMap = loadTermSeen();
-      const now = Date.now();
-      let changed = false;
-      if (b?.all === true) {
-        const at = Math.max(now, Number(b?.at) || now);
-        for (const t of hub.terms.values()) {
-          if (t.exited !== null) continue;
-          const stamp = Math.max(at, Number(t.turnEndedAt || t.lastOutputAt || 0) + 1);
-          const tk = `term:${t.id}`;
-          if (stamp > (seenMap.get(tk) || 0)) { seenMap.set(tk, stamp); changed = true; }
-          const sid = parentSession(hub, t);
-          if (sid && validSessionId(sid)) {
-            const sk = `sid:${sid}`;
-            if (stamp > (seenMap.get(sk) || 0)) { seenMap.set(sk, stamp); changed = true; }
-          }
-        }
-        if (changed) { saveTermSeen(seenMap); overviewStale(); }
-        send(res, 200, { ok: true, all: true, seenAt: at });
-        return true;
-      }
-      const id = b?.id != null ? String(b.id).trim() : '';
-      const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : '';
-      const at = Number(b?.at) || now;
-      if (!id && !sid) { send(res, 400, { error: 'id or sessionId required' }); return true; }
-      if (id && /^\d+$/.test(id)) {
-        const k = `term:${id}`;
-        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
-      }
-      if (sid && validSessionId(sid)) {
-        const k = `sid:${sid}`;
-        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
-      }
-      if (changed) { saveTermSeen(seenMap); overviewStale(); }
-      send(res, 200, { ok: true, seenAt: at });
-      return true;
-    }
+    if (await workspacePrefs.handle(p, url, req, res, body, send)) return true;
 
     if (p === '/api/overview') {
       const overview = await overviewSnapshot();

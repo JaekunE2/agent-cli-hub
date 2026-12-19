@@ -20,7 +20,7 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   inner.setAttribute('translate', 'no');
   inner.classList.add('notranslate');
   term.open(inner);
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1&t=${TOKEN}`);
+  const ws = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`));
   const m = { id: String(t.id), term, ws, host };
   const output = host.parentElement?.querySelector('.mini-output');
   const refresh = output ? () => {
@@ -837,7 +837,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const connect = (upgradeFromPoll = false) => {
     if (!current() || exited || (httpReady && !upgradeFromPoll)) return;
     clearTimeout(retryWsTimer);
-    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}&t=${TOKEN}`);
+    const socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}`));
     if (!upgradeFromPoll) ws = socket;
     if (!embedded && !upgradeFromPoll) xws = socket;
     const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
@@ -1157,7 +1157,7 @@ function viewTerm() {
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
     <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
-    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
   paintActiveTermStatus();
 
@@ -1168,6 +1168,10 @@ function viewTerm() {
   };
   $('#bar h2')?.addEventListener('dblclick', doRenameTerm);
   $('#bar').onclick = async (e) => {
+    if (e.target.closest('[data-session-share]')) {
+      window.openSessionShareDrawer?.(`term:${id}`);
+      return;
+    }
     const remote = e.target.closest('#btnRemoteReattach');
     if (remote) {
       remote.disabled = true;

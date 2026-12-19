@@ -324,7 +324,7 @@ function mountProjectTaskResult(drawer, project, task) {
         button.disabled = true;
         try {
           const item = await api(path, { requireOk: true });
-          if (host.isConnected) await openArtifact(null, item, `${path}&raw=1&t=${encodeURIComponent(TOKEN)}`);
+          if (host.isConnected) await openArtifact(null, item, hubAuthUrl(`${path}&raw=1`));
         } catch (error) { toast(error.message, 5000, 'danger'); }
         finally { button.disabled = false; }
       };
