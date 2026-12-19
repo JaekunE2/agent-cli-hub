@@ -879,7 +879,7 @@ const STATIC = {
   '/project-board.js': 'public/project-board.js', '/project-task-form.js': 'public/project-task-form.js', '/project-flow.js': 'public/project-flow.js',
   '/project-time-rows.js': 'public/project-time-rows.js', '/project-timeline.js': 'public/project-timeline.js',
   '/project-time-totals.js': 'public/project-time-totals.js',
-  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/automation-ui.js': 'public/automation-ui.js', '/compare-ui.js': 'public/compare-ui.js', '/backup-ui.js': 'public/backup-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
+  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/automation-ui.js': 'public/automation-ui.js', '/compare-ui.js': 'public/compare-ui.js', '/backup-ui.js': 'public/backup-ui.js', '/relay-ui.js': 'public/relay-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
   '/chbook-rows.js': 'public/chbook-rows.js',
@@ -998,6 +998,18 @@ function body(req) {
   });
 }
 const {isGuest}=require('./quick-gate');
+const RELAY_INTERNAL_SECRET = crypto.randomBytes(24).toString('hex');
+function isRelayReq(req) {
+  const addr = req.socket?.remoteAddress || '';
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(addr)) return false;
+  const supplied = String(req.headers?.['x-hub-relay-internal'] || '');
+  if (supplied.length !== RELAY_INTERNAL_SECRET.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(supplied, 'utf8'), Buffer.from(RELAY_INTERNAL_SECRET, 'utf8')); }
+  catch { return false; }
+}
+function relayRole(req) {
+  return req.headers?.['x-hub-relay-role'] === 'readonly' ? 'readonly' : 'full';
+}
 function hasValidSessionCookie(req) {
   const raw = req.headers?.cookie;
   if (!raw) return false;
@@ -1019,6 +1031,10 @@ function buildSessionCookieHeader(req) {
   return `hub_tok=${COOKIE_TOKEN}; HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
 }
 function authed(req, url) {
+  if (isRelayReq(req)) {
+    if (relayRole(req) === 'readonly' && !['GET', 'HEAD'].includes(req.method || 'GET')) return false;
+    return true;
+  }
   if(isGuest(req))return req.headers['x-token']==='quick-session'||url.searchParams.get('t')==='quick-session';
   const origin = req.headers.origin;
   if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return false;
@@ -1035,6 +1051,11 @@ const getAutomationRoutes = () => (hub._automationRoutes ||= require('./routes-a
 }));
 // Initialize automation routes after boot so session chain ticks run automatically.
 setTimeout(() => { try { getAutomationRoutes(); } catch (err) { logServerError('automation-init', err); } }, 3000).unref?.();
+hub.chbookRelay = require('./chbook-relay-client').createCHBookRelayClient({
+  hub, port: PORT, internalSecret: RELAY_INTERNAL_SECRET,
+});
+hub.chbookRelay.startIfEnabled();
+server.on('close', () => hub.chbookRelay?.stop?.());
 
 const hubEvents = require('./hub-events').createHubEvents();
 hub.publishEvent = hubEvents.publish;
@@ -1180,14 +1201,16 @@ async function handleRequest(req, res) {
     const useGzip = compressible && acceptsGzip(req);
     if (p === '/') {
       const bundled = rewriteIndexWithBundles(text, url.searchParams.get('v'));
-      const html = isGuest(req)
-        ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>')
-        : local
-          ? bundled.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
-          : bundled;
+      const html = isRelayReq(req)
+        ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.HUB_RELAY=true;window.LOCAL_TOKEN="relay-session"</script>')
+        : isGuest(req)
+          ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.LOCAL_TOKEN="quick-session"</script>')
+          : local
+            ? bundled.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
+            : bundled;
       const buf = Buffer.from(html);
       const htmlHeaders = { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', vary: 'Accept-Encoding' };
-      if (!isGuest(req) && local) htmlHeaders['set-cookie'] = buildSessionCookieHeader(req);
+      if (!isGuest(req) && !isRelayReq(req) && local) htmlHeaders['set-cookie'] = buildSessionCookieHeader(req);
       if (useGzip && buf.length >= GZIP_MIN_BYTES) {
         const gz = zlib.gzipSync(buf, { level: 4 });
         res.writeHead(200, { ...htmlHeaders, 'content-encoding': 'gzip', 'content-length': gz.length });
@@ -1242,7 +1265,7 @@ async function handleRequest(req, res) {
     const tok = lm[2];
     const origin = req.headers.origin;
     const originOk = !origin || origin === `http://${req.headers.host}` || origin === `https://${req.headers.host}`;
-    const tokOk = isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
+    const tokOk = isRelayReq(req) ? tok === 'relay-session' : isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
     if (!tokOk) return send(res, 401, { error: 'bad token' });
     if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(hub.ptyPort)) {
       return send(res, 403, { error: 'port not allowed' });
@@ -1414,6 +1437,13 @@ async function handleRequest(req, res) {
       });
       if (await hub._shareRoutes.handle(p, url, req, res)) return;
     }
+    if (p.startsWith('/api/relay/')) {
+      hub._relayRoutes ||= require('./routes-relay').createRelayRoutes({
+        hub, send, body, authed,
+        local: (r) => !isRelayReq(r) && require('./schedule-api-input').localAccess(r),
+      });
+      if (await hub._relayRoutes.handle(p, url, req, res)) return;
+    }
     if (p.startsWith('/api/system/backup/')) {
       hub._backupRoutes ||= require('./routes-backup').createBackupRoutes({
         hub, baseDir: __dirname, send, body, authed,
@@ -1454,7 +1484,7 @@ server.on('upgrade', (req, sock, head) => {
     const tok = lm[2];
     const origin = req.headers.origin;
     const originOk = !origin || origin === `http://${req.headers.host}` || origin === `https://${req.headers.host}`;
-    const tokOk = isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
+    const tokOk = isRelayReq(req) ? tok === 'relay-session' : isGuest(req) ? tok === 'quick-session' : (tok === TOKEN && originOk);
     if (!tokOk || !Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(hub.ptyPort)) {
       return sock.destroy();
     }
@@ -1483,7 +1513,7 @@ server.on('upgrade', (req, sock, head) => {
     return;
   }
   if (hookTransport.handleUpgrade(wss, req, sock, head, url, authed)) return;
-  if (url.pathname === '/ws/events' && isGuest(req)) {
+  if (url.pathname === '/ws/events' && (isGuest(req) || isRelayReq(req))) {
     return wss.handleUpgrade(req, sock, head, hubEvents.connectSocket);
   }
   if (scheduleTransport.handleUpgrade(req, sock, head, url, authed)) return;
@@ -1492,7 +1522,7 @@ server.on('upgrade', (req, sock, head) => {
   wss.handleUpgrade(req, sock, head, (ws) => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
-    ws.readOnlyTermViewer = url.searchParams.get('preview') === '1';
+    ws.readOnlyTermViewer = url.searchParams.get('preview') === '1' || (isRelayReq(req) && relayRole(req) === 'readonly');
     ws.hiddenTermViewer = url.searchParams.get('hidden') === '1';
     ws.on('error', () => t.clients.delete(ws));
     ws.on('close', () => t.clients.delete(ws));

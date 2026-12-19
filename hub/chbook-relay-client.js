@@ -1,0 +1,382 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const WebSocket = require('ws');
+
+const DEFAULT_RELAY_URL = 'https://web--chbook--2h22nb99gs2g.code.run';
+const MAX_DEVICES = 2;
+
+function normalizeRelayBase(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  const u = new URL(s);
+  const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+  if (u.protocol !== 'https:' && !(isLocal && u.protocol === 'http:')) {
+    throw new Error('릴레이 주소는 https:// (또는 로컬 테스트용 http://127.0.0.1)여야 합니다.');
+  }
+  return u.origin + u.pathname.replace(/\/+$/, '');
+}
+
+function wsUrlFor(base) {
+  const u = new URL(base);
+  const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${u.host}${u.pathname.replace(/\/+$/, '')}/hub-relay/tunnel`;
+}
+
+function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetcher = fetch }) {
+  const cfgPath = configFile || path.join(os.homedir(), '.agent-cli-hub', 'chbook-relay.json');
+  let tunnelWs = null;
+  let reconnectTimer = null;
+  let pingTimer = null;
+  let connected = false;
+  let stopping = false;
+  let retries = 0;
+  let lastError = '';
+  const localSockets = new Map();
+
+  function loadCfg() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {}
+    return { enabled: false, relayUrl: '', secret: '' };
+  }
+
+  function saveCfg(cfg) {
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    const tmp = `${cfgPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, cfgPath);
+  }
+
+  function ensureCfg(patch = null) {
+    const cur = loadCfg();
+    const chCfg = hub?.chbook?.getConfig?.() || {};
+    const hubId = String(cur.hubId || chCfg.hubId || '').trim();
+    const next = {
+      enabled: typeof patch?.enabled === 'boolean' ? patch.enabled : Boolean(cur.enabled),
+      relayUrl: patch?.relayUrl !== undefined && String(patch.relayUrl).trim()
+        ? normalizeRelayBase(patch.relayUrl)
+        : (cur.relayUrl || normalizeRelayBase(chCfg.url || DEFAULT_RELAY_URL)),
+      secret: cur.secret && String(cur.secret).length >= 32 ? cur.secret : crypto.randomBytes(32).toString('hex'),
+      hubId,
+    };
+    if (patch || !fs.existsSync(cfgPath)) saveCfg(next);
+    return next;
+  }
+
+  async function resolveHubId() {
+    const cur = ensureCfg();
+    if (cur.hubId && /^chb-[a-z0-9-]{4,32}$/i.test(cur.hubId)) return cur.hubId;
+    if (hub?.chbook?.ensureIssued) {
+      const issued = await hub.chbook.ensureIssued({ syncRemote: false });
+      const id = String(issued?.hubId || '').trim();
+      if (id) {
+        const next = { ...cur, hubId: id };
+        saveCfg(next);
+        return id;
+      }
+    }
+    const fallback = `chb-${crypto.randomBytes(2).toString('hex')}-${crypto.randomBytes(2).toString('hex')}`;
+    saveCfg({ ...cur, hubId: fallback });
+    return fallback;
+  }
+
+  function sendJson(obj) {
+    if (tunnelWs && tunnelWs.readyState === WebSocket.OPEN) {
+      tunnelWs.send(JSON.stringify(obj));
+    }
+  }
+
+  function cleanupLocalSockets() {
+    for (const entry of localSockets.values()) {
+      try { (entry.ws || entry).close(); } catch {}
+    }
+    localSockets.clear();
+  }
+
+  function handleHttpReq(msg) {
+    const reqId = String(msg.reqId || '');
+    const method = String(msg.method || 'GET');
+    const reqPath = String(msg.path || '/');
+    const role = msg.role === 'readonly' ? 'readonly' : 'full';
+    const bodyBuf = msg.body ? Buffer.from(String(msg.body), 'base64') : Buffer.alloc(0);
+    const headers = { ...(msg.headers || {}) };
+    delete headers.host;
+    delete headers.cookie;
+    delete headers.connection;
+    headers.host = `127.0.0.1:${port}`;
+    headers['x-hub-relay-internal'] = internalSecret;
+    headers['x-hub-relay-role'] = role;
+    if (bodyBuf.length) headers['content-length'] = String(bodyBuf.length);
+
+    const up = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 25_000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const outHeaders = {};
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (['connection', 'transfer-encoding', 'set-cookie'].includes(k.toLowerCase())) continue;
+          if (v !== undefined) outHeaders[k] = v;
+        }
+        sendJson({
+          type: 'http_res',
+          reqId,
+          status: res.statusCode || 200,
+          headers: outHeaders,
+          body: Buffer.concat(chunks).toString('base64'),
+        });
+      });
+    });
+    up.on('error', (err) => {
+      sendJson({
+        type: 'http_res',
+        reqId,
+        status: 502,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+        body: Buffer.from(JSON.stringify({ error: err.message })).toString('base64'),
+      });
+    });
+    if (bodyBuf.length) up.write(bodyBuf);
+    up.end();
+  }
+
+  function handleWsOpen(msg) {
+    const sockId = String(msg.sockId || '');
+    const targetPath = String(msg.path || '/');
+    const role = msg.role === 'readonly' ? 'readonly' : 'full';
+    const localWs = new WebSocket(`ws://127.0.0.1:${port}${targetPath}`, {
+      headers: {
+        'x-hub-relay-internal': internalSecret,
+        'x-hub-relay-role': role,
+      },
+    });
+    const entry = { ws: localWs, queue: [] };
+    localSockets.set(sockId, entry);
+    localWs.on('open', () => {
+      for (const frame of entry.queue) {
+        if (localWs.readyState === WebSocket.OPEN) localWs.send(frame);
+      }
+      entry.queue.length = 0;
+    });
+    localWs.on('message', (data, isBinary) => {
+      sendJson({
+        type: 'ws_msg',
+        sockId,
+        binary: isBinary,
+        data: isBinary ? Buffer.from(data).toString('base64') : String(data),
+      });
+    });
+    localWs.on('close', () => {
+      if (localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
+    });
+    localWs.on('error', () => {
+      if (localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
+    });
+  }
+
+  async function registerRemote(cfg) {
+    const hubId = cfg.hubId || await resolveHubId();
+    const res = await fetcher(`${cfg.relayUrl}/api/relay/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hubId, secret: cfg.secret }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `릴레이 등록 실패 (HTTP ${res.status})`);
+    return { ...data, hubId };
+  }
+
+  function clearTimers() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    if (stopping || !loadCfg().enabled) return;
+    const delay = Math.min(15_000, 1500 * (2 ** Math.min(retries++, 4)));
+    reconnectTimer = setTimeout(() => { void connect(); }, delay);
+    reconnectTimer.unref?.();
+  }
+
+  async function connect() {
+    if (stopping) return;
+    const cfg = ensureCfg();
+    if (!cfg.enabled) return;
+    if (tunnelWs && (tunnelWs.readyState === WebSocket.OPEN || tunnelWs.readyState === WebSocket.CONNECTING)) return;
+
+    try {
+      const hubId = cfg.hubId || await resolveHubId();
+      const fullCfg = { ...cfg, hubId };
+      await registerRemote(fullCfg);
+      const ws = new WebSocket(wsUrlFor(fullCfg.relayUrl));
+      tunnelWs = ws;
+
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'auth', hubId, secret: fullCfg.secret }));
+      });
+      ws.on('message', (raw) => {
+        let msg;
+        try { msg = JSON.parse(String(raw)); } catch { return; }
+        if (msg.type === 'auth_ok') {
+          connected = true;
+          retries = 0;
+          lastError = '';
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) { try { ws.ping(); } catch {} }
+          }, 20_000);
+          pingTimer.unref?.();
+        } else if (msg.type === 'auth_err') {
+          lastError = msg.error || '릴레이 인증 실패';
+          ws.close();
+        } else if (msg.type === 'http_req') {
+          handleHttpReq(msg);
+        } else if (msg.type === 'ws_open') {
+          handleWsOpen(msg);
+        } else if (msg.type === 'ws_msg') {
+          const entry = localSockets.get(String(msg.sockId || ''));
+          if (entry) {
+            const payload = msg.binary ? Buffer.from(String(msg.data || ''), 'base64') : String(msg.data || '');
+            if (entry.ws.readyState === WebSocket.OPEN) entry.ws.send(payload);
+            else if (entry.ws.readyState === WebSocket.CONNECTING && entry.queue.length < 64) entry.queue.push(payload);
+          }
+        } else if (msg.type === 'ws_close') {
+          const sockId = String(msg.sockId || '');
+          const entry = localSockets.get(sockId);
+          if (entry) { localSockets.delete(sockId); try { entry.ws.close(); } catch {} }
+        }
+      });
+      ws.on('close', () => {
+        connected = false;
+        cleanupLocalSockets();
+        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+        if (tunnelWs === ws) tunnelWs = null;
+        scheduleReconnect();
+      });
+      ws.on('error', (err) => {
+        lastError = err?.message || '릴레이 연결 오류';
+      });
+    } catch (err) {
+      lastError = err?.message || '릴레이 연결 실패';
+      scheduleReconnect();
+    }
+  }
+
+  function disconnect() {
+    clearTimers();
+    connected = false;
+    cleanupLocalSockets();
+    if (tunnelWs) {
+      const ws = tunnelWs;
+      tunnelWs = null;
+      try { ws.close(); } catch {}
+    }
+  }
+
+  async function toggle({ enabled, relayUrl } = {}) {
+    const patch = { enabled: Boolean(enabled) };
+    if (relayUrl !== undefined && String(relayUrl).trim()) patch.relayUrl = String(relayUrl).trim();
+    const cfg = ensureCfg(patch);
+    if (!cfg.hubId) cfg.hubId = await resolveHubId();
+    if (cfg.enabled) {
+      lastError = '';
+      disconnect();
+      await connect();
+    } else {
+      disconnect();
+      lastError = '';
+    }
+    return status();
+  }
+
+  async function status() {
+    const cfg = ensureCfg();
+    const hubId = cfg.hubId || await resolveHubId();
+    const fixedUrl = `${cfg.relayUrl}/h/${encodeURIComponent(hubId)}/`;
+    let remote = { online: connected, maxDevices: MAX_DEVICES, devices: [], pendingPair: null };
+    try {
+      const res = await fetcher(`${cfg.relayUrl}/api/relay/status/${encodeURIComponent(hubId)}`, {
+        headers: { 'X-Relay-Secret': cfg.secret },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        remote = {
+          online: Boolean(d.online),
+          maxDevices: Number(d.maxDevices || MAX_DEVICES),
+          devices: Array.isArray(d.devices) ? d.devices : [],
+          pendingPair: d.pendingPair || null,
+        };
+      }
+    } catch {}
+    return {
+      ok: true,
+      enabled: cfg.enabled,
+      connected: connected || remote.online,
+      hubId,
+      relayUrl: cfg.relayUrl,
+      fixedUrl,
+      maxDevices: remote.maxDevices,
+      devices: remote.devices,
+      pendingPair: remote.pendingPair,
+      lastError,
+    };
+  }
+
+  async function createPairCode({ label = '외부 기기', role = 'full' } = {}) {
+    const cfg = ensureCfg();
+    const hubId = cfg.hubId || await resolveHubId();
+    await registerRemote({ ...cfg, hubId });
+    const res = await fetcher(`${cfg.relayUrl}/api/relay/pair-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': cfg.secret },
+      body: JSON.stringify({ hubId, label: String(label || '외부 기기').slice(0, 40), role: role === 'readonly' ? 'readonly' : 'full' }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw Object.assign(new Error(data.error || `페어링 코드 발급 실패 (HTTP ${res.status})`), { status: res.status });
+    }
+    const pairUrl = `${cfg.relayUrl}${data.pairPath}`;
+    let qrDataUrl = '';
+    try {
+      const QRCode = require('qrcode');
+      qrDataUrl = await QRCode.toDataURL(pairUrl, { width: 220, margin: 1 });
+    } catch {}
+    return { ok: true, ...data, pairUrl, qrDataUrl };
+  }
+
+  async function revokeDevice(deviceId) {
+    const cfg = ensureCfg();
+    const hubId = cfg.hubId || await resolveHubId();
+    const res = await fetcher(`${cfg.relayUrl}/api/relay/devices/${encodeURIComponent(hubId)}/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Relay-Secret': cfg.secret },
+      signal: AbortSignal.timeout(8_000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `기기 추방 실패 (HTTP ${res.status})`);
+    return data;
+  }
+
+  function startIfEnabled() {
+    const cfg = loadCfg();
+    if (cfg.enabled) {
+      setTimeout(() => { void connect(); }, 2500).unref?.();
+    }
+  }
+
+  function stop() {
+    stopping = true;
+    disconnect();
+  }
+
+  return { status, toggle, createPairCode, revokeDevice, connect, disconnect, startIfEnabled, stop, isConnected: () => connected };
+}
+
+module.exports = { createCHBookRelayClient, normalizeRelayBase, wsUrlFor };
