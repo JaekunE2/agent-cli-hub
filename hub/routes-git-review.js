@@ -215,7 +215,12 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
         const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
         if (!cwd || !fs.existsSync(cwd)) { send(res, 400, { ok: false, error: '작업 폴더를 찾을 수 없습니다.' }); return true; }
         const ci = await inspectCi(cwd);
-        send(res, 200, { ok: true, ...ci });
+        send(res, 200, {
+          ok: true,
+          ...ci,
+          canWatch: Boolean(hub?.sessionCiWatch),
+          watch: hub?.sessionCiWatch?.view?.(cwd) || null,
+        });
         return true;
       }
       if (p === '/api/git/pr/draft' && req.method === 'GET') {
@@ -251,6 +256,22 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
         if (p === '/api/git/checkpoint/restore') { send(res, 200, await gitCheckpoints.restoreCheckpoint(cwd, b.checkpointId)); return true; }
         if (p === '/api/git/worktree/remove') { send(res, 200, await gitCheckpoints.removeWorktree(cwd, b.path, { force: !!b.force, ...collectWorktreeCtx() })); return true; }
         if (p === '/api/git/worktree/prune-safe') { send(res, 200, await gitCheckpoints.pruneSafeWorktrees(cwd, { ...collectWorktreeCtx(), paths: b.paths })); return true; }
+        if (p === '/api/git/ci/watch') {
+          if (!local(req)) { send(res, 403, { ok: false, error: 'CI 감시 설정은 로컬 PC에서 변경하세요.' }); return true; }
+          if (!hub?.sessionCiWatch) { send(res, 503, { ok: false, error: 'CI 자동 감시 기능을 사용할 수 없습니다.' }); return true; }
+          try {
+            const watch = await hub.sessionCiWatch.configure({
+              cwd,
+              termId: String(b.termId || ''),
+              commit: String(b.commit || ''),
+              enabled: !!b.enabled,
+            });
+            send(res, 200, { ok: true, watch });
+          } catch (err) {
+            send(res, err.status || 400, { ok: false, error: err.message || String(err) });
+          }
+          return true;
+        }
         if (p === '/api/git/pr/create') {
           if (!local(req)) { send(res, 403, { error: 'PR 생성은 로컬 PC에서 실행하세요.' }); return true; }
           const root = await gitCheckpoints.resolveRepoRoot(cwd);

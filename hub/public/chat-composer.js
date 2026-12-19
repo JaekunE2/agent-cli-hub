@@ -1375,9 +1375,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     </div>
     <div class="chat-queue-host" data-chat-pipeline-queue hidden></div>
     <div class="chat-quick-bar" data-chat-quick-bar aria-label="빠른 명령 칩"></div>
+    <div class="ums" data-chat-mic-status role="status" hidden style="padding:2px 8px;font-size:11.5px"></div>
     <div class="chat-reply-in">
       <label class="ghost icon-btn btn-sm filebtn" title="파일 · 폴더 · 이미지 첨부 (드래그&드롭 / 붙여넣기)">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
       <textarea rows="1" data-chat-prompt aria-label="대화 프롬프트" placeholder="메시지 입력"></textarea>
+      <button type="button" class="ghost icon-btn btn-sm" data-chat-mic hidden aria-label="음성 입력 시작" aria-pressed="false" title="음성 입력 (STT)">🎙</button>
       <button type="button" class="primary chat-send-btn" aria-label="대화 전송" title="대화 전송 (Enter)">${ICO.send || '✈'}</button>
     </div>
   </div>`;
@@ -1398,6 +1400,97 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const localStatus = $('[data-local-choice-status]', barHost);
   let localServers = [], localRequest = 0;
   const repIn = $('textarea', barHost);
+  (() => {
+    const micBtn = $('[data-chat-mic]', barHost);
+    const micStatus = $('[data-chat-mic-status]', barHost);
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!micBtn || !micStatus || !SR) return;
+    micBtn.hidden = false;
+    let rec = null;
+    let listening = false;
+    const resetUi = () => {
+      listening = false;
+      rec = null;
+      micBtn.setAttribute('aria-pressed', 'false');
+      micBtn.setAttribute('aria-label', '음성 입력 시작');
+      micBtn.classList.remove('primary');
+      micBtn.classList.add('ghost');
+      micStatus.hidden = true;
+      micStatus.textContent = '';
+    };
+    const onEsc = (e) => { if (e.key === 'Escape' && listening && rec) { try { rec.abort(); } catch {} } };
+    document.addEventListener('keydown', onEsc);
+    const stopIfDetached = () => {
+      if (!barHost.isConnected) {
+        document.removeEventListener('keydown', onEsc);
+        if (rec) try { rec.abort(); } catch {}
+        return true;
+      }
+      return false;
+    };
+    micBtn.addEventListener('click', () => {
+      if (stopIfDetached()) return;
+      if (listening && rec) {
+        try { rec.stop(); } catch {}
+        return;
+      }
+      try {
+        rec = new SR();
+        rec.lang = typeof uiLocale === 'function' ? uiLocale() : 'ko-KR';
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.onstart = () => {
+          listening = true;
+          micBtn.setAttribute('aria-pressed', 'true');
+          micBtn.setAttribute('aria-label', '음성 입력 중지');
+          micBtn.classList.remove('ghost');
+          micBtn.classList.add('primary');
+          micStatus.hidden = false;
+          micStatus.textContent = '음성 듣는 중… (Esc로 취소)';
+        };
+        rec.onresult = (ev) => {
+          if (stopIfDetached()) return;
+          let interim = '';
+          let finalTxt = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const chunk = ev.results[i]?.[0]?.transcript || '';
+            if (ev.results[i].isFinal) finalTxt += chunk;
+            else interim += chunk;
+          }
+          if (interim) {
+            micStatus.hidden = false;
+            micStatus.textContent = `인식 중: ${interim}`;
+          }
+          if (finalTxt.trim()) {
+            const cur = repIn.value;
+            const sep = cur && !/\s$/.test(cur) ? ' ' : '';
+            const pos = typeof repIn.selectionStart === 'number' ? repIn.selectionStart : cur.length;
+            const end = typeof repIn.selectionEnd === 'number' ? repIn.selectionEnd : pos;
+            const before = cur.slice(0, pos);
+            const after = cur.slice(end);
+            const insertSep = before && !/\s$/.test(before) ? ' ' : '';
+            const insert = insertSep + finalTxt.trim();
+            repIn.value = pos === cur.length && end === cur.length ? cur + sep + finalTxt.trim() : before + insert + after;
+            const nextPos = (before + insert).length;
+            try { repIn.setSelectionRange(nextPos, nextPos); } catch {}
+            repIn.dispatchEvent(new Event('input', { bubbles: true }));
+            repIn.focus();
+          }
+        };
+        rec.onerror = (ev) => {
+          const code = ev?.error || '';
+          if (code === 'not-allowed' || code === 'service-not-allowed') toast('마이크 권한이 필요합니다.', 4000, 'danger');
+          else if (code === 'audio-capture') toast('사용 가능한 마이크를 찾을 수 없습니다.', 4000, 'danger');
+          resetUi();
+        };
+        rec.onend = () => resetUi();
+        rec.start();
+      } catch (err) {
+        resetUi();
+        toast(err?.message || '음성 입력을 시작할 수 없습니다.', 3500, 'danger');
+      }
+    });
+  })();
   const quickBarEl = $('[data-chat-quick-bar]', barHost);
   if (quickBarEl && !compact) {
     const QUICK_KEY = 'ach.quickPrompts.v1';

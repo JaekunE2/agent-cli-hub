@@ -84,8 +84,48 @@
         st.textContent = result.reason || labels[result.state] || '상태 확인 필요';
         if (result.pull) {
           const area = $('section', d);
+          const tid = currentTermId();
           area.innerHTML = `<p><a href="${esc(result.pull.url)}" target="_blank" rel="noopener noreferrer">${result.pull.url.includes('/-/merge_requests/') ? 'MR' : 'PR'} #${esc(result.pull.number)}</a> · <code title="${esc(result.pull.commit)}">${esc(result.pull.commit.slice(0, 8))}</code> <span class="badge">${esc(result.pull.state || '')}</span></p>
-            <ul>${(result.checks || []).map((c) => `<li>${esc(c.name)} · ${esc(labels[c.status] || c.status)}</li>`).join('') || '<li class="ums">보고된 검사 없음</li>'}</ul>`;
+            <ul>${(result.checks || []).map((c) => `<li>${esc(c.name)} · ${esc(labels[c.status] || c.status)}</li>`).join('') || '<li class="ums">보고된 검사 없음</li>'}</ul>
+            <p role="status" data-gci-watch-state class="ums"></p>
+            ${result.canWatch && tid ? '<button type="button" class="btn-sm" data-gci-watch hidden></button>' : ''}`;
+          const watchState = $('[data-gci-watch-state]', area);
+          const watchBtn = $('[data-gci-watch]', area);
+          const watchLabels = {
+            watching: 'CI 실패 감시 중 (실패 시 현재 세션에 1회 수정 요청)',
+            passed: 'CI 통과',
+            sent: '수정 요청 전송됨',
+            uncertain: '수정 요청 상태 확인 필요',
+            error: '수정 요청 전송 실패',
+            stale: 'PR 또는 커밋이 변경됨',
+            cancelled: '감시 해제됨',
+          };
+          let watch = result.watch || null;
+          const paintWatch = () => {
+            if (watchState) watchState.textContent = watch ? (watchLabels[watch.state] || '') : '';
+            if (!watchBtn) return;
+            const show = watch?.state === 'watching' || (result.pull.state === 'OPEN' && ['pending', 'failed', 'no-checks', 'uncertain'].includes(result.state));
+            watchBtn.hidden = !show;
+            watchBtn.textContent = watch?.state === 'watching' ? '자동 감시 끄기' : '이 커밋의 CI 실패 시 1회 자동 수정 요청';
+          };
+          paintWatch();
+          if (watchBtn) {
+            watchBtn.onclick = async () => {
+              watchBtn.disabled = true;
+              try {
+                const res = await api('/api/git/ci/watch', {
+                  method: 'POST', requireOk: true,
+                  body: { ...bodyBase(), termId: tid, commit: result.pull.commit, enabled: watch?.state !== 'watching' },
+                });
+                watch = res.watch || null;
+                paintWatch();
+              } catch (err) {
+                if (watchState) watchState.textContent = err.message || '감시 설정 실패';
+              } finally {
+                watchBtn.disabled = false;
+              }
+            };
+          }
         }
       } catch (err) {
         if (d.isConnected) st.textContent = err.message || 'CI 상태를 확인할 수 없습니다.';

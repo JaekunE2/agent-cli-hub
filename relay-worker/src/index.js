@@ -1,4 +1,6 @@
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_SUGGESTION_BYTES = 32 * 1024;
+const MAX_SUGGESTIONS = 20;
 const MIN_TTL_MS = 60_000;
 const MAX_TTL_MS = 24 * 3600_000;
 const DEFAULT_TTL_MS = 3600_000;
@@ -84,6 +86,17 @@ pre{background:#0b0d13;border:1px solid var(--line);border-radius:8px;padding:10
   </header>
   <main id="msgs"></main>
   <div id="diffHost"></div>
+  <details class="diff" id="suggestBox" hidden>
+    <summary>호스트에게 제안 보내기 (E2EE)</summary>
+    <form id="suggestForm" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+      <input id="sugAuthor" placeholder="닉네임 (선택)" maxlength="40" style="padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:#0b0d13;color:var(--tx)">
+      <textarea id="sugText" rows="3" maxlength="2000" required placeholder="검토 코멘트나 다음 프롬프트 제안… (호스트 승인 후에만 실행됩니다)" style="padding:7px 10px;border-radius:6px;border:1px solid var(--line);background:#0b0d13;color:var(--tx);resize:vertical"></textarea>
+      <div style="display:flex;gap:8px;align-items:center;justify-content:space-between">
+        <span id="sugStatus" style="font-size:12px;color:var(--sub)"></span>
+        <button type="submit" id="sugSend" class="badge ok" style="cursor:pointer;padding:6px 12px">암호화 제안 전송</button>
+      </div>
+    </form>
+  </details>
 </div>
 <script>
 (() => {
@@ -111,6 +124,44 @@ pre{background:#0b0d13;border:1px solid var(--line);border-radius:8px;padding:10
   }
 
   let cryptoKey = null;
+  const toB64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  };
+  const sugBox = document.getElementById('suggestBox');
+  const sugForm = document.getElementById('suggestForm');
+  const sugStatus = document.getElementById('sugStatus');
+  if (sugForm) {
+    sugForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!cryptoKey) return;
+      const sendBtn = document.getElementById('sugSend');
+      const author = (document.getElementById('sugAuthor').value || '').trim();
+      const text = (document.getElementById('sugText').value || '').trim();
+      if (!text) return;
+      sendBtn.disabled = true;
+      sugStatus.textContent = '암호화 전송 중…';
+      try {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const pt = new TextEncoder().encode(JSON.stringify({ author, text, at: Date.now() }));
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, pt);
+        const r = await fetch('/api/rooms/' + encodeURIComponent(roomId) + '/suggest', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ iv: toB64(iv), ciphertext: toB64(ct) }),
+        });
+        if (!r.ok) throw new Error('전송 실패 (HTTP ' + r.status + ')');
+        document.getElementById('sugText').value = '';
+        sugStatus.textContent = '제안을 보냈습니다. 호스트 승인 후 반영됩니다.';
+      } catch (err) {
+        sugStatus.textContent = err.message || '제안 전송 실패';
+      } finally {
+        sendBtn.disabled = false;
+      }
+    };
+  }
   const render = (data) => {
     titleEl.textContent = data.title || '공유된 세션';
     infoEl.textContent = (data.agent ? data.agent.toUpperCase() + ' · ' : '') + '메시지 ' + (data.messages?.length || 0) + '개';
@@ -181,6 +232,7 @@ pre{background:#0b0d13;border:1px solid var(--line);border-radius:8px;padding:10
       }
       const d = await r.json();
       if (d.latest) await applyFrame(d.latest);
+      if (sugBox) sugBox.hidden = false;
       setStatus('LIVE · E2EE', 'ok');
     } catch {
       setStatus('연결 오류', 'err');
@@ -274,6 +326,19 @@ export class ShareRoom {
       return json({ ok: true, seq: frame.seq, viewers: this.sockets.size });
     }
 
+    const delSug = /^\/suggestions\/([a-zA-Z0-9_-]{4,40})$/.exec(url.pathname);
+    if (request.method === 'DELETE' && delSug) {
+      const token = extractBearer(request);
+      if (!token || !timingSafeEq(await sha256Hex(token), meta.writeTokenHash)) {
+        return json({ error: 'unauthorized' }, 401);
+      }
+      const sugId = delSug[1];
+      const list = (await this.state.storage.get('suggestions')) || [];
+      const next = list.filter((x) => x.id !== sugId);
+      await this.state.storage.put('suggestions', next);
+      return json({ ok: true, deleted: next.length !== list.length });
+    }
+
     if (request.method === 'DELETE') {
       const token = extractBearer(request);
       if (!token || !timingSafeEq(await sha256Hex(token), meta.writeTokenHash)) {
@@ -287,6 +352,34 @@ export class ShareRoom {
       await this.state.storage.deleteAll();
       await this.state.storage.deleteAlarm?.();
       return json({ ok: true, revoked: true });
+    }
+
+    if (request.method === 'POST' && url.pathname.endsWith('/suggest')) {
+      const rawText = await request.text();
+      if (new TextEncoder().encode(rawText).byteLength > MAX_SUGGESTION_BYTES) {
+        return json({ error: 'suggestion too large' }, 413);
+      }
+      let body;
+      try { body = JSON.parse(rawText); } catch { return json({ error: 'invalid json' }, 400); }
+      if (typeof body?.iv !== 'string' || typeof body?.ciphertext !== 'string') {
+        return json({ error: 'missing iv or ciphertext' }, 400);
+      }
+      const list = (await this.state.storage.get('suggestions')) || [];
+      if (list.length >= MAX_SUGGESTIONS) return json({ error: 'suggestion queue full' }, 429);
+      const item = { id: randomHex(6), iv: body.iv, ciphertext: body.ciphertext, createdAt: Date.now() };
+      list.push(item);
+      await this.state.storage.put('suggestions', list);
+      await this.broadcast({ type: 'suggestion', id: item.id, createdAt: item.createdAt });
+      return json({ ok: true, id: item.id }, 201);
+    }
+
+    if (request.method === 'GET' && url.pathname.endsWith('/suggestions')) {
+      const token = extractBearer(request);
+      if (!token || !timingSafeEq(await sha256Hex(token), meta.writeTokenHash)) {
+        return json({ error: 'unauthorized' }, 401);
+      }
+      const suggestions = (await this.state.storage.get('suggestions')) || [];
+      return json({ ok: true, suggestions });
     }
 
     if (request.method === 'GET' && url.pathname.endsWith('/latest')) {
@@ -344,7 +437,7 @@ export async function handleWorkerRequest(request, env) {
     return json({ ok: true, roomId, writeToken, expiresAt });
   }
 
-  const roomApi = /^\/api\/rooms\/([a-zA-Z0-9_-]{8,64})(\/push|\/latest|\/ws)?$/.exec(p);
+  const roomApi = /^\/api\/rooms\/([a-zA-Z0-9_-]{8,64})(\/push|\/latest|\/ws|\/suggest|\/suggestions(?:\/[a-zA-Z0-9_-]{4,40})?)?$/.exec(p);
   if (roomApi) {
     const [, roomId, suffix = ''] = roomApi;
     const stub = env.SHARE_ROOMS.get(env.SHARE_ROOMS.idFromName(roomId));

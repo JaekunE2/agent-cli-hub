@@ -176,12 +176,56 @@ function createSessionRelayManager({ store, fetcher = fetch, pollMs = 3000 } = {
     active.clear();
   }
 
+  async function fetchSuggestions(shareId) {
+    const ctx = active.get(shareId);
+    if (!ctx || ctx.stopping) throw new Error('활성 E2EE 릴레이 공유를 찾을 수 없습니다.');
+    const res = await fetcher(`${ctx.relayUrl}/api/rooms/${encodeURIComponent(ctx.roomId)}/suggestions`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${ctx.writeToken}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) throw new Error(`제안 조회 실패 (HTTP ${res.status})`);
+    const data = await res.json();
+    const rows = Array.isArray(data?.suggestions) ? data.suggestions : [];
+    const { redactSecrets } = require('./ai-delegation');
+    const out = [];
+    for (const row of rows) {
+      try {
+        const pt = decryptPayload({ iv: row.iv, ciphertext: row.ciphertext }, ctx.keyBuf);
+        const text = redactSecrets(String(pt?.text || '').slice(0, 2000)).trim();
+        if (!text) continue;
+        out.push({
+          id: String(row.id || ''),
+          author: String(pt?.author || '뷰어').slice(0, 40),
+          text,
+          at: Number(pt?.at || row.createdAt || Date.now()),
+        });
+      } catch {}
+    }
+    return out;
+  }
+
+  async function dismissSuggestion(shareId, sugId) {
+    const ctx = active.get(shareId);
+    if (!ctx || ctx.stopping) throw new Error('활성 E2EE 릴레이 공유를 찾을 수 없습니다.');
+    if (!/^[a-zA-Z0-9_-]{4,40}$/.test(String(sugId || ''))) throw new Error('잘못된 제안 ID입니다.');
+    const res = await fetcher(`${ctx.relayUrl}/api/rooms/${encodeURIComponent(ctx.roomId)}/suggestions/${encodeURIComponent(sugId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${ctx.writeToken}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) throw new Error(`제안 삭제 실패 (HTTP ${res.status})`);
+    return { ok: true, id: sugId };
+  }
+
   return {
     startLiveRelay,
     pushOne,
     stopLiveRelay,
     stopAll,
     publicRecord,
+    fetchSuggestions,
+    dismissSuggestion,
     isActive: (id) => active.has(id),
   };
 }

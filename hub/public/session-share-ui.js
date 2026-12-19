@@ -120,16 +120,20 @@
           </div>
         </div>`).join('') || '<div class="ums">발행된 Gist 없음</div>';
 
-        relayListEl.innerHTML = relays.map((r) => `<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)">
-          <div style="min-width:0;flex:1">
-            <div><span class="badge ${r.active ? 'ok' : 'warn'}">${r.active ? 'LIVE · E2EE' : '만료됨'}</span> <span class="ums">seq ${r.seq || 0} · 만료 ${esc(fmtTime(r.expiresAt))}</span></div>
-            <div class="ums" style="word-break:break-all">${esc(r.viewUrl || '')}</div>
+        relayListEl.innerHTML = relays.map((r) => `<div style="padding:6px 0;border-top:1px solid var(--line)">
+          <div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
+            <div style="min-width:0;flex:1">
+              <div><span class="badge ${r.active ? 'ok' : 'warn'}">${r.active ? 'LIVE · E2EE' : '만료됨'}</span> <span class="ums">seq ${r.seq || 0} · 만료 ${esc(fmtTime(r.expiresAt))}</span></div>
+              <div class="ums" style="word-break:break-all">${esc(r.viewUrl || '')}</div>
+            </div>
+            <div class="row" style="gap:4px">
+              <button type="button" class="btn-sm ghost" data-sh-copy="${esc(r.viewUrl || '')}">링크 복사</button>
+              ${r.active ? `<button type="button" class="btn-sm" data-sh-relay-sugs="${esc(r.id)}">제안 확인</button>` : ''}
+              ${r.active ? `<button type="button" class="btn-sm" data-sh-relay-push="${esc(r.id)}">즉시 푸시</button>` : ''}
+              <button type="button" class="btn-sm danger ghost" data-sh-relay-stop="${esc(r.id)}">중지·파기</button>
+            </div>
           </div>
-          <div class="row" style="gap:4px">
-            <button type="button" class="btn-sm ghost" data-sh-copy="${esc(r.viewUrl || '')}">링크 복사</button>
-            ${r.active ? `<button type="button" class="btn-sm" data-sh-relay-push="${esc(r.id)}">즉시 푸시</button>` : ''}
-            <button type="button" class="btn-sm danger ghost" data-sh-relay-stop="${esc(r.id)}">중지·파기</button>
-          </div>
+          <div data-sh-sug-host="${esc(r.id)}" style="margin-top:6px"></div>
         </div>`).join('') || '<div class="ums">활성 E2EE 릴레이 공유 없음</div>';
       } catch (err) {
         statusEl.textContent = err.message || '공유 정보를 불러오지 못했습니다.';
@@ -212,6 +216,38 @@
           statusEl.textContent = 'E2EE 실시간 공유가 시작되었습니다.';
           if (res.share?.viewUrl) copyText(res.share.viewUrl, 'E2EE 공유 링크가 복사되었습니다.');
           return loadAll();
+        }
+        if (btn.hasAttribute('data-sh-relay-sugs')) {
+          const shareId = btn.dataset.shRelaySugs;
+          const sugHost = root.querySelector(`[data-sh-sug-host="${shareId}"]`);
+          btn.disabled = true;
+          const res = await api(`/api/share/relay/suggestions?id=${encodeURIComponent(shareId)}`, { requireOk: true });
+          const list = res.suggestions || [];
+          if (sugHost) {
+            sugHost.innerHTML = list.length ? list.map((s) => `<div class="pg-card" style="padding:8px 10px;margin-top:4px;display:flex;flex-direction:column;gap:6px">
+              <div class="ums"><strong>${esc(s.author || '뷰어')}</strong> · ${esc(fmtTime(s.at))}</div>
+              <div style="white-space:pre-wrap;word-break:break-word;font-size:13px">${esc(s.text)}</div>
+              <div class="row" style="gap:6px;justify-content:flex-end">
+                <button type="button" class="btn-sm primary" data-sh-sug-ok="${esc(s.id)}" data-sh-sug-share="${esc(shareId)}" data-sh-sug-author="${esc(s.author || '뷰어')}" data-sh-sug-text="${esc(s.text)}">승인 후 전송</button>
+                <button type="button" class="btn-sm ghost danger" data-sh-sug-no="${esc(s.id)}" data-sh-sug-share="${esc(shareId)}">거절</button>
+              </div>
+            </div>`).join('') : '<div class="ums">대기 중인 제안이 없습니다.</div>';
+          }
+          statusEl.textContent = `제안 ${list.length}건을 확인했습니다.`;
+          return;
+        }
+        if (btn.hasAttribute('data-sh-sug-ok') || btn.hasAttribute('data-sh-sug-no')) {
+          const approve = btn.hasAttribute('data-sh-sug-ok');
+          const shareId = btn.dataset.shSugShare;
+          const sugId = approve ? btn.dataset.shSugOk : btn.dataset.shSugNo;
+          btn.disabled = true;
+          await api('/api/share/relay/suggestions/resolve', {
+            method: 'POST', requireOk: true,
+            body: { id: shareId, suggestionId: sugId, action: approve ? 'approve' : 'dismiss', ...(approve ? { author: btn.dataset.shSugAuthor, text: btn.dataset.shSugText } : {}) },
+          });
+          statusEl.textContent = approve ? '제안을 승인해 세션에 전송했습니다.' : '제안을 거절했습니다.';
+          btn.closest('.pg-card')?.remove();
+          return;
         }
         if (btn.hasAttribute('data-sh-relay-push')) {
           btn.disabled = true;

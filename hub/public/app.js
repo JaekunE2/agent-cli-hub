@@ -565,6 +565,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
       { icon: ICO.share || ICO.branch || ICO.settings, title: '세션 공유 · 스냅샷 / Secret Gist / E2EE 릴레이', sub: '인바운드 노출 없는 안전한 공유 링크 및 HTML 내보내기', keys: 'share export snapshot gist relay e2ee 공유 내보내기 스냅샷 릴레이 링크', run: () => window.openSessionShareDrawer?.() },
+      { icon: ICO.bolt || ICO.branch || ICO.settings, title: '자동화 · 세션 체인 / 플레이북 / 외부 트리거', sub: '후속 세션 자동 기동 · SKILL.md 자산화 · HMAC 웹훅', keys: 'chain playbook skill trigger webhook 자동화 체인 플레이북 스킬 트리거 웹훅', run: () => window.openAutomationDrawer?.() },
       { icon: ICO.branch || ICO.settings, title: '현재 대화 모델 · 에이전트 전환 / 분기', sub: '같은 맥락으로 Claude · Codex · AGY 전환', keys: 'switch model agent branch 전환 모델 에이전트 분기', run: () => {
         const sid = typeof currentSessionId === 'function' ? currentSessionId() : '';
         const t = state.sel?.kind === 'term' ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id)) : null;

@@ -213,6 +213,51 @@ function createShareRoutes({ hub, baseDir, token, hookToken, index, sessionDispl
         send(res, 200, out);
         return true;
       }
+
+      if (p === '/api/share/relay/suggestions' && req.method === 'GET') {
+        const shareId = String(url.searchParams.get('id') || '').trim();
+        const suggestions = await relayManager.fetchSuggestions(shareId);
+        send(res, 200, { ok: true, suggestions });
+        return true;
+      }
+
+      if (p === '/api/share/relay/suggestions/resolve' && req.method === 'POST') {
+        const b = await body(req);
+        const shareId = String(b?.id || '').trim();
+        const sugId = String(b?.suggestionId || '').trim();
+        const action = String(b?.action || '');
+        if (!['approve', 'dismiss'].includes(action)) {
+          send(res, 400, { ok: false, error: '유효하지 않은 처리 동작입니다.' });
+          return true;
+        }
+        const rec = shareService.store.get(shareId);
+        if (!rec || rec.kind !== 'relay') {
+          send(res, 404, { ok: false, error: '공유 기록을 찾을 수 없습니다.' });
+          return true;
+        }
+        let sent = false;
+        if (action === 'approve') {
+          const info = resolveSessionInfo(rec.sessionKey);
+          const text = String(b?.text || '').trim();
+          const author = String(b?.author || '뷰어').slice(0, 40);
+          if (!info.termId || !text) {
+            send(res, 400, { ok: false, error: '활성 터미널 또는 제안 내용이 없습니다.' });
+            return true;
+          }
+          if (typeof hub.sendSessionPrompt !== 'function') {
+            send(res, 503, { ok: false, error: '세션 입력 전달 기능을 사용할 수 없습니다.' });
+            return true;
+          }
+          sent = await hub.sendSessionPrompt(info.termId, `[공유 뷰어 제안 · ${author}]\n${text}`);
+          if (!sent) {
+            send(res, 409, { ok: false, error: '대상 터미널이 종료되었거나 입력을 받을 수 없습니다.' });
+            return true;
+          }
+        }
+        await relayManager.dismissSuggestion(shareId, sugId);
+        send(res, 200, { ok: true, action, sent });
+        return true;
+      }
     } catch (e) {
       send(res, 400, { ok: false, error: e.message || String(e) });
       return true;

@@ -879,7 +879,7 @@ const STATIC = {
   '/project-board.js': 'public/project-board.js', '/project-task-form.js': 'public/project-task-form.js', '/project-flow.js': 'public/project-flow.js',
   '/project-time-rows.js': 'public/project-time-rows.js', '/project-timeline.js': 'public/project-timeline.js',
   '/project-time-totals.js': 'public/project-time-totals.js',
-  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
+  '/project-harness-ui.js': 'public/project-harness-ui.js', '/project-refs-ui.js': 'public/project-refs-ui.js', '/project-floorplan.js': 'public/project-floorplan.js', '/git-review-ui.js': 'public/git-review-ui.js', '/session-share-ui.js': 'public/session-share-ui.js', '/automation-ui.js': 'public/automation-ui.js', '/project-git.js': 'public/project-git.js', '/hub-ops-ui.js': 'public/hub-ops-ui.js', '/code-workspace-ui.js': 'public/code-workspace-ui.js', '/interactive-ux.js': 'public/interactive-ux.js', '/project-terminals.js': 'public/project-terminals.js', '/projects.css': 'public/projects.css',
   '/xterm.js': 'node_modules/@xterm/xterm/lib/xterm.js', '/xterm.css': 'node_modules/@xterm/xterm/css/xterm.css',
   '/addon-fit.js': 'node_modules/@xterm/addon-fit/lib/addon-fit.js', '/mermaid.js': 'node_modules/mermaid/dist/mermaid.min.js',
   '/chbook-rows.js': 'public/chbook-rows.js',
@@ -958,13 +958,15 @@ function send(res, code, obj) {
         res.writeHead(code, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
           'content-encoding': 'gzip',
           'vary': 'Accept-Encoding',
           'content-length': gz.length,
         });
         return res.end(gz);
       }
-      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
       res.end(buf);
     };
     if (buf.length >= 65536) {
@@ -973,7 +975,7 @@ function send(res, code, obj) {
     }
     return finishGzip(zlib.gzipSync(buf, { level: 4 }));
   }
-  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
   res.end(buf);
 }
 function body(req) {
@@ -1012,6 +1014,14 @@ function authed(req, url) {
   return false;
 }
 hub.logServerError = logServerError;
+hub.sessionCiWatch = require('./session-ci-watch').createSessionCiWatch(hub, path.join(__dirname, 'data', 'session-ci-watch.json'));
+setInterval(() => { hub.sessionCiWatch.tick().catch((err) => logServerError('session-ci-watch', err)); }, 60_000).unref?.();
+const getAutomationRoutes = () => (hub._automationRoutes ||= require('./routes-automation').createAutomationRoutes({
+  hub, baseDir: __dirname, send, body, authed,
+  local: (r) => require('./schedule-api-input').localAccess(r),
+}));
+// Initialize automation routes after boot so session chain ticks run automatically.
+setTimeout(() => { try { getAutomationRoutes(); } catch (err) { logServerError('automation-init', err); } }, 3000).unref?.();
 
 const hubEvents = require('./hub-events').createHubEvents();
 hub.publishEvent = hubEvents.publish;
@@ -1150,7 +1160,7 @@ async function handleRequest(req, res) {
           ? bundled.replace('<head>', () => `<head><script>window.LOCAL_TOKEN=${JSON.stringify(TOKEN)}</script>`)
           : bundled;
       const buf = Buffer.from(html);
-      const htmlHeaders = { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', vary: 'Accept-Encoding' };
+      const htmlHeaders = { 'content-type': mime, 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', pragma: 'no-cache', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', vary: 'Accept-Encoding' };
       if (!isGuest(req) && local) htmlHeaders['set-cookie'] = buildSessionCookieHeader(req);
       if (useGzip && buf.length >= GZIP_MIN_BYTES) {
         const gz = zlib.gzipSync(buf, { level: 4 });
@@ -1262,6 +1272,7 @@ async function handleRequest(req, res) {
   if (p === '/api/drive/google/callback') return driveMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
   if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
+  if (p.startsWith('/api/triggers/webhook/') && await getAutomationRoutes().handleWebhook(p, req, res)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
   if (p === '/api/auth/cookie' && req.method === 'GET') {
     if (!isGuest(req) && (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN)) {
@@ -1362,6 +1373,8 @@ async function handleRequest(req, res) {
       });
       if (await hub._shareRoutes.handle(p, url, req, res)) return;
     }
+    if ((p.startsWith('/api/chains') || p.startsWith('/api/playbook/') || p.startsWith('/api/triggers/'))
+      && await getAutomationRoutes().handle(p, url, req, res)) return;
     if (await sessionRoutes.handleSessionRoutes(p, url, req, res, body, send, authed)) return;
     if (await systemRoutes.handleSystemRoutes(p, url, req, res, body, send, authed)) return;
     return send(res, 404, { error: 'unknown api' });

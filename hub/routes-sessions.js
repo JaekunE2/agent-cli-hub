@@ -225,6 +225,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
   });
   const projectReply = createProjectReplyRoute(hub, queuedChat, projectAccountKey);
+  hub.sendSessionPrompt = async (termId, text) => {
+    const t = hub.terms?.get?.(String(termId || ''));
+    const clean = String(text || '').trim();
+    if (!t || t.exited !== null || !clean) return false;
+    await queuedChat.enqueue(t, clean, prepareProjectPrompt(baseDir, clean, t.meta?.cmd, true));
+    return true;
+  };
   async function savePromptCheckpoint(term, text) {
     if (!term.cwd) return;
     if (isGitWorkspace(term.cwd)) {
