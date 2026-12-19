@@ -265,6 +265,30 @@ function openSessionGroupAssignMenu(anchorBtn, dataKey) {
   openMoreMenu(anchorBtn, items);
 }
 
+function readSideStaleDaysGlobal() {
+  try {
+    const raw = localStorage.getItem('ach-side-stale-days');
+    if (raw === null || raw === '') return 14;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : 14;
+  } catch { return 14; }
+}
+function readSideStaleGroupDaysMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('ach-side-stale-group-days') || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch { return {}; }
+}
+function setSideStaleGroupDays(groupId, rawValue) {
+  const map = readSideStaleGroupDaysMap();
+  if (rawValue === '' || rawValue == null) delete map[groupId];
+  else {
+    const n = Number(rawValue);
+    if (Number.isFinite(n) && n >= 0) map[groupId] = n;
+  }
+  try { localStorage.setItem('ach-side-stale-group-days', JSON.stringify(map)); } catch {}
+}
+
 function openSessionGroupModal(focusGroupId = '') {
   const dlg = document.createElement('dialog');
   dlg.className = 'pj-dialog';
@@ -323,13 +347,23 @@ function openSessionGroupModal(focusGroupId = '') {
             }).join('')
             : '<div class="ums">배치할 일반 세션이 없습니다.</div>'}</div>`
           : '';
+        const staleMap = readSideStaleGroupDaysMap();
+        const gStale = Object.prototype.hasOwnProperty.call(staleMap, g.id) ? String(staleMap[g.id]) : '';
+        const gDefDays = readSideStaleDaysGlobal();
         return `<div class="sgrp-mgr-card">
           <div class="sgrp-mgr-row">
             <span class="sgrp-dot" style="background:${esc(g.color)}"></span>
             <b class="sgrp-mgr-name">${esc(g.name)}</b>
             <span class="badge">${cnt}개</span>
             ${g.hidden ? '<span class="badge warn">숨김</span>' : ''}
-            <div class="row" style="gap:4px;margin-left:auto">
+            <div class="row" style="gap:4px;margin-left:auto;flex-wrap:wrap">
+              <select class="btn-sm" data-mgr-stale="${esc(g.id)}" aria-label="${esc(g.name)} 장기 미사용 기준" title="이 그룹의 장기 미사용 기준">
+                <option value=""${gStale === '' ? ' selected' : ''}>기본 (${gDefDays === 0 ? '끔' : gDefDays + '일'})</option>
+                <option value="7"${gStale === '7' ? ' selected' : ''}>7일</option>
+                <option value="14"${gStale === '14' ? ' selected' : ''}>14일</option>
+                <option value="30"${gStale === '30' ? ' selected' : ''}>30일</option>
+                <option value="0"${gStale === '0' ? ' selected' : ''}>사용 안 함</option>
+              </select>
               <button type="button" class="btn-sm${g.hidden ? ' primary' : ''}" data-mgr-hide="${esc(g.id)}">${g.hidden ? '보이기' : '숨기기'}</button>
               <button type="button" class="btn-sm${isExp ? ' primary' : ''}" data-mgr-members="${esc(g.id)}">세션 배치</button>
               <button type="button" class="btn-sm" data-mgr-rename="${esc(g.id)}">이름 변경</button>
@@ -386,6 +420,16 @@ function openSessionGroupModal(focusGroupId = '') {
         paint();
       } catch (er) { toast(er.message, 4000, 'danger'); }
     };
+    dlg.querySelectorAll('[data-mgr-stale]').forEach((sel) => {
+      sel.onchange = () => {
+        const id = sel.dataset.mgrStale;
+        setSideStaleGroupDays(id, sel.value);
+        renderSide();
+        toast(sel.value === '' ? '그룹 장기 미사용 기준을 기본값으로 되돌렸습니다.'
+          : sel.value === '0' ? '이 그룹은 장기 미사용으로 이동하지 않습니다.'
+          : `이 그룹의 장기 미사용 기준을 ${sel.value}일로 설정했습니다.`);
+      };
+    });
     dlg.querySelectorAll('[data-mgr-hide]').forEach((b) => {
       b.onclick = async () => {
         const id = b.dataset.mgrHide;
@@ -765,7 +809,7 @@ function renderSide(refreshLists = true) {
         if (!r?.branch?.parentSessionId && projectRuns.previousSessions.has(sid)) continue;
         const lbl = r ? sessionLabel(r) : sid.slice(0, 8);
         if (!matchSide(lbl, r?.cwd || '')) continue;
-        const isSel = (curKind === 'recent' || curKind === 'structured') && state.sel.id === sid;
+        const isSel = ['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === sid;
         const isBr = !!r?.branch?.isBranch;
         const live = liveBySid.get(sid);
         const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(sid);
@@ -984,7 +1028,7 @@ function renderSide(refreshLists = true) {
     const r = entry.item;
     const ag = r.agent || 'claude';
     const fk = `sid:${r.sessionId}`, on = favs.has(fk);
-    const isSel = (curKind === 'recent' || curKind === 'structured') && state.sel.id === r.sessionId;
+    const isSel = ['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === r.sessionId;
     const brTip = branchTooltip(r.branch);
     const liveProc = liveBySid.get(r.sessionId);
     const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
@@ -1170,23 +1214,24 @@ function renderSide(refreshLists = true) {
 
   const recFolded = folded.has('recent') && !fTerms.length;
   let recentRows = '';
-  const readSideStaleDays = () => {
-    try {
-      const raw = localStorage.getItem('ach-side-stale-days');
-      if (raw === null || raw === '') return 14;
-      const n = Number(raw);
-      return Number.isFinite(n) && n >= 0 ? n : 14;
-    } catch { return 14; }
+  const staleDays = readSideStaleDaysGlobal();
+  const staleGroupDaysMap = readSideStaleGroupDaysMap();
+  const staleDaysForEntry = (entry) => {
+    const cg = assignedGroupForEntry(entry);
+    if (cg && Object.prototype.hasOwnProperty.call(staleGroupDaysMap, cg.id)) {
+      const n = Number(staleGroupDaysMap[cg.id]);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return staleDays;
   };
-  const staleDays = readSideStaleDays();
-  const STALE_THRESHOLD_MS = staleDays > 0 ? staleDays * 24 * 3600 * 1000 : 0;
   const entryActivityTs = (entry) => {
     if (entry.kind === 'term') return termActivityTs(entry.item, recentMap);
     if (entry.kind === 'recent') return Number(entry.item?.mtime || 0);
     return now;
   };
   const entryIsStale = (entry) => {
-    if (!STALE_THRESHOLD_MS) return false;
+    const days = staleDaysForEntry(entry);
+    if (!(days > 0)) return false;
     if (entry.kind === 'console') return false;
     if (entryBusy(entry)) return false;
     if (entry.kind === 'term') {
@@ -1195,11 +1240,11 @@ function renderSide(refreshLists = true) {
       if (termNeedsAttention(t) || state.unreadTerms.has(String(t.id))) return false;
     } else if (entry.kind === 'recent') {
       const r = entry.item;
-      if ((curKind === 'recent' || curKind === 'structured') && state.sel.id === r.sessionId) return false;
+      if (['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === r.sessionId) return false;
       if (liveRecord(r)) return false;
     }
     const ts = entryActivityTs(entry);
-    return ts > 0 && (now - ts) >= STALE_THRESHOLD_MS;
+    return ts > 0 && (now - ts) >= days * 24 * 3600 * 1000;
   };
   const freshEntries = [];
   const staleEntries = [];
@@ -1209,15 +1254,51 @@ function renderSide(refreshLists = true) {
   }
   const renderStaleFolder = () => {
     if (!staleEntries.length) return '';
-    const orderedStale = [...staleEntries].sort((a, b) => entryActivityTs(b) - entryActivityTs(a));
     const staleOpen = !!state.sideStaleOpen;
+    let bodyHtml = '';
+    if (staleOpen) {
+      const grouped = new Map();
+      const ungroupedStale = [];
+      for (const entry of staleEntries) {
+        const cg = assignedGroupForEntry(entry);
+        const pj = state.termGroupByProject ? projectForEntry(entry) : null;
+        if (pj) {
+          const gk = `pj:${pj.id}`;
+          if (!grouped.has(gk)) grouped.set(gk, { id: gk, label: pj.name, color: '', isProj: true, items: [] });
+          grouped.get(gk).items.push(entry);
+        } else if (cg && !cg.hidden) {
+          if (!grouped.has(cg.id)) grouped.set(cg.id, { id: cg.id, label: cg.name, color: cg.color, isProj: false, items: [] });
+          grouped.get(cg.id).items.push(entry);
+        } else {
+          ungroupedStale.push(entry);
+        }
+      }
+      if (grouped.size > 0) {
+        const parts = [];
+        for (const g of grouped.values()) {
+          const ordered = [...g.items].sort((a, b) => entryActivityTs(b) - entryActivityTs(a));
+          const dot = g.isProj
+            ? '<span class="pj-dot"></span>'
+            : `<span class="sgrp-dot" style="background:${esc(g.color || 'var(--muted)')}"></span>`;
+          parts.push(`<div class="sgrp-lbl" style="display:flex;align-items:center;gap:6px;padding-left:14px">${dot}<span>${esc(g.label)}</span><span class="srow-meta" style="margin-left:auto">${ordered.length}</span></div>${renderBranchRows(`_stale:${g.id}`, ordered, '_stale')}`);
+        }
+        if (ungroupedStale.length) {
+          const orderedU = [...ungroupedStale].sort((a, b) => entryActivityTs(b) - entryActivityTs(a));
+          parts.push(`<div class="sgrp-lbl" style="display:flex;align-items:center;gap:6px;padding-left:14px"><span>미분류</span><span class="srow-meta" style="margin-left:auto">${orderedU.length}</span></div>${renderBranchRows('_stale:_ungrouped', orderedU, '_stale')}`);
+        }
+        bodyHtml = parts.join('');
+      } else {
+        const orderedStale = [...staleEntries].sort((a, b) => entryActivityTs(b) - entryActivityTs(a));
+        bodyHtml = renderBranchRows('_stale', orderedStale, '_stale');
+      }
+    }
     return `<div class="sgrp-block" data-sgrp-id="_stale_old">
-      <div class="sgrp-hd" title="${staleDays}일 이상 미사용 세션 (설정에서 기간 변경 가능)">
+      <div class="sgrp-hd" title="기본 ${staleDays === 0 ? '사용 안 함' : staleDays + '일 이상'} 미사용 (설정·그룹 관리에서 변경 가능)">
         <button type="button" class="ghost icon-btn sgrp-fold" data-stale-fold="1" aria-expanded="${staleOpen}" aria-label="장기 미사용 ${staleOpen ? '접기' : '펼치기'}">${staleOpen ? ICO.chevDown : ICO.chevRight}</button>
         <span class="sgrp-name" data-stale-fold="1" style="cursor:pointer">장기 미사용</span>
-        <span class="srow-meta">${orderedStale.length}</span>
+        <span class="srow-meta">${staleEntries.length}</span>
       </div>
-      ${staleOpen ? `<div class="sgrp-body">${renderBranchRows('_stale', orderedStale, '_stale')}</div>` : ''}
+      ${staleOpen ? `<div class="sgrp-body">${bodyHtml}</div>` : ''}
     </div>`;
   };
 
