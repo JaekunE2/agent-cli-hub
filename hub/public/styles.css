@@ -880,7 +880,7 @@
     to { opacity: 1; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
   }
   @media (max-width: 900px) {
-    :root[data-motion="standard"] :is(.drw-backdrop, .dlg, .cmdk-backdrop),
+    :root[data-motion="standard"] :is(.drw-backdrop, div.dlg, .cmdk-backdrop),
     :root[data-motion="standard"] dialog[open]::backdrop {
       backdrop-filter: blur(6px);
       -webkit-backdrop-filter: blur(6px);

@@ -230,7 +230,7 @@
       };
       menu.appendChild(btn);
     }
-    (point ? document.body : document.querySelector('main') || document.body).appendChild(menu);
+    document.body.appendChild(menu);
 
     const rect = anchorEl.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
