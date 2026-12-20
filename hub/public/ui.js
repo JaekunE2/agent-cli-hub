@@ -774,17 +774,17 @@
     const isLocal = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
     if (isTauri && isLocal) {
       try {
-        const tok = (typeof TOKEN !== 'undefined' && TOKEN) || window.TOKEN || localStorage.getItem('ccd-token') || '';
+        const tok = (typeof TOKEN !== 'undefined' && TOKEN) || window.TOKEN || localStorage.getItem('hub-token') || localStorage.getItem('ccd-token') || '';
         const r = await fetch('/api/open-url', {
           method: 'POST',
-          headers: { 'x-token': tok, 'content-type': 'application/json' },
+          credentials: 'same-origin', headers: tok ? { 'x-token': tok, 'content-type': 'application/json' } : { 'content-type': 'application/json' },
           body: JSON.stringify({ url: abs }),
         });
         if (r.ok) return true;
       } catch {}
     }
     const w = window.open(abs, '_blank', 'noopener,noreferrer');
-    return !!w;
+    if (!w) { try { await navigator.clipboard?.writeText?.(abs); window.toast?.('외부 링크를 열지 못해 주소를 복사했습니다.', 2600); } catch {} } return !!w;
   }
   window.openExternalUrl = openExternalUrl;
 
@@ -844,7 +844,7 @@
   document.addEventListener('click', (e) => {
     const a = e.target?.closest?.('a[href]');
     if (!a || a.hasAttribute('download')) return;
-    if (!isTauriHost()) return;
+    const isFramed = (() => { try { return window.top !== window; } catch { return true; } })(); const isRelayOrPwa = Boolean(isFramed || window.HUB_RELAY || window.HUB_RELAY_BASE || location.pathname.startsWith('/h/') || window.matchMedia?.('(display-mode: standalone)').matches || window.navigator?.standalone); if (!isTauriHost()) { if (!isRelayOrPwa) return; const rawH = (a.getAttribute('href') || '').trim(); if (!/^https?:\/\//i.test(rawH) || /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{4,5}/i.test(rawH)) return; if (a.origin === location.origin && !a.target) return; const win = window.open(a.href, '_blank'); if (win) { e.preventDefault(); try { win.opener = null; } catch {} return; } a.target = isFramed ? '_top' : '_self'; a.rel = 'noopener noreferrer'; return; }
     const rawHref = (a.getAttribute('href') || '').trim();
     if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref)) return;
     const isExternalScheme = /^https?:\/\//i.test(rawHref);

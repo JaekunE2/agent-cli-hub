@@ -497,13 +497,20 @@ window.hubLocalProxyUrl = function hubLocalProxyUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   const isLocalHost = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
   if (isLocalHost || !s) return s;
-  const m = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{4,5})(\/.*)?$/i.exec(s);
+  const m = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{4,5})(\/.*|\?.*|#.*)?$/i.exec(s);
   if (!m) return s;
   const port = Number(m[1]);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return s;
-  const rest = m[2] || '/';
-  if (port === 7777) return `${location.origin}${rest}`;
-  return `${location.origin}/local-proxy/${port}/${encodeURIComponent(TOKEN)}${rest}`;
+  const rawRest = m[2] || '/';
+  const rest = rawRest.startsWith('/') ? rawRest : `/${rawRest}`;
+  const relayMatch = /^(\/h\/[a-z0-9-]{4,40})(?:\/|$)/i.exec(location.pathname || '');
+  const basePrefix = (typeof window.HUB_RELAY_BASE === 'string' && window.HUB_RELAY_BASE.replace(/\/+$/, ''))
+    || (relayMatch ? relayMatch[1] : '');
+  if (port === 7777) return `${location.origin}${basePrefix}${rest}`;
+  const proxyTok = (window.HUB_RELAY || basePrefix)
+    ? 'relay-session'
+    : (window.QUICK_TUNNEL ? 'quick-session' : (TOKEN || ''));
+  return `${location.origin}${basePrefix}/local-proxy/${port}/${encodeURIComponent(proxyTok)}${rest}`;
 };
 function openLocalProxyModal(rawUrl, proxiedUrl) {
   const prev = document.getElementById('hubLocalProxyDlg');
@@ -1606,7 +1613,7 @@ const foldBtnHTML = (sec, isFolded, label) => {
       cancelled = true;
       const frame = document.createElement('iframe');
       frame.title = 'Agent CLI Hub 릴레이';
-      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads');
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation allow-modals');
       frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:Canvas';
       frame.src = fixedUrl;
       wrap.style.padding = '0';

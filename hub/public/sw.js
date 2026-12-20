@@ -193,7 +193,7 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
     cancelled = true;
     const frame = document.createElement('iframe');
     frame.title = 'Agent CLI Hub 릴레이';
-    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads');
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation allow-modals');
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:Canvas';
     frame.src = fixedUrl;
     document.body.replaceChildren(frame);

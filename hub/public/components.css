@@ -308,7 +308,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height:
 .md code { font-family: var(--mono); font-size: 12.5px; background: var(--panel2); padding: 1px 5px; border-radius: var(--radius-xs); }
 .md blockquote { margin: 6px 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--panel2) 45%, transparent); color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
-.md a { color: var(--accent); }
+.md a { color: var(--accent); overflow-wrap: anywhere; word-break: break-word; touch-action: manipulation; text-decoration: underline; text-underline-offset: 2px; }
 .mdpre { background: var(--screen); color: var(--screen-text); padding: 10px 12px; border-radius: var(--radius-md); overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
 .codeblk { border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; margin: 8px 0; background: var(--screen); }
 .codeblk-hd { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; background: var(--panel2); border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
