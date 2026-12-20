@@ -114,7 +114,7 @@ async function bootCHBookOnPort(port, dataFile) {
   throw new Error('CHBook server failed to start in time');
 }
 
-test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RBAC, WS echo, and revoke', { skip: !fs.existsSync(path.join(CHBOOK_DIR, 'server', 'hub-relay.ts')) }, async () => {
+test('CHBook fixed-URL relay enforces max 3 devices, 1-time pairing, readonly RBAC, WS echo, and revoke', { skip: !fs.existsSync(path.join(CHBOOK_DIR, 'server', 'hub-relay.ts')) }, async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-chb-relay-'));
   const hubMock = await startMockHub();
   const chPort = await getFreePort();
@@ -240,15 +240,21 @@ test('CHBook fixed-URL relay enforces max 2 devices, 1-time pairing, readonly RB
     });
     assert.equal(post2.status, 403);
 
-    // 3rd device pairing code strictly rejected (409 — max 2 devices per Hub!)
+    const third = await relay.createPairCode({ label: 'Third', role: 'full' });
+    const paired = await fetch(`${baseUrl}/h/${hubId}/_pair`, {
+      method: 'POST', redirect: 'manual',
+      body: new URLSearchParams({ code: third.code }),
+    });
+    assert.equal(paired.status, 303);
     await assert.rejects(
-      () => relay.createPairCode({ label: 'Third', role: 'full' }),
+      () => relay.createPairCode({ label: 'Fourth', role: 'full' }),
       (err) => err && err.status === 409,
     );
 
     // Revoking Device #1 invalidates cookie and frees slot
     const st = await relay.status();
-    assert.equal(st.devices.length, 2);
+    assert.equal(st.maxDevices, 3);
+    assert.equal(st.devices.length, 3);
     const dev1 = st.devices.find((d) => d.label === 'My Phone');
     await relay.revokeDevice(dev1.id);
 

@@ -8,7 +8,7 @@ const path = require('node:path');
 const WebSocket = require('ws');
 
 const DEFAULT_RELAY_URL = 'https://web--chbook--2h22nb99gs2g.code.run';
-const MAX_DEVICES = 2;
+const MAX_DEVICES = 3;
 
 function normalizeRelayBase(raw) {
   const s = String(raw || '').trim().replace(/\/+$/, '');

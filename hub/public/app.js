@@ -596,7 +596,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.bolt || ICO.branch || ICO.settings, title: '자동화 · 세션 체인 / 플레이북 / 외부 트리거', sub: '후속 세션 자동 기동 · SKILL.md 자산화 · HMAC 웹훅', keys: 'chain playbook skill trigger webhook 자동화 체인 플레이북 스킬 트리거 웹훅', run: () => window.openAutomationDrawer?.() },
       { icon: ICO.columns || ICO.chat || ICO.settings, title: '멀티 세션 동시 전송 · 나란히 비교', sub: 'Claude · Codex · AGY 동시 질의 후 결과 비교·채택', keys: 'compare broadcast multi agent 비교 동시전송 멀티에이전트', run: () => window.openCompareDrawer?.() },
       { icon: ICO.download || ICO.settings, title: '설정 백업 · PC 간 마이그레이션', sub: 'UI 설정·그룹·스니펫·플레이북 JSON 내보내기/가져오기', keys: 'backup export import migrate 백업 내보내기 가져오기 마이그레이션', run: () => window.openSettingsBackupDrawer?.() },
-      { icon: ICO.link || ICO.share || ICO.settings, title: '고정 URL 릴레이 · 외부 기기 관리 (최대 2대)', sub: 'CHBook 고정 주소 연결 · 5분 QR/코드 페어링 · 추방', keys: 'relay pairing qr chbook device 릴레이 고정주소 페어링 기기', run: () => window.openCHBookRelayDrawer?.() },
+      { icon: ICO.link || ICO.share || ICO.settings, title: '고정 URL 릴레이 · 외부 기기 관리', sub: 'CHBook 고정 주소 연결 · 5분 QR/코드 페어링 · 추방', keys: 'relay pairing qr chbook device 릴레이 고정주소 페어링 기기', run: () => window.openCHBookRelayDrawer?.() },
       { icon: ICO.branch || ICO.settings, title: '현재 대화 모델 · 에이전트 전환 / 분기', sub: '같은 맥락으로 Claude · Codex · AGY 전환', keys: 'switch model agent branch 전환 모델 에이전트 분기', run: () => {
         const sid = typeof currentSessionId === 'function' ? currentSessionId() : '';
         const t = state.sel?.kind === 'term' ? (state.terms || []).find((x) => String(x.id) === String(state.sel.id)) : null;
@@ -1506,7 +1506,7 @@ async function openPhoneDrawer() {
   $('[data-remote-share]',d).after(tunnel);
   const relayShortcut = document.createElement('div');
   relayShortcut.style.cssText = 'margin-top:8px;padding-top:8px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px';
-  relayShortcut.innerHTML = '<span class="ums" style="margin:0">주소가 안 바뀌는 CHBook 고정 URL 릴레이 (외부 기기 최대 2대)</span><button type="button" class="btn-sm primary" data-open-chbook-relay>열기</button>';
+  relayShortcut.innerHTML = '<span class="ums" style="margin:0">주소가 안 바뀌는 CHBook 고정 URL 릴레이 (외부 기기 관리)</span><button type="button" class="btn-sm primary" data-open-chbook-relay>열기</button>';
   relayShortcut.querySelector('[data-open-chbook-relay]').onclick = () => { d.close(); window.openCHBookRelayDrawer?.(); };
   tunnel.after(relayShortcut);
   mountQuickTunnel(tunnel);
@@ -1979,7 +1979,7 @@ function viewAppearance({ focusSection = '' } = {}) {
           <div role="status"></div>
           <div id="quickTunnel" class="quick-tunnel" hidden></div>
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
-            <span class="ums" style="margin:0">CHBook 고정 URL 릴레이 (최대 2대 · QR 페어링)</span>
+            <span class="ums" style="margin:0">CHBook 고정 URL 릴레이 (QR 페어링)</span>
             <button type="button" class="btn-sm" data-open-remote-relay>고정 URL 릴레이 열기</button>
           </div>
         </div>

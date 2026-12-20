@@ -1,4 +1,4 @@
-// ---------- CHBook Fixed-URL Relay & External Device Pairing UI (Max 2 devices) ----------
+// ---------- CHBook Fixed-URL Relay & External Device Pairing UI ----------
 'use strict';
 
 (function () {
@@ -14,7 +14,7 @@
       width: 520,
       focus: true,
       bodyHTML: `<div data-rl-root style="display:flex;flex-direction:column;gap:12px">
-        <div class="ums">Tailscale 주소 변경이나 외부망 제한 없이 <b>CHBook 고정 URL 1개</b>로 접속합니다. Google 로그인 없이 <b>5분 1회용 코드/QR</b>로 허브당 <b>외부 기기 최대 2대</b>까지 등록할 수 있습니다.</div>
+        <div class="ums">Tailscale 주소 변경이나 외부망 제한 없이 <b>CHBook 고정 URL 1개</b>로 접속합니다. Google 로그인 없이 <b>5분 1회용 코드/QR</b>로 허브당 <b>외부 기기 최대 <span data-rl-cap>3</span>대</b>까지 등록할 수 있습니다.</div>
         <section class="pg-card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
           <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
             <span data-rl-state-badge class="badge">확인 중…</span>
@@ -94,7 +94,8 @@
         errEl.hidden = true;
       }
       const devs = st.devices || [];
-      const maxDev = st.maxDevices || 2;
+      const maxDev = st.maxDevices || 3;
+      $('[data-rl-cap]', root).textContent = maxDev;
       devTitle.textContent = `등록된 외부 기기 (${devs.length} / ${maxDev})`;
       pairBtn.disabled = devs.length >= maxDev;
       pairBtn.title = devs.length >= maxDev ? `최대 ${maxDev}대 제한에 도달했습니다. 기존 기기를 추방하세요.` : '';
