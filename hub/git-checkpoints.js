@@ -26,6 +26,7 @@ function gitExec(cwd, args, { env, timeout = 12000 } = {}) {
 
 async function resolveRepoRoot(cwd) {
   if (!cwd || !fs.existsSync(cwd)) throw new Error('작업 폴더를 찾을 수 없습니다.');
+  if (!require('./non-git-turn-snapshot').isGitWorkspace(cwd)) throw new Error('Git 저장소가 아닙니다.');
   try {
     const out = await gitExec(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 });
     return path.resolve(out.trim());

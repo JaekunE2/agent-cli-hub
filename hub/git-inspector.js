@@ -32,6 +32,8 @@ function buildMermaidGitGraph(commits) {
 
 async function inspectGit(cwd, { file = '', staged = false, untracked = false, includePushTarget = false } = {}) {
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, error: '작업 폴더를 찾을 수 없습니다.' };
+  if (!require('./non-git-turn-snapshot').isGitWorkspace(cwd))
+    return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
   let topLevel = '';
   try {
     topLevel = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();

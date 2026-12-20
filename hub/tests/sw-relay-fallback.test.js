@@ -157,6 +157,18 @@ test('sw.js renders 3-step connection progress page when direct navigate fails',
   assert.ok(html.includes('frame.src = fixedUrl'));
 });
 
+test('relay fallback never replaces app frames or standalone app documents', () => {
+  const h = createSwHarness({ bakedFixedUrl: VALID_FIXED, fetchImpl: async () => new Response('app error', {status:502}) });
+  const origin = 'https://km-office.taile97cc9.ts.net:8443';
+  for (const [destination, path] of [
+    ['iframe','/'], ['frame','/?open=chbook'], ['iframe','/app-ai-relay/fixture/'],
+    ['document','/app-gemini-notebook/fixture/'], ['document','/api/dots/app'],
+    ['document','/api/apps/report/view/result.html'], ['document','/app-signal-hud/fixture/']
+  ]) {
+    assert.equal(h.dispatchFetch({mode:'navigate',destination,url:origin+path}), null, path);
+  }
+});
+
 test('sw.js ignores non-navigate requests like /api/overview and /hub-bundle.js', async () => {
   const h = createSwHarness();
   await h.postMessage({ type: 'SET_RELAY_FALLBACK', fixedUrl: VALID_FIXED, enabled: true });

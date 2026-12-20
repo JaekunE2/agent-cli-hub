@@ -22,9 +22,21 @@ function createSystemRoutes(hub) {
   const dotJobs = createDotJobs(hub);
   const resetCredits = createResetCreditsService({ usageDir: hub.USAGE_DIR, exe: () => hub.codexExe() });
 
+  const projectMemory = require('./project-memory')(path.join(os.homedir(), '.agent-cli-hub', 'Project Memory'), token);
+
   async function handleSystemRoutes(p, url, req, res, body, send, authed) {
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
 
+    if (p === '/api/project-memory' && ['GET','POST'].includes(req.method)) {
+      const request = req.method === 'GET' ? null : await body(req) || {};
+      try {
+        const result = await projectMemory(request);
+        send(res, result.error ? 400 : 200, result);
+      } catch {
+        send(res, 500, {error:'프로젝트 기억 저장소에 접근할 수 없습니다. 폴더와 쓰기 권한을 확인하세요.'});
+      }
+      return true;
+    }
     if (p === '/api/adapters' && req.method === 'GET') {
       send(res, 200, { ok: true, adapters: cliAdapters.listAdapters() });
       return true;

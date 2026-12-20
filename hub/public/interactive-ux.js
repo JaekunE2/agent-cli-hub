@@ -171,6 +171,12 @@ window.HUB_UX = (() => {
   }
 
   // ---------- #4 & #16 Turn Completion Summary Footer + Checkpoint Actions ----------
+  const diffSigns = '<span class="diff-counts" aria-hidden="true"><b>+</b> <b>-</b></span>';
+  function changedFiles(git) {
+    if (Array.isArray(git.files)) return git.files.length;
+    return new Set([...(git.staged || []), ...(git.unstaged || []), ...(git.untracked || [])]
+      .map(file => file.path).filter(Boolean)).size;
+  }
   function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, hasEdits = false, gi = -1, ts = '', editedFiles = null, testStatus = '' }) {
     const fileList = Array.isArray(editedFiles) ? editedFiles.filter(Boolean) : [];
     if (!toolCount && !fileList.length && !testStatus && elapsedMs < 3000) return '';
@@ -188,7 +194,7 @@ window.HUB_UX = (() => {
     if (testStatus === 'pass') proof.push('<span class="badge ok turn-proof-pill">테스트 통과</span>');
     else if (testStatus === 'fail') proof.push('<span class="badge warn turn-proof-pill">테스트 실패</span>');
     const diffBtn = (hasEdits || fileList.length > 0)
-      ? '<button type="button" class="ghost btn-sm" data-turn-open-diff style="padding:1px 6px;font-size:11px">Diff</button>'
+      ? `<button type="button" class="ghost btn-sm" data-turn-open-diff aria-label="변경 내용 보기">${diffSigns} 변경</button>`
       : '';
     return `<div class="turn-ux-foot" data-turn-gi="${gi}" data-turn-ts="${safeEsc(ts)}" data-turn-edits="${hasEdits ? '1' : '0'}">
       <span class="turn-ux-meta">✓ 완료${bits.length ? ` · ${safeEsc(bits.join(' · '))}` : ''}${proof.length ? ` ${proof.join(' ')}` : ''}</span>
@@ -295,7 +301,7 @@ window.HUB_UX = (() => {
     const git = await getGitReviewCached(cwd);
     if (!lastFooter.isConnected || !git?.ok) return;
     const checkpoints = Array.isArray(git.checkpoints) ? git.checkpoints : [];
-    const dirtyCount = Array.isArray(git.files) ? git.files.length : 0;
+    const dirtyCount = changedFiles(git);
 
     for (const ft of footers) {
       const host = ft.querySelector('[data-turn-ck-host]');
@@ -311,8 +317,8 @@ window.HUB_UX = (() => {
       }
       const btns = [];
       if (isLast && dirtyCount > 0 && ft.dataset.turnEdits === '1') {
-        const label = `± 변경점 (${dirtyCount})`;
-        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1" aria-label="${label}" title="${label}"><span>${label}</span><span class="turn-compact">± ${dirtyCount}</span></button>`);
+        const label = `변경 파일 ${dirtyCount}개`;
+        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1" aria-label="${label}" title="${label}"><span>${diffSigns} ${label}</span><span class="turn-compact">${diffSigns} ${dirtyCount}개</span></button>`);
       }
       if (matchedCk?.id) {
         const label = '↺ 이 시점으로 복구';

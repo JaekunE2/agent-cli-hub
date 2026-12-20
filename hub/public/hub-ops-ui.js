@@ -812,7 +812,7 @@
         + '#dotsFloat iframe{flex:1;min-height:0;width:100%;border:0;background:var(--bg)}'
         + '#dotsFloat [hidden]{display:none!important}#dotsFloat .df-hd{flex-wrap:wrap}'
         + '#dotsFloat [aria-pressed=true]{color:var(--accent);background:var(--surface);border-color:var(--accent)}'
-        + '#dotsFloat .df-hd button{white-space:nowrap}#dotsFloat .df-hd [role=group]{display:flex;gap:4px}'
+        + '#dotsFloat .df-hd button{white-space:nowrap}#dotsFloat .df-hd [role=group]{display:flex;flex-wrap:wrap;min-width:0;gap:4px}'
         + '#dotsFloat .df-panel{max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);transition:none}'
         + '#dotsFloat .df-size{position:absolute;z-index:2;top:0;left:0;width:22px;height:22px;min-height:0;min-width:0;border:0;background:transparent;padding:0;cursor:nwse-resize;touch-action:none;color:var(--muted)}'
         + '#dotsFloat .df-size:hover,#dotsFloat .df-size:focus-visible{color:var(--accent);outline-offset:-3px}'
@@ -834,6 +834,10 @@
           <button class="ghost btn-sm" data-pane="dot">Dot</button>
           <button class="ghost btn-sm" data-pane="muse" ${relay?'':'hidden'}>Muse</button>
           <button class="ghost btn-sm" data-pane="pickle" ${relay&&window.pickleChat?'':'hidden'}>피클</button>
+          <button class="ghost btn-sm" data-pane="duet" hidden title="Claude Duet">Duet</button>
+          <button class="ghost btn-sm" data-pane="grok" hidden>Grok Bot</button>
+          <button class="ghost btn-sm" data-pane="bird" hidden title="네이버 버드">버드</button>
+          <button class="ghost btn-sm" data-pane="integrated" ${relay?'':'hidden'} title="통합 AI 사용">통합</button>
           <button class="ghost btn-sm" data-pane="settings" ${relay?'':'hidden'} title="대화 및 원격 연결 설정">설정</button>
         </div><div class="row" style="gap:4px"><button type="button" class="ghost btn-sm" data-df-full="1" title="전체 화면" aria-label="전체 화면">${window.UI_ICO.external}</button><button type="button" class="ghost btn-sm" data-df-close="1" aria-label="닫기" title="닫기">${window.UI_ICO.close}</button></div></div>
         <iframe title="Dots" data-df-frame="1"></iframe>
@@ -954,9 +958,18 @@
       };
       if(pickleBadge)new MutationObserver(renderAlerts).observe(pickleBadge,{attributeFilter:['hidden'],childList:true});
       window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith(unreadKey)||e.key==='pickle.float')renderAlerts()});
-      renderAlerts();
+      const paneButtons=[...panel.querySelectorAll('[data-pane]')];
+      const visiblePane=name=>paneButtons.some(b=>!b.hidden&&b.dataset.pane===name);
+      function syncAssistantTabs(){
+        for(const b of paneButtons){
+          const name=b.dataset.pane;
+          if(['duet','grok','bird'].includes(name))b.hidden=!relay||localStorage.getItem('relay.tabs.'+name)!=='1';
+        }
+        renderAlerts();
+      }
+      syncAssistantTabs();
       const last=localStorage.getItem('dots.float.pane');
-      if(relay && (last==='muse'||(last==='pickle'&&unified)))current=last;
+      if(relay&&last!=='settings'&&visiblePane(last))current=last;
       window.addEventListener('message', (ev) => {
         if (ev.origin !== location.origin || ev.source !== frame.contentWindow) return;
         if (ev.data?.type === 'dots:insights-toggle') {
@@ -1015,25 +1028,29 @@
       };
       const switchPane = name => {
         clearDetail();
-        current = relay && ['muse','pickle','settings'].includes(name) ? name : 'dot';
+        current = relay && visiblePane(name) ? name : 'dot';
         if(relay && current!=='settings'){
           try {localStorage.setItem('dots.float.pane',current)} catch {}
         }
-        const token=encodeURIComponent(TOKEN);
+        const base=hubWebAppBase('ai-relay');
         if (!panes[current]) {
           const child=document.createElement('iframe');
-          child.title=current==='muse'?'Muse':current==='pickle'?'피클':'AI 대화 설정';
+          child.title={duet:'Claude Duet',grok:'Grok Bot',bird:'네이버 버드'}[current]||(current==='integrated'?'통합 AI 사용':current==='muse'?'Muse':current==='pickle'?'피클':'AI 대화 설정');
           panes[current]=panel.appendChild(child);
         }
         const target=panes[current];
         if(!target.hasAttribute('src')) target.src={
           dot: hubAuthUrl('/api/dots/app?float=1'),
-          muse:'/app-ai-relay/'+token+'/muse/',
-          pickle:'/app-ai-relay/'+token+'/?pickle&compact=1',
-          settings:'/app-ai-relay/'+token+'/?settings&compact=1'
+          muse:base+'/muse/',
+          duet:base+'/?duet&compact=1',
+          grok:base+'/?grok&compact=1',
+          bird:base+'/?bird&compact=1',
+          integrated:base+'/?integrated&compact=1',
+          pickle:base+'/?pickle&compact=1',
+          settings:base+'/?settings&compact=1'
         }[current];
         for(const el of Object.values(panes)) el.hidden=el!==target;
-        if(['settings','pickle'].includes(current))target.contentWindow?.postMessage({type:'relay:'+current+'-visible'},location.origin);
+        if(['settings','pickle','integrated','duet','grok','bird'].includes(current))target.contentWindow?.postMessage({type:'relay:'+current+'-visible'},location.origin);
         for(const btn of panel.querySelectorAll('[data-pane]')) btn.setAttribute('aria-pressed',String(btn.dataset.pane===current));
         wrap.classList.toggle('df-expanded',current==='dot'&&expanded);
       };
@@ -1059,13 +1076,22 @@
           root.textContent='설정을 불러오지 못했습니다. 피클 설정으로 돌아가 다시 시도하세요.';
         });
       };
-      const paneButtons=[...panel.querySelectorAll('[data-pane]:not([hidden])')];
-      paneButtons.forEach((btn,i)=>{
+      window.addEventListener('storage',event=>{
+        if(event.key&&!event.key.startsWith('relay.tabs.'))return;
+        syncAssistantTabs();
+        if(!visiblePane(current)){
+          if(panel.hidden)current='dot';
+          else switchPane('dot');
+        }
+      });
+      paneButtons.forEach(btn=>{
         btn.onclick=()=>switchPane(btn.dataset.pane);
         btn.onkeydown=e=>{
           if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
           e.preventDefault();
-          const next=paneButtons[(i+(e.key==='ArrowLeft'?-1:1)+paneButtons.length)%paneButtons.length];
+          const visible=paneButtons.filter(b=>!b.hidden);
+          const i=visible.indexOf(btn);
+          const next=visible[(i+(e.key==='ArrowLeft'?-1:1)+visible.length)%visible.length];
           next.focus();
           next.click();
         };

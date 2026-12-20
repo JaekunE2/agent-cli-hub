@@ -4,7 +4,7 @@ let webAppList = [];
 function viewApp(sel) {
   const id = (sel || state.sel).id;
   const a = webAppList.find((x) => x.id === id) || { id, label: id };
-  const src = `/app-${encodeURIComponent(a.id)}/${encodeURIComponent(TOKEN)}/`;
+  const src = hubWebAppBase(a.id) + '/';
   setBar(`<h2>${esc(a.icon || '🧩')} ${esc(a.label)}</h2><span class="sp"></span><a class="btnlike" href="${src}" target="_blank" rel="noopener" title="새 탭에서 크게">새 탭</a>`);
   const v = $('#view'); v.onclick = null;
   v.innerHTML = `<iframe src="${src}" title="${esc(a.label)}" style="width:100%;height:100%;border:0;display:block;background:transparent"></iframe>`;

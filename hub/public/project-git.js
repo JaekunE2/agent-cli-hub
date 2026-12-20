@@ -108,6 +108,25 @@ function gitDiffLineClass(line) {
   return line.startsWith('@@') ? 'pg-dl-hunk' : '';
 }
 
+function diffCounts(lines) {
+  let plus = 0, minus = 0;
+  for (const line of lines) {
+    const kind = gitDiffLineClass(line);
+    if (kind === 'pg-dl-add') plus++;
+    if (kind === 'pg-dl-del') minus++;
+  }
+  return plus || minus ? `<span class="diff-counts" aria-label="추가 ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>-${minus}</b></span>` : '';
+}
+
+function diffMarkup(text) {
+  const lines = String(text || '').split('\n');
+  const html = lines.map(line => {
+    const kind = gitDiffLineClass(line);
+    return kind ? `<span class="${kind}">${esc(line)}</span>` : esc(line);
+  }).join('\n');
+  return { html, counts: diffCounts(lines) };
+}
+
 async function openProjectCi(id, task) {
   const drawer = openDrawer({ title: 'PR · CI', focus: true, bodyHTML: '<p role="status">PR·MR 상태 확인 중…</p><section></section>' });
   const status = $('p[role="status"]', drawer);

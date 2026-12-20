@@ -2737,16 +2737,16 @@ component(window.SakugaFX);
 })();
 // Sakuga AI Agent Status Pill: 5-state Sakuga power-up state machine:
 // idle (Ready) → thinking (levitating pebbles + aura cloud + ゴゴゴゴ) → tool (Kutsuna lightning + バチッ!)
-// → streaming (tilted dry-brush speed dashes + シュババ) → done (pink checkmark + 4-point sparkle + キラッ!)
+// → streaming (hand-drawn ink bounce) → done (pink checkmark + 4-point sparkle + キラッ!)
 (() => {
 function component(fx) {
-const { Spring, clamp, back, inn, rnd, later, at, add, P, puff, pebble, animeBolt, auraSwirl, lines, shards, kira, sfx, hollow } = fx;
+const { Spring, clamp, back, inn, rnd, later, at, add, P, puff, pebble, animeBolt, auraSwirl, lines, kira, sfx, hollow } = fx;
 
 const STATES = {
   idle:      { label: 'Ready',        dot: 'hollow' },
   thinking:  { label: 'Thinking...',  dot: 'lav' },
   tool:      { label: 'Running tool', dot: 'pink-sq' },
-  streaming: { label: 'Writing...',   dot: 'none' },
+  streaming: { label: 'Writing...',   dot: 'ink' },
   done:      { label: 'Done',         dot: 'check' },
 };
 
@@ -2757,7 +2757,26 @@ class SakugaAgentStatus extends fx.Base {
     .box { display: flex; flex-direction: column; align-items: center; gap: 38px; }
     .pill { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 176px; height: 54px; padding: 0 24px; border: var(--sk-bw) solid var(--sk-ink); border-radius: 999px; background: var(--sk-card); color: var(--sk-ink); font: 800 18px/1 -apple-system, "Segoe UI", system-ui, sans-serif; box-shadow: 5px 6px 0 var(--sk-soft); user-select: none; will-change: transform; }
     .ic { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none; }
-    .ic.hide { display: none; }
+    :host([compact]) .pill { padding-inline: 14px; gap: 8px; }
+    .ink { flex: none; width: 29px; height: 29px; fill: var(--sk-ink); }
+    .ink { overflow: hidden; }
+    @media (prefers-reduced-motion: no-preference) {
+      .ink .cels { animation: ink-bounce 1.56s steps(1,end) infinite; }
+    }
+    /* Hold the apex, then cut quickly through the landing smear. */
+    @keyframes ink-bounce {
+      0%, 84%, 100% { transform: translateX(0); }
+      10% { transform: translateX(-32px); }
+      18% { transform: translateX(-64px); }
+      24% { transform: translateX(-96px); }
+      31% { transform: translateX(-128px); }
+      41% { transform: translateX(-160px); }
+      50% { transform: translateX(-192px); }
+      56% { transform: translateX(-224px); }
+      61% { transform: translateX(-256px); }
+      68% { transform: translateX(-288px); }
+      76% { transform: translateX(-320px); }
+    }
     .dot-h { width: 16px; height: 16px; border-radius: 50%; border: 2.8px solid var(--sk-ink); background: transparent; }
     .dot-l { width: 15px; height: 15px; border-radius: 50%; background: var(--sk-pri); }
     .dot-p { width: 15px; height: 15px; border-radius: 4px; background: var(--sk-acc); }
@@ -2822,10 +2841,25 @@ class SakugaAgentStatus extends fx.Base {
     this._state = st;
     const cfg = STATES[st];
     this.txt.textContent = cfg.label;
-    this.ic.classList.toggle('hide', cfg.dot === 'none');
+    this.wake();
     this.ic.innerHTML = cfg.dot === 'hollow' ? '<span class="dot-h"></span>'
       : cfg.dot === 'lav' ? '<span class="dot-l"></span>'
       : cfg.dot === 'pink-sq' ? '<span class="dot-p"></span>'
+      : cfg.dot === 'ink' ? `<svg class="ink" viewBox="0 0 32 32" aria-hidden="true">
+          <g class="cels">
+            <path d="M7 22Q6 16 14 10L18 6Q17 11 22 14C33 26 9 33 7 22Z"/>
+            <path transform="translate(32)" d="M4 24C4 18 13 19 12 13C15 17 24 13 27 22C30 29 3 29 4 24Z"/>
+            <path transform="translate(64)" d="M7 27C17 24 4 5 19 4C30 4 16 23 23 24Q17 23 15 17Q14 26 7 27Z"/>
+            <path transform="translate(96)" d="M11 22C11 16 6 3 18 2C29 2 23 16 15 15L11 22ZM10 24a2 2 0 1 0 1 4a2 2 0 1 0-1-4"/>
+            <path transform="translate(128)" d="M10 9C10 0 27 0 25 10C24 19 10 18 10 9ZM6 21Q6 17 11 16Q11 24 6 21Z"/>
+            <path transform="translate(160)" d="M10 11C8 1 25 0 25 11Q25 16 19 20Q19 17 16 17Q11 16 10 11ZM6 15a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+            <path transform="translate(192)" d="M18 3C16 9 27 14 21 21C15 29 5 18 12 12Q16 9 18 3ZM7 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+            <path transform="translate(224)" d="M18 4C17 14 26 21 20 26Q6 31 11 19L14 10L14 18Q17 15 18 4ZM7 15a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+            <path transform="translate(256)" d="M2 27Q10 24 5 18Q12 23 13 18L15 11Q19 28 29 16L25 23L31 27Q16 30 2 27ZM3 14a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+            <path transform="translate(288)" d="M4 26Q12 24 10 16L14 19Q19 6 22 21L28 26Q18 30 4 26ZM24 13Q25 9 30 10Q28 15 24 13ZM2 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+            <path transform="translate(320)" d="M7 23Q7 20 11 17Q17 14 19 10Q20 15 24 20C29 29 7 31 7 23ZM26 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/>
+          </g>
+        </svg>`
       : cfg.dot === 'check' ? '<svg class="chk" viewBox="0 0 22 17"><path d="M3 8.5l5.5 5.5L19 3"/></svg>'
       : '';
     this.$$('.nav button[data-st]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.st === st)));
@@ -2835,11 +2869,9 @@ class SakugaAgentStatus extends fx.Base {
     const c = at(this.pill);
     // Hub: a small status pill shares the chat header. Play one accent per transition.
     if (this.hasAttribute('compact')) {
-      this.wake();
       this.sy.x = .85;
       if (st === 'thinking') auraSwirl(c.x, c.y, 24, { life: .52 });
       if (st === 'tool') fx.kutsunaBolt(c.x-28, c.y+4, c.x+28, c.y-7, { width: 3, jag: 6, branches: 1, life: .32 });
-      if (st === 'streaming') lines(c.x-18, c.y, { n: 4, len: 24, spread: 7 });
       if (st === 'done') kira(c.x+18, c.y-5, { r: 8 });
       return;
     }
@@ -2897,26 +2929,8 @@ class SakugaAgentStatus extends fx.Base {
       });
       sfx('bachi', c.x - 38, c.y - 68, { size: 116, rot: -0.14, life: 0.56 });
     } else if (st === 'streaming') {
-      this.tilt.to = -9.5; this.sy.x = 0.9; this.sy.to = 1; this.pop.x = 1.08; this.pop.to = 1;
-      lines(c.x - 108, c.y + 4, { n: 8, dir: -0.17, len: 64, spread: 26, life: 0.36 });
-      lines(c.x - 8, c.y - 34, { n: 3, dir: -0.17, len: 74, spread: 8, life: 0.36 });
-      lines(c.x - 8, c.y + 34, { n: 3, dir: -0.17, len: 74, spread: 8, life: 0.36 });
-      shards(c.x - 96, c.y + 22, { n: 3, speed: 125, size: 5.5, dir: Math.PI - 0.18, arc: 0.62, grav: 36, life: 0.44 });
-      // Crisp triple hot-pink streaming chevron arrows (>>>) neatly aligned above-right & below-right (matching concept-d Frame 4!)
-      add(0.46, (k, t) => {
-        const s = back(clamp(t / 0.08)) * (1 - inn(clamp((k - 0.55) / 0.45)));
-        if (s < 0.08) return;
-        const g = fx.g;
-        g.save(); g.strokeStyle = P.accent; g.lineWidth = 3.2 * s; g.lineCap = 'round'; g.lineJoin = 'round';
-        for (const [bx, by] of [[c.x + 56, c.y - 42], [c.x + 56, c.y + 32]]) {
-          for (let q = 0; q < 3; q++) {
-            const cx = bx + q * 16 + k * 14, cy = by - q * 2.5 - k * 2.4;
-            g.beginPath(); g.moveTo(cx - 4 * s, cy - 5 * s); g.lineTo(cx + 3 * s, cy); g.lineTo(cx - 4 * s, cy + 5 * s); g.stroke();
-          }
-        }
-        g.restore();
-      });
-      sfx('shubaba', c.x - 4, c.y - 72, { size: 122, rot: -0.15, life: 0.58 });
+      this.tilt.to = 0; this.sy.x = .93; this.sy.to = 1;
+      this.pop.x = 1.04; this.pop.to = 1;
     } else if (st === 'done') {
       this.tilt.to = 0; this.sy.x = 0.78; this.sy.to = 1; this.pop.x = 1.14; this.pop.to = 1;
       puff(c.x - 58, c.y + 38, { size: 10.5, n: 4, vx: -12, vy: 6, life: 0.76, layer: this.back });
@@ -2950,14 +2964,8 @@ class SakugaAgentStatus extends fx.Base {
           else puff(c.x + rnd(-70, 70), c.y + rnd(18, 28), { size: rnd(9, 13), n: 4, vx: rnd(-22, 22), vy: -6, life: 0.66, layer: this.back });
         }
       }
-    } else if (this._state === 'streaming') {
-      this.acc += dt * 6.5;
-      if (this.acc >= 1) {
-        this.acc -= 1;
-        const c = at(this.pill);
-        lines(c.x - 104, c.y + rnd(-16, 20), { n: 2, dir: -0.17, len: rnd(42, 62), spread: 14, life: 0.28 });
-        if (Math.random() < 0.4) shards(c.x - 58, c.y + 24, { n: 1, speed: 95, size: 4.5, dir: Math.PI - 0.2, arc: 0.5, grav: 30, life: 0.42 });
-      }
+    } else if (still) {
+      this.rest();
     }
   }
 }

@@ -257,6 +257,7 @@ window.HUB_DIRECT_CLI = (() => {
       saveAllCalls(all);
     }
     remoteCalls.set(key, entries);
+    window.ChatProgress?.reviews?.(String(key),entries);
     const legacy = unsynced.filter(entry => !entry.server && ['done', 'error'].includes(entry.status));
     if (!legacy.length || migratingCalls.has(key)) return;
     migratingCalls.add(key);
@@ -300,13 +301,14 @@ window.HUB_DIRECT_CLI = (() => {
     const all = loadAllCalls();
     const sidStr = sessionId ? String(sessionId) : '';
     const tidStr = termId ? String(termId) : '';
-    if (listCalls(sidStr).some(c => c.jobId && c.status === 'running') ||
-        (tidStr && listCalls(`term:${tidStr}`).some(c => c.jobId && c.status === 'running'))) return true;
+    const blocking=c=>!c.cooperation && c.jobId && c.status==='running';
+    if (listCalls(sidStr).some(blocking) ||
+        (tidStr && listCalls(`term:${tidStr}`).some(blocking))) return true;
     for (const [k, arr] of Object.entries(all)) {
       if (!Array.isArray(arr)) continue;
       const keyMatch = (sidStr && k === sidStr) || (tidStr && k === `term:${tidStr}`);
       for (const c of arr) {
-        if (!c || c.status !== 'running' || !activeControllers.has(c.id)) continue;
+        if (!c || c.cooperation || c.status !== 'running' || !activeControllers.has(c.id)) continue;
         if (keyMatch) return true;
         if (tidStr && String(c.termId || '') === tidStr) return true;
         if (sidStr && String(c.sessionId || '') === sidStr) return true;
@@ -419,6 +421,8 @@ window.HUB_DIRECT_CLI = (() => {
     const metaParts = [entry.model, entry.effort ? effortLabel(entry.effort) : '', sec].filter(Boolean).join(' · ');
     const accTip = entry.accountLabel ? `계정: ${entry.accountLabel}` : '';
     const applyCls = isCompare ? 'btn-sm' : 'btn-sm primary';
+    const retryReview=entry.cooperation && entry.status==='error'
+      ? `<button type="button" class="ghost btn-sm" data-review-retry="${esc(entry.id)}">검토만 다시 요청</button>`:'';
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
       : `${entry.status === 'done' && entry.reply ? `<button type="button" class="${applyCls}" data-direct-apply="${esc(entry.id)}" title="현재 실행 중인 세션에 바로 반영 지시를 전달합니다">${isCompare ? '바로 적용' : '세션에 바로 적용'}</button><button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 넣기</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
@@ -432,11 +436,11 @@ window.HUB_DIRECT_CLI = (() => {
         <div class="msg-hd direct-card-hd"${accTip ? ` title="${esc(accTip)}"` : ''}>
           ${isCompare && entry.status === 'done' && entry.reply ? `<input type="checkbox" data-direct-sel="${esc(entry.id)}" data-direct-grp="${esc(entry.compareId)}" checked aria-label="${esc(`${agLabel} ${'결과 통합 적용에 포함'}`)}" title="통합 적용에 포함">` : ''}
           ${isCompare ? `<span class="direct-card-av">${agentIcon(entry.agent || 'claude')}</span>` : ''}
-          <span class="w-role">${esc(agLabel)}</span>
+          <span class="w-role">${entry.cooperation?'협업 검토 · ':''}${esc(agLabel)}</span>
           ${entry.status === 'running' ? '<span class="chat-working-pill">실행 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}
           ${metaParts ? `<span class="direct-card-meta" data-direct-time="${esc(entry.id)}">${esc(metaParts)}</span>` : ''}
         </div>
-        <div class="msg-bubble">${bodyContent}${actions ? `<div class="direct-card-foot">${actions}</div>` : ''}</div>
+        <div class="msg-bubble">${bodyContent}${actions ? `<div class="direct-card-foot">${retryReview}${actions}</div>` : ''}</div>
       </div>
     </div>`;
   }
@@ -581,8 +585,30 @@ function sessionAccountItem(anchor, sid = '', termId = '') {
   };
 }
 
+function paintSessionTokens(tokens) {
+  const button = document.querySelector('#bar [data-session-tokens]');
+  if (!button || !tokens?.total) return;
+  const count = n => Number(n || 0).toLocaleString('ko-KR');
+  const rows = [['전체 토큰',tokens.total],['입력',tokens.input],['출력',tokens.output],
+    ['캐시 읽기',tokens.cacheRead],['캐시 쓰기',tokens.cacheWrite]];
+  const detail = rows.map(([label,value]) => label+' '+count(value)).join(' · ');
+  if (!button.hidden && button.title===detail) return;
+  button.hidden = false;
+  button.title = detail;
+  button.setAttribute('aria-label','세션 토큰 사용량 · '+detail);
+  button.querySelector('b').textContent = tokens.short || count(tokens.total);
+  const cache = button.querySelector('small');
+  cache.hidden = !tokens.cacheRead;
+  cache.textContent = '캐시 '+Number(tokens.cacheHitPct || 0)+'%';
+  button.onclick = () => openDrawer({
+    title:'세션 토큰 사용량',width:380,focus:true,
+    bodyHTML:rows.map(([label,value]) => `<div class="drw-kv"><span>${label}</span><b class="mono">${count(value)}</b></div>`).join('') +
+      (tokens.cacheRead ? `<div class="drw-kv"><span>입력 캐시 적중률</span><b>${Number(tokens.cacheHitPct || 0)}%</b></div>` : '')
+  });
+}
+
 function setSessionBar(identity, views, actions, subagents, folders) {
-  setBar(`<div class="session-head">${identity}<div class="session-actions">${folderBadge(folders)}${actions}</div></div>
+  setBar(`<div class="session-head">${identity}<button type="button" class="ghost btn-sm" data-session-tokens hidden><b></b> 토큰<small hidden></small></button><div class="session-actions">${folderBadge(folders)}${actions}</div></div>
     <div class="session-views">${views}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.layers}</button></div>`);
   const bar = $('#bar');
   const heading = $('[data-session-title]',bar);
@@ -1319,6 +1345,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
       <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
+      <select data-cooperate hidden aria-label="다음 메시지 협업" title="다음 일반 메시지와 최근 대화를 허용된 다른 AI가 검토합니다. 기본 작업은 기다리지 않습니다.">
+        <option value="">협업 끔</option><option value="auto">자동 1명</option><option value="parallel">병렬 2명</option>
+        <option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">AGY</option>
+      </select>
       <button type="button" class="ghost btn-sm" data-chat-tools aria-label="대화 도구" title="대화 도구" aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
       <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="다음 전송 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
     </div>
@@ -2026,6 +2056,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         || lt || state.terms.find(t => String(t.id) === activeTermId);
     syncQueue(queueTerm);
     slash?.syncCommand();
+    const reviewPick=$('[data-cooperate]',barHost);
+    if(reviewPick){
+      reviewPick.hidden=!lt || !chatHost || !['claude','codex','agy'].includes(lt.agent) || !!(lt.projectTask||lt.operator||lt.research);
+      for(const option of reviewPick.options)option.disabled=option.value===lt?.agent;
+    }
     const directRunning = typeof isDirectCallRunning === 'function' && isDirectCallRunning(resolveTermSessionId(lt) || sid || '', lt?.id || activeTermId || '');
     if (lt) {
       activeTermId = String(lt.id);
@@ -2128,7 +2163,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (!barHost.isConnected) return;
       if (!r?.isGit) return toast('Git 저장소 정보를 확인할 수 없습니다.');
       const filesHtml = (r.statusLines || []).map((l) => `<div><code>${esc(l)}</code></div>`).join('') || '<div class="empty">변경된 파일이 없습니다</div>';
-      const diffHtml = r.diffText ? `<pre class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:var(--screen);color:var(--screen-text);overflow:auto;max-height:55vh;font-size:12px;line-height:1.45">${esc(r.diffText)}</pre>` : '';
+      const diffHtml = r.diffText ? `<pre class="mono" style="margin-top:10px;padding:10px;border-radius:8px;background:var(--screen);color:var(--screen-text);overflow:auto;max-height:55vh;font-size:12px;line-height:1.45">${diffMarkup(r.diffText).html}</pre>` : '';
       openDrawer({
         title: `작업 폴더 변경 내역 (${r.filesCount}개)`,
         width: 680,
@@ -2471,7 +2506,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
     if (barHost.isConnected) syncConn();
   };
-  const sendToTerm = async (id, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null } = {}) => {
+  const sendToTerm = async (id, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null, cooperate = '' } = {}) => {
     const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || text.trim() !== nativeCommand.command));
     const isCodexGoal = nativeCommand?.command === '/goal' &&
       (state.terms.find(t => String(t.id) === String(id))?.agent || getConfig().agent) === 'codex';
@@ -2484,7 +2519,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     let result;
     try {
       await window.ChatProgress?.ready();
-      result = await api('/api/term/send', { method: 'POST', signal: AbortSignal.timeout(60000), body: { id, text, submit: true, waitForReady,
+      result = await api('/api/term/send', { method: 'POST', signal: AbortSignal.timeout(60000), body: { id, text, submit: true, waitForReady, ...(cooperate && {cooperate}),
         expectedStartedAt: state.terms.find(term => String(term.id) === String(id))?.startedAt,
         resendIfMissing, clearDraft: true, nativeSlash: isCodexGoal || Boolean(nativeCommand && !isPromptSlash),
         queueIfBusy: !isCodexGoal && (!nativeCommand || isPromptSlash) } });
@@ -2498,9 +2533,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         delivery: result.delivery, code: result.code, failedTermId: id,
       });
     }
+    if (result.coopNote) toast(result.coopNote,5000);
     if (result.queued) {
       removePendingChatMessage(chatHost, optimistic);
-      toast('전송 대기열에 추가했습니다.');
+      toast(cooperate?'기본 요청만 대기열에 추가했습니다. 협업은 시작하지 않았습니다.':'전송 대기열에 추가했습니다.');
       void refreshOverview().then(syncConn);
       return;
     }
@@ -3207,6 +3243,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           : nativeCommand.text)
       : '';
     const text = nativeText || `${quotePrefix}${bodyText}`;
+    const picker=$('[data-cooperate]',barHost);
+    const cooperate=!nativeCommand&&!areaReview&&!retry&&picker?.value;
+    const owner=cooperate&&findLiveTerm();
+    if(cooperate){
+      if(!owner||picker.hidden||localSelected()||userEditedSettings||getConfig().agent!==owner.agent)
+        return toast('현재 실행 중인 세션에서 계정·모델 변경 없이 협업을 선택하세요.');
+      picker.value='';
+    }
     sendingReply = true;
     const record = { typed, text, attachments, quote, ...chatSendCursor(chatHost), areaReview: Boolean(areaReview), sending: true };
     rememberLongPrompt(record, chatHost);
@@ -3224,6 +3268,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     repBtn.setAttribute('aria-label', '전송 중…');
     repBtn.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
     try {
+      if(cooperate){
+        await sendToTerm(owner.id,text,{waitForReady:owner.status!=='busy',cooperate});
+        syncConn();
+        return;
+      }
       const launchAndSend = async () => {
         if (localSelected()) return launchWithConfig({ pendingText: text });
         if (!nativeCommand) return launchWithConfig({ pendingText: text });
@@ -3284,7 +3333,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (er.name === 'TimeoutError') er = new Error('1분 동안 접수를 확인하지 못했습니다. 다시 보내기 전에 대화 기록을 확인하세요.');
       const failedTerm = state.terms.find(t => String(t.id) === String(er.failedTermId || activeTermId));
       const recoverySid = sid || resolveTermSessionId(failedTerm);
-      if (!nativeCommand && (recoverySid || er.failedTermId) && getConfig().agent === 'codex' && er.code === 'CODEX_SOURCE_MISSING' && er.delivery === 'not-sent') {
+      if (!cooperate && !nativeCommand && (recoverySid || er.failedTermId) && getConfig().agent === 'codex' && er.code === 'CODEX_SOURCE_MISSING' && er.delivery === 'not-sent') {
         try {
           const cfg = getConfig();
           const recovered = await api('/api/term/new', { method: 'POST', body: {

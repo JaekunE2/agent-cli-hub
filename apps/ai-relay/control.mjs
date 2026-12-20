@@ -6,25 +6,31 @@ import {check} from './assistants.mjs'
 import {checkpoint} from './checkpoint.mjs'
 import {collaboration} from './team.mjs'
 import {password} from './identity.mjs'
+import {integrated} from './integrated.mjs'
 
-export async function controller(root,inspect=check){
+export async function controller(root,inspect=check,workflowsOnly=false){
   mkdirSync(root,{recursive:true,mode:0o700})
   const path=join(root,'settings.json')
   let {config=defaults,secret}=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{}
   config={...defaults,...config}
   let team
   const start=()=>team??=collaboration(undefined,checkpoint(root),()=>config.continuousReviews)
+  let flow
+  const workflow=()=>flow??=integrated(root,()=>start()(null).running)
   let live,busy=false,warning=''
   const same=c=>live&&live.config.port===c.port&&live.config.address===c.address
-  if(config.enabled&&secret){
+  if(!workflowsOnly&&config.enabled&&secret){
     try{live=await gateway(root,validate(config),secret)}
     catch{warning='재연결 실패. 네트워크 주소와 포트를 확인하고 다시 적용하세요.'}
   }
   const state=()=>({config,interfaces:interfaces(),protected:!!secret,active:!!live,hub,
     fingerprint:live?.fingerprint,warning})
   const api=async({action,settings,value})=>{
+    if(workflowsOnly&&!['team','integrated'].includes(action))throw Error('팀 작업만 지원합니다.')
     if(action==='state')return state()
+    if(action==='integrated')return workflow()(value)
     if(action==='team'){
+      if(value?.start&&flow?.().running)throw Error('통합 작업을 먼저 마쳐 주세요.')
       const {id,running,stopping,status,note,log,direct,account,count}=start()(value)
       return {id,running,stopping,status,note:!!note,count:count??log?.length,direct,account}
     }

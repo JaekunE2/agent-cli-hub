@@ -1586,6 +1586,7 @@ function bindPreferenceGroups(view, focus) {
     sgMotion: [null, '모션 애니메이션 효과 motion animation'],
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
+    sgMemory: [ICO.file, 'Obsidian · 작업 기록과 사용량', '옵시디언 memory vault 용량 저장공간 이어받기'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
     sgRemote: [ICO.server, 'Tailscale · Cloudflare · 고정 URL 릴레이', 'tailscale cloudflare 터널 임시 wireguard 원격 네트워크 외부 접속 포트 relay 릴레이 고정주소'],
     sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
@@ -1832,6 +1833,24 @@ function mountRemoteAccess(box){
   run();
 }
 
+function mountProjectMemory(view) {
+  const size = $('[data-memory-size]',view), path = $('[data-memory-path]',view);
+  const refresh = $('[data-memory-refresh]',view);
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    try {
+      const data = await api('/api/project-memory',{requireOk:true});
+      size.textContent = formatRefBytes(data.bytes)+' · '+data.notes+'개';
+      path.textContent = data.root+' · '+data.bytes.toLocaleString()+' bytes';
+    } catch {
+      size.textContent = '조회 실패';
+      path.textContent = '저장소를 확인할 수 없습니다. 서버 버전과 연결을 확인하세요.';
+    } finally { refresh.disabled = false; }
+  };
+  $('[data-memory-browse]',view).onclick = () => openFolderPickerDialog('',cwd=>openProjectMemory(cwd));
+  refresh.onclick();
+}
+
 function viewAppearance({ focusSection = '' } = {}) {
   setBar('');
   const view = $('#view');
@@ -2029,6 +2048,14 @@ function viewAppearance({ focusSection = '' } = {}) {
           </div>
         </form>
       </section>
+      <section class="settings-group" aria-labelledby="sgMemory">
+        <div class="settings-group-hd"><h2 id="sgMemory">프로젝트 기억 저장소</h2><span class="badge" data-memory-size>확인 중…</span></div>
+        <div class="settings-group-body">
+          <p class="muted" data-memory-path style="overflow-wrap:anywhere" role="status"></p>
+          <p>첫 저장 후 이 폴더를 Obsidian에서 보관함으로 열 수 있습니다. 용량은 설정과 휴지통을 제외한 파일 합계입니다.</p>
+          <div class="row" style="flex-wrap:wrap"><button data-memory-refresh>용량 새로고침</button><button data-memory-browse>프로젝트 기록 열기</button></div>
+        </div>
+      </section>
       <section class="settings-group" id="settingsLocalLlm" aria-labelledby="sgLocalLlm">
         <div class="settings-group-hd"><h2 id="sgLocalLlm">로컬 LLM 서버</h2><span class="badge" data-local-count>확인 중…</span></div>
         <div class="settings-group-body" data-local-server-settings></div>
@@ -2043,6 +2070,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       </section>
     </section></div></div>`;
   bindPreferenceGroups(view, focusSection);
+  mountProjectMemory(view);
   mountRemoteAccess($('#remoteSettings',view));
   mountQuickTunnel($('#quickTunnel',view));
   const theme = $('#hubTheme', view);
@@ -2647,7 +2675,7 @@ const hubVfx = (() => {
     const subtle = _level === 'subtle';
     if (spec.mode === 'sakuga') {
       const direction = target && animateControl(target, kind, subtle);
-      const accent = drawAccent(x, bounds || { top: y, bottom: y }, kind, direction, subtle, target);
+      const accent = drawAccent(x, bounds || { pointY: y }, kind, direction, subtle, target);
       if (Object.hasOwn(SAKUGA_KANA, kind)) emitKana(x, y, kind, subtle, bounds, accent);
       return true;
     }
@@ -2732,14 +2760,15 @@ const hubVfx = (() => {
     _lastKanaByKind[kind] = choice;
     return choice;
   }
-  function drawAccent(x, { top, bottom }, kind, direction, subtle, target) {
+  function drawAccent(x, { top, bottom, pointY }, kind, direction, subtle, target) {
     const fx = window.SakugaFX;
     if (!fx || !window.hubSakuga?.enabled()) return;
-    const y = (top < 24 ? bottom + 8 : top - 6) + scrollY;
+    const y = (pointY ?? (top < 24 ? bottom + 8 : top - 6)) + scrollY;
     x += scrollX;
     const small = subtle ? .65 : 1;
     if (target?.matches('.smart-switch') && target.ownerDocument === document) {
       window.hubSakuga.toggle(target, true);
+      if (pointY != null) fx.ticks(x,y,{n:3,r:4,len:8*small,dir:-Math.PI/2,life:.26});
       return 'toggle';
     }
     if (target?.matches('input[type="checkbox"]')) {
@@ -2857,12 +2886,14 @@ const hubVfx = (() => {
     setTimeout(() => el.remove(), totalDur);
   }
 
-  function burstEl(el, kind = 'switch') {
+  function burstEl(el, kind = 'switch', click) {
     if (!el || !el.getBoundingClientRect) return false;
     const anchor = kind === 'switch' && el.matches('.smart-switch') ? el.querySelector('i') || el : el;
     const r = anchor.getBoundingClientRect();
     if (!r.width && !r.height) return false;
-    let x = r.left + r.width / 2, top = r.top, height = r.height;
+    const pointer = click && (click.pointerType || click.detail || click.clientX || click.clientY);
+    let x = pointer ? click.clientX : r.left + r.width / 2;
+    let top = pointer ? click.clientY : r.top, height = r.height;
     for (let win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
       const frame = win.frameElement;
       if (!frame) return false;
@@ -2872,6 +2903,7 @@ const hubVfx = (() => {
       top = box.top + (frame.clientTop + top) * sy;
       height *= sy;
     }
+    if (click) return emit(x, pointer ? top : top + height / 2, kind, el);
     return emit(x, top + Math.min(10, height * .25), kind, el, { top, bottom: top + height });
   }
 
@@ -3144,13 +3176,7 @@ function applyTopRightApp(appId, opts = {}) {
     const list = await ensureApps();
     const app = list.find((a) => a.id === id);
     if (!app) return null;
-    const raw = app.entryUrl || app.url || '';
-    if (!raw) return null;
-    if (typeof hubLocalProxyUrl === 'function') {
-      const proxied = hubLocalProxyUrl(raw);
-      if (proxied) return proxied;
-    }
-    return raw;
+    return hubAppFrameUrl(app);
   }
 
   async function openPopup() {
@@ -3237,10 +3263,16 @@ function syncOneFrameVisuals(frame) {
           st.id = 'hubSyncedSakuga';
           (doc.head || doc.documentElement).appendChild(st);
         }
+        const selectTheme = document.getElementById('hubSelectTheme');
+        if (selectTheme && !doc.getElementById('hubSelectTheme')) {
+          const link = selectTheme.cloneNode();
+          link.href = selectTheme.href;
+          (doc.head || doc.documentElement).appendChild(link);
+        }
         const dark = resolvedTheme === 'dark' || resolvedTheme === 'black';
         const ink = dark ? '#f5f5f5' : '#111111';
         const inv = dark ? '#09090b' : '#ffffff';
-        st.textContent = `:root[data-style="sakuga"]{--accent:${ink}!important;--accent-fill:${ink}!important;--on-accent:${inv}!important}`
+        st.textContent = `:root[data-style="sakuga"]{--sk-fg:${ink};--sk-bg:${inv};--accent:${ink}!important;--accent-fill:${ink}!important;--on-accent:${inv}!important}`
           + `:root[data-style="sakuga"] :is(button.primary,#send,#btnSend,#pkSend){background:${ink}!important;color:${inv}!important;border:1.5px solid ${ink}!important;border-radius:5px!important;box-shadow:2px 2px 0 color-mix(in srgb,${ink} 30%,transparent)!important}`
           + `:root[data-style="sakuga"] :is(.card,.chat-box,section,details,.bubble,article>span){border-radius:6px!important}`
           + `:root[data-style="sakuga"] input[type="checkbox"]{accent-color:${ink}}`
@@ -3253,6 +3285,7 @@ function syncOneFrameVisuals(frame) {
         doc.documentElement.dataset.vfx = vfx;
       } else if (st) {
         st.remove();
+        doc.getElementById('hubSelectTheme')?.remove();
       }
 
       if (!doc.__hubVfxBound) {
@@ -3417,7 +3450,7 @@ function handleVisualClick(e) {
   else if (toggle || t.matches('input[type="radio"]')) kind = 'switch';
   else if (t.matches('.seg button, [role="tab"], .srow-open, .snav-item, .nav-item, .tab')) kind = 'tab';
   else if (t.matches('.att-chip')) kind = 'attach';
-  if (embedded || sakuga || !(e.clientX || e.clientY)) hubVfx.burstEl(t, kind);
+  if (embedded || sakuga || !(e.clientX || e.clientY)) hubVfx.burstEl(t, kind, e);
   else hubVfx.emit(e.clientX, e.clientY, kind);
   if (embedded || kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
 }
@@ -3431,23 +3464,38 @@ function bindVisualControls(doc) {
     const field = target.closest('.chat-reply-in') || target;
     field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
-  let lastInput = 0;
-  doc.addEventListener('input', ({ target, isComposing }) => {
-    if (!window.hubSakuga?.enabled() || isComposing || performance.now() - lastInput < 180) return;
+  let lastInput = -Infinity;
+  function inputPuff({target, isComposing}) {
+    if (!window.hubSakuga?.enabled() || isComposing || performance.now() - lastInput < 100) return;
     if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
     lastInput = performance.now();
-    const range = target.type === 'range';
-    const fraction = range ? (target.valueAsNumber - Number(target.min || 0)) / (Number(target.max || 100) - Number(target.min || 0)) : .9;
-    if (!Number.isFinite(fraction)) return;
-    const pos = window.SakugaFX.at(target, fraction, range ? .5 : 1);
-    if (doc !== document) {
-      const frame = doc.defaultView.frameElement?.getBoundingClientRect();
-      if (!frame) return;
-      pos.x += frame.left - doc.defaultView.scrollX;
-      pos.y += frame.top - doc.defaultView.scrollY;
-    }
-    window.SakugaFX.puff(pos.x, pos.y, {size:range ? 5 : 3,n:2,life:.26,vy:-14});
-  });
+    requestAnimationFrame(() => {
+      if (!target.isConnected || !window.hubSakuga.enabled()) return;
+      const range = target.type === 'range';
+      let pos;
+      if (range) {
+        const fraction = (target.valueAsNumber - Number(target.min || 0)) / (Number(target.max || 100) - Number(target.min || 0));
+        if (!Number.isFinite(fraction)) return;
+        pos = window.SakugaFX.at(target, fraction, .5);
+      } else {
+        if (doc.activeElement !== target) return;
+        pos = window.hubSakuga.caret(target);
+        if (!pos) return;
+        pos.x += scrollX;
+        pos.y += scrollY;
+      }
+      if (doc !== document) {
+        const frame = doc.defaultView.frameElement?.getBoundingClientRect();
+        if (!frame) return;
+        pos.x += frame.left;
+        pos.y += frame.top;
+      }
+      window.SakugaFX.puff(pos.x, pos.y, range ? {size:5,n:2,life:.26,vy:-14}
+        : {size:2.5,n:2,spread:.65,life:.21,vy:-12});
+    });
+  }
+  doc.addEventListener('input', inputPuff);
+  doc.addEventListener('compositionend', inputPuff);
   doc.addEventListener('change', ({ target }) => {
     if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('select,input[type="range"]')) return;
     if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
@@ -4078,6 +4126,12 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   else if (open === 'calendar') select({ kind: 'calendar' });
   else if (open === 'schedules') select({ kind: 'schedules' });
   else if (open === 'appearance') select({ kind: 'appearance' });
+  else if (open === 'chbook') {
+    const url = new URL(location.href);
+    url.searchParams.delete('open');
+    history.replaceState(history.state, '', url);
+    select({ kind: 'chbook' });
+  }
   else if (open === 'apps') select({ kind: 'apps' });
   else if (open.startsWith('apps:')) select({ kind: 'apps', id: open.slice(5) });
   else if (open === 'store' || open.startsWith('store:')) { select({ kind: 'apps' }); setTimeout(() => window.viewAppStore?.(open.length > 6 ? { page: 'app', key: decodeURIComponent(open.slice(6)) } : null), 300); }

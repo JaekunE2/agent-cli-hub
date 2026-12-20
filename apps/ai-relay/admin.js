@@ -91,16 +91,74 @@ $('defaultPort').onclick=()=>{$('port').value='9443';$('port').oninput();form.on
 $('port').oninput=()=>{const n=Number($('port').value);$('port').setCustomValidity([4791,4792,4789,7792,7794,7795].includes(n)?'내부 서비스에서 사용 중인 포트입니다.':'')}
 $('test').onclick=()=>run('test')
 $('off').onclick=()=>run('off')
-const key=location.pathname.match(/^\/app-ai-relay\/([^/]+)\//)?.[1]
+const route=location.pathname.match(/^(\/h\/[a-z0-9-]+)?\/app-ai-relay\/([^/]+)\//i)
+const key=route?.[2]
 $('pickleTab').hidden=!key||window.top===window||!parent.pickleChat
-const tabs=[...document.querySelectorAll('nav [role=tab]:not([hidden])')]
+const assistants=['duet','grok','bird']
+const tabKey=name=>'relay.tabs.'+name
+$('assistantTabs').hidden=!key
+function updateAssistant(name){
+  const tab=$(name+'Tab'),button=$(name+'Toggle')
+  let added=false
+  try{added=!!key&&localStorage.getItem(tabKey(name))==='1'}catch{}
+  tab.hidden=!added
+  button.textContent=added?'탭에서 빼기':'추가'
+  button.setAttribute('aria-label',button.dataset.label+' '+button.textContent)
+}
+for(const name of assistants){
+  const tab=document.createElement('button'),panel=document.createElement('div')
+  tab.id=name+'Tab'
+  tab.textContent={duet:'Duet',grok:'Grok Bot',bird:'버드'}[name]
+  panel.id=name+'Panel'
+  panel.className='directChat'
+  tab.setAttribute('role','tab')
+  panel.setAttribute('role','tabpanel')
+  tab.setAttribute('aria-controls',panel.id)
+  panel.setAttribute('aria-labelledby',tab.id)
+  const row=document.createElement('div'),toggle=document.createElement('button')
+  toggle.type='button'
+  toggle.id=name+'Toggle'
+  toggle.dataset.label={duet:'Claude Duet',grok:'Grok Bot',bird:'네이버 버드'}[name]
+  row.append(toggle.dataset.label,toggle)
+  $('assistantOptions').append(row)
+  toggle.onclick=()=>{
+    try{
+      if(tab.hidden)localStorage.setItem(tabKey(name),'1')
+      else localStorage.removeItem(tabKey(name))
+    }catch{
+      $('assistantNotice').textContent='브라우저 저장 권한을 확인하세요.'
+      return
+    }
+    updateAssistant(name)
+    $('assistantNotice').textContent=toggle.dataset.label+(tab.hidden?' 탭을 뺐습니다.':' 탭을 추가했습니다. 탭에서 연결을 설정하세요.')
+  }
+  panel.hidden=true
+  $('integratedTab').before(tab)
+  $('integratedPanel').before(panel)
+  updateAssistant(name)
+}
+function openChat(name){
+  const panel=$(name+'Panel')
+  panel.chat??=import('./integrated-direct.js?v=birdCopy5').then(m=>m.mount(panel,key,name))
+  panel.chat.then(refresh=>refresh()).catch(()=>{panel.chat=null;panel.textContent='대화를 불러오지 못했습니다. 다시 열어 주세요.'})
+}
+$('integratedTab').hidden=!key
+let flowUI
+function showIntegrated(){
+  if(flowUI)return flowUI.then(refresh=>refresh(),()=>{})
+  $('flowForm').onsubmit=e=>e.preventDefault()
+
+  flowUI??=import('./integrated-ui.js').then(m=>{$('flowForm').hidden=false;return m.mount(key)})
+  flowUI.then(refresh=>refresh()).catch(()=>{flowUI=null;$('flowForm').hidden=true;$('flowAlert').textContent='AI Relay 앱을 재시작한 뒤 다시 열어 주세요.'})
+}
+const tabs=[...document.querySelectorAll('nav [role=tab]')]
 if(window.top===window&&!key&&!location.search.includes('settings')){
   location.replace($('direct').querySelector('a').href)
 }
 if(window.top!==window){
   document.querySelector('nav h1').hidden=true
   if(key){
-    const host=window.top.document.documentElement
+    const host=parent.document.documentElement
     const applyTheme=()=>{
       const styles=getComputedStyle(host)
       const root=document.documentElement
@@ -116,7 +174,7 @@ if(window.top!==window){
     window.addEventListener('pagehide',()=>observer.disconnect(),{once:true})
   }
 }
-const sources=[key&&'/api/dots/app?t='+key,new URL('./muse/',import.meta.url).href]
+const sources=[key&&(route[1]?route[1]+'/api/dots/app':'/api/dots/app?t='+encodeURIComponent(key)),new URL('./muse/',import.meta.url).href]
 const embedded=!!key&&parent!==window
 const groups=Array.from($('settingsTabs').children)
 const activeGroup=()=>groups.find(t=>t.getAttribute('aria-selected')==='true')
@@ -304,6 +362,9 @@ function openDotPrefs(setup){
   if(!open())frame.addEventListener('load',open,{once:true})
 }
 function switchTo(tab){
+  const name=tab.id.slice(0,-3)
+  if(assistants.includes(name))openChat(name)
+  if(tab.id==='integratedTab')showIntegrated()
   if(tab.id==='configTab')localStatus()
   if(tab.id==='pickleTab')openPickleChat()
   tabs.forEach((button,i)=>{
@@ -322,21 +383,38 @@ function switchTo(tab){
     }
   })
 }
-tabs.forEach((tab,i)=>{
+tabs.forEach(tab=>{
   tab.onclick=()=>switchTo(tab)
   tab.onkeydown=e=>{
-    const n=tabs.length
+    const visible=tabs.filter(button=>!button.hidden)
+    const i=visible.indexOf(tab),n=visible.length
     const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[e.key]
     if(next===undefined)return
     e.preventDefault()
-    tabs[next].focus()
-    switchTo(tabs[next])
+    visible[next].focus()
+    switchTo(visible[next])
   }
 })
 const query=new URLSearchParams(location.search)
 if(query.has('compact'))document.querySelector('nav').hidden=true
-switchTo(query.has('settings')?$('configTab'):query.has('pickle')&&!$('pickleTab').hidden?$('pickleTab'):query.has('muse')?$('museTab'):$('dotTab'))
+window.addEventListener('storage',event=>{
+  if(event.key&&!assistants.some(name=>tabKey(name)===event.key))return
+  for(const name of assistants)updateAssistant(name)
+  $('assistantNotice').textContent=''
+  const active=tabs.find(tab=>tab.getAttribute('aria-selected')==='true')
+  if(active?.hidden)switchTo($('dotTab'))
+  if(query.has('compact')){
+    const requested=assistants.find(name=>query.has(name)&&!$(name+'Tab').hidden)
+    if(requested&&active!==$(requested+'Tab'))switchTo($(requested+'Tab'))
+  }
+})
+const selectedChat=assistants.find(name=>query.has(name)&&!$(name+'Tab').hidden)
+switchTo(selectedChat?$(selectedChat+'Tab'):query.has('integrated')&&!$('integratedTab').hidden?$('integratedTab'):query.has('settings')?$('configTab'):query.has('pickle')&&!$('pickleTab').hidden?$('pickleTab'):query.has('muse')?$('museTab'):$('dotTab'))
 window.addEventListener('message',e=>{
+  if(e.origin===location.origin&&e.source===parent)for(const name of assistants){
+    if(e.data?.type==='relay:'+name+'-visible'&&!$(name+'Panel').hidden)openChat(name)
+  }
+  if(e.origin===location.origin&&e.source===parent&&e.data?.type==='relay:integrated-visible'&&!$('integratedPanel').hidden)showIntegrated()
   if(e.origin===location.origin&&e.source===parent&&e.data?.type==='relay:settings-visible'&&!$('configPanel').hidden)localStatus()
 })
 run('state')
@@ -349,7 +427,7 @@ function openPickleChat(){
   if(window.pickExisting)return window.pickExisting()
   const host=parent.pickleChat,choice=$('pkChoice'),input=$('pkInput'),send=$('pkSend')
   const log=$('pkLog'),status=$('pkStatus'),drafts=new Map()
-  window.top.bindAssistantLinks?.(log,'article>span')
+  parent.bindAssistantLinks?.(log,'article>span')
   let items=[],selected='',signature,loaded=false,posting=false,uploading=false,revision=0
   const current=()=>items.find(x=>x.id===selected)
   const label=x=>host.status[x.status]||x.status

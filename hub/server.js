@@ -827,6 +827,7 @@ const STATIC = {
   '/code-editor-tools.js': 'public/code-editor-tools.js',
   '/hub-event-client.js': 'public/hub-event-client.js',
   '/chat-progress.css': 'public/chat-progress.css',
+  '/sakuga-select.css': 'public/sakuga-select.css',
   '/chat-progress-view.js': 'public/chat-progress-view.js', '/chat-progress-ui.js': 'public/chat-progress-ui.js',
   '/styles.css': 'public/styles.css', '/components.css': 'public/components.css', '/app-store.css': 'public/app-store.css',
   '/mobile-layout.css': 'public/mobile-layout.css', '/mobile-layout.js': 'public/mobile-layout.js',
@@ -1058,6 +1059,7 @@ setTimeout(() => { try { getAutomationRoutes(); } catch (err) { logServerError('
 hub.chbookRelay = require('./chbook-relay-client').createCHBookRelayClient({
   hub, port: PORT, internalSecret: RELAY_INTERNAL_SECRET,
 });
+hub.authorizeRelayApp = (req) => isRelayReq(req) && authed(req);
 hub.chbookRelay.startIfEnabled();
 
 const hubEvents = require('./hub-events').createHubEvents();
@@ -1602,6 +1604,7 @@ function saveRemote(patch){
 const vpn=require('./vpn-listeners').listeners(server,{vpn:prefs.vpn,port:prefs.port},saveRemote);
 const makeTailnet=()=>require('./tailnet-access').createTailnetAccess({hubPort:PORT,servePort:prefs.https});
 let tailnet=makeTailnet(),changingHttps=false;
+hub.relayFrameOrigins = () => tailnet.get().urls.map(url => new URL(url).origin);
 hub.accessSettings=async patch=>{
   if(patch){
     if(CONFIG.remote==='off'||PORT!==DEFAULT_PORT)throw Error('이 인스턴스에서는 원격 접속 변경이 제한됩니다.');

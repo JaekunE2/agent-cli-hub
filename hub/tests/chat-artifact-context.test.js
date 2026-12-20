@@ -87,7 +87,7 @@ test('Markdown links open read-only content and session snapshots open the origi
       HUB_CODE: { activeWorkspaceCwd: () => 'D:\\project' },
     },
     state: { sel: { kind: 'recent', id: 's1' } }, viewGen: 1, AbortSignal,
-    URLSearchParams, TOKEN: '',
+    URLSearchParams, hubAuthUrl: url => url,
     $: (selector) => controls[selector],
     md: content => '<p>' + content + '</p>',
     openDrawer: () => ({ isConnected: true, close() {} }),

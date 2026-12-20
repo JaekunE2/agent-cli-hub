@@ -106,9 +106,14 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
     if (ev.time && ev.end && toMinutes(ev.end) <= toMinutes(ev.time)) {
       throw new Error('끝 시간은 시작 시간보다 늦어야 합니다');
     }
+    const endDate = ev.endDate || null;
+    if (endDate && (ev.time || typeof endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)
+      || endDate < ev.date || endDate >= '9999-12-31' || !Number.isFinite(Date.parse(endDate)) || addDays(endDate, 0) !== endDate)) {
+      throw new Error('종일 일정의 종료일을 확인하세요.');
+    }
     const events = loadEvents();
     const i = ev.id ? events.findIndex((x) => x.id === ev.id) : -1;
-    const clean = { id: ev.id || 'ev-' + crypto.randomBytes(5).toString('hex'), title: String(ev.title), date: ev.date, time: ev.time || null, end: ev.end || null, note: ev.note || '', updated: new Date().toISOString() };
+    const clean = { id: ev.id || 'ev-' + crypto.randomBytes(5).toString('hex'), title: String(ev.title), date: ev.date, endDate, time: ev.time || null, end: ev.end || null, note: ev.note || '', updated: new Date().toISOString() };
     if (i >= 0) events[i] = { ...events[i], ...clean }; else events.push(clean);
     saveEvents(events);
     return clean;
@@ -172,7 +177,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       end = { dateTime: `${eSpec.date}T${eSpec.hm}:00`, timeZone: TZ };
     } else {
       start = { date: it.date };
-      end = { date: addDays(it.date, 1) };
+      end = { date: addDays(it.endDate || it.date, 1) };
     }
     const body = { summary, description, extendedProperties: { private: { hubId: it.id, hubSource: 'local' } }, start, end };
     body.extendedProperties.private.hubHash = sha(JSON.stringify([body.summary, body.description, body.start, body.end]));
@@ -190,7 +195,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       }
       const cid = encodeURIComponent(gState.calendarId);
       const today = new Date().toISOString().slice(0, 10);
-      const want = localItems().filter((x) => !(x.kind === 'task' && x.done) && x.date >= addDays(today, -30));
+      const want = localItems().filter((x) => !(x.kind === 'task' && x.done) && (x.endDate || x.date) >= addDays(today, -30));
       const have = new Map();
       let pageToken = '';
       do {
@@ -218,7 +223,9 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       const pj = await gapi('GET', `/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(tMin)}&timeMax=${encodeURIComponent(tMax)}`);
       gCache = { at: Date.now(), error: null, events: (pj.items || []).filter((e) => e.status !== 'cancelled').map((e) => {
         const s = e.start?.dateTime || e.start?.date || '';
-        return { kind: 'gcal', id: 'g:' + e.id, title: e.summary || '(제목 없음)', date: s.slice(0, 10), time: e.start?.dateTime ? new Date(e.start.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null, note: e.location || '', link: e.htmlLink };
+        return { kind: 'gcal', id: 'g:' + e.id, title: e.summary || '(제목 없음)', date: s.slice(0, 10), time: e.start?.dateTime ? new Date(e.start.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null, endDate: e.start?.date && e.end?.date ? addDays(e.end.date, -1) : null,
+          end: e.end?.dateTime ? new Date(e.end.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null,
+          note: e.location || '', link: e.htmlLink };
       }) };
       gState = { ...gState, lastSync: new Date().toISOString(), lastResult: { added, changed, removed } }; writeJson(TOKEN, gState);
       return { ok: true, added, changed, removed, primary: gCache.events.length };
@@ -333,7 +340,7 @@ module.exports = function calendar({ config = {}, port = 7777, readOnly = false,
       for (const s of srcList()) s.maybeRefresh?.(); // background; this answer uses each source's cache
       const want = url.searchParams.get('refresh');
       if (want) await srcList().find((s) => s.id === want)?.refresh?.();
-      return send(200, { items: [...t.items, ...loadEvents().map((e) => ({ kind: 'event', ...e })), ...gCache.events, ...srcEvents(), ...msCache.events], todoError: t.error || null,
+      return send(200, { supportsEndDate: true, items: [...t.items, ...loadEvents().map((e) => ({ kind: 'event', ...e })), ...gCache.events, ...srcEvents(), ...msCache.events], todoError: t.error || null,
         sources: srcList().map((s) => ({ id: s.id, label: s.label || s.id, cls: s.cls || '', ...(s.status?.() || {}) })),
         ms: { connected: !!msState?.url, label: msState?.label || 'Teams', lastSync: msState?.lastSync || null, count: msCache.events.length, error: msCache.error },
         google: { configured: !!client(), connected: !!gState?.refresh_token, needsReauth: Boolean(gCache.needsReauth || isTokenRevoked(gCache.error)), account: gState?.account || null, calendarId: gState?.calendarId || null, lastSync: gState?.lastSync || null, lastResult: gState?.lastResult || null, error: gCache.error, hint: ACCOUNT } });

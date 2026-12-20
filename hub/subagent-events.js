@@ -48,7 +48,7 @@ function* transcriptEvents(row) {
     if (!call) continue;
     const tool = call.name || call.tool_name || call.function?.name;
     const id = call.id || call.call_id || call.tool_call_id || `agy:${row.step_index}:${i}`;
-    yield { type: 'call', id, tool, input: decode(call.args ?? call.arguments ?? call.input ?? call.function?.arguments), ts };
+    yield { type: 'call', id, tool, step: Number.isSafeInteger(row.step_index) ? row.step_index + i + 1 : undefined, input: decode(call.args ?? call.arguments ?? call.input ?? call.function?.arguments), ts };
     if (call.result != null) yield { type: 'result', id, tool, output: decode(call.result), ts };
   }
   if (['TOOL_RESULT', 'FUNCTION_RESULT', 'GENERIC', 'INVOKE_SUBAGENT'].includes(row.type)) {
@@ -59,7 +59,7 @@ function* transcriptEvents(row) {
     const content = outputText(row.content);
     const id = /^Tool is running as a background task with task id: ([\w-]+\/task-\d+)\s*$/m.exec(content)?.[1];
     const command = /^Task Description: ([^\r\n]+)/m.exec(content)?.[1]?.trim();
-    if (id) yield { type: 'agy-task-start', id, command, ts };
+    if (id) yield { type: 'agy-task-start', id, command, ts, step: row.step_index };
   }
   if (row.type === 'SYSTEM_MESSAGE') {
     const text = outputText(row.content);

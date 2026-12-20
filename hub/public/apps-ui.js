@@ -787,9 +787,24 @@
   function proxiedAppUrl(app) {
     const rawUrl = app.viewUrl || app.entryUrl || '';
     const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
-    return (app.storeSource || isLocalUrl) && state.webApps
-      ? `/app-${encodeURIComponent(app.id)}/${encodeURIComponent(TOKEN)}/` : '';
+    return isLocalUrl && (state.webApps || hubRelayPrefix) ? hubWebAppBase(app.id) + '/' : '';
   }
+
+  window.hubAppFrameUrl = (app) => {
+    const raw = app.viewUrl || app.entryUrl || app.url || '';
+    if (!raw) return '';
+    if (raw.startsWith('/api/')) return hubAuthUrl(raw);
+    if (/^http:\/\/(127\.0\.0\.1|localhost):7777\//i.test(raw)) {
+      const url = new URL(raw);
+      const path = url.pathname === '/dots-app.html' ? '/api/dots/app' : url.pathname;
+      if (path.startsWith('/api/')) return hubAuthUrl(path + url.search) + url.hash;
+      return hubLocalProxyUrl(raw);
+    }
+    const base = proxiedAppUrl(app);
+    if (!base) return hubLocalProxyUrl(raw);
+    const url = new URL(raw);
+    return base + url.pathname.slice(1) + url.search + url.hash;
+  };
 
   async function liveAppDataUrl(app) {
     const base = app.type === 'url' && !app.counts?.data && proxiedAppUrl(app);
@@ -816,12 +831,7 @@
 
   async function renderViewTab(app, box) {
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
-      // store web apps go through the hub (/app-<id>/<token>/, web-apps plugin): same URL and token as the hub, phone included
-      const rawUrl = app.viewUrl || app.entryUrl;
-      const isHubBuiltin = /^http:\/\/(127\.0\.0\.1|localhost):7777\/(dots-app\.html|api\/dots\/app)$/i.test(rawUrl);
-      const src = isHubBuiltin
-        ? hubAuthUrl('/api/dots/app')
-        : proxiedAppUrl(app) || rawUrl;
+      const src = hubAppFrameUrl(app);
       box.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }

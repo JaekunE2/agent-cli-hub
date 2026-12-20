@@ -32,6 +32,12 @@ test('toGoogle prevents empty or reversed time ranges across late-night and inve
     assert.throws(() => cal.upsertEvent({ title: 'Bad', date: '2026-11-27', time: '21:25', end: '16:25' }), /늦어야/);
     const ok = cal.upsertEvent({ title: 'Good', date: '2026-11-27', time: '16:25', end: '21:25' });
     assert.equal(ok.end, '21:25');
+    const span = cal.upsertEvent({title:'휴가', date:'2026-12-30', endDate:'2027-01-01'});
+    assert.equal(cal.toGoogle({...span, kind:'event'}).end.date, '2027-01-02');
+    assert.throws(()=>cal.upsertEvent({...span,endDate:'2026-12-29'}), /종료일/);
+    assert.throws(()=>cal.upsertEvent({...span,endDate:'2027-02-29'}), /종료일/);
+    assert.throws(()=>cal.upsertEvent({...span,time:'12:30'}), /종료일/);
+    assert.equal(cal.upsertEvent({...span,endDate:null,time:'12:30'}).endDate,null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -566,7 +566,7 @@
         const id = select.value;
         try {
           const data = await api(`/api/code/history?${qs}&version=${encodeURIComponent(id)}`, { requireOk: true });
-          if (select.value === id) output.textContent = HUB_EDITOR_TOOLS.diff(data.content, tab.value);
+          if (select.value === id) output.innerHTML = diffMarkup(HUB_EDITOR_TOOLS.diff(data.content, tab.value)).html;
         } catch (e) { output.textContent = e.message; }
       };
       select.onchange = preview;

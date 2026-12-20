@@ -68,6 +68,29 @@ function fixture() {
   };
 }
 
+test('협업은 접수된 기본 메시지만 검토하고 대기·실패 요청은 건너뛴다',async t=>{
+  const f=fixture(),calls=[]
+  f.hub.aiDelegation={getConfig:()=>({mode:'auto',allowedAgents:['agy']})}
+  f.hub.termSessionId=()=>''
+  t.mock.method(global,'fetch',async(url,options)=>{
+    calls.push({url,data:JSON.parse(options.body)})
+    return {ok:true,json:async()=>({ok:true})}
+  })
+  f.ready()
+  const sent=await f.send(f.term,'work',{cooperate:'auto',defer:false})
+  assert.equal(sent.ok,true)
+  assert.equal(sent.coopNote,undefined)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls.length,1)
+  assert.match(calls[0].url,/sidechat$/)
+  assert.equal(calls[0].data.agent,'agy')
+  assert.match(calls[0].data.question,/work/)
+  assert.equal((await f.send(f.term,'next',{cooperate:'auto'})).queued,true)
+  assert.equal((await f.send(f.term,'bad',{cooperate:'auto',expectedStartedAt:100})).ok,false)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls.length,1)
+})
+
 test('a project follow-up can clear a trusted late folder prompt while waiting', async () => {
   const f = fixture();
   const t = f.term;

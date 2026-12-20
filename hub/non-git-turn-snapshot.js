@@ -5,7 +5,10 @@ const path = require('node:path');
 const { normalizeRoot, assertInsideRoot, SKIP_DIRS } = require('./code-workspace');
 
 function isGitWorkspace(cwd) {
-  let dir = path.resolve(cwd);
+  if (process.env.GIT_DIR) return true;
+  let dir;
+  try { dir = fs.realpathSync.native(cwd); }
+  catch { return true; } // Let Git report inaccessible workspaces.
   for (;;) {
     if (fs.existsSync(path.join(dir, '.git'))) return true;
     const parent = path.dirname(dir);

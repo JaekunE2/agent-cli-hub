@@ -551,6 +551,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     const directResults = new Map();
     if (hub._sidechatJobs) {
       for (const j of hub._sidechatJobs.values()) {
+        if (j.coopId) continue;
         if (j?.status !== 'running') {
           for (const key of directKeys(j?.sessionId, j?.termId)) {
             if ((directResults.get(key)?.startedAt || 0) <= j?.startedAt) directResults.set(key,j);
@@ -1486,7 +1487,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   }
 
   async function readSessionGitSummary(cwd, wantDiff = false) {
-    if (!cwd || !fs.existsSync(cwd)) return { ok: true, isGit: false };
+    if (!cwd || !fs.existsSync(cwd) || !isGitWorkspace(cwd)) return { ok: true, isGit: false };
     let repoRoot = '';
     try {
       const { stdout } = await execFileAsync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 2500 });
@@ -2515,8 +2516,12 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         else if (Date.now() - hub.getLastIndexAt() > 1500) await hub.refreshIndex();
         d = index.get(id);
       }
-      if (d) await index.updateFile(d.file, { codexAnswers: true, workResults: true });
+      if (d) {
+        await index.updateFile(d.file, { codexAnswers: true, workResults: true });
+        d = index.get(id);
+      }
       const out = transcriptFromIndex(id, at, limit) || transcript(id);
+      if (out && d?.tokens) out.tokenCost = require('./session-cost').summarizeSessionTokens(d.agent,d.tokens);
       if (out?.agent === 'codex' && out.messages?.length) {
         const turns = out.messages.map(m => m.codexTurnId).filter(Boolean);
         const usage = await readTurnTokens(turns).catch(() => ({}));
@@ -2848,11 +2853,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const fallback = (!d && id) ? transcript(id, 24) : null;
       const msgs = d?.msgs || fallback?.messages || [];
       const agent = ['claude', 'codex', 'agy', 'gflow', 'local'].includes(b.agent) ? b.agent : (d?.agent || 'claude');
-      const caller = b.caller === 'ai' ? 'ai' : 'user';
+      const coop = b.cooperation === true;
+      const caller = coop || b.caller === 'ai' ? 'ai' : 'user';
       const depth = Math.max(0, Number(b.depth || 0) || 0);
       const termIdHint0 = String(b.termId || '').trim();
       const del = hub.aiDelegation;
       const delCfg = del?.getConfig?.() || {};
+      const owner = coop && hub.terms.get(termIdHint0);
+      const validOwner = () => owner && hub.terms.get(termIdHint0)===owner && owner.exited===null &&
+        (!b.expectedStartedAt || b.expectedStartedAt===(owner.startedAt||owner.meta?.spawnedAt)) &&
+        (!id || hub.termSessionId(owner)===id);
+      if (coop && (!del || !validOwner() || !['codex','claude','agy'].includes(agent) ||
+          !/^dc-coop-[\w-]{1,70}$/.test(b.callId||''))) {
+        send(res,409,{ok:false,error:'협업 대상 세션을 확인하세요.'}); return true;
+      }
       let policy = {
         ok: true,
         requireApproval: false,
@@ -2873,11 +2887,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             return true;
           }
         }
+        if (coop && (!validOwner() || !del.evaluatePolicy({caller,agent,sessionKey:id||'term:'+termIdHint0,depth}).ok)) {
+          send(res,409,{ok:false,error:'협업 대상 또는 허용 한도가 변경됐습니다.'}); return true;
+        }
         del.recordCall(id || (termIdHint0 ? `term:${termIdHint0}` : 'default'));
       }
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
       const wantStream = b.stream === true;
-      const allowReadTools = b.allowReadTools === true;
+      const allowReadTools = !coop && b.allowReadTools === true;
       let model = String(b.model || policy.pinnedModel || '').trim();
       const requestedEffort = String(b.effort || policy.pinnedEffort || '').trim();
       let effectiveEffort = requestedEffort || (agent === 'gflow' ? '16:9' : (b.fast === false ? '' : 'low'));
@@ -2942,7 +2959,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (hitIdx >= 0) ctxMsgs = msgs.slice(Math.max(0, hitIdx - Math.floor(msgWindow / 2)), Math.min(msgs.length, hitIdx + Math.ceil(msgWindow / 2)));
       }
       const { redactSecrets } = require('./ai-delegation');
-      const shouldRedact = policy.redactSecrets !== false && (caller === 'ai' || b.redactSecrets !== false);
+      const shouldRedact = coop || policy.redactSecrets !== false && (caller === 'ai' || b.redactSecrets !== false);
       const safeStr = (s) => (shouldRedact ? redactSecrets(s) : s);
       if (shouldRedact) question = redactSecrets(question);
       const ctxText = safeStr(ctxMsgs.map((m) => `[${m.role}] ${String(m.text || '').slice(0, msgCharCap)}`).join('\n\n'));
@@ -2953,7 +2970,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         ? `Answer the user's request concisely in the user's language. Workspace directory: ${cwd}. You MUST inspect the actual files, data, and git status/diff/log in the workspace directly using read-only tools before answering — do NOT guess solely from conversation excerpts. Do NOT modify files or stop running processes.`
         : 'Answer the user question concisely based on the selected excerpt and conversation context below. Do not modify files or run tools.';
       let wsGitSnap = '';
-      if (allowReadTools && cwd && fs.existsSync(cwd)) {
+      if ((allowReadTools || coop) && cwd && fs.existsSync(cwd)) {
         try {
           const { execFile } = require('node:child_process');
           const runGitQuick = (args) => new Promise((ok) => execFile('git', ['-C', cwd, ...args], { timeout: 2500, windowsHide: true, maxBuffer: 256 * 1024 }, (e, out) => ok(e ? '' : String(out || '').trim())));
@@ -2987,8 +3004,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const termId = String(b.termId || '').trim();
       const historyKey = directKeys(id, termId)[0];
       const isDirect = historyKey && typeof b.callId === 'string' && /^dc-[\w-]{1,80}$/.test(b.callId);
-      // No forced timeout on direct @CLI / sidechat calls: let long tasks finish naturally or be stopped via Cancel
-      const cliTimeoutMs = 0;
+      // Bound only independent reviews. Normal direct calls keep their original lifetime.
+      const cliTimeoutMs = coop ? 180000 : 0;
       const safeRm = (file) => {
         if (!file) return;
         try { fs.rmSync(file, { force: true }); } catch {
@@ -2998,6 +3015,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       };
       const job = {
         id: jobId,
+        ...(coop && {coopId:b.callId}),
         historyKey: isDirect ? historyKey : '',
         sessionId: id,
         termId,
@@ -3018,6 +3036,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const persistCall = () => {
         if (!isDirect) return;
         directHistory.save(historyKey, {
+          ...(coop && {cooperation:true}),
           id: b.callId, jobId, sessionId: id, termId, agent, question, accountLabel: job.accountLabel,
           afterIndex: Number.isSafeInteger(b.afterIndex) ? b.afterIndex : -1,
           ...(selectedText && Number.isSafeInteger(b.referenceIndex) && b.referenceIndex > 0
@@ -3099,7 +3118,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         } else if (agent === 'codex') {
           const outFile = path.join(os.tmpdir(), `sidechat-${crypto.randomUUID()}.txt`);
           try {
-            const codexSandboxArgs = process.platform === 'win32'
+            const codexSandboxArgs = !coop && process.platform === 'win32'
               ? ['--dangerously-bypass-approvals-and-sandbox']
               : ['--sandbox', 'read-only'];
             const { args, cmd } = hub.codexLaunch(['exec', ...codexSandboxArgs, '--skip-git-repo-check', '--ephemeral', '--color', 'never', ...(smart ? ['--json'] : []), ...meArgs, '-o', outFile, '-']);
@@ -3113,7 +3132,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           let convId = '';
           try {
             const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
-            const permissionArgs = allowReadTools ? ['--dangerously-skip-permissions'] : [];
+            const permissionArgs = coop ? ['--sandbox'] : allowReadTools ? ['--dangerously-skip-permissions'] : [];
             const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', ...permissionArgs, '--disable-slash-commands', ...meArgs, '--print', wire(agyPrompt), '--output-format', smart ? 'stream-json' : 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal, onStdout: smart?.agy });
             if (!smart) try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
@@ -3132,7 +3151,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           }
         } else {
           const customAccount = !!(b.account && b.account !== 'default' && b.account !== '__cli__:claude');
-          const canNativeClaude = !customAccount && !!(id && validSessionId(id) && (d?.agent || 'claude') === 'claude' && !b.fast);
+          const canNativeClaude = !coop && !customAccount && !!(id && validSessionId(id) && (d?.agent || 'claude') === 'claude' && !b.fast);
           const onStdout = (chunk) => {
             const clean = smart ? smart.write(stripAnsi(chunk)) : stripAnsi(chunk);
             if (!clean) return;
@@ -3165,7 +3184,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.native = native;
         job.ms = Date.now() - t0;
         try { persistCall(); } catch (err) { console.error('Direct call history save failed:', err.code || err.name); }
-        if (isDirect) void hub.notifyWebhook?.('직접 호출 완료', targetLink);
+        if (isDirect && !coop) void hub.notifyWebhook?.('직접 호출 완료', targetLink);
         notifyDirect('done');
         overviewStale();
         const resultPayload = {
@@ -3195,14 +3214,14 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         job.error = msg;
         job.ms = Date.now() - t0;
         try { persistCall(); } catch (err) { console.error('Direct call history save failed:', err.code || err.name); }
-        if (isDirect && !job.cancelled) void hub.notifyWebhook?.('직접 호출 실패', targetLink);
+        if (isDirect && !coop && !job.cancelled) void hub.notifyWebhook?.('직접 호출 실패', targetLink);
         notifyDirect(job.cancelled || ac.signal.aborted ? 'stopped' : 'failed');
         overviewStale();
         if (wantStream) {
           sendSse('error', { ok: false, error: msg, ms: job.ms });
           if (!res.writableEnded) res.end();
         } else {
-          send(res, 502, { ok: false, error: msg, ms: job.ms });
+          send(res, 502, { ok: false, ...(coop && {jobId}), error: msg, ms: job.ms });
         }
       }
       return true;
@@ -3568,6 +3587,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const mark = terminalTrace.begin(String(b.id), b.keys?.length ? 'keys' : 'message');
       mark('received');
       const respond = send;
+      const reviewText = b.cooperate && b.submit && !b.immediate && !b.keys?.length && typeof b.text==='string' ? b.text : '';
       let smart;
       send = (response, status, payload) => {
         if (payload?.ok && !payload.queued && lease.accept) {
@@ -3579,6 +3599,18 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           status, ...(typeof payload?.delivery === 'string' && { delivery: payload.delivery }),
           ...(typeof payload?.code === 'string' && /^[\w-]{1,80}$/.test(payload.code) && { code: payload.code }),
         });
+        if (payload?.ok && reviewText && !payload.queued) {
+          try {
+            const note=require('./chat-cooperation').start({
+              hub,term:t,mode:b.cooperate,text:reviewText,port,token:req.headers?.['x-token']||url.searchParams.get('t')||'',
+              save(entry){
+                directHistory.save(directKeys(entry.sessionId,entry.termId)[0],entry);
+                hub.publishEvent?.('direct',{sessionId:entry.sessionId,termId:entry.termId});
+              }
+            });
+            if(note)payload.coopNote=note;
+          } catch {payload.coopNote='협업 준비 실패 · 기본 작업은 계속됩니다.';}
+        }
         return respond(response, status, payload);
       };
       if (!t || t.exited !== null) {

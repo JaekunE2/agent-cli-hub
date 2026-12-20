@@ -47,7 +47,7 @@ function pkMarkSeen(x) {
 const pkUnread = (x) => (pkSeen[x.id] === undefined && x.origin === 'pickle') || (x.messages || []).slice(pkSeen[x.id] ?? 0).some((m) => m.from === 'pickle');
 // files (@F3): images inline, recordings with a player and their transcript, other files as a download chip
 let PK_FILES = {};
-const pkFileUrl = (id, tr) => `/api/plugins/pickle/f/${id}${tr ? '/transcript' : ''}?t=${encodeURIComponent(typeof TOKEN === 'string' ? TOKEN : '')}`;
+const pkFileUrl = (id, tr) => hubAuthUrl(`/api/plugins/pickle/f/${id}${tr ? '/transcript' : ''}`);
 const PK_TR = { queued: '받아쓰기 대기', running: '받아쓰는 중', failed: '받아쓰기 실패' };
 function pkLinkFiles(html) {
   return String(html).replace(/@F(\d+)\b/g, (m, n) => {
@@ -483,7 +483,8 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
   const addr = r.address || r.local;
   const sessOn = r.sessions && r.sessions.mode !== 'off';
-  const base = r.standardPort ? PK_GUIDE_FAST : PK_GUIDE_INTRO;   // port 443: Pickle can poll with a script every 5 minutes
+  const cadence = '새 요청이나 후속 메시지를 확인하면 30초마다 작업함을 확인해 줘. 새 요청 없이 3회 연속 확인하거나 내가 해제하면 원래 간격으로 돌아가 줘. 매번 /tasks 또는 MCP list_tasks 응답의 next_poll_seconds(초)를 따라 줘. 같은 작업은 중복 처리하지 마.';
+  const base = (r.standardPort ? PK_GUIDE_FAST : PK_GUIDE_INTRO) + ' ' + cadence;
   const intro = sessOn ? `${base} ${PK_GUIDE_SESS}` : base;
   const guideBody = r.loginUser
     ? `${intro}\n로그인 주소: ${r.loginUrl}\n아이디: ${r.loginUser} (비밀번호는 따로 알려 줄게)\n(로그인 대신 이 주소를 바로 열어도 돼: ${addr}/ · MCP: ${addr}/mcp)`
@@ -509,7 +510,7 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
         </div>
       </div>
       <div class="pk-sub" id="pkFunnelStatus">Tailscale Funnel 상태를 확인하는 중…</div>
-      <div class="pk-sub">${r.publicUrl ? (r.standardPort ? '443 포트 연결됨 · 피클이 스크립트로 5분마다 자동 확인합니다.' : '비표준 포트 연결됨 · 피클이 브라우저로 30~60분마다 확인합니다.') : '「상태 확인」으로 현재 Funnel 유무를 확인하고, 필요할 때만 「Funnel 켜기 · 연결」로 열 수 있습니다.'}${r.publicMode === '443' && r.publicUrl && !r.standardPort ? ' · <span class="err">설정은 443인데 주소가 443이 아닙니다</span>' : ''}</div>
+      <div class="pk-sub">${r.publicUrl ? (r.standardPort ? '443 포트 연결됨 · 기본 확인 간격 5분' : '비표준 포트 연결됨 · 브라우저 기본 확인 간격 1시간') : '「상태 확인」으로 현재 Funnel 유무를 확인하고, 필요할 때만 「Funnel 켜기 · 연결」로 열 수 있습니다.'}${r.publicMode === '443' && r.publicUrl && !r.standardPort ? ' · <span class="err">설정은 443인데 주소가 443이 아닙니다</span>' : ''}</div>
     </div>
 
     <div style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:color-mix(in srgb,var(--panel2) 35%,var(--panel))">
@@ -521,6 +522,8 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
           <button type="button" class="btn-sm" id="pkRotate">주소 바꾸기</button>
         </div>
       </div>
+      <div class="pk-sub">새 요청 확인 후 30초마다 · 새 요청 없이 3회 확인 시 기본 간격 복귀</div>
+      ${r.nextPollSeconds === 30 ? '<button type="button" class="btn-sm" id="pkResetPoll">30초 확인 해제 · 기본 간격으로</button>' : ''}
       <details><summary class="pk-sub" style="cursor:pointer">안내문 미리보기 (외부 공유 금지)</summary><pre id="pkGuide" style="white-space:pre-wrap;margin:6px 0 0;font-size:11.5px">${esc(guideBody)}</pre></details>
     </div>
 
@@ -543,6 +546,13 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
     </details>
   </div>`;
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
+  const reset = $('#pkResetPoll');
+  if (reset) reset.onclick = async () => {
+    const x = await post('/api/plugins/pickle/reset-poll', {});
+    if (x.error) return toast(x.error, 3000);
+    reset.hidden = true;
+    toast('다음 확인부터 기본 간격을 안내합니다.', 3000);
+  };
   $('#pkConnClose').onclick = () => { box.style.display = 'none'; };
   $('#pkCopy').onclick = () => navigator.clipboard.writeText(guideBody).then(() => toast('안내문을 복사했습니다. 피클 앱에 붙여 넣어 보내 주세요', 3000), () => toast('복사하지 못했습니다', 3000));
   $('#pkOpen').onclick = () => window.open(`${addr}/`, '_blank', 'noopener');

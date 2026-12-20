@@ -8,11 +8,11 @@ new MutationObserver(records=>{
 }).observe(log,{childList:true})
 let ready=false,busy=false,dialogLink,toPickle,retry,attempt=0
 const auth=new BroadcastChannel('muse-login')
-const key=location.pathname.match(/^\/app-ai-relay\/([a-zA-Z0-9]+)\/muse\//)?.[1]
+const key=location.pathname.match(/^(?:\/h\/[a-z0-9-]+)?\/app-ai-relay\/(relay-session|[a-zA-Z0-9]+)\/muse\//i)?.[1]
 if(key){
   account.value=sessionStorage.getItem('relay.muse')||'1'
   account.addEventListener('change',()=>sessionStorage.setItem('relay.muse',account.value))
-  import('/app-ai-relay/'+key+'/team.js').then(({link,toPickle:isPickle})=>{
+  import('../team.js').then(({link,toPickle:isPickle})=>{
     toPickle=isPickle
     input.placeholder='Muse에 질문하기 · @Dots'
     dialogLink=link('Muse',input,()=>Number(account.value),()=>run('history'))

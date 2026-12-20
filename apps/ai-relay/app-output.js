@@ -1,5 +1,6 @@
 const base=a=>'/api/apps/'+encodeURIComponent(a.id)
-const api=(path,opts)=>window.top.api(path,{requireOk:true,...opts})
+import {hubWindow} from './team.js'
+const api=(path,opts)=>hubWindow().api(path,{requireOk:true,...opts})
 
 export async function showResult(app,out,run){
   const ticket=out.ticket=Symbol()

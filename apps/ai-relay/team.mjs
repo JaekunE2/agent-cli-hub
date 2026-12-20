@@ -118,6 +118,7 @@ export function collaboration(connect=peers,store,getLimit=()=>undefined){
     }
   }
   return (v={})=>{
+    if(v===null)return {running:job.running}
     if(v.start){
       if(job.running)throw Error('대화가 진행 중입니다.')
       const {first,account,goal}=v

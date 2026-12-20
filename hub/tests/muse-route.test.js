@@ -24,6 +24,22 @@ test('스토어 설치 ID를 실행에 쓰고 대화 주소는 통합 경로로 
   assert.deepEqual(dest,[307,'/app-ai-relay/fixture/muse/']);
 });
 
+test('relay app routes require Hub authorization and preserve the app path', () => {
+  const hub = {token:'fixture'};
+  const web = plugin({hub,config:{webApps:[{id:'ai-relay'}]}});
+  const route = (method) => {
+    let result;
+    const res = {writeHead(code, headers){result=[code,headers.location]},end(){}};
+    web.handlePage('/app-muse-dots/relay-session/',{search:''},
+      {method,headers:{host:'localhost'}},res,(_,code)=>{result=[code]});
+    return result;
+  };
+  assert.deepEqual(route('GET'),[401]);
+  hub.authorizeRelayApp = req => req.method === 'GET';
+  assert.deepEqual(route('POST'),[401]);
+  assert.deepEqual(route('GET'),[307,'/app-ai-relay/relay-session/muse/']);
+});
+
 test('old Muse links preserve method, account and query only for the authenticated unified app', () => {
   function route(ids, token='fixture', origin='http://localhost', path='/restore') {
     const web = plugin({hub:{token:'fixture'},config:{webApps:ids.map(id=>({id}))}});

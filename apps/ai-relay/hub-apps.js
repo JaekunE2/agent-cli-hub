@@ -1,8 +1,9 @@
+import {hubWindow} from './team.js'
 import {showResult,runAction} from './app-output.js'
 
 const norm=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,'')
 export async function showApps(input,text,explicit){
-  const host=window.top
+  const host=hubWindow()
   const {apps}=await host.api('/api/apps',{requireOk:true})
   const query=norm(text.replace(/^@(?:app|앱)\s*/i,'').replace(/[.!?]$/,''))
   const all=apps.filter(a=>!a.aiRelay&&a.id!=='ai-relay')

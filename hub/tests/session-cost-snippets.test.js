@@ -17,9 +17,10 @@ test('summarizeSessionTokens calculates cache hit ratio, cost estimate, and hand
   const claude = summarizeSessionTokens('claude', { input: 20_000, output: 10_000, cacheRead: 80_000, cacheWrite: 0 });
   assert.equal(claude.total, 110_000);
   assert.equal(claude.cacheHitPct, 80);
-  assert.ok(claude.label.includes('110K tok'));
+  assert.ok(claude.label.includes('110K 토큰'));
   assert.ok(claude.label.includes('캐시 80%'));
-  assert.ok(claude.label.includes('~$'));
+  assert.equal(claude.short,'110K');
+  assert.doesNotMatch(claude.label + claude.detail, /\$|USD|추정 비용/);
   assert.ok(claude.estUsd > 0);
 
   const codex = summarizeSessionTokens('codex', { input: 100_000, output: 20_000, cacheRead: 0, cacheWrite: 0 });

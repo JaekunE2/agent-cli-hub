@@ -29,15 +29,13 @@ function summarizeSessionTokens(agent, tokens) {
   const estUsd = estUsdRaw >= 0.1 ? Math.round(estUsdRaw * 100) / 100 : Math.round(estUsdRaw * 1000) / 1000;
   const cacheHitPct = cacheRead > 0 ? Math.round((cacheRead / Math.max(1, input + cacheRead)) * 100) : 0;
 
-  const parts = [`${formatTokCount(total)} tok`];
+  const parts = [`${formatTokCount(total)} 토큰`];
   if (cacheHitPct > 0) parts.push(`캐시 ${cacheHitPct}%`);
-  parts.push(`~$${estUsd.toFixed(estUsd >= 0.1 ? 2 : 3)}`);
 
   const detail = [
     `총 ${total.toLocaleString('en-US')} tokens`,
     `입력 ${formatTokCount(input)} · 출력 ${formatTokCount(output)}`,
     ...(cacheRead > 0 || cacheWrite > 0 ? [`캐시 읽기 ${formatTokCount(cacheRead)} (${cacheHitPct}%) · 쓰기 ${formatTokCount(cacheWrite)}`] : []),
-    `추정 비용 ~$${estUsd.toFixed(estUsd >= 0.1 ? 2 : 3)} (기준 단가 추정치)`,
   ].join(' · ');
 
   return {
@@ -47,6 +45,7 @@ function summarizeSessionTokens(agent, tokens) {
     cacheRead,
     cacheWrite,
     cacheHitPct,
+    short: formatTokCount(total),
     estUsd,
     label: parts.join(' · '),
     detail,

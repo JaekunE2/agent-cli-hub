@@ -131,8 +131,7 @@ async function runSlashDot(rawArgs, ctx = {}) {
 async function runSlashNotebook(rawArgs) {
   const txt = String(rawArgs || '').trim();
   if (!txt) return select(window.HubPlugins?.views?.notebook ? { kind: 'notebook' } : { kind: 'apps', id: 'gemini-notebook' });
-  const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
-  const nbBase = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}` : 'http://127.0.0.1:4788';
+  const nbBase = state.webApps ? hubWebAppBase('gemini-notebook') : 'http://127.0.0.1:4788';
   const nbFetch = async (p, body = null) => {
     const res = await fetch(`${nbBase}${p}`, {
       method: body ? 'POST' : 'GET',

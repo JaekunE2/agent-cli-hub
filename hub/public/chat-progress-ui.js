@@ -73,6 +73,22 @@ window.ChatProgress = (() => {
     const content=scroll || $('#termwrap',shell);
     content.before(host);
     const view=window.createProgressView(host);
+    const reviews=document.createElement('div');
+    reviews.className='ums smart-reviews';
+    reviews.hidden=true;
+    $('.smart-log',host)?.prepend(reviews);
+    const showReviews=(key,entries)=>{
+      const termKey=target.termId?'term:'+target.termId:'';
+      const items=entries.filter(c=>c.cooperation);
+      if(key!==termKey&&key!==target.sessionId&&!items.some(c=>termKey==='term:'+c.termId))return;
+      const last=items.at(-1);
+      reviews.hidden=!last;
+      if(!last)return;
+      const group=last.compareId?items.filter(c=>c.compareId===last.compareId):[last];
+      reviews.textContent='최근 협업 · '+group.map(c=>c.agent+' '+(c.cancelled?'취소':c.status==='running'?'검토 중':c.status==='done'?'완료':'확인 필요')).join(' · ');
+    };
+    const initialKey=target.sessionId||'term:'+target.termId;
+    showReviews(initialKey,window.HUB_DIRECT_CLI?.listCalls?.(initialKey)||[]);
     toggle.type='button';
     toggle.className='ghost smart-switch';
     toggle.setAttribute('role','switch');
@@ -171,7 +187,7 @@ window.ChatProgress = (() => {
       view.tick();
       if (++ticks%5===0 && (offline || !state.chatEventsOnline?.() || ticks%30===0)) void refresh();
     },1000);
-    active={refresh,place,attach(other,listener){
+    active={refresh,place,showReviews,attach(other,listener){
       if (target.draft || !host.isConnected) return false;
       if (other.termId) {
         if (String(target.termId)!==other.termId || target.startedAt!==other.startedAt) return false;
@@ -191,7 +207,7 @@ window.ChatProgress = (() => {
       enabled:()=>!!data.enabled, async bind(sessionId){target={sessionId};await persist(true);} };
     return active;
   }
-  return {mount,reset,watch,filterChanged,ready:()=>active?.ready(),
+  return {mount,reset,watch,filterChanged,reviews:(key,entries)=>active?.showReviews(key,entries),ready:()=>active?.ready(),
     refresh(e){void preview?.refresh(e);return active?.refresh(e);},
     disconnect(){preview?.disconnect();active?.disconnected();}};
 })();

@@ -44,10 +44,10 @@ const MAX_BODY = 256 * 1024;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clean = (s, n = MAX_TEXT) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, n);
 
-function createStore(dir) {
+function createStore(dir, clock = Date.now) {
   const FILE = path.join(dir, 'tasks.json');
   fs.mkdirSync(dir, { recursive: true });
-  const load = () => { try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return { seq: j.seq || 0, items: Array.isArray(j.items) ? j.items : [], visits: j.visits || {} }; } catch { return { seq: 0, items: [], visits: {} }; } };
+  const load = () => { try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return { seq: j.seq || 0, items: Array.isArray(j.items) ? j.items : [], visits: j.visits || {}, fastPoll: j.fastPoll }; } catch { return { seq: 0, items: [], visits: {} }; } };
   let db = load(), mtime = 0;
   const fresh = () => { try { const m = fs.statSync(FILE).mtimeMs; if (m !== mtime) { db = load(); mtime = m; } } catch {} return db; };
   const save = () => {
@@ -81,6 +81,7 @@ function createStore(dir) {
       const st = fromPickle && PICKLE_STATUSES.includes(status) ? status : (fromPickle ? 'blocked' : 'open');
       const it = { id: `P${++db.seq}`, title: clean(title, 120) || body.split('\n')[0].slice(0, 80), text: body, status: st, by: who, createdAt: now(), updatedAt: now(), messages: [],
         ...(fromPickle ? { origin: 'pickle' } : {}), watch: TERM.test(who) ? [who] : [] };
+      if (!fromPickle) db.fastPoll = { idle: 0 };
       db.items.push(it); save();
       return it;
     },
@@ -106,6 +107,7 @@ function createStore(dir) {
       const it = need(id);
       if (TERM.test(String(by || '')) && !(it.watch || []).includes(by)) it.watch = (it.watch || []).concat(by).slice(-8);
       push(it, 'me', body);
+      if (it.status !== 'dropped') db.fastPoll = { idle: 0 };
       if (['done', 'blocked'].includes(it.status)) it.status = 'open';   // a follow-up reopens it for Pickle
       save(); return it;
     },
@@ -134,7 +136,19 @@ function createStore(dir) {
       if (st && it.status !== 'dropped') it.status = st;
       save(); return it;
     },
-    visit(kind) { fresh(); db.visits[kind] = now(); db.visits.last = db.visits[kind]; save(); },
+    resetPoll() { fresh(); delete db.fastPoll; save(); },
+    interval(base) { return fresh().fastPoll ? 30 : standardPort(base) ? 300 : 3600; },
+    visit(kind, base, all = false) {
+      const fast = fresh().fastPoll;
+      const time = clock();
+      // Count distinct checks, not retries or a simultaneous guide and task fetch.
+      if (fast && !all && (fast.last == null || time - fast.last >= 30000)) {
+        if (fast.last != null && ++fast.idle >= 3) delete db.fastPoll;
+        fast.last = time;
+      }
+      db.visits[kind] = now(); db.visits.last = db.visits[kind]; save();
+      return this.interval(base);
+    },
     visits: () => fresh().visits,
   };
 }
@@ -147,7 +161,7 @@ const taskJson = (it, files = null, base = '') => ({
   messages: (it.messages || []).filter((m) => m.text || m.status).map((m) => ({ at: m.at, from: whoOf(m), ...(m.text ? { text: m.text } : {}), ...(m.status ? { status: m.status } : {}) })),
 });
 
-function guideText(base, sessMode = 'off') {
+function guideText(base, sessMode = 'off', seconds = standardPort(base) ? 300 : 3600) {
   return [
     '# 작업 요청함 (Hub → Pickle)',
     '',
@@ -155,7 +169,9 @@ function guideText(base, sessMode = 'off') {
     'This is the user\'s task list for you (Pickle). Do the web work each task asks for and write back progress and results.',
     '',
     ...(standardPort(base) ? [`스크립트로 5분마다 ${base}/tasks (JSON) 를 확인하고, 처리할 게 있을 때만 맡아 주세요. 인증: 로그인 쿠키, HTTP Basic, 또는 비밀 주소. / Poll ${base}/tasks with a script every 5 minutes; act only when there is something to do.`, '']
-      : ['이 주소는 기본 포트(443)가 아니라 스크립트로는 열리지 않을 수 있습니다. 브라우저로 30~60분마다 확인해 주세요. / This address is not on port 443: check it in a browser every 30–60 minutes.', '']),
+      : ['이 주소는 기본 포트(443)가 아니라 스크립트로는 열리지 않을 수 있습니다. 브라우저로 기본 1시간마다 확인해 주세요. / This address is not on port 443. Check in a browser hourly by default.', '']),
+    '새 요청·후속 메시지 확인 후 30초마다 확인하세요. 3회 연속 새 요청이 없거나 사용자가 해제하면 기본 주기로 복귀하세요. / After a new request, check every 30 seconds until 3 checks without new requests or manual reset.',
+    '다음 확인 간격 / Next check (seconds): ' + seconds + ' · /tasks 및 list_tasks 응답의 next_poll_seconds를 따르세요. / Follow next_poll_seconds.',
     '## 확인 방법 / How to check',
     `- 처리할 작업 목록 (HTML): ${base}/`,
     `- 처리할 작업 목록 (JSON): ${base}/tasks`,
@@ -227,7 +243,7 @@ function listPage(store, base, sessMode) {
     <h2>먼저 말 걸기 / New message to the user</h2>
     <form method="post" action="${esc(base)}/new"><p><input type="text" name="title" placeholder="제목"></p><textarea name="text" rows="4" placeholder="사용자에게 묻거나 알릴 내용"></textarea>
     <p><label><input type="radio" name="status" value="blocked" checked> 답이 필요함 (blocked)</label> &nbsp; <label><input type="radio" name="status" value="done"> 알림만 (done)</label></p><button type="submit">보내기 / Send</button></form>
-    <h2>안내 / Guide</h2><pre>${esc(guideText(base, sessMode))}</pre>`);
+    <h2>안내 / Guide</h2><pre>${esc(guideText(base, sessMode, store.interval(base)))}</pre>`);
 }
 
 // @F3 in Pickle's pages: a link (images also inline)
@@ -331,7 +347,7 @@ async function mcpCall(store, msg, base, sessions, onReply, files = null, onUplo
   const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
   if (method === 'initialize') {
     return ok({ protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} },
-      serverInfo: { name: 'hub-pickle-tasks', version: '1.1.0' }, instructions: guideText(base, sessions?.mode() || 'off') });
+      serverInfo: { name: 'hub-pickle-tasks', version: '1.1.0' }, instructions: guideText(base, sessions?.mode() || 'off', store.interval(base)) });
   }
   if (method === 'ping') return ok({});
   const sessOn = sessions && sessions.mode() !== 'off';
@@ -340,7 +356,7 @@ async function mcpCall(store, msg, base, sessions, onReply, files = null, onUplo
     const a = params?.arguments || {};
     const text = (v) => ok({ content: [{ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v, null, 1) }] });
     try {
-      if (params?.name === 'list_tasks') { store.visit('mcp'); return text({ tasks: store.fresh().items.filter((x) => a.all || store.forPickle(x)).map((x) => taskJson(x, files, base)) }); }
+      if (params?.name === 'list_tasks') { return text({ next_poll_seconds: store.visit('mcp', base, a.all), tasks: store.fresh().items.filter((x) => a.all || store.forPickle(x)).map((x) => taskJson(x, files, base)) }); }
       if (params?.name === 'get_task') return text(taskJson(store.need(a.id), files, base));
       if (files && params?.name === 'upload_file') {
         const buf = Buffer.from(String(a.data || ''), 'base64');
@@ -418,7 +434,7 @@ function createAuth(dir) {
   };
 }
 
-function createPickleServer({ store, getKey, publicBase, onReply, auth = null, sessions = null, files = null, onUpload = null, android = null, log = () => {} }) {
+function createPickleServer({ assistants, store, getKey, publicBase, onReply, auth = null, sessions = null, files = null, onUpload = null, android = null, log = () => {} }) {
   const hits = new Map();   // ip -> [count, windowStart]
   const limited = (ip) => {
     const t = Date.now(), h = hits.get(ip) || [0, t];
@@ -463,6 +479,30 @@ function createPickleServer({ store, getKey, publicBase, onReply, auth = null, s
     if (!/\/android\/api\/screen\.png$/.test(req.url.split('?')[0]) && limited(ip)) return send(res, 429, 'text/plain; charset=utf-8', 'too many requests');
     const url = new URL(req.url, 'http://x');
     const parts = url.pathname.split('/').filter(Boolean);
+    if(assistants&&url.pathname==='/assistant/bird/status'){
+      if(!['GET','HEAD'].includes(req.method))return send(res,405,'text/plain','',{allow:'GET, HEAD'})
+      const status=assistants.pending()?'새 요청 있음':'대기 중인 요청 없음'
+      return send(res,200,'text/html; charset=utf-8',page('버드 알림','<h1>'+status+'</h1>'),{
+        'referrer-policy':'no-referrer',
+        'content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+      })
+    }
+    if(parts[0]==='assistant'){
+      const call=assistants?.match(parts,safeEq);
+      if(!call)return json(res,404,{});
+      if(call.web && (req.method==='GET'||req.method==='HEAD'||(req.method==='POST'&&/^application\/x-www-form-urlencoded\b/i.test(req.headers['content-type']||'')))){
+        try{
+          return await require('./bird-web')(req,res,{call,base:publicBase(req),readBody,page,esc,send});
+        }catch{return json(res,400,{})}
+      }
+      if(parts[3]==='inbox'||req.method!=='POST')return json(res,405,{});
+      if(req.headers.origin||!/^application\/json\b/i.test(req.headers['content-type']||''))return json(res,403,{});
+      try{
+        const value=call(JSON.parse(await readBody(req)));
+        if(!value){res.writeHead(202);return res.end()}
+        return json(res,200,value);
+      }catch{return json(res,400,{})}
+    }
     const key = getKey();
     let prefix, rest;
     // 1) secret address: /<key>/…   2) logged in (cookie from /login, or HTTP Basic / Bearer for API clients): /…
@@ -496,11 +536,11 @@ function createPickleServer({ store, getKey, publicBase, onReply, auth = null, s
     const postedJson = () => /json/i.test(req.headers['content-type'] || '') || /json/.test(req.headers.accept || '');
     try {
       if (rest[0] === 'android' && android) return android.handle(req, res, rest.slice(1), url.search);
-      if (req.method === 'GET' && (!rest.length || rest[0] === 'index.html')) { store.visit('html'); return send(res, 200, 'text/html; charset=utf-8', listPage(store, base, sessMode)); }
+      if (req.method === 'GET' && (!rest.length || rest[0] === 'index.html')) { store.visit('html', base); return send(res, 200, 'text/html; charset=utf-8', listPage(store, base, sessMode)); }
       if (req.method === 'GET' && rest.length === 1 && ['llms.txt', 'guide.txt', 'README.md'].includes(rest[0])) {
-        store.visit('text');
+        store.visit('text', base);
         const open = store.fresh().items.filter(store.forPickle).map((it) => `- ${it.id} [${it.status}] ${it.title} → ${base}/t/${it.id}`).join('\n');
-        return send(res, 200, 'text/plain; charset=utf-8', `${guideText(base, sessMode)}${android && android.enabled() ? android.guide(base) : ''}\n## 처리할 작업\n${open || '(없음 / none)'}\n`);
+        return send(res, 200, 'text/plain; charset=utf-8', `${guideText(base, sessMode, store.interval(base))}${android && android.enabled() ? android.guide(base) : ''}\n## 처리할 작업\n${open || '(없음 / none)'}\n`);
       }
       // Pickle starts a conversation
       if (rest[0] === 'new' && rest.length === 1) {
@@ -591,9 +631,8 @@ function createPickleServer({ store, getKey, publicBase, onReply, auth = null, s
         return files.send(res, rest[1], { transcriptOnly: rest.length === 3, extraHeaders: { 'x-robots-tag': 'noindex', 'referrer-policy': 'same-origin' } });
       }
       if (req.method === 'GET' && rest[0] === 'tasks' && rest.length === 1) {
-        store.visit('json');
         const all = url.searchParams.get('all') === '1';
-        return json(res, 200, { guide: `${base}/llms.txt`, reply: `${base}/t/<id>/reply`, ...(files ? { upload: `${base}/upload?name=<file>&task=<id>`, files: `${base}/files` } : {}), tasks: store.fresh().items.filter((x) => all || store.forPickle(x)).map((x) => taskJson(x, files, base)) });
+        return json(res, 200, { next_poll_seconds: store.visit('json', base, all), guide: `${base}/llms.txt`, reply: `${base}/t/<id>/reply`, ...(files ? { upload: `${base}/upload?name=<file>&task=<id>`, files: `${base}/files` } : {}), tasks: store.fresh().items.filter((x) => all || store.forPickle(x)).map((x) => taskJson(x, files, base)) });
       }
       if (rest[0] === 't' && rest[1] && rest.length === 2 && req.method === 'GET') {
         const it = store.need(rest[1]);
@@ -745,8 +784,9 @@ module.exports = function picklePlugin(api) {
     ccdCmd: process.platform === 'win32' ? `function ccd { & '${process.execPath}' '${path.join(api.baseDir, 'ccd.js')}' @args }` : '' });
   sessions.handoffs = handoffs;
   let srv = null, listenError = '', retry = null, sessPoll = null, hPoll = null;
+  const assistants = require('./assistant-mcp')(api.dataDir);
   const listen = () => {
-    srv = SHARED = createPickleServer({ store, getKey, publicBase, onReply, auth, sessions, files, onUpload, android, log: (m) => api.log?.(m) });
+    srv = SHARED = createPickleServer({ assistants, store, getKey, publicBase, onReply, auth, sessions, files, onUpload, android, log: (m) => api.log?.(m) });
     srv.on('error', (e) => { listenError = e.message; api.log?.(`[pickle] listen ${host}:${port}: ${e.message}`); });
     srv.listen(port, host, () => { listenError = ''; });
   };
@@ -834,7 +874,7 @@ module.exports = function picklePlugin(api) {
 
   const R = api.routeBase;
   const info = () => ({ port, host, publicUrl: publicUrl(), address: publicUrl() ? `${publicUrl()}/${getKey()}` : '', local: `http://${host}:${port}/${getKey()}`,
-    loginUrl: `${publicUrl() || `http://${host}:${port}`}/login`, loginUser: auth.user(), listening: !!srv?.listening, listenError, visits: store.visits(), main,
+    loginUrl: `${publicUrl() || `http://${host}:${port}`}/login`, loginUser: auth.user(), listening: !!srv?.listening, listenError, visits: store.visits(), nextPollSeconds: store.interval(publicUrl()), main,
     publicMode: PUBLIC_MODES.includes(String(C.publicMode)) ? String(C.publicMode) : 'auto', standardPort: standardPort(publicUrl()) });
   return {
     enabled: true,
@@ -895,6 +935,13 @@ module.exports = function picklePlugin(api) {
           event(); send(res, 200, { ok: true, ...files.pub(f), path: f.path }); return true;
         }
         const b = await body(req);
+        if (p === R+'/assistant') {
+          if(!srv?.listening||!main){send(res,409,{error:'메인 Hub의 피클 서버를 확인하세요.'});return true}
+          res.setHeader('Cache-Control','no-store');
+          send(res,200,assistants.admin(b,publicUrl()));
+          return true;
+        }
+        if (p === `${R}/reset-poll`) { store.resetPoll(); send(res, 200, { ok: true }); return true; }
         if (p === `${R}/add`) { send(res, 200, { ok: true, item: store.add({ text: b.text, title: b.title, by: b.by }) }); return true; }
         if (p === `${R}/say`) { send(res, 200, { ok: true, item: store.say(b.id, b.text, b.by) }); return true; }
         // a file on this PC (ccd pickle attach <path>)

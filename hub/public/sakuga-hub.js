@@ -67,7 +67,42 @@
     const {x,y} = fx.at(e.target, .15, 0);
     fx.smokeRingWisp(x,y,{r:13,life:.45});
   });
-  window.hubSakuga = { enabled, toggle, status, sync, meter, palette };
+  // Measure the caret after the composer has resized and scrolled.
+  function caret(el) {
+    const doc = el.ownerDocument, box = el.getBoundingClientRect();
+    let x, y;
+    if (el.isContentEditable) {
+      const sel = doc.getSelection();
+      if (!sel?.rangeCount || !el.contains(sel.focusNode)) return;
+      const rect = sel.getRangeAt(0).getClientRects()[0];
+      if (!rect) return;
+      x = rect.left;
+      y = rect.top;
+    } else {
+      const i = el.selectionEnd;
+      if (i == null || el.value.length > 50000) return;
+      const mirror = doc.createElement('div'), tail = doc.createElement('span');
+      const css = doc.defaultView.getComputedStyle(el);
+      mirror.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;box-sizing:border-box;margin:0;border:0;height:auto';
+      for (const key of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textAlign','textTransform',
+        'direction','tabSize','padding','wordBreak','overflowWrap','whiteSpace']) mirror.style[key] = css[key];
+      mirror.style.width = el.clientWidth + 'px';
+      if (el.tagName === 'INPUT') mirror.style.whiteSpace = 'pre';
+      mirror.textContent = el.value.slice(0, i);
+      tail.textContent = el.value.slice(i) || '\u200b';
+      mirror.append(tail);
+      doc.body.append(mirror);
+      const rect = tail.getClientRects()[0];
+      mirror.remove();
+      if (!rect) return;
+      x = box.left + el.clientLeft + rect.left - el.scrollLeft;
+      y = el.tagName === 'INPUT' ? box.top + (box.height - rect.height)/2
+        : box.top + el.clientTop + rect.top - el.scrollTop;
+    }
+    if (x < box.left || x > box.right || y < box.top || y > box.bottom) return;
+    return {x, y};
+  }
+  window.hubSakuga = { caret, enabled, toggle, status, sync, meter, palette };
   new MutationObserver(sync).observe(document.documentElement, {
     attributes: true, attributeFilter: ['data-style','data-vfx','data-motion'],
   });

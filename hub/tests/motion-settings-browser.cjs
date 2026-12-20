@@ -51,6 +51,25 @@ const path = require('node:path');
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.selectOption('#hubStyle', 'sakuga');
       await page.waitForFunction(() => window.hubSakuga?.enabled());
+      const badge = await page.evaluate(() => {
+        const host = document.createElement('div');
+        document.body.append(host);
+        const widths = ['thinking','streaming','done'].map(state => {
+          hubSakuga.status(host,state);
+          const el = host.firstChild;
+          const strip = el.shadowRoot.querySelector('.ink .cels');
+          if (!!strip !== (state === 'streaming')) throw Error(state);
+          if (strip) {
+            const [animation] = strip.getAnimations();
+            if (animation?.animationName !== 'ink-bounce' || strip.children.length !== 11) throw Error('ink frames');
+          }
+          return el.offsetWidth;
+        });
+        hubSakuga.status(host,null);
+        host.remove();
+        return widths;
+      });
+      assert.equal(new Set(badge).size,1);
       const motion = await page.evaluate(() => {
         window.hubVfx.setLevel('vivid');
         const tabs = document.createElement('div');

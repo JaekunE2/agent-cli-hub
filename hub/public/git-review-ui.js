@@ -608,6 +608,7 @@
           if (dr.error) throw new Error(dr.error);
           revert.disabled = false;
           const lines = String(dr.diff || '(변경 내용 없음)').split('\n');
+          diffFile.insertAdjacentHTML('beforeend', ' ' + diffCounts(lines));
           const hunkRanges = [];
           if (!untrackedFlag && dr.version) {
             for (let i = 0; i < lines.length; i++) {

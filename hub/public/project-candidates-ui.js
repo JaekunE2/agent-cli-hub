@@ -124,7 +124,8 @@ function openProjectCandidates(project, task, chat = null, draft = '', onAccepte
         const { diff, truncated } = await api(url + '&candidate=' + encodeURIComponent(row.id), { requireOk: true });
         const patch = document.createElement('pre');
         patch.className = 'mdpre';
-        patch.textContent = diff + (truncated ? '\n… 앞부분만 표시합니다.' : '');
+        const change = diffMarkup(diff);
+        patch.innerHTML = (change.counts ? change.counts + '\n' : '') + change.html + (truncated ? '\n… 앞부분만 표시합니다.' : '');
         $('[data-candidate-patch]', button.closest('section')).replaceChildren(patch);
       } else if (confirm(`${row.label} 후보의 검증된 변경을 현재 작업 브랜치에 적용할까요?`)) {
         paint(await request({ action: 'apply', id: current.id, candidateId: row.id }));

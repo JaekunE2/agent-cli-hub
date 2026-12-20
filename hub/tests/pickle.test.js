@@ -8,6 +8,36 @@ const os = require('os');
 const path = require('path');
 const { createStore, createPickleServer } = require('../plugins/pickle/server');
 
+test('pickle: adaptive polling counts spaced checks, not unchanged tasks or replies', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pickle-poll-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let time = 0;
+  const base = 'https://relay.example';
+  let store = createStore(dir, () => time);
+  const check = (ms = 30000) => { time += ms; return store.visit('json', base); };
+  assert.strictEqual(check(), 300);
+  store.add({ origin: 'pickle', text: 'hello' });
+  assert.strictEqual(check(), 300);
+  const task = store.add({ text: 'first' });
+  assert.strictEqual(check(), 30);
+  assert.strictEqual(check(0), 30);
+  assert.strictEqual(check(), 30);
+  store.pickleReply(task.id, 'working', 'doing');
+  assert.strictEqual(check(), 30);
+  store = createStore(dir, () => time);
+  assert.strictEqual(check(), 300);
+  store.say(task.id, 'follow');
+  assert.strictEqual(check(), 30);
+  assert.strictEqual(check(), 30);
+  store.say(task.id, 'again');
+  assert.deepStrictEqual([check(), check(), check(), check()], [30, 30, 30, 300]);
+  store.add({ text: 'next' });
+  assert.strictEqual(check(), 30);
+  store.resetPoll();
+  assert.strictEqual(check(), 300);
+  assert.strictEqual(store.interval(base + ':8448'), 3600);
+});
+
 test('pickle: secret address, task list, form reply, MCP, follow-up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pickle-'));
   const store = createStore(dir);
@@ -32,6 +62,7 @@ test('pickle: secret address, task list, form reply, MCP, follow-up', async () =
     assert.match(txt, /status=done/);
 
     const list = await (await get(`/${key}/tasks`)).json();
+    assert.strictEqual(list.next_poll_seconds, 30);
     assert.deepStrictEqual(list.tasks.map((x) => x.id), ['P1']);
     assert.ok(store.visits().json, 'visit recorded');
 
@@ -60,6 +91,7 @@ test('pickle: secret address, task list, form reply, MCP, follow-up', async () =
     assert.ok(!done.result.isError, JSON.stringify(done));
     assert.strictEqual(store.find('P1').status, 'done');
     const listed = await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_tasks', arguments: {} } });
+    assert.strictEqual(JSON.parse(listed.result.content[0].text).next_poll_seconds, 30);
     assert.deepStrictEqual(JSON.parse(listed.result.content[0].text).tasks, [], 'done task leaves the list');
 
     // the user writes again → back on Pickle's list

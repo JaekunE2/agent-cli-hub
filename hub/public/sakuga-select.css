@@ -1,0 +1,65 @@
+:root[data-style="sakuga"] {
+  --sk-edge: color-mix(in srgb, var(--sk-fg, var(--text)) 65%, transparent);
+  --sk-shadow: 2px 2px 0 color-mix(in srgb, var(--sk-fg, var(--text)) 32%, transparent);
+}
+:root[data-style="sakuga"] select:not([multiple]):is(:not([size]),[size="1"],[size="0"]) {
+  color: var(--sk-fg, var(--text));
+  background-color: var(--sk-bg, var(--panel));
+  border: 1.5px solid var(--sk-edge);
+  border-radius: 4px;
+  box-shadow: var(--sk-shadow);
+  align-items: center;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+:root[data-style="sakuga"] select:disabled { cursor: default; box-shadow: none; }
+@supports (appearance: base-select) {
+  :root[data-style="sakuga"] select:not([multiple]):is(:not([size]),[size="1"],[size="0"]),
+  :root[data-style="sakuga"] select::picker(select) { appearance: base-select; }
+  :root[data-style="sakuga"] select::picker-icon {
+    color: currentColor;
+    content: "";
+    width: .48em;
+    height: .48em;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-20%) rotate(45deg);
+    flex: none;
+    align-self: center;
+  }
+  :root[data-style="sakuga"] select:open::picker-icon { transform: translateY(20%) rotate(225deg); }
+  :root[data-style="sakuga"] select::picker(select) {
+    color: var(--sk-fg, var(--text));
+    background: var(--sk-bg, var(--panel));
+    border: 2px solid currentColor;
+    border-radius: 5px;
+    box-shadow: var(--sk-shadow);
+    margin-block: 4px;
+    padding: 3px;
+    max-inline-size: calc(100vw - 12px);
+    max-block-size: 52dvh;
+    overflow: auto;
+  }
+  :root[data-style="sakuga"] select:not([multiple]) option {
+    padding: .6em .75em;
+    color: inherit;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root[data-style="sakuga"] select:not([multiple]) option:checked {
+    color: var(--sk-bg, var(--panel));
+    background: var(--sk-fg, var(--text));
+    font-weight: 700;
+  }
+  :root[data-style="sakuga"] option:is(:hover,:focus-visible):enabled {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+  }
+  :root[data-style="sakuga"] option:disabled { opacity: .55; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root.sk-live[data-motion="standard"] select:open::picker(select) {
+      animation: sakuga-unfold 160ms ease-out;
+    }
+  }
+}

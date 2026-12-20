@@ -1,6 +1,6 @@
 <!doctype html><html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI 대화</title><link rel="stylesheet" href="./style.css"></head>
+<title>AI 대화</title><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./integrated.css"></head>
 <body class="workspace">
 <nav aria-label="AI 대화">
 <h1>AI 대화</h1>
@@ -8,6 +8,7 @@
 <button role="tab" id="dotTab" aria-controls="dotPanel">Dot</button>
 <button role="tab" id="museTab" aria-controls="musePanel">Muse</button>
 <button role="tab" id="pickleTab" aria-controls="picklePanel" hidden>피클</button>
+<button role="tab" id="integratedTab" aria-controls="integratedPanel" hidden>통합 AI 사용</button>
 <button role="tab" id="configTab" aria-controls="configPanel" title="대화 및 원격 연결 설정">설정</button>
 </div>
 </nav>
@@ -44,6 +45,12 @@
 </div>
 <form>
 <div role="tabpanel" id="commonPrefs" aria-labelledby="prefCommon">
+<section id="assistantTabs" hidden>
+<h2>상단 비서 탭</h2>
+<small>추가한 비서만 이 브라우저의 상단에 표시됩니다. 탭을 빼도 대화와 연결 설정은 유지됩니다.</small>
+<div id="assistantOptions"></div>
+<small id="assistantNotice" role="status"></small>
+</section>
 <header><h2>닷 · Muse 원격 접속</h2><strong id="status">확인 중</strong></header>
 <p id="live">설정 확인 중</p>
 <button type="button" id="off" hidden>닷 · Muse 원격 접속 끄기</button>
@@ -114,4 +121,58 @@
 <footer id="applyRow"><button type="button" id="test">연결 테스트</button><button class="primary">설정 적용</button></footer>
 <p role="status" id="result"></p>
 </form>
+</main></div>
+<div id="integratedPanel" role="tabpanel" aria-labelledby="integratedTab" hidden>
+<main class="integrated">
+<header><h2>통합 AI 사용</h2><strong id="flowStatus" role="status">준비</strong></header>
+<div class="flow-layout">
+<form id="flowForm">
+<fieldset>
+<div class="flow-modes" role="group" aria-label="진행 방식">
+<button type="button" id="flowWrite" aria-pressed="true">작성 · 검수</button>
+<button type="button" id="flowTalk" aria-pressed="false">기능 토의</button>
+</div>
+<label data-write>통합 팀<select name="preset"></select></label>
+<label><span id="flowGoalLabel">작업 목표</span><textarea name="goal" required rows="4" maxlength="680" placeholder="예: 연말정산 공제 3가지를 소개할 릴스 대본과 자막을 작성해 줘."></textarea></label>
+<button type="button" id="flowExample" hidden>전체 기능 토의 예시 넣기</button>
+<div id="flowMembers" hidden>
+<b id="flowSelected" aria-live="polite"></b>
+<div id="flowPeople" role="group" aria-label="토의 참여 AI 2~4명"></div>
+<details id="flowCustom"><summary>조합으로 한 번에 선택</summary>
+<div id="flowQuick"></div></details>
+<label>토의 횟수<select name="rounds">
+<option value="auto">자동 · 주제에 맞춰 1~6회</option>
+<option value="1">1회 · 의견 교환</option>
+<option value="2">2회 · 반론까지 검토</option>
+<option value="3">3회 · 대안까지 비교</option>
+<option value="4">4회 · 위험 검토</option>
+<option value="5">5회 · 실행 계획</option>
+<option value="6">6회 · 최종 검증</option>
+</select></label>
+<p id="flowEstimate" aria-live="polite"></p>
+</div>
+<div data-write class="flow-pair"><label>대상 · 형식<input name="target" maxlength="100" placeholder="직장인 · 60초 영상"></label>
+<label>마감 참고<input name="due" type="datetime-local"></label></div>
+<div data-write class="flow-pair" id="flowRoles"></div>
+<label data-write><input name="parallel" type="checkbox">조사와 독립 분석을 병렬로 진행</label>
+<label id="flowAccount" hidden>Muse 계정<select name="muse"><option>1</option><option>2</option><option>3</option></select></label>
+<p data-write>선택한 AI에 작업 내용과 이전 결과를 전달합니다. 문서 작성·검수 전용이며 게시나 코드 실행은 하지 않습니다.</p>
+<p id="flowNotice"></p>
+<label data-write>팀 이름<input name="teamName" maxlength="32" placeholder="내 조합"></label>
+<footer data-write><button type="button" id="saveRoles">팀 저장</button><button type="button" id="forgetTeam" hidden>저장한 팀 삭제</button></footer>
+<footer><button class="primary">작업 시작</button></footer>
+</fieldset></form>
+<div id="flowWork">
+<div id="flowProfile" hidden></div>
+<header><b id="flowCount">작업 단계</b><button id="flowRefresh">새로고침</button></header>
+<progress id="flowProgress" aria-label="완료한 단계" value="0" max="5"></progress>
+<p id="flowGoal"></p>
+<button type="button" id="flowTranscript" aria-controls="flowSteps" aria-expanded="false" hidden>토의 내용 보기</button>
+<div id="flowSteps"></div>
+<footer id="flowControls"></footer>
+<div id="flowOutput" hidden><h3>작업 기록</h3>
+<footer><button id="flowDownload">Markdown 받기</button><button id="flowMemory">프로젝트 기억에 저장</button></footer>
+<p>최근 작업 한 건을 PC에 보관합니다. 새 작업 전에 필요한 결과를 저장하세요.</p></div>
+</div></div>
+<p role="alert" id="flowAlert"></p>
 </main></div><script type="module" src="./client.js"></script></body></html>

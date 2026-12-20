@@ -14,6 +14,7 @@ function terminalResponse(screen, block) {
   const bottom = lines.slice(-3).join('\n');
   // A fresh composer below an old dialog means the question has already closed.
   if (/^\s*[›❯>]\s*$/m.test(bottom)) return '';
+  if (choice.test(tail) && /navigate.*space\s+toggle.*enter\s+submit.*esc\s+skip/i.test(bottom)) return 'selection';
   const options = lines.filter(line => /^\s*(?:[│┃]\s*)?(?:[›❯>●]\s*)?\d+[.)]\s+\S/.test(line));
   const optionMenu = options.length >= 2 && last === options.at(-1).trim() && /[?？]\s*$/m.test(tail);
   const menu = choice.test(tail) && (menuFooter.test(last) || optionMenu ||

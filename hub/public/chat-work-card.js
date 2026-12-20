@@ -389,7 +389,9 @@ async function openChatWorkDiff(sid, result, file) {
     if (!dialog.open) return;
     panel.textContent = data.patch ? '' : '기록된 변경 내용을 찾을 수 없습니다.';
     let lineNumber = 0;
-    for (const line of data.patch?.split('\n') || []) {
+    const lines = data.patch?.split('\n') || [];
+    $('.artifact-preview-head b', dialog).insertAdjacentHTML('afterend', diffCounts(lines));
+    for (const line of lines) {
       const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       if (hunk) lineNumber = Number(hunk[1]);
       const lineNode = document.createElement('div');

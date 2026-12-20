@@ -58,8 +58,146 @@ function viewCalendar() {
   loadCalendar().then(() => { if (gen === viewGen) paintCalendar(); });
 }
 
+function calShift(ds,n) {
+  const date = new Date(ds+'T12:00:00');
+  date.setDate(date.getDate()+n);
+  return ymd(date);
+}
+function calContains(it,ds) {
+  return it.date<=ds && ds<=(it.endDate || it.date);
+}
+
+// Clip each all-day ribbon to the current week and reserve its lane in all seven cells.
+function calBands(dates,items) {
+  const spans=items.filter(it=>it.endDate>it.date).sort((a,b)=>a.date.localeCompare(b.date));
+  const rows=[];
+  let html='';
+  for (let i=0;i<dates.length;i+=7) {
+    const week=dates.slice(i,i+7), ends=[];
+    for (const it of spans) {
+      const from=week.findIndex(ds=>calContains(it,ds));
+      if (from<0) continue;
+      const to=week.findLastIndex(ds=>calContains(it,ds));
+      let lane=ends.findIndex(last=>last<from);
+      if (lane<0) lane=ends.length;
+      ends[lane]=to;
+      html+=`<button class="cw-band ${esc(CAL_KIND[it.kind].cls)}" data-cit="${esc(it.id)}" style="grid-row:${2+i/7};grid-column:${from+1}/${to+2};--lane:${lane}" title="${esc(it.title)}">${esc(it.title)}</button>`;
+    }
+    rows.push(ends.length);
+  }
+  return {html,rows};
+}
+
+const calMinutes = hm => {
+  const [h,m]=String(hm).split(':').map(Number);
+  return h*60+m;
+};
+const calClock = n => String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+
+function calBlocks(items) {
+  const blocks=items.filter(it=>it.time).map(it=>{
+    const start=calMinutes(it.time), finish=calMinutes(it.end);
+    const end=finish>start ? finish : Math.min(1440,start+60);
+    return {it,start,end,bottom:Math.max(start+25,end)};
+  }).filter(b=>b.start>=0 && b.start<1440).sort((a,b)=>a.start-b.start || b.end-a.end);
+  let group, ends, limit=0;
+  for (const block of blocks) {
+    if (block.start>=limit) { group={count:0}; ends=[]; }
+    let lane=ends.findIndex(end=>end<=block.start);
+    if (lane<0) lane=ends.length;
+    ends[lane]=block.bottom;
+    limit=Math.max(limit,block.bottom);
+    group.count=ends.length;
+    Object.assign(block,{lane,group});
+  }
+  return blocks.map(({it,start,end,lane,group})=>{
+    const name=it.time+(it.end?'–'+it.end:'')+' '+it.title;
+    const width=100/group.count;
+    return `<button class="cw-block ${esc(CAL_KIND[it.kind].cls)}" data-cit="${esc(it.id)}" draggable="${it.kind==='event'}"
+      style="top:${start}px;height:${end-start}px;left:${width*lane}%;width:calc(${width}% - 2px)" title="${esc(name)}" aria-label="${esc(name)}">${esc(it.title)}<small>${esc(it.time)}</small></button>`;
+  }).join('');
+}
+
+function calWeek(days,byDate,selected,today) {
+  const labels=['월','화','수','목','금','토','일'];
+  const hours=Array.from({length:24},(_,i)=>`<span>${calClock(i*60)}</span>`).join('');
+  const cols=days.map(ds=>byDate.get(ds)||[]);
+  return `<div class="cw-scroll" tabindex="0" role="region" aria-label="주간 시간표">
+    <div class="cw-grid">
+      <div class="cw-head"><span>종일</span>${days.map((ds,i)=>`<div>
+        <button data-jump="${ds}" class="${ds===today?'today':''}" aria-pressed="${ds===selected}">${labels[i]} ${Number(ds.slice(-2))}</button>
+        ${cols[i].filter(it=>!it.time).map(it=>`<button class="cw-all ${esc(CAL_KIND[it.kind].cls)}" data-cit="${esc(it.id)}" title="${esc(it.title)}">${esc(it.title)}</button>`).join('')}
+      </div>`).join('')}</div>
+      <div class="cw-hours">${hours}</div>${days.map((ds,i)=>`<div data-slot="${ds}" class="${ds===selected?'picked':''}">${calBlocks(cols[i])}</div>`).join('')}
+      ${days.includes(today)?'<div class="cw-now" aria-hidden="true"></div>':''}
+    </div></div>
+    <div class="cw-help">빈칸을 눌러 일정 추가 · 내 일정을 끌어 15분 단위로 이동 후 저장</div>`;
+}
+
+let calNowTimer;
+function calBindWeek(previous) {
+  clearTimeout(calNowTimer);
+  const pane=$('.cw-scroll');
+  if (!pane) return;
+  const line=$('.cw-now',pane);
+  const now=new Date();
+  const offset=now.getHours()*60+now.getMinutes();
+  const focus=$('[data-slot].picked',pane);
+  pane.scrollTop=previous?.scrollTop ?? Math.max(0,(line?offset:540)-170);
+  pane.scrollLeft=previous?.scrollLeft ?? Math.max(0,(focus?.offsetLeft || 0)-pane.clientWidth/2);
+  function tick() {
+    if (!pane.isConnected) return;
+    const d=new Date();
+    if (ymd(d)!==ymd(now)) return paintCalendar();
+    if (line) {
+      line.style.top=(d.getHours()*60+d.getMinutes())+'px';
+      line.dataset.time=calClock(d.getHours()*60+d.getMinutes());
+    }
+    calNowTimer=setTimeout(tick,60000-d.getSeconds()*1000);
+  }
+  tick();
+  const minute=(e,slot,delta=0)=>Math.round((e.clientY-slot.getBoundingClientRect().top-delta)/15)*15;
+  pane.onclick=e=>{
+    if (!e.target.matches('[data-slot]')) return;
+    const start=Math.min(1425,Math.max(0,minute(e,e.target)));
+    calEventDialog({date:e.target.dataset.slot,time:calClock(start),end:start<1380?calClock(start+60):null});
+  };
+  let moving,grab;
+  const preview=document.createElement('span');
+  preview.className='cw-preview';
+  pane.ondragstart=e=>{
+    const btn=e.target.closest('.cw-block[draggable=true]');
+    if (!btn) return;
+    moving=window.__calItems.find(it=>it.kind==='event' && it.id===btn.dataset.cit);
+    if (!moving) return;
+    grab=e.clientY-btn.getBoundingClientRect().top;
+    e.dataTransfer.effectAllowed='move';
+    e.dataTransfer.setData('text/plain',moving.id);
+  };
+  pane.ondragend=()=>{ moving=null; preview.remove(); };
+  pane.ondragover=pane.ondrop=e=>{
+    const slot=e.target.closest('[data-slot]');
+    if (!slot || !moving) return;
+    e.preventDefault();
+    const duration=moving.end?calMinutes(moving.end)-calMinutes(moving.time):0;
+    const start=Math.max(0,Math.min(Math.floor((1439-duration)/15)*15,minute(e,slot,grab)));
+    const time=calClock(start), end=duration?calClock(start+duration):null;
+    if (e.type==='drop') {
+      const event={...moving,date:slot.dataset.slot,time,end};
+      pane.ondragend();
+      calEventDialog(event);
+    } else {
+      preview.textContent=time;
+      preview.style.top=start+'px';
+      slot.append(preview);
+    }
+  };
+}
+
 function paintCalendar(notice='') {
   if (state.sel.kind !== 'calendar') return;
+  const oldPane = $('.cw-scroll');
+  const prevWeek = oldPane && {scrollTop:oldPane.scrollTop, scrollLeft:oldPane.scrollLeft};
   const top = $('.cal-shell .sys-body')?.scrollTop || 0;
   const target = document.activeElement?.dataset.cal;
   const d = CAL.data || { items: [] }, g = d.google || {}, ms = d.ms || {};
@@ -75,11 +213,16 @@ function paintCalendar(notice='') {
   const calMoreTitle = connN ? `외부 캘린더 동기화 및 연동 (${connN}개 연결됨)` : '외부 캘린더 동기화 및 연동';
   const t = todayStr();
   const selected = CAL.day || t;
+  const weekly = CAL.mode === 'week';
+  const monday = calShift(selected, -((new Date(selected+'T12:00:00').getDay()+6)%7));
+  const days = Array.from({length:7}, (_,i)=>calShift(monday,i));
+  const period = weekly ? days[0].slice(5).replace('-','.')+' – '+days[6].slice(5).replace('-','.') : monthText;
+  const unit = weekly ? '주' : '달';
   const calActs = `
-    <div class="btn-grp" role="group" aria-label="월 이동">
-      <button data-cal="prev" aria-label="이전 달" title="이전 달">${ico.chevLeft || '‹'}</button>
-      <b class="cal-month">${esc(monthText)}</b>
-      <button data-cal="next" aria-label="다음 달" title="다음 달">${ico.chevRight || '›'}</button>
+    <div class="btn-grp" role="group" aria-label="${unit} 이동">
+      <button data-cal="prev" aria-label="이전 ${unit}" title="이전 ${unit}">${ico.chevLeft || '‹'}</button>
+      <b class="cal-month">${esc(period)}</b>
+      <button data-cal="next" aria-label="다음 ${unit}" title="다음 ${unit}">${ico.chevRight || '›'}</button>
     </div>
     <button class="ghost btn-sm" data-cal="today" aria-disabled="${t===selected}" title="${t===selected?'오늘을 보고 있습니다':'오늘로 이동'}">오늘</button>
     <button class="btn-sm" data-cal="addtask" aria-label="할 일 추가" title="todo.md에 마감 있는 할 일 추가">${ico.plus || ''} 할 일</button>
@@ -98,7 +241,16 @@ function paintCalendar(notice='') {
     <div class="sys-acts">${calActs}</div>
   </div>`;
 
-  for (const it of items) { if (!byDate.has(it.date)) byDate.set(it.date, []); byDate.get(it.date).push(it); }
+  const first = new Date(y, mo, 1), start = new Date(first);
+  start.setDate(1 - ((first.getDay() + 6) % 7));
+  const dates = Array.from({length:42},(_,i)=>calShift(ymd(start),i));
+  for (const it of items) {
+    const span = it.endDate > it.date ? dates.filter(ds=>calContains(it,ds)) : [it.date];
+    for (const ds of span) {
+      if (!byDate.has(ds)) byDate.set(ds, []);
+      byDate.get(ds).push(it);
+    }
+  }
   const selectedItems = byDate.get(selected) || [];
   for (const s of d.sources || []) if (!CAL_KIND[s.id]) CAL_KIND[s.id] = { cls: s.cls || 'ck-g', label: s.label || s.id };
   const order = new Proxy({ event: 0, mscal: 1, gcal: 1, task: 2, milestone: 3 }, { get: (o, k) => (k in o ? o[k] : 1) });
@@ -107,16 +259,19 @@ function paintCalendar(notice='') {
   const chip = (it) => `<span aria-hidden="true" class="cal-mark cchip ${esc(CAL_KIND[it.kind].cls)}"></span><button type="button" class="cchip ${esc(CAL_KIND[it.kind].cls)}${it.kind === 'task' && it.done ? ' done' : ''}" data-cit="${esc(it.id)}" title="${esc(it.title)}">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${it.kind === 'task' ? (it.done ? '☑ ' : '☐ ') : it.kind === 'milestone' ? '◆ ' : ''}${esc(it.title)}</button>`;
 
   // month grid (Mon-first), 6 weeks
-  const first = new Date(y, mo, 1), start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
+  const bands = calBands(dates, items);
+  let mini = '';
   let cells = '';
   for (let i = 0; i < 42; i++) {
     const day = new Date(start); day.setDate(start.getDate() + i);
-    const ds = ymd(day), list = byDate.get(ds) || [];
+    const ds = ymd(day), all = byDate.get(ds) || [];
+    const list = all.filter(it=>!(it.endDate > it.date));
+    mini += `<button data-jump="${ds}" aria-label="${esc(calDayLabel(ds))}" aria-pressed="${ds===selected}" class="${day.getMonth()!==mo?'out':''} ${ds===t?'today':''} ${all.length?'marked':''}">${day.getDate()}</button>`;
     const holiday = calHolidayName(ds);
     const weekend = day.getDay() === 6 ? ' cal-sat' : day.getDay() === 0 ? ' cal-sun' : '';
     const more = list.length > 2 ? `<button type="button" class="cmore" data-cday="${ds}" aria-label="+${list.length - 2} · ${esc(calDayLabel(ds))} · ${list.length}개">+${list.length - 2}</button>` : '';
-    cells += `<div class="cday${day.getMonth() !== mo ? ' out' : ''}${ds === t ? ' today' : ''}${ds === selected ? ' selected' : ''}${weekend}${holiday ? ' cal-holiday' : ''}" data-cday="${ds}">
-      <div class="cal-date"><button type="button" class="cnum" data-cal-day="${ds}" aria-label="${day.getDate()} · ${esc(holiday ? `${calDayLabel(ds)} · ${holiday}` : calDayLabel(ds))} · ${list.length}" aria-pressed="${ds === selected}">${day.getDate()}</button>${holiday ? `<span class="cal-holiday-name" title="${esc(holiday)}">${esc(holiday)}</span>` : ''}</div>${list.slice(0, 2).map(chip).join('')}${more}</div>`;
+    cells += `<div class="cday${day.getMonth() !== mo ? ' out' : ''}${ds === t ? ' today' : ''}${ds === selected ? ' selected' : ''}${weekend}${holiday ? ' cal-holiday' : ''}" data-cday="${ds}" style="grid-area:${2+Math.floor(i/7)}/${1+i%7};--bands:${bands.rows[Math.floor(i/7)]}">
+      <div class="cal-date"><button type="button" class="cnum" data-cal-day="${ds}" aria-label="${day.getDate()} · ${esc(holiday ? `${calDayLabel(ds)} · ${holiday}` : calDayLabel(ds))} · ${all.length}" aria-pressed="${ds === selected}">${day.getDate()}</button>${holiday ? `<span class="cal-holiday-name" title="${esc(holiday)}">${esc(holiday)}</span>` : ''}<span class="cw-dots" aria-hidden="true">${list.slice(0,3).map(it=>`<i class="cdot ${esc(CAL_KIND[it.kind].cls)}"></i>`).join('')}</span></div>${list.slice(0, 2).map(chip).join('')}${more}</div>`;
   }
   const head = ['월', '화', '수', '목', '금', '토', '일'].map((x, i) => `<div class="chead${i === 5 ? ' cal-sat' : i === 6 ? ' cal-sun' : ''}">${x}</div>`).join('');
 
@@ -124,7 +279,7 @@ function paintCalendar(notice='') {
   const open = items.filter((x) => !(x.kind === 'task' && x.done));
   const over = items.filter((x) => x.kind === 'task' && !x.done && x.date < t).sort((a, b) => a.date.localeCompare(b.date));
   const soon = open.filter((x) => x.date >= t && x.date <= ymd(new Date(Date.now() + 14 * 864e5))).sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')));
-  const row = (it, showSource = false, due = '') => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)}${showSource ? ` <span class="badge">${esc(CAL_KIND[it.kind].label)}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}${due ? ` <span class="muted">${esc(due)}</span>` : ''}</span></button>`;
+  const row = (it, showSource = false, due = '') => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}${it.end ? "–"+esc(it.end) : ""}</b> ` : it.endDate>it.date ? `<b>${esc(it.date.slice(5))} – ${esc(it.endDate.slice(5))}</b> ` : ''}${esc(it.title)}${showSource ? ` <span class="badge">${esc(CAL_KIND[it.kind].label)}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}${due ? ` <span class="muted">${esc(due)}</span>` : ''}</span></button>`;
   const groups = [];
   for (const it of soon) { if (!groups.length || groups[groups.length - 1][0] !== it.date) groups.push([it.date, []]); groups[groups.length - 1][1].push(it); }
   const overBlock = over.length ? `<details class="cag warn"><summary>지난 마감 · 미완료 ${over.length}</summary>${over.map(it => row(it, false, calDayLabel(it.date) + ' · ' + dDay(it.date))).join('')}</details>` : '';
@@ -133,14 +288,26 @@ function paintCalendar(notice='') {
   const gNote = g.connected ? `구글: ${esc(g.account || '연결됨')}${g.error ? ` · <span style="color:var(--danger)">${esc(g.error)}</span>` : ''}` : '';
   const msNote = ms.connected ? `Teams: ${esc(ms.label || '연결됨')} (${ms.count || 0}건)${ms.error ? ` · <span style="color:var(--danger)">${esc(ms.error)}</span>` : ''}` : '';
   const srcNotes = (d.sources || []).map((s) => `${esc(s.label || s.id)}: ${s.count || 0}건${s.error ? ` · <span style="color:var(--danger)">${esc(s.error)}</span>` : ''}`);
+  const modes = [['month','월'],['week','주'],['list','목록']];
+  const monthStart=ymd(first), monthEnd=ymd(new Date(y,mo+1,0));
+  const visible=items.filter(it=>it.date<=(weekly?days[6]:monthEnd) && (it.endDate||it.date)>=(weekly?days[0]:monthStart));
+  const toolbar = `<div class="cw-bar"><b>${weekly?'주간':'월간'} 일정 · ${visible.length}건</b><div class="btn-grp" role="group" aria-label="캘린더 보기">${modes.map(([id,label])=>`<button data-cal="${id}" aria-pressed="${(CAL.mode||'month')===id}">${label}</button>`).join('')}</div></div>`;
+  const main = weekly ? calWeek(days,byDate,selected,t) : CAL.mode==='list'
+    ? dates.filter(ds=>ds>=monthStart && ds<=monthEnd && byDate.has(ds)).map(ds=>{
+      const events=byDate.get(ds).filter(it=>it.date===ds || ds===monthStart);
+      return !events.length ? '' :
+      `<section class="cag cw-list"><button data-jump="${ds}" aria-pressed="${ds===selected}">${esc(calDayLabel(ds))}</button>${events.map(it=>row(it,true)).join('')}</section>`;
+    }).join('') || '<div class="empty">이 달에 등록된 일정이 없습니다.</div>'
+    : `<div class="cgrid">${head}${cells}${bands.html}</div>`;
   const extSummary = [...srcNotes, msNote, gNote, d.todoError ? `<span style="color:var(--danger)">${esc(d.todoError)}</span>` : ''].filter(Boolean).join(' · ');
-  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain"><div class="cgrid">${head}${cells}</div>
+  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain">${toolbar}${main}
       <div class="empty" style="padding:6px 2px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <span class="ck-legend"><span class="cdot ck-ev"></span>일정 <span class="cdot ck-task"></span>할 일 <span class="cdot ck-ms"></span>마일스톤 <span class="cdot ck-ms365"></span>Teams <span class="cdot ck-g"></span>구글</span>
         <span>${extSummary}</span>
       </div></div>
-    <div class="calside"><section class="cag cal-selected" aria-live="polite"><h2>${esc(calDayLabel(selected,true))} · ${selectedItems.length}</h2>${notice && typeof notice==='string' ? `<span class="badge" role="status">${esc(notice)}</span>` : ''}${selectedHoliday ? `<div class="cal-holiday cal-holiday-name">${esc(selectedHoliday)}</div>` : ''}${selectedItems.map((it) => row(it, true)).join('') || '<div class="row cal-first"><button type="button" data-cal="addev">일정 추가</button><button type="button" data-cal="addtask">할 일 추가</button></div>'}</section>
+    <div class="calside"><div class="cag cw-mini"><b>${esc(monthText)}</b><div>${head}${mini}</div></div><section class="cag cal-selected" aria-live="polite"><h2>${esc(calDayLabel(selected,true))} · ${selectedItems.length}</h2>${notice && typeof notice==='string' ? `<span class="badge" role="status">${esc(notice)}</span>` : ''}${selectedHoliday ? `<div class="cal-holiday cal-holiday-name">${esc(selectedHoliday)}</div>` : ''}${selectedItems.map((it) => row(it, true)).join('') || '<div class="row cal-first"><button type="button" data-cal="addev">일정 추가</button><button type="button" data-cal="addtask">할 일 추가</button></div>'}</section>
       ${overBlock}${!groups.length ? agenda : `<details class="cal-upcoming" data-day="${esc(selected)}"${(upcomingOpen ?? !selectedItems.length) ? ' open' : ''}><summary>다가오는 일정</summary>${agenda}</details>`}</div></div></div></div>`;
+  calBindWeek(prevWeek);
   $('.cal-shell .sys-body').scrollTop = top;
   if (target) $(`[data-cal="${target}"]`)?.focus({preventScroll:true});
 }
@@ -190,10 +357,24 @@ async function calSyncAll() {
 async function calClick(e) {
   const sysTab = e.target.closest('[data-systab]');
   if (sysTab) return select({ kind: sysTab.dataset.systab });
+  const jump = e.target.closest('[data-jump]');
+  if (jump) {
+    CAL.day = jump.dataset.jump;
+    CAL.month = new Date(CAL.day.slice(0,7)+'-01T00:00:00');
+    paintCalendar();
+    $(`[data-jump="${CAL.day}"]`)?.focus({preventScroll:true});
+    return;
+  }
   const b = e.target.closest('[data-cal]');
   if (b) {
     const a = b.dataset.cal;
+    if (['month','week','list'].includes(a)) { CAL.mode=a; return paintCalendar(); }
     if (a === 'prev' || a === 'next') {
+      if (CAL.mode==='week') {
+        CAL.day=calShift(CAL.day||todayStr(),a==='next'?7:-7);
+        CAL.month=new Date(CAL.day.slice(0,7)+'-01T00:00:00');
+        return paintCalendar();
+      }
       CAL.month = new Date(CAL.month.getFullYear(), CAL.month.getMonth() + (a === 'next' ? 1 : -1), 1);
       CAL.day = ymd(CAL.month);
       paintCalendar();
@@ -232,7 +413,7 @@ async function calClick(e) {
 }
 
 function calDayList(ds) {
-  const list = (window.__calItems || []).filter((x) => x.date === ds);
+  const list = (window.__calItems || []).filter((x) => calContains(x,ds));
   const body = list.length
     ? list.map((it) => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)} <span class="badge">${esc(CAL_KIND[it.kind].label)}</span></span></button>`).join('')
     : '<div class="empty">등록된 일정이 없습니다</div>';
@@ -244,7 +425,7 @@ function calDayList(ds) {
 }
 
 function calDetail(it) {
-  const meta = [CAL_KIND[it.kind].label, `${calDayLabel(it.date)}${it.time ? ' ' + it.time + (it.end ? '–' + it.end : '') : ''} (${dDay(it.date)})`, it.paper && it.kind !== 'milestone' ? it.paper : '', it.section && it.kind === 'task' ? it.section : '', it.who ? '@' + it.who : '', it.tags?.length ? '#' + it.tags.join(' #') : ''].filter(Boolean);
+  const meta = [CAL_KIND[it.kind].label, `${calDayLabel(it.date)}${it.endDate > it.date ? " – "+calDayLabel(it.endDate,true) : ""}${it.time ? ' ' + it.time + (it.end ? '–' + it.end : '') : ''} (${dDay(it.date)})`, it.paper && it.kind !== 'milestone' ? it.paper : '', it.section && it.kind === 'task' ? it.section : '', it.who ? '@' + it.who : '', it.tags?.length ? '#' + it.tags.join(' #') : ''].filter(Boolean);
   const foot = it.kind === 'task'
     ? `<span class="cal-target" title="${esc(it.title)}">${esc(it.title)}</span><button class="primary" data-a="done">${it.done ? '완료 취소' : '완료 처리'}</button>`
     : it.kind === 'event'
@@ -330,6 +511,7 @@ function calEventDialog(ev) {
     <label>제목<br><input id="ceT" style="width:100%" value="${esc(ev.title || '')}" placeholder="예: 서버 설치" required></label>
     <label>날짜<input id="ceD" type="date" value="${esc(ev.date || todayStr())}" required></label>
     <label class="cal-allday"><input id="ceAll" type="checkbox" ${ev.time ? '' : 'checked'}> 종일</label>
+    ${CAL.data?.supportsEndDate ? `<label>종료일 (선택)<input id="ceUntil" type="date" value="${esc(ev.endDate || '')}"></label>` : ''}
     <div class="cal-times"><label>시작<input id="ceS" type="time" required value="${esc(ev.time || '')}"></label>
       <label>끝 (선택)<input id="ceE" type="time" value="${esc(ev.end || '')}"></label></div>
     <div class="err" data-cal-error role="alert" hidden></div>
@@ -339,7 +521,12 @@ function calEventDialog(ev) {
   d.classList.add('drw-compact');
   const form = $('#calEvForm', d), okBtn = $('[data-ok]', d);
   const allDay = $('#ceAll', d), start = $('#ceS',d), finish = $('#ceE',d), error=$('[data-cal-error]',d);
+  const until = $('#ceUntil',d);
   function validate() {
+    if (until) {
+      until.disabled = until.parentElement.hidden = !allDay.checked;
+      until.min = $('#ceD',d).value;
+    }
     start.disabled=finish.disabled=allDay.checked;
     $('.cal-times',d).hidden=allDay.checked;
     const invalid=!allDay.checked && start.value && finish.value && finish.value<=start.value;
@@ -359,7 +546,7 @@ function calEventDialog(ev) {
     if (!title) { toast('일정 제목을 입력하세요', 3000, 'danger'); return $('#ceT', d).focus(); }
     okBtn.disabled = true;
     try {
-      const payload = { event: { id: ev.id, title, date, time, end, note: $('#ceN', d).value.trim() } };
+      const payload = { event: { id: ev.id, title, date, time, end, endDate: allDay.checked && until?.value || null, note: $('#ceN', d).value.trim() } };
       const r = await api('/api/calendar/event', { method: 'POST', body: payload }).catch((er) => ({ error: er.message }));
       if (r.error) return toast(r.error, 6000, 'danger');
       d.close();

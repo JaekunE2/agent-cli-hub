@@ -4,6 +4,7 @@ const { composerText, isPlaceholder } = require('./prompt-submission');
 
 const PTY_KEYS = {
   enter: '\r',
+  space: ' ',
   esc: '\x1b',
   tab: '\t',
   backspace: '\x7f',

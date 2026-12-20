@@ -11,7 +11,7 @@ const fixture=require('./browser-fixture');
       let body='';for await(const part of req)body+=part;
       requests.push(JSON.parse(body));
     }
-    res.end(JSON.stringify({ok:true,items:[{date:'2026-12-25',kind:'task',title:'확인',id:'a',tags:['한글']}]}));
+    res.end(JSON.stringify({ok:true,supportsEndDate:true,items:[{date:'2026-12-25',kind:'task',title:'확인',id:'a',tags:['한글']}]}));
     return true;
   });
   try {
@@ -54,5 +54,46 @@ const fixture=require('./browser-fixture');
       assert.deepEqual(errors,[]);
       console.log('PASS calendar',width);
     }
+    await p.setViewportSize({width:1440,height:920});
+    await p.evaluate(()=>{
+      CAL.month=new Date(2026,11,1);
+      CAL.day='2026-12-30';
+      CAL.data.items=[
+        {id:'span',kind:'event',title:'휴가',date:'2026-12-27',endDate:'2027-01-01'},
+        {id:'one',kind:'event',title:'토의',date:CAL.day,time:'10:00',end:'11:00'},
+        {id:'two',kind:'event',title:'리뷰',date:CAL.day,time:'10:30',end:'11:30'}
+      ];
+      paintCalendar();
+    });
+    assert.equal(await p.locator('.cw-band').count(),2);
+    await click('list');
+    assert.equal(await p.locator('.cw-list [data-cit="span"]').count(),1);
+    await click('week');
+    await click('next');
+    assert.equal(await p.evaluate(()=>CAL.day),'2027-01-06');
+    await click('prev');
+    await p.evaluate(()=>document.querySelector('.cw-scroll').scrollTop=480);
+    const one=p.locator('.cw-block[data-cit="one"]');
+    const a=await one.boundingBox(), b=await p.locator('.cw-block[data-cit="two"]').boundingBox();
+    assert(a.x+a.width<=b.x);
+    const dest=await p.locator('[data-slot="2026-12-31"]').boundingBox();
+    await p.mouse.move(a.x+10,a.y+10);
+    await p.mouse.down();
+    await p.mouse.move(dest.x+12,dest.y+730,{steps:12});
+    await p.mouse.up();
+    assert.equal(await p.inputValue('#ceD'),'2026-12-31');
+    assert.equal(await p.inputValue('#ceS'),'12:00');
+    assert.equal(await p.inputValue('#ceE'),'13:00');
+    await p.click('[data-ok]');
+    await p.waitForSelector('#ceT',{state:'detached'});
+    assert.equal(requests.shift().event.id,'one');
+    await click('addev');
+    await p.fill('#ceT','휴가');
+    await p.fill('#ceUntil','2027-01-02');
+    await p.click('[data-ok]');
+    await p.waitForSelector('#ceT',{state:'detached'});
+    assert.equal(requests.shift().event.endDate,'2027-01-02');
+    assert.deepEqual(errors,[]);
+    console.log('PASS calendar week, list, spanning dates and drag');
   } finally {await browser?.close();await app.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

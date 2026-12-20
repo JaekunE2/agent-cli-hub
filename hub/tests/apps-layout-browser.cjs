@@ -51,5 +51,32 @@ const fixture = require('./browser-fixture');
       console.log('PASS app draft, import preview, save and data actions',width);
     }
     assert.equal(writes.length,4);
+    const remote=await browser.newPage();
+    await remote.addInitScript(()=>{
+      window.HUB_RELAY_BASE='/h/test-device/';
+      window.HUB_RELAY=true;
+      window.QUICK_TUNNEL=true;
+      window.LOCAL_TOKEN='relay-session';
+    });
+    await remote.route('**/h/test-device/**',route=>route.fulfill({contentType:'text/html',body:'app'}));
+    await remote.goto(hub.url);
+    for(const [kind,id] of [['notebook','gemini-notebook'],['ai-relay','ai-relay']]){
+      await remote.evaluate(kind=>{state.webApps=true;select({kind})},kind);
+      assert.equal(await remote.locator('#view iframe').evaluate(frame=>new URL(frame.src).pathname),'/h/test-device/app-'+id+'/relay-session/');
+    }
+    assert.equal(await remote.evaluate(()=>hubAuthUrl('/api/dots/app')),'/h/test-device/api/dots/app');
+    assert.equal(await remote.evaluate(()=>appStoreHelpers.proxiedAppUrl({id:'demo',entryUrl:'http://localhost:4321/'})),
+      '/h/test-device/app-demo/relay-session/');
+    const urls=await remote.evaluate(()=>[
+      hubAppFrameUrl({id:'future-tool',viewUrl:'http://localhost:4567/ui/start?q=1#page'}),
+      hubAppFrameUrl({id:'hosted',storeSource:{},entryUrl:'https://external.invalid/app'}),
+      hubAppFrameUrl({id:'report',entryUrl:'/api/apps/report/view/home.html'})
+    ]);
+    assert.deepEqual(urls,[
+      '/h/test-device/app-future-tool/relay-session/ui/start?q=1#page',
+      'https://external.invalid/app',
+      '/h/test-device/api/apps/report/view/home.html'
+    ]);
+    console.log('PASS relay app frames and report URLs');
   } finally {await browser.close();await hub.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

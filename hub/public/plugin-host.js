@@ -563,15 +563,15 @@ HubPlugins.register({
   nav: [{ key: 'ai-relay', icon: '⇄', label: 'AI Relay' }],
   views: {
     'ai-relay'(sel) {
-      const pane = ['settings','muse','pickle'].includes(sel.pane) ? '?'+sel.pane : '';
-      const src = '/app-ai-relay/' + encodeURIComponent(TOKEN) + '/' + pane;
+      const pane = ['settings','muse','pickle','integrated','duet','grok','bird'].includes(sel.pane) ? '?'+sel.pane : '';
+      const src = hubWebAppBase('ai-relay') + '/' + pane;
       mountDedicatedFrame('AI 대화', src, 'ai-relay',
         '<button type="button" class="ghost btn-sm" data-relay-float>작은 창</button>');
       $('#bar [data-relay-float]').onclick=()=>{
         const doc=$('#view iframe[data-hub-frame]')?.contentDocument;
         const active=doc?.querySelector('[role=tab][aria-selected=true]')?.id;
         if(!window.openRelayFloat)return toast('플로팅 위젯이 비활성화되었거나 준비 중입니다.');
-        window.openRelayFloat(active==='museTab'?'muse':active==='pickleTab'?'pickle':active==='configTab'?'settings':'dot');
+        window.openRelayFloat(['duetTab','grokTab','birdTab','integratedTab'].includes(active)?active.slice(0,-3):active==='museTab'?'muse':active==='pickleTab'?'pickle':active==='configTab'?'settings':'dot');
       };
     },
   },
@@ -634,8 +634,7 @@ HubPlugins.register({
   nav: [{ key: 'notebook', icon: '📒', label: '노트북' }],
   views: {
     notebook() {
-      const tok = typeof TOKEN !== 'undefined' ? TOKEN : '';
-      const src = state.webApps ? `/app-gemini-notebook/${encodeURIComponent(tok)}/` : 'http://127.0.0.1:4788/';
+      const src = state.webApps ? hubWebAppBase('gemini-notebook') + '/' : 'http://127.0.0.1:4788/';
       mountDedicatedFrame(
         '📒 Gemini Notebook',
         src,
@@ -715,5 +714,7 @@ HubPlugins.register({
 // ?open=<param> links (phone app, notifications) that the core does not know
 (function openFromQuery() {
   const open = new URLSearchParams(location.search).get('open') || '';
-  if (open) setTimeout(() => HubPlugins.open(open), 900);
+  // The core may have selected CHBook before this script registered its view.
+  if (state.sel.kind === 'chbook') HubPlugins.views.chbook();
+  if (open && open !== 'chbook') setTimeout(() => HubPlugins.open(open), 900);
 })();

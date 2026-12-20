@@ -14,6 +14,7 @@ function fileRunPath(root, projectId, runId, phase) {
 }
 
 async function isGit(cwd) {
+  if (!require('./non-git-turn-snapshot').isGitWorkspace(cwd)) return false;
   const options = { cwd, windowsHide: true, timeout: 5000, env: { ...process.env, LC_ALL: 'C' } };
   let top;
   try {

@@ -181,9 +181,10 @@ function mountProjectReply(d, projectId, taskId, prepared) {
               list.append(item);
             }
             const patch = document.createElement('pre');
-            patch.textContent = changes.diff;
+            const viewDiff = diffMarkup(changes.diff);
+            patch.innerHTML = viewDiff.html;
             const label = document.createElement('h4');
-            label.textContent = 'Git diff';
+            label.innerHTML = '변경 내용 ' + viewDiff.counts;
             result.parentElement.append(list, label, patch);
             mountCardDiffComment(result.parentElement, changes, () => {
               if (view?.canSend || view?.canDefer) return input;

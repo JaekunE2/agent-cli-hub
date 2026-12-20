@@ -4,10 +4,13 @@ let TOKEN = qs.get('t') || '';
 try { if (TOKEN) localStorage.setItem('ccd-token', TOKEN); else TOKEN = localStorage.getItem('ccd-token') || ''; } catch {}
 // opened on this PC (127.0.0.1/localhost): the server put the token into the page — any browser profile works
 if (window.LOCAL_TOKEN && TOKEN !== window.LOCAL_TOKEN) { TOKEN = window.LOCAL_TOKEN; try { localStorage.setItem('ccd-token', TOKEN); } catch {} }
-if (qs.get('t')) { qs.delete('t'); history.replaceState(null, '', '/' + (qs.toString() ? '?' + qs : '') + location.hash); }
+if (qs.get('t')) { qs.delete('t'); history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash); }
 let hubCookieReady = !window.QUICK_TUNNEL && !!window.LOCAL_TOKEN;
+const hubRelayPrefix = window.HUB_RELAY_BASE?.replace(/\/+$/, '') || location.pathname.match(/^\/h\/[a-z0-9-]+(?=\/|$)/i)?.[0] || '';
+window.hubWebAppBase = (id) => `${hubRelayPrefix}/app-${encodeURIComponent(id)}/${hubRelayPrefix ? 'relay-session' : encodeURIComponent(TOKEN)}`;
 window.hubAuthUrl = (u) => {
   if (!u || typeof u !== 'string') return u || '';
+  if (hubRelayPrefix && u.startsWith('/api/')) return hubRelayPrefix + u;
   if (!window.QUICK_TUNNEL && hubCookieReady) return u;
   const tok = typeof TOKEN === 'string' ? TOKEN : '';
   if (!tok || /[?&]t=/.test(u)) return u;
@@ -503,9 +506,7 @@ window.hubLocalProxyUrl = function hubLocalProxyUrl(rawUrl) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return s;
   const rawRest = m[2] || '/';
   const rest = rawRest.startsWith('/') ? rawRest : `/${rawRest}`;
-  const relayMatch = /^(\/h\/[a-z0-9-]{4,40})(?:\/|$)/i.exec(location.pathname || '');
-  const basePrefix = (typeof window.HUB_RELAY_BASE === 'string' && window.HUB_RELAY_BASE.replace(/\/+$/, ''))
-    || (relayMatch ? relayMatch[1] : '');
+  const basePrefix = hubRelayPrefix;
   if (port === 7777) return `${location.origin}${basePrefix}${rest}`;
   const proxyTok = (window.HUB_RELAY || basePrefix)
     ? 'relay-session'
@@ -703,6 +704,7 @@ function paintActiveTermStatus() {
   if (!pill || state.sel.kind !== 'term') return;
   const t = state.terms.find((x) => String(x.id) === String(state.sel.id));
   if (!t) return;
+  if (typeof paintSessionTokens==='function') paintSessionTokens(t.tokenCost);
   const meta = termStatusMeta(t);
   if (t.hibernation) {
     pill.className = 'term-live-pill dormant';
@@ -1182,7 +1184,7 @@ function termStatusMeta(t, now = Date.now()) {
   if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
   if (t.startupHandling || t.startupBlock === 'hooks-running') return { state: 'busy', dormant: false, label: terminalStartupLabel(t), shortLabel: '준비 중', badgeClass: 'warn', dot: 'busy', title: terminalStartupLabel(t) };
-  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput;
+  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput || t.responseKind === 'selection';
   if (st === 'busy' && !needsWait) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
   const outcome = interruptedTerm(t);
@@ -1193,7 +1195,7 @@ function termStatusMeta(t, now = Date.now()) {
       badgeClass:'warn',dot:'idle',dormant:isTermDormant(t,now)};
   }
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
-  if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 입력·출력 활동 없음' };
+  if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 새 작업이나 입력 없음' };
   return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
 }
 function termStatusLabel(t) {
@@ -1266,6 +1268,12 @@ const STATE_RANK = { busy: 0, idle: 1, exited: 2 };
 const SIDE_LIVE_RANK = { busy: 0, idle: 0, exited: 2 };
 function termActivityTs(t, recentMap = null) {
   if (!t) return 0;
+  // An idle Codex TUI redraw is not a new turn. Keep raw PTY timestamps for server safeguards.
+  const ended = Number(t.turnEndedAt) || 0;
+  if ((t.codex || t.agent === 'codex') && t.turnActive === false && ended && t.status === 'idle'
+      && !t.directBusy && !t.needsInput && !t.queuedChatCount && !t.restoring && !t.startupBlock) {
+    return Math.max(ended, Number(t.lastInputAt) || 0);
+  }
   const own = Number(t.lastActivityAt)
     || Math.max(Number(t.lastInputAt) || 0, Number(t.lastOutputAt) || 0, Number(t.startedAt) || 0);
   if (own) return own;

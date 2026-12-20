@@ -272,6 +272,11 @@
 
   <script>
     const qs = new URLSearchParams(location.search);
+    const relayBase = location.pathname.match(/^\/h\/[a-z0-9-]+(?=\/)/i)?.[0] || '';
+    let hubHost = window;
+    try {
+      while (hubHost.parent !== hubHost && hubHost.parent.location.origin === location.origin) hubHost = hubHost.parent;
+    } catch {}
     const qsToken = qs.get('t') || qs.get('token') || '';
     const isFloatMode = qs.get('float') === '1';
     if (isFloatMode) document.getElementById('appRoot')?.classList.add('is-float');
@@ -294,7 +299,7 @@
       const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       const tok = getToken();
       if (tok) headers['X-Token'] = tok;
-      const res = await fetch(path, { credentials: 'same-origin', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+      const res = await fetch(relayBase + path, { credentials: 'same-origin', ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
@@ -752,7 +757,7 @@
       feed.querySelectorAll('[data-open-file]').forEach((a) => {
         a.onclick = (ev) => {
           ev.preventDefault();
-          try { window.top?.openLinkedFile?.(a.dataset.openFile, Number(a.dataset.openLine || 0)); } catch {}
+          try { hubHost.openLinkedFile?.(a.dataset.openFile, Number(a.dataset.openLine || 0)); } catch {}
         };
       });
     }
@@ -1526,9 +1531,10 @@
       else openMentionPopup('attach');
     };
     const msgInput = document.getElementById('msgInput');
-    window.top.bindAssistantLinks?.(document.getElementById('chatFeed'), '.bubble:not(.md)');
+    hubHost.bindAssistantLinks?.(document.getElementById('chatFeed'), '.bubble:not(.md)');
     let dialogLink;
-    if (getToken()) import('/app-ai-relay/'+encodeURIComponent(getToken())+'/team.js')
+    const appKey = relayBase ? 'relay-session' : getToken();
+    if (appKey) import(relayBase+'/app-ai-relay/'+encodeURIComponent(appKey)+'/team.js')
       .then(({link}) => {
         dialogLink = link('Dots', msgInput, () => Number(sessionStorage.getItem('relay.muse') || 1), () => loadMessages(true,true), async () => {
           const acc = currentAccount(), dot = currentDot();

@@ -38,13 +38,40 @@ module.exports = function webAppsPlugin(api) {
   const started = new Map();
   const allApps = () => [...CFG_APPS, ...storeApps().map((a) => ({ ...a, startedAt: started.get(a.id) || 0 }))];
   // ---------- local web apps ----------
-  function proxyApp(req, res, send, ap, base, pathAndQuery) {
+  async function proxyApp(req, res, send, ap, base, pathAndQuery) {
     const target = new URL(ap.url);
     const headers = { ...req.headers, host: target.host }; delete headers.origin; delete headers.referer; delete headers['accept-encoding'];
+    delete headers['x-hub-relay-internal']; delete headers['x-hub-relay-role'];
+    // A full relay session can call the installed team API without exposing the Hub token.
+    if (base === '/app-ai-relay/relay-session' && ap.aiRelay && target.origin === 'http://127.0.0.1:4792'
+        && req.method === 'POST' && pathAndQuery === '/api' && headers['x-ai-relay'] === '1'
+        && headers['x-token'] === 'relay-session') {
+      headers['x-token'] = require('node:crypto').createHmac('sha256', TOKEN).update('integrated-team-v1').digest('hex');
+    }
+    const assetPath = pathAndQuery.split('?')[0];
+    if (ap.aiRelay && target.origin === 'http://127.0.0.1:4792' && api.instance?.startServices !== false &&
+        (headers['x-ai-workflow'] === '1' || /^\/(?:integrated[-.]|muse\/ui\.js$)/.test(assetPath))) {
+      try {
+        const {serveLegacy} = await import('../../../apps/ai-relay/http.mjs');
+        if (await serveLegacy(req, res, assetPath, headers)) return;
+      } catch (e) {
+        if (req.readableEnded || res.headersSent) {
+          if (!res.headersSent) send(res, 502, {error:'AI Relay 작업 상태를 확인하세요.'});
+          return;
+        }
+      }
+    }
     const up = http.request({ hostname: target.hostname, port: target.port, path: pathAndQuery, method: req.method, headers }, (r) => {
       const h = { ...r.headers }; delete h.connection;
       if (h.location && h.location.startsWith('/')) h.location = base + h.location;
       if (!/text\/html/i.test(h['content-type'] || '')) { res.writeHead(r.statusCode, h); return r.pipe(res); }
+      // The fallback embeds the relay inside this Hub's private HTTPS page.
+      const csp = h['content-security-policy'];
+      if (csp && base.endsWith('/relay-session')) {
+        const origins = hub.relayFrameOrigins?.() || [];
+        if (origins.length) h['content-security-policy'] = csp.replace(
+          /(^|;)(\s*frame-ancestors\s+'self')(?=\s|;|$)/i, '$1$2 ' + origins.join(' '));
+      }
       let html = ''; r.setEncoding('utf8'); r.on('data', (d) => (html += d));
       r.on('end', () => {
         // the apps use root paths (/api, /static): prefix fetch / EventSource / XHR / image URLs with this base
@@ -79,9 +106,10 @@ module.exports = function webAppsPlugin(api) {
   }
 
   function handlePage(p, url, req, res, send) {
-    const am = /^\/app-([a-z0-9-]+)\/([A-Za-z0-9]+)(\/.*)?$/.exec(p);
+    const am = /^\/app-([a-z0-9-]+)\/(relay-session|[A-Za-z0-9]+)(\/.*)?$/.exec(p);
     if (am) {
-      if (am[2] !== TOKEN || !sameOrigin(req)) { send(res, 401, { error: 'bad token' }); return true; }
+      const remote = am[2] === 'relay-session';
+      if (remote ? !hub.authorizeRelayApp?.(req) : am[2] !== TOKEN || !sameOrigin(req)) { send(res, 401, { error: 'bad token' }); return true; }
       const apps = allApps();
       const relay = apps.find(x => x.id === 'ai-relay') || apps.find(x => x.aiRelay);
       const ap = am[1] === 'ai-relay' ? relay : apps.find(x => x.id === am[1]);

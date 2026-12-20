@@ -764,18 +764,36 @@ function isChatImplementationPath(file) {
 }
 
 function chatResultArtifacts(output, request, items) {
-  return matchChatArtifacts(output, items).filter(item => {
+  // Match links against session files only. A link label is not a file type.
+  const links = [];
+  for (const m of output.matchAll(/\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
+    let dest = m[1].replace(/^file:\/\/\//i, '').replace(/[?#].*$/, '');
+    if (/^[a-z]+:\/\//i.test(dest)) continue;
+    try { dest = decodeURIComponent(dest); } catch {}
+    links.push(dest.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase());
+  }
+  const linked = new Set();
+  for (const dest of links) {
+    if (!dest) continue;
+    const files = items.filter(it => {
+      const file = it.path?.replace(/\\/g, '/').toLowerCase();
+      return file === dest || file?.endsWith('/' + dest);
+    });
+    if (files.length === 1) linked.add(files[0]);
+  }
+  const results = matchChatArtifacts(output, items).filter(item => {
     if (item.source === 'pinned') return true;
     if (isChatImplementationPath(item.path)) return false;
-    if (['image', 'video', 'audio', 'pdf'].includes(item.kind)
-      || /^(csv|tsv|xlsx?|docx?|pptx?|hwpx?|mmd|mermaid|zip|7z)$/i.test(item.ext)) return true;
-    if (!/^(html?|json|txt|md)$/i.test(item.ext)) return false;
+    if (item.main || item.linked || /^(csv|tsv)$/i.test(item.ext)) return true;
+    if (item.main == null && item.kind !== 'text') return true;
+    if (item.source !== 'workspace' && /[\\/](?:downloads|outputs?|exports?|deliverables)[\\/]/i.test(item.path)) return true;
     if (matchChatArtifacts(request, [item]).length
       && /(?:만들|작성|생성|내보내|저장|렌더링|다운로드|\b(?:create|generate|export|save|render|download)\b)/i.test(request)) return true;
     return String(output).split('\n').some(line =>
-      /(?:산출물|결과\s*파일|내보낸|다운로드|미리보기\s*파일|\b(?:deliverable|artifact|output file|exported|download)\b)/i.test(line)
+      /(?:산출물|결과|내보낸|다운로드|생성|저장|작성|\b(?:deliverable|artifact|output|exported|download|saved|created)\b)/i.test(line)
       && matchChatArtifacts(line, [item]).length);
   });
+  return [...new Set([...linked, ...results])];
 }
 
 async function showChatArtifactPreviews(rows, sid, termId, scroller) {
@@ -803,7 +821,7 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
     const dataFiles = visible.filter(item => /^(csv|tsv|json)$/i.test(item.ext));
     const rowCount = latest && dataFiles.length === 1 ? requestedArtifactRows(request) : null;
     const signature = JSON.stringify([latest, rowCount, verification?.runs.map(run => run.id), visible.length,
-      visible.slice(0, 2).map(({ path, title, name, ext, kind, size, mtime }) => [path, title, name, ext, kind, size, mtime])]);
+      visible.map(({ path, title, name, ext, kind, size, mtime }) => [path, title, name, ext, kind, size, mtime])]);
     if (previous?._chatArtifactState.signature === signature) {
       previous._chatArtifactState.paths = bubble._chatArtifactPaths;
       continue;
@@ -812,21 +830,15 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
     const group = document.createElement('div');
     group.className = 'chat-result-previews';
     group._chatArtifactState = { scope, output, signature, paths: bubble._chatArtifactPaths };
-    for (const item of visible.slice(0, 2)) {
+    for (const item of visible) {
       const url = artUrl(sid, item.path, termId);
-      const autoOpen = latest && ['image', 'text', 'markdown', 'html'].includes(item.kind);
+      const autoOpen = latest && group.childElementCount < 2 && ['image', 'text', 'markdown', 'html'].includes(item.kind);
       const count = autoOpen && item === dataFiles[0] ? rowCount : null;
       const publish = count !== null && verification && !verification.runs.some(run => run.kind === 'data' && run.path === item.path)
         ? (actual, version) => void saveVerification({ sid, at: verification.at, stamp: verification.stamp, kind: 'data',
           path: item.path, version, criteria: { expected: count }, evidence: { actual } }).catch(error => toast(error.message))
         : null;
       group.append(createChatArtifactCard(sid, item, url, { autoOpen, count, publish }));
-    }
-    if (visible.length > 2) {
-      const count = document.createElement('span');
-      count.className = 'muted';
-      count.textContent = `+${visible.length - 2}`;
-      group.append(count);
     }
     const anchor = outcome || bubble;
     const scrollerTop = scroller?.isConnected ? scroller.getBoundingClientRect().top : 0;
@@ -851,7 +863,8 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
   const target = artifactChatTarget();
   card.innerHTML = `<summary class="chat-result-preview" title="${esc(item.path)}">
     ${image ? `<span class="chat-result-image-icon" aria-hidden="true">${ART_ICON.image}</span><img loading="lazy" src="${esc(url)}" alt="">` : (ART_ICON[item.kind] || ART_ICON.file)}
-    <span><b>${esc(item.title || item.name)}</b><small>${esc(item.ext || 'FILE')} · ${fmtSize(item.size)}</small></span>
+    <span><b>${esc(item.title || item.name)}</b><small>${esc((item.ext || 'FILE').toUpperCase())} · ${fmtSize(item.size)}</small></span>
+    <a class="chat-result-download" href="${esc(url)}&amp;dl=1" download="${esc(item.name)}" aria-label="${esc(item.name)} 다운로드">다운로드</a>
   </summary><div class="chat-result-body">
     <div class="chat-result-content"></div>
     <div class="chat-result-actions">

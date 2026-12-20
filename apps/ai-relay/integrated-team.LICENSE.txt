@@ -1,0 +1,15 @@
+AI Relay product icon sources
+
+The icons identify their respective products. Rights remain with their owners.
+The combined image is not licensed as Microsoft Fluent Emoji.
+
+integrated-team.webp (left to right)
+1. Codex: OpenAI.Codex Windows package, Square44x44Logo.targetsize-256_altform-lightunplated.png
+2. Claude: hub/public/icon-claude.png
+3. Google Antigravity: https://antigravity.google/assets/image/antigravity-logo.png
+4. Claude Duet: square mark from https://claude.com/product/claude-duet
+   https://assets.claude.com/5c8d1f0cff515ee903c02919b73db91690c74c0c.svg
+5. Grok: https://apps.apple.com/us/app/id6670324846
+6. NAVER Bird: https://apps.apple.com/kr/app/id6838129845
+
+Dots, Muse and Pickle reuse the existing --assistant-icons in style.css.

@@ -288,7 +288,8 @@ self.addEventListener('fetch', (event) => {
   let url;
   try { url = new URL(req.url); } catch { return; }
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/local-proxy/') || url.pathname.startsWith('/h/')) return;
+  // Only the top-level Hub entry can switch to the relay. Leave app navigations alone.
+  if ((req.destination && req.destination !== 'document') || url.pathname !== '/') return;
 
   event.respondWith((async () => {
     const targetFixedUrl = await relayTarget();

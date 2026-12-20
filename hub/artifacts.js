@@ -370,8 +370,9 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     if (d) await index.updateFile(d.file);
     const local = !d && sid ? loadStructuredChat?.(sid) : null;
     const effCwd = opts.cwd || d?.cwd || liveTerm?.cwd || '';
-    const firstMsgTs = d?.msgs?.[0]?.ts ? Date.parse(d.msgs[0].ts) : 0;
-    const lastMsgTs = d?.msgs?.at(-1)?.ts ? Date.parse(d.msgs.at(-1).ts) : 0;
+    const messageTime = ts => typeof ts === 'number' ? ts : Date.parse(ts || '') || 0;
+    const firstMsgTs = messageTime(d?.msgs?.[0]?.ts);
+    const lastMsgTs = messageTime(d?.msgs?.at(-1)?.ts);
     const sinceMs = Number(opts.since) || Number(liveTerm?.meta?.spawnedAt) || (Number.isFinite(firstMsgTs) ? firstMsgTs : 0);
     const isLive = Boolean(liveTerm && liveTerm.exited === null);
     const untilMs = isLive ? Infinity : Math.max(Number.isFinite(lastMsgTs) ? lastMsgTs : 0, Number(d?.mtime) || 0) || Infinity;
@@ -386,11 +387,20 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     }
 
     const seen = new Map();
+    const { linkedOutputs, validOutput } = require('./artifact-links');
     if (d?.msgs) {
       d.msgs.forEach((m, i) => {
         for (const p of messageCandidates(m, effCwd)) {
           const k = p.toLowerCase();
           if (!seen.has(k)) seen.set(k, { path: p, source: 'auto', msg: i, role: m.role });
+        }
+        if (m.role === 'assistant' && typeof m.text === 'string' && m.text.includes('](')) {
+          for (const file of linkedOutputs(m.text, effCwd)) {
+            const key = file.toLowerCase();
+            const entry = seen.get(key);
+            if (entry) entry.linked = true;
+            else seen.set(key, { path: file, source: 'auto', msg: i, role: m.role, linked: true, checkLink: true });
+          }
         }
       });
     }
@@ -436,6 +446,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     }
     for (const [i, it] of visible.entries()) {
       const st = stats[i];
+      if (it.checkLink) {
+        if (!await validOutput(it.path, st, sinceMs, untilMs, extRe)) continue;
+        delete it.checkLink;
+      }
       const stamp = it.msg != null ? (d?.msgs?.[it.msg] || local?.messages?.[it.msg])?.ts : null;
       const linkedAt = it.addedAt || (typeof stamp === 'number' ? stamp : Date.parse(stamp)) || undefined;
       if (!st?.isFile()) {
@@ -444,7 +458,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       }
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();
       // "main" = human-facing results (media/docs/html/office/3d/deliverables); code/logs/data live under "all files"
-      const main = it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
+      const main = !!it.linked || it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
         || /^(docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl)$/i.test(ext)
         || BINARY_DELIVERABLE_EXT.test(ext)
         || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
@@ -453,7 +467,7 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     }
     items.sort((a, b) => (b.source === 'pinned') - (a.source === 'pinned') || b.mtime - a.mtime);
     if (opts.missing) opts.missing.push(...missing);
-    const listed=items.filter((it,i)=>i<300 || it.source==='pinned');
+    const listed=items.filter((it,i)=>i<300 || it.linked || it.source==='pinned');
     cache.set(storeKey, { at: Date.now(), size: dOffset, missing, items:listed, pinnedN: e.pinned.length, hiddenN: e.hidden.length, hasSoffice });
     return listed;
   }
