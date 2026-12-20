@@ -113,6 +113,17 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
 .btn.ghost{background:transparent;border-color:var(--line);color:var(--tx)}
 .btn:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .foot{margin:14px 0 0;font-size:12px;color:var(--sub);text-align:center}
+@media (prefers-reduced-motion:no-preference){
+.card{animation:swIn 340ms cubic-bezier(.22,1.28,.36,1) both}
+.logo{animation:swPop 420ms cubic-bezier(.22,1.28,.36,1) 60ms both}
+.step{animation:swStep 300ms cubic-bezier(.22,1,.36,1) both}
+.step:nth-child(1){animation-delay:70ms}.step:nth-child(2){animation-delay:120ms}.step:nth-child(3){animation-delay:170ms}
+.step.run .ico{animation:swPulse 1.3s ease-in-out infinite}
+@keyframes swIn{from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes swPop{0%{opacity:0;transform:scale(.55) rotate(-14deg)}70%{opacity:1;transform:scale(1.08) rotate(3deg)}100%{opacity:1;transform:none}}
+@keyframes swStep{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes swPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.16)}}
+}
 </style>
 </head>
 <body>
@@ -194,6 +205,7 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
     const frame = document.createElement('iframe');
     frame.title = 'Agent CLI Hub 릴레이';
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation allow-modals');
+    frame.setAttribute('allow', 'clipboard-read; clipboard-write; microphone');
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:Canvas';
     frame.src = fixedUrl;
     document.body.replaceChildren(frame);

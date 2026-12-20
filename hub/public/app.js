@@ -109,17 +109,25 @@ function select(sel, tab, persistTab = false) {
     if (sel.kind === 'structured' && typeof viewStructuredChat === 'function') return viewStructuredChat(sel);
     return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
   };
-  if (booted && pageChanged && !window.hubMotion.reduced() && typeof document.startViewTransition === 'function') {
-    try { document.startViewTransition(() => { runView(); }); return; } catch {}
-  }
-  if (pageChanged && !window.hubMotion.reduced()) {
-    const session = ['term', 'recent', 'console', 'operator'].includes(sel.kind);
+  const res = runView();
+  const isNav = Boolean(select._ready);
+  select._ready = true;
+  if (isNav && !window.hubMotion.reduced()) {
     const view = $('#view');
-    view._enter?.cancel();
-    view._enter = view.animate([{ opacity: session ? .92 : .78 }, { opacity: 1 }],
-      { duration: session ? 110 : 150, easing: 'ease-out' });
+    if (view) {
+      const dir = sel.kind === 'home' ? -1 : 1;
+      const sakuga = document.documentElement.dataset.style === 'sakuga';
+      view._enter?.cancel();
+      view._enter = view.animate([
+        { opacity: 0.38, transform: `translateX(${dir * 18}px) scale(0.988)` },
+        { opacity: 1, transform: 'none' },
+      ], {
+        duration: pageChanged ? (sakuga ? 220 : 300) : (sakuga ? 160 : 220),
+        easing: sakuga ? 'cubic-bezier(0.12, 1, 0.24, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)',
+      });
+    }
   }
-  return runView();
+  return res;
 }
 
 function setBar(html) {
@@ -1865,6 +1873,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="fx-test-bar" id="fxTestBar" aria-label="FX 실시간 미리보기">
           <span class="fx-test-label">FX 즉시 시험</span>
           <div class="fx-test-btns">
+            <button type="button" class="ghost" data-fx-test="splash">스플래시</button>
             <button type="button" class="ghost" data-fx-test="send">전송</button>
             <button type="button" class="ghost" data-fx-test="approval">승인</button>
             <button type="button" class="ghost" data-fx-test="done">완료</button>
@@ -2040,6 +2049,10 @@ function viewAppearance({ focusSection = '' } = {}) {
   }
   const motion = $('#motionMode', view);
   motion.value = document.documentElement.dataset.motion;
+  const motionHelp = $('#motionHelp', view);
+  if (motionHelp && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    motionHelp.textContent = '⚠️ 기기 OS의 "애니메이션 줄이기/배터리 절약"이 켜져 있어 모션이 제한됩니다.';
+  }
   motion.onchange = () => {
     window.hubMotion.setMotion(motion.value);
     try { localStorage.setItem('ach-motion', motion.value); }
@@ -2057,6 +2070,10 @@ function viewAppearance({ focusSection = '' } = {}) {
       const btn = e.target?.closest?.('[data-fx-test]');
       if (!btn) return;
       e.stopPropagation();
+      if (btn.dataset.fxTest === 'splash') {
+        window.playHubSplash?.(true);
+        return;
+      }
       window.hubVfx?.notify?.(btn.dataset.fxTest, btn);
     });
   }
@@ -3002,6 +3019,228 @@ document.addEventListener('change', (e) => {
   document.addEventListener('touchcancel', endPull, { passive: true });
 })();
 
+// App Launch Real Hub Icon (icon.svg) Orbital Assembly + Hero Fly-to-Header Splash
+function playHubSplash(force = false) {
+  if (typeof document === 'undefined' || !document.body) return false;
+  if (!force && window.hubMotion?.reduced?.()) return false;
+  document.getElementById('hubSplash')?.remove();
+  const splash = document.createElement('div');
+  splash.id = 'hubSplash';
+  splash.className = 'hub-splash';
+  splash.style.pointerEvents = 'none';
+  splash.setAttribute('aria-hidden', 'true');
+  splash.innerHTML = `<div class="hub-splash-veil"></div><div class="hub-splash-aura"></div><div class="hub-splash-core">
+    <svg class="hub-splash-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+      <g class="sp-bg">
+        <rect width="64" height="64" rx="15" fill="#161922"/>
+        <rect x="1" y="1" width="62" height="62" rx="14" stroke="rgba(255,255,255,0.14)" stroke-width="2"/>
+      </g>
+      <line class="sp-spoke" x1="18" y1="18" x2="32" y2="30" stroke="#f8fafc" stroke-width="4.5" stroke-linecap="round"/>
+      <line class="sp-spoke" x1="46" y1="18" x2="32" y2="30" stroke="#f8fafc" stroke-width="4.5" stroke-linecap="round"/>
+      <line class="sp-spoke" x1="32" y1="48" x2="32" y2="30" stroke="#f8fafc" stroke-width="4.5" stroke-linecap="round"/>
+      <circle class="sp-n1" cx="18" cy="18" r="5" fill="#f8fafc"/>
+      <circle class="sp-n2" cx="46" cy="18" r="5" fill="#f8fafc"/>
+      <circle class="sp-n3" cx="32" cy="48" r="5" fill="#f8fafc"/>
+      <circle class="sp-ring" cx="32" cy="30" r="10" stroke="var(--accent, #e07a54)" stroke-width="2" fill="none"/>
+      <circle class="sp-ring2" cx="32" cy="30" r="10" stroke="var(--accent, #e07a54)" stroke-width="1.2" fill="none"/>
+      <circle class="sp-hub" cx="32" cy="30" r="7.5" fill="var(--accent, #e07a54)" stroke="#161922" stroke-width="2.5"/>
+    </svg>
+    <span class="hub-splash-label">AGENT CLI HUB</span>
+  </div>`;
+  document.body.append(splash);
+  // Hero Shared-Element Flight into header brand logo (#mBrandHome / #brandHome)
+  setTimeout(() => {
+    if (!splash.isConnected) return;
+    splash.classList.add('flying');
+    const svg = splash.querySelector('.hub-splash-svg');
+    const target = [document.getElementById('mBrandMark'), document.getElementById('brandMark'), document.getElementById('mBrandHome'), document.getElementById('brandHome')]
+      .find((el) => el && el.getBoundingClientRect().width > 0);
+    if (svg && target && svg.animate) {
+      const from = svg.getBoundingClientRect();
+      const to = target.getBoundingClientRect();
+      const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
+      const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
+      const scale = Math.max(0.24, Math.min(0.45, Math.min(to.width, to.height) / Math.max(1, from.width)));
+      svg.animate([
+        { transform: 'translate(0, 0) scale(1)', opacity: 1 },
+        { transform: `translate(${(dx * 0.55).toFixed(1)}px, ${(dy * 0.45).toFixed(1)}px) scale(0.72)`, opacity: 0.96, offset: 0.48 },
+        { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${scale.toFixed(3)})`, opacity: 0 },
+      ], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' });
+    }
+  }, 780);
+  setTimeout(() => splash.remove(), 1240);
+  return true;
+}
+window.playHubSplash = playHubSplash;
+playHubSplash(false);
+
+// Liquid Stretch Pill Segmented Tabs, Live Chat Bubble Pop-in, Count-up, Touch Ripple & Icon Micro-Motions
+(() => {
+  function syncSegPill(seg) {
+    if (!seg || !seg.isConnected) return;
+    const active = seg.querySelector('button.on');
+    let pill = seg.querySelector(':scope > .seg-pill');
+    if (!active) {
+      if (pill) pill.style.opacity = '0';
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.className = 'seg-pill';
+      pill.setAttribute('aria-hidden', 'true');
+      seg.prepend(pill);
+      seg.classList.add('has-pill');
+    }
+    const left = active.offsetLeft;
+    const width = active.offsetWidth;
+    if (!width) return;
+    const prev = pill._pos;
+    if (prev && (prev.left !== left || prev.width !== width) && pill.animate && !window.hubMotion?.reduced?.()) {
+      const minL = Math.min(prev.left, left);
+      const maxR = Math.max(prev.left + prev.width, left + width);
+      const stretchW = Math.min(maxR - minL, Math.max(prev.width, width) * 1.65);
+      const midL = prev.left < left ? prev.left + (left - prev.left) * 0.25 : left;
+      const sakuga = document.documentElement.dataset.style === 'sakuga';
+      pill._anim?.cancel();
+      pill._anim = pill.animate([
+        { transform: `translateX(${prev.left}px) scaleY(1)`, width: `${prev.width}px` },
+        { transform: `translateX(${midL}px) scaleY(0.84)`, width: `${stretchW}px`, offset: 0.42 },
+        { transform: `translateX(${left}px) scaleY(1)`, width: `${width}px` },
+      ], {
+        duration: sakuga ? 220 : 300,
+        easing: sakuga ? 'cubic-bezier(0.18, 1, 0.3, 1)' : 'cubic-bezier(0.22, 1.15, 0.36, 1)',
+      });
+    }
+    pill._pos = { left, width };
+    pill.style.width = `${width}px`;
+    pill.style.transform = `translateX(${left}px)`;
+    pill.style.opacity = '1';
+  }
+
+  function syncAllSegPills() {
+    document.querySelectorAll('.session-views .seg').forEach(syncSegPill);
+  }
+  window.__hubSyncSegPills = syncAllSegPills;
+
+  const bar = document.getElementById('bar');
+  if (bar && typeof MutationObserver === 'function') {
+    new MutationObserver(() => requestAnimationFrame(syncAllSegPills))
+      .observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  window.addEventListener('resize', () => requestAnimationFrame(syncAllSegPills), { passive: true });
+  requestAnimationFrame(syncAllSegPills);
+
+  // Live Chat Message Bubble Spring Pop-in + Eased Home Stat Number Count-Up
+  const viewRoot = document.getElementById('view');
+  function animateStatNum(el) {
+    if (!el || el._counted || window.hubMotion?.reduced?.()) return;
+    const raw = (el.textContent || '').trim();
+    const m = /^(\d{1,5})(개|%|건|명|회|GB|MB)?$/.exec(raw);
+    if (!m) return;
+    const target = Number(m[1]);
+    const unit = m[2] || '';
+    if (target <= 1) return;
+    el._counted = true;
+    const start = performance.now();
+    const dur = document.documentElement.dataset.style === 'sakuga' ? 360 : 480;
+    const step = (now) => {
+      if (!el.isConnected) return;
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = `${Math.round(target * eased)}${unit}`;
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  if (viewRoot && typeof MutationObserver === 'function') {
+    new MutationObserver((records) => {
+      if (window.hubMotion?.reduced?.()) return;
+      const addedMsgs = [];
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.matches?.('.msg.user, .msg.assistant')) addedMsgs.push(node);
+          if (node.matches?.('.h-stat-val')) animateStatNum(node);
+          else node.querySelectorAll?.('.h-stat-val').forEach(animateStatNum);
+        }
+      }
+      if (addedMsgs.length === 0 || addedMsgs.length > 4) return;
+      addedMsgs.forEach((el) => {
+        el.classList.add('hub-msg-enter');
+        setTimeout(() => el.classList.remove('hub-msg-enter'), 440);
+      });
+    }).observe(viewRoot, { childList: true, subtree: true });
+  }
+
+  // Tactile Touch / Click Ink Ripple
+  function spawnRipple(x, y) {
+    if (window.hubMotion?.reduced?.() || !document.body || !Element.prototype.animate) return;
+    const sakuga = document.documentElement.dataset.style === 'sakuga';
+    const size = 88;
+    const r = document.createElement('span');
+    r.className = 'hub-ripple';
+    r.setAttribute('aria-hidden', 'true');
+    r.style.width = `${size}px`;
+    r.style.height = `${size}px`;
+    r.style.left = `${x - size / 2}px`;
+    r.style.top = `${y - size / 2}px`;
+    document.body.append(r);
+    let gone = false;
+    const clean = () => { if (!gone) { gone = true; r.remove(); } };
+    try {
+      const a = r.animate([
+        { transform: 'scale(0.15)', opacity: 0.88 },
+        { transform: 'scale(1.12)', opacity: 0 },
+      ], {
+        duration: sakuga ? 240 : 340,
+        easing: sakuga ? 'cubic-bezier(0.12, 1, 0.24, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)',
+      });
+      a.onfinish = a.oncancel = clean;
+      setTimeout(clean, 440);
+    } catch { clean(); }
+  }
+
+  function pulseClass(el, cls, ms = 360) {
+    if (!el || window.hubMotion?.reduced?.()) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(() => el.classList.remove(cls), ms);
+  }
+
+  // Send button ready pop when user types first char into empty composer
+  document.addEventListener('input', (e) => {
+    const ta = e.target;
+    if (!ta || ta.tagName !== 'TEXTAREA') return;
+    const has = ta.value.trim().length > 0;
+    if (has && !ta._hadText) {
+      const sendBtn = ta.closest('.chat-reply-in, .tdock-comp')?.querySelector('.chat-send-btn, #btnSend, #tsend');
+      if (sendBtn) pulseClass(sendBtn, 'hub-send-ready', 320);
+    }
+    ta._hadText = has;
+  }, { passive: true });
+
+  document.addEventListener('change', (e) => {
+    const grp = e.target && e.target.closest ? e.target.closest('.settings-group') : null;
+    if (grp) pulseClass(grp, 'hub-setting-flash', 540);
+  }, { passive: true });
+
+  document.addEventListener('click', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('button, [data-fav], .srow-open, .h-stat, .snav-item') : null;
+    if (!t || t.disabled) return;
+    if ((e.clientX || e.clientY) && t.matches('.srow-open, .h-stat, .snav-item, button.primary, .fx-test-btns button, .more-menu button, .scroll-bottom-btn')) {
+      spawnRipple(e.clientX, e.clientY);
+    }
+    if (t.id === 'btnTheme' || t.id === 'brandHome' || t.id === 'mBrandHome') pulseClass(t.querySelector('.ico, svg, img') || t, 'hub-icon-morph', 360);
+    else if (t.id === 'mBtnNew' || t.id === 'btnSideNew') pulseClass(t.querySelector('svg') || t, 'hub-plus-spin', 440);
+    else if (t.id === 'btnEventInbox') pulseClass(t.querySelector('svg') || t, 'hub-bell-ring', 480);
+    else if (t.matches('.chat-send-btn, #btnSend, #tsend')) pulseClass(t, 'hub-send-launch', 300);
+    else if (t.matches('.fav-btn, [data-fav]')) pulseClass(t.querySelector('svg') || t, 'hub-star-pop', 360);
+    else if (t.matches('.copy-btn, [data-copy], button[title*="복사"], button[aria-label*="복사"]')) pulseClass(t.querySelector('svg, .ico') || t, 'hub-copy-pop', 360);
+    else if (t.closest('.session-views .seg')) requestAnimationFrame(() => syncSegPill(t.closest('.session-views .seg')));
+  }, { passive: true });
+})();
+
 $('#brandHome').onclick = (e) => {
   e.stopPropagation();
   toggleServerStatusPopover(e.currentTarget);
@@ -3023,7 +3262,15 @@ $('#btnSideCollapse').onclick = () => setSideCollapsed(true);
 $('#btnSideReopen').onclick = () => setSideCollapsed(false);
 function setSidebarOpen(open) {
   const button = $('#btnMenu');
-  if (!open && document.body.classList.contains('drawer') && $('.side').contains(document.activeElement)) button.focus();
+  const wasOpen = document.body.classList.contains('drawer');
+  if (!open && wasOpen && $('.side').contains(document.activeElement)) button.focus();
+  clearTimeout(setSidebarOpen._enterTimer);
+  if (open && !wasOpen) {
+    document.body.classList.add('drawer-entering');
+    setSidebarOpen._enterTimer = setTimeout(() => document.body.classList.remove('drawer-entering'), 560);
+  } else if (!open) {
+    document.body.classList.remove('drawer-entering');
+  }
   document.body.classList.toggle('drawer', open);
   button.setAttribute('aria-expanded', String(open));
   if (open) $('#brandHome').focus();

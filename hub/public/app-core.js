@@ -1614,6 +1614,7 @@ const foldBtnHTML = (sec, isFolded, label) => {
       const frame = document.createElement('iframe');
       frame.title = 'Agent CLI Hub 릴레이';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation allow-modals');
+      frame.setAttribute('allow', 'clipboard-read; clipboard-write; microphone');
       frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:2147483647;background:Canvas';
       frame.src = fixedUrl;
       wrap.style.padding = '0';

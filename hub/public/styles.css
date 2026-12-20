@@ -428,6 +428,637 @@
   color: var(--accent);
 }
 
+/* ---------- 1. App Launch Real Hub Icon (icon.svg) Orbital Assembly + Hero Fly-to-Header Splash ---------- */
+.hub-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.hub-splash-veil {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition: opacity 360ms var(--ease-out);
+}
+.hub-splash.flying .hub-splash-veil {
+  opacity: 0;
+}
+.hub-splash-aura {
+  position: absolute;
+  width: 240px;
+  height: 240px;
+  border-radius: 999px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 36%, transparent) 0%, transparent 68%);
+  filter: blur(24px);
+  animation: hub-aura-bloom 900ms var(--ease-out) both;
+}
+.hub-splash.flying .hub-splash-aura {
+  opacity: 0;
+  transform: scale(1.4);
+  transition: opacity 280ms ease, transform 320ms var(--ease-out);
+}
+.hub-splash-core {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.hub-splash-svg {
+  width: 88px;
+  height: 88px;
+  overflow: visible;
+  filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.38));
+  will-change: transform, opacity;
+  animation: hub-svg-lock 780ms var(--ease-spring) both;
+}
+.hub-splash-svg .sp-bg {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-sp-bg 440ms var(--ease-spring) both;
+}
+.hub-splash-svg .sp-n1 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-sp-n1 500ms var(--ease-spring) 40ms both;
+}
+.hub-splash-svg .sp-n2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-sp-n2 500ms var(--ease-spring) 95ms both;
+}
+.hub-splash-svg .sp-n3 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-sp-n3 500ms var(--ease-spring) 150ms both;
+}
+.hub-splash-svg .sp-spoke {
+  stroke-dasharray: 26;
+  stroke-dashoffset: 26;
+  animation: hub-sp-spoke 340ms cubic-bezier(0.22, 1, 0.36, 1) 250ms forwards;
+}
+.hub-splash-svg .sp-hub {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hub-sp-hub 440ms var(--ease-spring) 350ms both;
+}
+.hub-splash-svg .sp-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: hub-sp-ring 560ms var(--ease-out) 420ms forwards;
+}
+.hub-splash-svg .sp-ring2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: hub-sp-ring 640ms var(--ease-out) 500ms forwards;
+}
+.hub-splash-label {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.28em;
+  color: var(--muted);
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateY(10px);
+  animation: hub-splash-label-in 380ms var(--ease-out) 280ms forwards;
+  transition: opacity 200ms ease, transform 220ms ease;
+}
+.hub-splash.flying .hub-splash-label {
+  opacity: 0 !important;
+  transform: translateY(-6px);
+}
+@keyframes hub-aura-bloom {
+  0% { opacity: 0; transform: scale(0.35); }
+  55% { opacity: 0.95; transform: scale(1.1); }
+  100% { opacity: 0.55; transform: scale(1); }
+}
+@keyframes hub-sp-bg {
+  0% { opacity: 0; transform: scale(0.58) rotate(-14deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+@keyframes hub-sp-n1 {
+  0% { opacity: 0; transform: translate(-26px, -22px) scale(0.2); }
+  100% { opacity: 1; transform: translate(0, 0) scale(1); }
+}
+@keyframes hub-sp-n2 {
+  0% { opacity: 0; transform: translate(26px, -22px) scale(0.2); }
+  100% { opacity: 1; transform: translate(0, 0) scale(1); }
+}
+@keyframes hub-sp-n3 {
+  0% { opacity: 0; transform: translate(0, 30px) scale(0.2); }
+  100% { opacity: 1; transform: translate(0, 0) scale(1); }
+}
+@keyframes hub-sp-spoke {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes hub-sp-hub {
+  0% { opacity: 0; transform: scale(0.08); }
+  65% { opacity: 1; transform: scale(1.3); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes hub-sp-ring {
+  0% { opacity: 0.85; transform: scale(0.45); }
+  100% { opacity: 0; transform: scale(2.4); }
+}
+@keyframes hub-svg-lock {
+  0% { transform: scale(0.88); }
+  60% { transform: scale(1); }
+  74% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+@keyframes hub-splash-label-in {
+  to { opacity: 0.9; filter: blur(0); letter-spacing: 0.16em; transform: translateY(0); }
+}
+
+/* ---------- 2. Unified Motion System Tokens & Sliding Pill Tabs ---------- */
+:root {
+  --m-t-micro: 200ms;
+  --m-t-ui: 300ms;
+  --m-t-pop: 400ms;
+  --m-t-panel: 340ms;
+  --m-stagger: 28ms;
+  --m-blur: 3.5px;
+  --m-wobble: 1.2deg;
+  --m-wobble-b: 0.55deg;
+  --m-wobble-c: 0.18deg;
+  --m-press-sm: 0.94;
+  --m-press-lg: 0.98;
+  --m-ease-glide: cubic-bezier(0.16, 1, 0.3, 1);
+  --m-ease-pop: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+:root[data-style="sakuga"] {
+  --m-t-micro: 150ms;
+  --m-t-ui: 220ms;
+  --m-t-pop: 300ms;
+  --m-t-panel: 260ms;
+  --m-stagger: 20ms;
+  --m-blur: 0px;
+  --m-wobble: 1.5deg;
+  --m-wobble-b: 0.65deg;
+  --m-wobble-c: 0deg;
+  --m-ease-glide: cubic-bezier(0.12, 1, 0.24, 1);
+  --m-ease-pop: cubic-bezier(0.18, 1, 0.3, 1);
+}
+
+.session-views .seg {
+  position: relative;
+  isolation: isolate;
+}
+.session-views .seg .seg-pill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel2));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  box-shadow: var(--shadow-xs);
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  transition: transform var(--m-t-ui) var(--m-ease-spring), width var(--m-t-ui) var(--m-ease-spring), opacity 140ms ease;
+}
+:root[data-style="sakuga"] .session-views .seg .seg-pill {
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel2));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.session-views .seg.has-pill button.on {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 3. Unified Tactile Press & Icon Micro-Motions */
+  :root[data-motion="standard"] :is(.icon-btn, .nav-item, .seg button, .fx-test-btns button, button.primary) {
+    transition: transform var(--m-t-micro) var(--m-ease-spring), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 160ms ease;
+  }
+  :root[data-motion="standard"] :is(.icon-btn, .nav-item, .fx-test-btns button, button.primary):active:not(:disabled) {
+    transform: scale(var(--m-press-sm));
+  }
+  :root[data-motion="standard"] .hub-icon-morph {
+    animation: hub-icon-morph var(--m-t-ui) var(--m-ease-spring);
+  }
+  @keyframes hub-icon-morph {
+    0% { transform: scale(0.68) rotate(-48deg); opacity: 0.45; }
+    65% { transform: scale(1.12) rotate(7deg); opacity: 1; }
+    100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  }
+  :root[data-motion="standard"] .hub-send-launch svg,
+  :root[data-motion="standard"] .hub-send-launch .ico {
+    animation: hub-send-launch var(--m-t-ui) var(--m-ease-pop);
+  }
+  @keyframes hub-send-launch {
+    0% { transform: translate(0, 0) scale(1) rotate(0deg); }
+    45% { transform: translate(2px, -2px) scale(1.12) rotate(-6deg); }
+    75% { transform: translate(-0.5px, 0.5px) scale(0.97) rotate(2deg); }
+    100% { transform: translate(0, 0) scale(1) rotate(0deg); }
+  }
+  :root[data-motion="standard"] .hub-star-pop {
+    animation: hub-star-pop var(--m-t-ui) var(--m-ease-spring);
+  }
+  @keyframes hub-star-pop {
+    0% { transform: scale(0.74); }
+    52% { transform: scale(1.24) rotate(11deg); }
+    100% { transform: scale(1) rotate(0deg); }
+  }
+
+  /* 4. Shared-Axis View Transitions */
+  :root[data-motion="standard"]::view-transition-old(root) {
+    animation: hub-vt-out var(--m-t-micro) var(--m-ease-glide) both;
+  }
+  :root[data-motion="standard"]::view-transition-new(root) {
+    animation: hub-vt-in var(--m-t-ui) var(--m-ease-glide) both;
+  }
+  @keyframes hub-vt-out {
+    from { opacity: 1; transform: translateY(0) scale(1); }
+    to { opacity: 0; transform: translateY(-8px) scale(0.988); }
+  }
+  @keyframes hub-vt-in {
+    from { opacity: 0; transform: translateY(14px) scale(0.984); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* 5. Staggered Card / Settings Cascade & Elastic Modals (unified rhythm, clip-safe) */
+  :root[data-motion="standard"] :is(#homeStats, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar) {
+    animation: hub-stagger-in var(--m-t-pop) var(--m-ease-pop) calc(var(--stagger-i, 0) * var(--m-stagger) * 1.4) both;
+  }
+  :root[data-motion="standard"] .h-stats > .h-stat {
+    animation: hub-stat-tile-in var(--m-t-ui) var(--m-ease-pop) calc(var(--stagger-i, 0) * var(--m-stagger) + 32ms) both;
+  }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(1) { --stagger-i: 0; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(2) { --stagger-i: 1; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(3) { --stagger-i: 2; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(4) { --stagger-i: 3; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(5) { --stagger-i: 4; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(6) { --stagger-i: 5; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(7) { --stagger-i: 6; }
+  :root[data-motion="standard"] :is(.h-stats > .h-stat, #homeLists > .sheet, .settings-basics > section, .settings-basics > .fx-test-bar):nth-child(n+8) { --stagger-i: 7; }
+  @keyframes hub-stagger-in {
+    from { opacity: 0; filter: blur(var(--m-blur)); transform: perspective(760px) rotateX(6deg) translateY(16px) scale(0.965); }
+    to { opacity: 1; filter: blur(0); transform: none; }
+  }
+  @keyframes hub-stat-tile-in {
+    from { opacity: 0; transform: scale(0.95); }
+    to { opacity: 1; transform: none; }
+  }
+
+  :root[data-motion="standard"] dialog[open] {
+    animation: hub-modal-in var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-modal-in {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(16px) scale(0.9) rotate(calc(var(--m-wobble) * -1)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(-2px) scale(1.02) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(0.5px) scale(0.996) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+
+  /* 6. Dynamic Island Banner & Chip Pop-in (unified elastic wobble) */
+  :root[data-motion="standard"] #hubDoneBanner.show,
+  :root[data-motion="standard"] #hubNetBar.show {
+    animation: hub-island-pop var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-island-pop {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translate(-50%, -14px) scale(0.8, 0.74) rotate(calc(var(--m-wobble) * -1)); }
+    54% { opacity: 1; filter: blur(0); transform: translate(-50%, 2px) scale(1.025, 1.025) rotate(var(--m-wobble-b)); }
+    80% { transform: translate(-50%, -0.5px) scale(0.996, 0.996) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: translate(-50%, 0) scale(1, 1) rotate(0deg); }
+  }
+
+  :root[data-motion="standard"] .att-chip {
+    animation: hub-chip-pop var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-chip-pop {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: scale(0.82) translateY(7px) rotate(calc(var(--m-wobble) * -1.2)); }
+    54% { opacity: 1; filter: blur(0); transform: scale(1.03) translateY(-1px) rotate(var(--m-wobble-b)); }
+    80% { transform: scale(0.994) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+
+  /* 7. Live Chat Message Bubble Flow (unified timing & clip-safe wobble) */
+  :root[data-motion="standard"] .msg.user.hub-msg-enter {
+    transform-origin: bottom right;
+    animation: hub-msg-user-in var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  :root[data-motion="standard"] .msg.assistant.hub-msg-enter {
+    transform-origin: bottom left;
+    animation: hub-msg-ai-in var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-msg-user-in {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translate(6px, 14px) scale(0.93) rotate(calc(var(--m-wobble) * 0.7)); }
+    56% { opacity: 1; filter: blur(0); transform: translate(-1px, -1px) scale(1.01) rotate(calc(var(--m-wobble-b) * -0.6)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+  @keyframes hub-msg-ai-in {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translate(-6px, 14px) scale(0.93) rotate(calc(var(--m-wobble) * -0.7)); }
+    56% { opacity: 1; filter: blur(0); transform: translate(1px, -1px) scale(1.01) rotate(calc(var(--m-wobble-b) * 0.6)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+
+  /* 8. iOS Spatial Depth Push on Mobile Sidebar (unified edge-flush glide) */
+  :root[data-motion="standard"] main {
+    overflow-x: clip;
+  }
+  :root[data-motion="standard"] .side {
+    transition: transform var(--m-t-panel) var(--m-ease-glide), opacity var(--m-t-micro) ease;
+  }
+  :root[data-motion="standard"] #backdrop {
+    transition: opacity var(--m-t-ui) var(--m-ease-glide), backdrop-filter var(--m-t-ui) var(--m-ease-glide);
+  }
+  :root[data-motion="standard"] body.drawer #backdrop {
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  @media (max-width: 900px) {
+    :root[data-motion="standard"] main,
+    :root[data-motion="standard"] .mtop {
+      transition: transform var(--m-t-panel) var(--m-ease-glide), border-radius var(--m-t-ui) ease, filter var(--m-t-ui) ease;
+      transform-origin: right center;
+    }
+    :root[data-motion="standard"] body.drawer main,
+    :root[data-motion="standard"] body.drawer .mtop {
+      transform: scale(0.93) translateX(18px);
+      border-radius: 20px;
+      filter: brightness(0.76);
+    }
+  }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item,
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(-n+10) {
+    animation: hub-side-item-in var(--m-t-ui) var(--m-ease-pop) calc(var(--si, 0) * var(--m-stagger)) both;
+  }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(1),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(1) { --si: 0; }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(2),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(2) { --si: 1; }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(3),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(3) { --si: 2; }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(4),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(4) { --si: 3; }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(5),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(5) { --si: 4; }
+  :root[data-motion="standard"] body.drawer-entering .side .snav-item:nth-child(6),
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(6) { --si: 5; }
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(7) { --si: 6; }
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(8) { --si: 7; }
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(9) { --si: 8; }
+  :root[data-motion="standard"] body.drawer-entering .side .srow:nth-child(10) { --si: 9; }
+  @keyframes hub-side-item-in {
+    from { opacity: 0; filter: blur(calc(var(--m-blur) * 0.6)); transform: translateX(-10px) scale(0.97); }
+    to { opacity: 1; filter: blur(0); transform: none; }
+  }
+
+  /* 9. Composer Aura, Tactile Cards & Details Reveal */
+  :root[data-motion="standard"] .chat-reply-in:focus-within {
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
+                0 10px 30px -8px color-mix(in srgb, var(--accent) 28%, transparent),
+                var(--shadow-med);
+    transition: box-shadow var(--m-t-ui) var(--m-ease-glide), border-color var(--m-t-micro) ease;
+  }
+  :root[data-motion="standard"] :is(.srow, .h-stat, .smart-chip, .snav-item) {
+    transition: transform var(--m-t-micro) var(--m-ease-spring), background-color 140ms ease, border-color 140ms ease, box-shadow 160ms ease;
+  }
+  :root[data-motion="standard"] :is(.srow, .h-stat, .smart-chip, .snav-item):active {
+    transform: scale(var(--m-press-lg));
+  }
+  :root[data-motion="standard"] details[open] > :not(summary) {
+    animation: hub-details-open var(--m-t-micro) var(--m-ease-glide) both;
+  }
+  @keyframes hub-details-open {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: none; }
+  }
+  :root[data-motion="standard"] .smart-meter i {
+    transition: width var(--m-t-pop) var(--m-ease-glide);
+  }
+  :root[data-motion="standard"] .hub-send-ready .ico,
+  :root[data-motion="standard"] .hub-send-ready svg {
+    animation: hub-send-ready var(--m-t-ui) var(--m-ease-spring);
+  }
+  @keyframes hub-send-ready {
+    0% { transform: scale(0.84) rotate(-8deg); }
+    58% { transform: scale(1.14) translate(1px, -1px) rotate(5deg); }
+    100% { transform: scale(1) rotate(0deg); }
+  }
+
+  /* 10. Floating Menus, Popovers & Slash Menu (unified wobble + stagger) */
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) {
+    animation: hub-menu-spring var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-menu-spring {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(-8px) scale(0.9) rotate(calc(var(--m-wobble) * -1)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(1.5px) scale(1.02) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(-0.5px) scale(0.996) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :is(button, .slash-option, .ts-sub-item):nth-child(-n+8) {
+    animation: hub-menu-item-in var(--m-t-ui) var(--m-ease-pop) calc(var(--mi, 0) * var(--m-stagger)) both;
+  }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(1) { --mi: 0; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(2) { --mi: 1; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(3) { --mi: 2; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(4) { --mi: 3; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(5) { --mi: 4; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(6) { --mi: 5; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(7) { --mi: 6; }
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) > :nth-child(8) { --mi: 7; }
+  @keyframes hub-menu-item-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* 11. Slide-over Drawers (edge-flush glide) & Mobile-Only Overlay Backdrop Blur */
+  @keyframes hub-backdrop-blur-in {
+    from { opacity: 0; backdrop-filter: blur(0px); -webkit-backdrop-filter: blur(0px); }
+    to { opacity: 1; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  }
+  @media (max-width: 900px) {
+    :root[data-motion="standard"] :is(.drw-backdrop, .dlg, .cmdk-backdrop),
+    :root[data-motion="standard"] dialog[open]::backdrop {
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      animation: hub-backdrop-blur-in var(--m-t-ui) var(--m-ease-glide) both;
+    }
+    :root[data-motion="standard"] body:has(.srv-pop:not([hidden]), .more-menu:not([hidden]))::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: 65;
+      pointer-events: none;
+      background: rgba(9, 11, 16, 0.28);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      animation: hub-backdrop-blur-in var(--m-t-ui) var(--m-ease-glide) both;
+    }
+    :root[data-motion="standard"] main .chat-scroll {
+      transition: filter var(--m-t-ui) var(--m-ease-glide);
+    }
+    :root[data-motion="standard"] main:has(.slash-menu:not([hidden])) .chat-scroll {
+      filter: blur(3px) brightness(0.86);
+    }
+  }
+  :root[data-motion="standard"] .drw-panel {
+    animation: hub-drw-spring var(--m-t-panel) var(--m-ease-glide) both;
+  }
+  @keyframes hub-drw-spring {
+    from { opacity: 0; filter: blur(calc(var(--m-blur) * 0.6)); transform: translateX(36px); }
+    to { opacity: 1; filter: blur(0); transform: none; }
+  }
+  :root[data-motion="standard"] .drw-compact .drw-panel {
+    animation: hub-drw-compact-spring var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-drw-compact-spring {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(16px) scale(0.9) rotate(calc(var(--m-wobble) * -1)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(-2px) scale(1.02) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(0.5px) scale(0.996) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(-n+6) {
+    animation: hub-menu-item-in var(--m-t-ui) var(--m-ease-pop) calc(var(--ds, 0) * var(--m-stagger) * 1.25 + 50ms) both;
+  }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(1) { --ds: 0; }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(2) { --ds: 1; }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(3) { --ds: 2; }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(4) { --ds: 3; }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(5) { --ds: 4; }
+  :root[data-motion="standard"] .drw-body > .drw-sec:nth-child(6) { --ds: 5; }
+
+  :root[data-motion="standard"] .toast-item {
+    animation: hub-toast-spring var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes hub-toast-spring {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(16px) scale(0.88) rotate(calc(var(--m-wobble) * -1.1)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(-2px) scale(1.025) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(0.5px) scale(0.995) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+
+  /* 12. Icon Choreography: Menu Morph, New-Term + Spin, Bell Wiggle */
+  :root[data-motion="standard"] #btnMenu svg {
+    transition: transform var(--m-t-ui) var(--m-ease-spring);
+  }
+  :root[data-motion="standard"] body.drawer #btnMenu svg {
+    transform: rotate(90deg) scale(0.92);
+  }
+  :root[data-motion="standard"] :is(#mBtnNew, #btnSideNew) svg {
+    transition: transform var(--m-t-ui) var(--m-ease-spring);
+  }
+  :root[data-motion="standard"] :is(#mBtnNew, #btnSideNew):hover svg {
+    transform: rotate(90deg) scale(1.1);
+  }
+  :root[data-motion="standard"] .hub-plus-spin {
+    animation: hub-plus-spin var(--m-t-pop) var(--m-ease-spring);
+  }
+  @keyframes hub-plus-spin {
+    0% { transform: rotate(0deg) scale(0.85); }
+    65% { transform: rotate(195deg) scale(1.14); }
+    100% { transform: rotate(180deg) scale(1); }
+  }
+  :root[data-motion="standard"] #btnEventInbox:hover svg,
+  :root[data-motion="standard"] .hub-bell-ring {
+    transform-origin: 50% 18%;
+    animation: hub-bell-ring var(--m-t-pop) var(--m-ease-pop);
+  }
+  @keyframes hub-bell-ring {
+    0% { transform: rotate(0deg); }
+    20% { transform: rotate(15deg); }
+    44% { transform: rotate(-12deg); }
+    68% { transform: rotate(7deg); }
+    86% { transform: rotate(-3deg); }
+    100% { transform: rotate(0deg); }
+  }
+
+  /* 13. Floating Scroll-Bottom Chip & Synchronized Living Status Pulses */
+  :root[data-motion="standard"] .chat-bottom-float {
+    overflow: visible;
+  }
+  :root[data-motion="standard"] .scroll-bottom-btn {
+    animation: hub-float-chip-in var(--m-t-pop) var(--m-ease-pop) both;
+    transition: transform var(--m-t-micro) var(--m-ease-spring), border-color 160ms ease, color 160ms ease, box-shadow 200ms ease;
+  }
+  :root[data-motion="standard"] .scroll-bottom-btn:hover {
+    transform: translateY(-1.5px);
+  }
+  :root[data-motion="standard"] .scroll-bottom-btn:active {
+    transform: scale(var(--m-press-sm));
+  }
+  @keyframes hub-float-chip-in {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(10px) scale(0.86) rotate(calc(var(--m-wobble) * -1.2)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(-1.5px) scale(1.03) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(0.5px) scale(0.994) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+  :root[data-motion="standard"] .chat-bottom-float .scroll-bottom-btn.state-arrived {
+    animation: hub-float-chip-in var(--m-t-pop) var(--m-ease-pop) both, hub-arrived-nudge 1.8s var(--m-ease-glide) var(--m-t-pop) infinite;
+  }
+  @keyframes hub-arrived-nudge {
+    0%, 100% { transform: translateY(0); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 34%, transparent); }
+    50% { transform: translateY(-2px); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
+  }
+
+  :root[data-motion="standard"] .dot.busy {
+    position: relative;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 55%, transparent);
+    animation: hub-busy-halo 1.8s var(--m-ease-glide) infinite;
+  }
+  @keyframes hub-busy-halo {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 58%, transparent); }
+    68% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--warn) 0%, transparent); }
+    100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 0%, transparent); }
+  }
+
+  :root[data-motion="standard"] .ubar i {
+    transition: width var(--m-t-pop) var(--m-ease-glide);
+  }
+  :root[data-motion="standard"] #sideFilter:focus {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+    transition: box-shadow var(--m-t-micro) var(--m-ease-glide), border-color 180ms ease;
+  }
+
+  /* 14. Settings Feedback Sweep & Copy Confirmation Pop */
+  :root[data-motion="standard"] .settings-group {
+    position: relative;
+    overflow: hidden;
+  }
+  :root[data-motion="standard"] .settings-group.hub-setting-flash::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(95deg, transparent 0%, color-mix(in srgb, var(--accent) 20%, transparent) 48%, transparent 100%);
+    animation: hub-setting-sweep var(--m-t-pop) var(--m-ease-glide) both;
+  }
+  @keyframes hub-setting-sweep {
+    from { opacity: 0.95; transform: translateX(-100%); }
+    to { opacity: 0; transform: translateX(100%); }
+  }
+  :root[data-motion="standard"] .hub-copy-pop {
+    animation: hub-copy-pop var(--m-t-ui) var(--m-ease-spring);
+  }
+  @keyframes hub-copy-pop {
+    0% { transform: scale(0.82); }
+    55% { transform: scale(1.2); color: var(--ok); }
+    100% { transform: scale(1); }
+  }
+}
+
+/* Global Touch / Click Ink Ripple */
+.hub-ripple {
+  position: fixed;
+  pointer-events: none;
+  border-radius: 999px;
+  z-index: 9997;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 32%, transparent) 0%, transparent 72%);
+  will-change: transform, opacity;
+}
+
 :root:is([data-font="system"], [data-font="mono"]) { --mono: var(--system-mono); }
 :root[data-font="system"] { --ui-font: "Segoe UI", "Malgun Gothic", system-ui, sans-serif; }
 

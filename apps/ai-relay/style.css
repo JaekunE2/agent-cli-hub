@@ -206,3 +206,85 @@ textarea{min-height:6rem;margin:.8rem 0}
 .app-reply iframe{border:0;width:100%;height:34dvh}
 
 .relay-thumb{width:36px;height:36px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-right:6px;pointer-events:none}
+
+/* Unified Hub Motion Choreography & Mobile Overlay Blur (matches Agent CLI Hub) */
+:root {
+  --m-t-micro: 200ms;
+  --m-t-ui: 300ms;
+  --m-t-pop: 400ms;
+  --m-stagger: 28ms;
+  --m-blur: 3.5px;
+  --m-wobble: 1.2deg;
+  --m-wobble-b: 0.55deg;
+  --m-wobble-c: 0.18deg;
+  --m-press-sm: 0.94;
+  --m-ease-glide: cubic-bezier(0.16, 1, 0.3, 1);
+  --m-ease-pop: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, [role=tab], summary) {
+    transition: transform var(--m-t-micro) var(--m-ease-spring), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 160ms ease;
+  }
+  :is(button, [role=tab]):active:not(:disabled) {
+    transform: scale(var(--m-press-sm));
+  }
+  .workspace [role=tabpanel]:not([hidden]) {
+    animation: ar-panel-in var(--m-t-ui) var(--m-ease-glide) both;
+  }
+  @keyframes ar-panel-in {
+    from { opacity: 0.38; transform: translateY(10px) scale(0.99); }
+    to { opacity: 1; transform: none; }
+  }
+  .mention-anchor .assistant-mentions:not([hidden]),
+  #pkActions:not([hidden]),
+  .app-reply:not([hidden]),
+  #configPanel #result:not(:empty) {
+    animation: ar-pop-wobble var(--m-t-pop) var(--m-ease-pop) both;
+  }
+  @keyframes ar-pop-wobble {
+    0% { opacity: 0; filter: blur(var(--m-blur)); transform: translateY(10px) scale(0.9) rotate(calc(var(--m-wobble) * -1)); }
+    54% { opacity: 1; filter: blur(0); transform: translateY(-1.5px) scale(1.02) rotate(var(--m-wobble-b)); }
+    80% { transform: translateY(0.5px) scale(0.996) rotate(calc(var(--m-wobble-c) * -1)); }
+    100% { opacity: 1; filter: blur(0); transform: none; }
+  }
+  .mention-anchor .assistant-mentions:not([hidden]) > button:nth-child(-n+8) {
+    animation: ar-item-in var(--m-t-ui) var(--m-ease-pop) calc(var(--mi, 0) * var(--m-stagger)) both;
+  }
+  .mention-anchor .assistant-mentions > button:nth-child(1) { --mi: 0; }
+  .mention-anchor .assistant-mentions > button:nth-child(2) { --mi: 1; }
+  .mention-anchor .assistant-mentions > button:nth-child(3) { --mi: 2; }
+  .mention-anchor .assistant-mentions > button:nth-child(4) { --mi: 3; }
+  .mention-anchor .assistant-mentions > button:nth-child(5) { --mi: 4; }
+  .mention-anchor .assistant-mentions > button:nth-child(6) { --mi: 5; }
+  .mention-anchor .assistant-mentions > button:nth-child(7) { --mi: 6; }
+  .mention-anchor .assistant-mentions > button:nth-child(8) { --mi: 7; }
+  @keyframes ar-item-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  details[open] > :not(summary) {
+    animation: ar-details-in var(--m-t-micro) var(--m-ease-glide) both;
+  }
+  @keyframes ar-details-in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: none; }
+  }
+  :is(.pk-compose textarea, .relay-chat textarea):focus {
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
+                0 8px 24px -8px color-mix(in srgb, var(--accent) 24%, transparent);
+    transition: box-shadow var(--m-t-ui) var(--m-ease-glide), border-color var(--m-t-micro) ease;
+  }
+  @media (max-width: 900px) {
+    #pkLog,
+    #log,
+    .relay-chat :is(.chat-feed, main[role=log]) {
+      transition: filter var(--m-t-ui) var(--m-ease-glide);
+    }
+    body:has(.assistant-mentions:not([hidden]), #pkActions:not([hidden]), .app-reply:not([hidden]), details[open]) #pkLog,
+    body:has(.assistant-mentions:not([hidden]), .app-reply:not([hidden]), details[open]) #log,
+    .relay-chat body:has(.assistant-mentions:not([hidden]), .app-reply:not([hidden]), details[open]) :is(.chat-feed, main[role=log]) {
+      filter: blur(4px) brightness(0.84);
+    }
+  }
+}
