@@ -1,6 +1,6 @@
 {
   "name": "agent-cli-hub",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "description": "One web page for every Claude Code / Codex / Cursor agent session on a Windows PC",
   "license": "MIT",
