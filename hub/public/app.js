@@ -2060,6 +2060,7 @@ function viewAppearance({ focusSection = '' } = {}) {
   }
   motion.onchange = () => {
     window.hubMotion.setMotion(motion.value);
+    broadcastHubVisualsToFrames();
     try { localStorage.setItem('ach-motion', motion.value); }
     catch { toast('모션 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
     pushUiPrefs({ motion: motion.value });
@@ -2606,23 +2607,26 @@ const hubVfx = (() => {
     }
   }
 
-  function emit(x, y, kind = 'click') {
+  function emit(x, y, kind = 'click', target, bounds) {
     if (!canRun()) return false;
+    const spec = PROFILES[getProfileKey()] || PROFILES['default:dark'];
+    const subtle = _level === 'subtle';
+    if (spec.mode === 'sakuga') {
+      const direction = target && animateControl(target, kind, subtle);
+      const accent = drawAccent(x, bounds || { top: y, bottom: y }, kind, direction, subtle, target);
+      if (Object.hasOwn(SAKUGA_KANA, kind)) emitKana(x, y, kind, subtle, bounds, accent);
+      return true;
+    }
     const now = Date.now();
     if (now - _lastAt < 45) return false;
     _lastAt = now;
-
-    const spec = PROFILES[getProfileKey()] || PROFILES['default:dark'];
     const strong = kind === 'send' || kind === 'switch';
-    const subtle = _level === 'subtle';
     const scale = (subtle ? 0.72 : 1) * (strong ? 1.28 : 1);
     const baseOpacity = subtle ? 0.65 : 0.95;
     const dur = spec.dur;
 
-    // 1. Impact Ring (double concentric ring on strong Sakuga actions)
-    const ringCount = (spec.mode === 'sakuga' && strong && !subtle) ? 2 : 1;
-    for (let r = 0; r < ringCount; r++) {
-      const size = Math.round(spec.ringR * 2 * scale * (1 + r * 0.28));
+    {
+      const size = Math.round(spec.ringR * 2 * scale);
       const ring = document.createElement('span');
       ring.className = 'vfx-ring';
       ring.setAttribute('aria-hidden', 'true');
@@ -2630,17 +2634,14 @@ const hubVfx = (() => {
       ring.style.height = `${size}px`;
       ring.style.left = `${x - size / 2}px`;
       ring.style.top = `${y - size / 2}px`;
-      ring.style.borderColor = r === 0 ? spec.primary : spec.secondary;
+      ring.style.borderColor = spec.primary;
       spawnAnim(ring, [
         { transform: 'scale(0.18)', opacity: baseOpacity },
         { transform: 'scale(1)', opacity: 0 },
-      ], { duration: dur + r * 70, delay: r * 45, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+      ], { duration: dur, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
     }
 
-    // 2. Radial Speedlines (Sakuga always; Default on strong send/switch)
-    const rayTotal = spec.mode === 'sakuga'
-      ? Math.max(4, Math.round((strong ? spec.count + 2 : spec.count) * (subtle ? 0.6 : 1)))
-      : (strong ? (subtle ? 4 : 6) : 0);
+    const rayTotal = strong ? (subtle ? 4 : 6) : 0;
     for (let i = 0; i < rayTotal; i++) {
       const angleDeg = (360 / rayTotal) * i + (i % 2 ? 11 : -7);
       const len = Math.round(spec.rayLen * scale * (i % 2 ? 0.72 : 1.08));
@@ -2658,14 +2659,14 @@ const hubVfx = (() => {
       ], { duration: Math.round(dur * 0.88), easing: 'cubic-bezier(0.12, 0.9, 0.25, 1)' });
     }
 
-    // 3. Kinetic Shards (Sakuga) or Luminous Dots (Default)
+    // Luminous dots
     const pCount = Math.max(3, Math.round((strong ? spec.count : Math.ceil(spec.count * 0.7)) * (subtle ? 0.6 : 1)));
     for (let i = 0; i < pCount; i++) {
       const p = document.createElement('span');
-      p.className = spec.mode === 'sakuga' ? 'vfx-shard' : 'vfx-dot';
+      p.className = 'vfx-dot';
       p.setAttribute('aria-hidden', 'true');
-      const ang = (Math.PI * 2 * i) / pCount + (spec.mode === 'sakuga' ? 0.28 : 0.15);
-      const dist = (spec.mode === 'sakuga' ? 30 : 24) * scale * (0.75 + (i % 3) * 0.22);
+      const ang = (Math.PI * 2 * i) / pCount + 0.15;
+      const dist = 24 * scale * (0.75 + (i % 3) * 0.22);
       const dx = Math.cos(ang) * dist;
       const dy = Math.sin(ang) * dist;
       p.style.left = `${x - 3}px`;
@@ -2673,17 +2674,202 @@ const hubVfx = (() => {
       p.style.background = i % 2 === 0 ? spec.primary : spec.secondary;
       spawnAnim(p, [
         { transform: 'translate(0, 0) scale(1.15) rotate(0deg)', opacity: baseOpacity },
-        { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(0.15) rotate(${spec.mode === 'sakuga' ? 135 : 45}deg)`, opacity: 0 },
+        { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(0.15) rotate(45deg)`, opacity: 0 },
       ], { duration: dur + (i % 3) * 40, easing: 'cubic-bezier(0.2, 0.85, 0.3, 1)' });
     }
     return true;
   }
 
+  const SAKUGA_KANA = {
+    click: ['カチッ', 'トン', 'パッ', 'ピッ', 'コッ'],
+    tab: ['シュッ', 'スッ', 'サッ', 'シャッ'],
+    switch: ['パチッ', 'カチッ', 'カッ', 'ピタッ'],
+    send: ['ドッ!', 'バン!', 'ズバッ!', 'バシッ!', 'ドン!', 'シュパッ!'],
+    attach: ['ピタッ!', 'カシャ!', 'ペタッ!', 'ガシッ!', 'パチッ!'],
+    done: ['ジャーン!', 'ビシッ!', 'キラーン!', 'シャキーン!', 'ドンッ!'],
+    approval: ['ゴゴゴ…', 'ピコン!', 'ビクッ!', 'ドクン!', 'ハッ!'],
+    error: ['ガーン!', 'ドカッ!', 'バキッ!', 'ガシャーン!', 'ビリッ!'],
+    reconnect: ['シュピン!', 'バチッ!', 'ギュイーン!', 'ピカーン!'],
+  };
+  const _lastKanaByKind = {};
+  function pickKana(kind) {
+    const pool = SAKUGA_KANA[kind];
+    if (pool.length <= 1) return pool[0];
+    const prev = _lastKanaByKind[kind];
+    let choice = pool[Math.floor(Math.random() * pool.length)];
+    if (choice === prev) choice = pool[(pool.indexOf(choice) + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length];
+    _lastKanaByKind[kind] = choice;
+    return choice;
+  }
+  // Draw in a 64 × 24 box immediately above the control, leaving its label readable.
+  function drawAccent(x, { top, bottom }, kind, direction, subtle, target) {
+    document.querySelector('.sakuga-accent')?.remove();
+    const type = kind === 'switch' && direction ? 'wave'
+      : kind === 'tab' || kind === 'reconnect' ? 'wind'
+      : kind === 'send' ? 'slash'
+      : kind === 'done' || kind === 'attach' || target?.matches('input[type="checkbox"],input[type="radio"]') ? 'spark'
+      : kind === 'error' ? 'crack' : null;
+    if (!type) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 64 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('sakuga-accent', 'sakuga-' + type);
+    const wave = type === 'wave';
+    const width = wave ? 56 : subtle ? 48 : 64;
+    const left = Math.max(0, Math.min(innerWidth - width, x - width / 2));
+    const flip = top < 22;
+    svg.style.cssText = `width:${width}px;left:${left}px;top:${flip ? bottom : top - width * .375 + 1}px;transform:scale(${direction || 1},${flip ? -1 : 1})`;
+    const path = (d, delay = 0) => {
+      const p = document.createElementNS(svg.namespaceURI, 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('pathLength', '1');
+      p.style.animationDelay = delay + 'ms';
+      svg.append(p);
+      return p;
+    };
+    if (wave) {
+      // A low wake follows the knob. Only the forward stroke curls over.
+      const flat = 'M7 23 Q18 23 24 23 C30 23 38 23 47 23 Q40 23 44 23 Q47 23 57 23 Z';
+      const crest = path(flat);
+      const frames = [flat,
+        'M7 23 Q14 22 20 18 C24 14 30 14 34 16 Q28 16 32 19 Q37 23 57 23 Z',
+        'M7 23 Q22 23 30 15 C36 7 46 1 54 10 Q42 7 46 16 Q48 22 57 23 Z',
+        'M7 23 Q22 23 30 21 C36 19 44 16 51 18 Q47 18 49 20 Q52 22 57 23 Z', flat];
+      if (direction < 0) frames.splice(2, 1);
+      const duration = direction > 0 ? 420 : 260;
+      crest.style.animationDuration = duration + 'ms';
+      crest.animate(frames.map(d => ({ d: 'path("' + d + '")' })), { duration, easing: 'ease-in-out' });
+      if (direction > 0 && !subtle) path('M53 6 Q56 1 59 4 Q58 7 53 6 Z M39 5 Q35 3 38 1 Z', 120);
+    } else if (type === 'wind') {
+      path('M2 17 C21 22 34 4 48 8 C58 11 51 19 46 14');
+      path('M13 22 Q29 22 39 16 T62 12', 50);
+      if (!subtle) path('M10 12 Q20 13 30 6', 25);
+    } else if (type === 'slash') {
+      path('M7 23 L42 6 L26 17 Z M35 18 L60 3 L47 14 Z');
+    } else if (type === 'spark') {
+      path('M43 1 Q44 10 52 11 Q44 12 43 22 Q42 12 34 11 Q42 10 43 1 Z');
+      if (!subtle) path('M17 8 L19 13 L24 15 L19 16 L17 22 L15 16 L10 15 L15 13 Z', 60);
+    } else {
+      path('M12 21 L22 8 L29 15 L39 3 L44 13 L54 8');
+    }
+    document.body.append(svg);
+    setTimeout(() => svg.remove(), 480);
+    return type;
+  }
+
+  function animateControl(target, kind, subtle) {
+    let direction;
+    const hit = (el, frames, duration, delay = 0) => {
+      el.getAnimations().find(a => a.id === 'sakuga-hit')?.cancel();
+      el.animate(frames, { id: 'sakuga-hit', duration, delay, easing: 'ease-out' });
+    };
+    if (kind === 'tab') {
+      const group = target.closest('.seg, [role="tablist"], .tablist, .tabs');
+      const tabs = group ? [...group.querySelectorAll('button, [role="tab"], .tab')] : [];
+      const index = tabs.indexOf(target);
+      const active = tabs.find(tab => tab !== target && tab.matches('.on, .active, [aria-selected="true"]'));
+      if (active) direction = target.getBoundingClientRect().left < active.getBoundingClientRect().left ? -1 : 1;
+      tabs.forEach((tab, i) => {
+        const d = Math.abs(index - i);
+        if (d && d <= (subtle ? 1 : 2)) hit(tab, [
+          { translate: '0 0' }, { translate: subtle || d === 2 ? '0 -2px' : '0 -4px' },
+          { translate: '0 1px' }, { translate: '0 0' },
+        ], 230, 45 * d);
+      });
+    }
+    if (kind === 'switch' && target.matches('[role="switch"], .smart-switch')) {
+      const track = target.querySelector('i') || target;
+      const on = target.getAttribute('aria-checked') === 'true';
+      hit(track, [{ scale: '1 1' }, { scale: '1.09 .85' }, { scale: '.96 1.08' }, { scale: '1 1' }], on ? 290 : 190);
+      return on ? 1 : -1;
+    }
+    // Large surfaces and text fields keep a stable baseline.
+    if (!target.matches('button, a, input, summary, [role="button"], [role="tab"], .tab, .srow-open, .nav-item, .snav-item, .att-chip, .smart-chip, .slash-option, .ts-sub-item, .h-stat')) return;
+    const accent = kind === 'send' || kind === 'switch';
+    hit(target, [
+      { scale: '1 1', translate: '0 0' },
+      { scale: subtle ? '1.02 .92' : accent ? '1.07 .8' : '1.04 .86', offset: .2 },
+      { scale: subtle ? '.99 1.04' : '.96 1.1', translate: subtle ? '0 -1px' : '0 -2px', offset: .47 },
+      { scale: '1.01 .98', translate: '0 0', offset: .76 },
+      { scale: '1 1' },
+    ], accent ? 290 : 240);
+    return direction;
+  }
+
+  function emitKana(x, y, kind, subtle, bounds, accent) {
+    const text = pickKana(kind);
+    const chars = Array.from(text);
+    const strong = kind === 'send' || kind === 'done' || kind === 'approval' || kind === 'error';
+    const el = document.createElement('span');
+    el.className = 'vfx-kana';
+    el.setAttribute('aria-hidden', 'true');
+    const baseSize = Math.round((strong ? 19 : 15) * (subtle ? 0.86 : 1));
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const baseTilt = dir * (strong ? (6 + Math.random() * 4) : (4 + Math.random() * 3));
+    el.style.fontSize = `${baseSize}px`;
+    el.style.width = 'max-content';
+
+    const stepMs = strong ? 22 : 18;
+    const chDur = strong ? 520 : 420;
+    const totalDur = chDur + chars.length * stepMs + 80;
+    const maxOp = subtle ? 0.86 : 1;
+
+    document.querySelector('.vfx-kana')?.remove();
+    document.body.append(el);
+    chars.forEach((ch, i) => {
+      const sp = document.createElement('span');
+      sp.className = 'vfx-kana-ch';
+      sp.textContent = ch;
+      const ratio = chars.length > 1 ? i / (chars.length - 1) : 1;
+      const chScale = (ch === '!' || ch === 'ッ') ? 1.18 : (0.9 + ratio * 0.22);
+      const waveY = -Math.sin(ratio * Math.PI) * (strong ? 4 : 2);
+      const chTilt = baseTilt + ((i % 2 === 0 ? -1 : 1) * (strong ? 5 : 3));
+      sp.style.fontSize = `${Math.round(baseSize * chScale)}px`;
+      el.append(sp);
+      try {
+        sp.animate([
+          { transform: 'translateY(5px) scale(.8)', opacity: 0 },
+          { transform: `translateY(${waveY - 2}px) scale(1.08) rotate(${chTilt}deg)`, opacity: maxOp, offset: .17 },
+          { transform: `translateY(${waveY}px) rotate(${chTilt}deg)`, opacity: maxOp, offset: .33 },
+          { transform: `translateY(${waveY}px) rotate(${chTilt}deg)`, opacity: maxOp, offset: .74 },
+          { transform: `translateY(${waveY - 7}px) rotate(${chTilt}deg)`, opacity: 0 },
+        ], {
+          duration: chDur,
+          delay: i * stepMs,
+          easing: 'linear',
+          fill: 'both',
+        });
+      } catch {}
+    });
+
+    // The label is anchored at its bottom center. Reserve space for the rising glyphs.
+    const view = window.visualViewport;
+    const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
+    const width = view?.width || innerWidth, height = view?.height || innerHeight;
+    const half = el.offsetWidth / 2 + 8;
+    const above = (bounds?.top ?? y) - (accent ? 24 : 10);
+    const below = (bounds?.bottom ?? y) + el.offsetHeight + ((bounds?.top ?? y) < 22 ? 38 : 16);
+    el.style.left = (left + Math.max(half, Math.min(width - half, x - left))) + 'px';
+    el.style.top = Math.min(top + height - 8, above >= top + el.offsetHeight + 32 ? above : below) + 'px';
+    setTimeout(() => el.remove(), totalDur);
+  }
+
   function burstEl(el, kind = 'switch') {
     if (!el || !el.getBoundingClientRect) return false;
-    const r = el.getBoundingClientRect();
+    const anchor = kind === 'switch' && el.matches('.smart-switch') ? el.querySelector('i') || el : el;
+    const r = anchor.getBoundingClientRect();
     if (!r.width && !r.height) return false;
-    return emit(r.left + r.width / 2, r.top + r.height / 2, kind);
+    let x = r.left + r.width / 2, top = r.top, height = r.height;
+    for (let win = el.ownerDocument.defaultView; win && win !== window; win = win.parent) {
+      const frame = win.frameElement;
+      if (!frame) return false;
+      const box = frame.getBoundingClientRect();
+      const sx = box.width / frame.offsetWidth, sy = box.height / frame.offsetHeight;
+      x = box.left + (frame.clientLeft + x) * sx;
+      top = box.top + (frame.clientTop + top) * sy;
+      height *= sy;
+    }
+    return emit(x, top + Math.min(10, height * .25), kind, el, { top, bottom: top + height });
   }
 
   // Mobile Haptics (safe no-op on desktop / unsupported iOS Safari)
@@ -2705,7 +2891,7 @@ const hubVfx = (() => {
   }
 
   // Important-Event Audio Cue (OFF by default; only approval / done / error / reconnect)
-  let _alertCue = 'off'; // 'off' | 'important'
+  let _alertCue = 'off';
   let _audioCtx = null;
   let _lastCueAt = 0;
   let _cueChan = null;
@@ -2769,17 +2955,6 @@ const hubVfx = (() => {
     } catch {}
   }
 
-  function edgePulse() {
-    if (!canRun() || _level !== 'vivid') return;
-    if (document.documentElement.dataset.style !== 'sakuga') return;
-    const edge = document.createElement('span');
-    edge.className = 'vfx-edge-pulse';
-    edge.setAttribute('aria-hidden', 'true');
-    spawnAnim(edge, [
-      { opacity: 0.85 },
-      { opacity: 0 },
-    ], { duration: 150, easing: 'ease-out' });
-  }
 
   function sweepLatestReply() {
     if (!canRun()) return;
@@ -2793,10 +2968,9 @@ const hubVfx = (() => {
   }
 
   function notify(kind = 'done', anchorEl = null) {
-    const vfxKind = (kind === 'done' || kind === 'approval' || kind === 'reconnect') ? 'switch' : (kind === 'attach' ? 'click' : 'send');
-    if (anchorEl) burstEl(anchorEl, vfxKind);
-    else if (typeof window !== 'undefined') emit(Math.round(window.innerWidth / 2), 68, vfxKind);
-    if (kind === 'send' || kind === 'done' || kind === 'approval') edgePulse();
+    if (anchorEl) burstEl(anchorEl, kind);
+    else if (typeof window !== 'undefined') emit(Math.round(window.innerWidth / 2), 68, kind);
+
     if (kind === 'done') sweepLatestReply();
     haptic(kind);
     playCue(kind);
@@ -2804,14 +2978,13 @@ const hubVfx = (() => {
 
   return {
     level: () => _level,
-    setLevel: (v) => { _level = ['vivid', 'subtle', 'off'].includes(v) ? v : 'vivid'; },
+    setLevel: (v) => { _level = ['vivid', 'subtle', 'off'].includes(v) ? v : 'vivid'; document.documentElement.dataset.vfx = _level; },
     alertCue: () => _alertCue,
     setAlertCue: (v) => { _alertCue = v === 'important' ? 'important' : 'off'; },
     profile: getProfileKey,
     profiles: Object.keys(PROFILES),
     emit,
     burstEl,
-    edgePulse,
     sweepLatestReply,
     haptic,
     playCue,
@@ -2858,6 +3031,7 @@ function applyRemoteUiPrefs(prefs) {
     try { localStorage.setItem('ach-motion', prefs.motion); } catch {}
     const mEl = $('#motionMode');
     if (mEl) mEl.value = prefs.motion;
+    broadcastHubVisualsToFrames();
   }
 }
 
@@ -3029,12 +3203,84 @@ function applyTopRightApp(appId, opts = {}) {
   if (currentId !== 'chbook' && currentId !== 'none') ensureApps().then(placeBtn);
 })();
 
+function resolveHubTheme() {
+  const t = document.documentElement.dataset.theme || 'system';
+  if (t === 'light' || t === 'dark' || t === 'black') return t;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function syncOneFrameVisuals(frame) {
+  if (!frame || !frame.contentWindow) return;
+  const theme = document.documentElement.dataset.theme || 'system';
+  const resolvedTheme = resolveHubTheme();
+  const style = document.documentElement.dataset.style || 'default';
+  const motion = document.documentElement.dataset.motion || 'standard';
+  const vfx = hubVfx.level();
+  const alertCue = hubVfx.alertCue();
+  try {
+    const doc = frame.contentDocument;
+    if (doc && doc.documentElement) {
+      if (style === 'default') delete doc.documentElement.dataset.style;
+      else doc.documentElement.dataset.style = style;
+      if (theme === 'system') delete doc.documentElement.dataset.theme;
+      else doc.documentElement.dataset.theme = theme;
+      doc.documentElement.dataset.motion = motion;
+
+      // Sync Sakuga monochrome ink elements into same-origin embedded apps (Dots, AI Relay, proxied apps)
+      let st = doc.getElementById('hubSyncedSakuga');
+      if (style === 'sakuga') {
+        if (!st) {
+          st = doc.createElement('style');
+          st.id = 'hubSyncedSakuga';
+          (doc.head || doc.documentElement).appendChild(st);
+        }
+        const dark = resolvedTheme === 'dark' || resolvedTheme === 'black';
+        const ink = dark ? '#f5f5f5' : '#111111';
+        const inv = dark ? '#09090b' : '#ffffff';
+        st.textContent = `:root[data-style="sakuga"]{--accent:${ink}!important;--accent-fill:${ink}!important;--on-accent:${inv}!important}`
+          + `:root[data-style="sakuga"] :is(button.primary,#send,#btnSend,#pkSend){background:${ink}!important;color:${inv}!important;border:1.5px solid ${ink}!important;border-radius:5px!important;box-shadow:2px 2px 0 color-mix(in srgb,${ink} 30%,transparent)!important}`
+          + `:root[data-style="sakuga"] :is(.card,.chat-box,section,details,.bubble,article>span){border-radius:6px!important}`
+          + `:root[data-style="sakuga"] input[type="checkbox"]{accent-color:${ink}}`
+          + `@media (prefers-reduced-motion:no-preference){
+            :root[data-motion="standard"]:not([data-vfx="off"]) :is(.card,.bubble:last-child,.toast-item,dialog[open],[role="menu"],details[open]){
+              animation:hub-sakuga-enter 190ms ease-out
+            }
+            @keyframes hub-sakuga-enter{from{opacity:.6;translate:0 4px}to{opacity:1;translate:0 0}}
+          }`;
+        doc.documentElement.dataset.vfx = vfx;
+      } else if (st) {
+        st.remove();
+      }
+
+      if (!doc.__hubVfxBound) {
+        doc.__hubVfxBound = true;
+        bindVisualControls(doc);
+      }
+
+      doc.querySelectorAll('iframe').forEach(syncOneFrameVisuals);
+    }
+  } catch {}
+  try {
+    frame.contentWindow.postMessage({ type: 'hub-theme', theme: resolvedTheme === 'light' ? 'light' : 'dark' }, '*');
+    frame.contentWindow.postMessage({ type: 'hub-visuals', theme, resolvedTheme, style, motion, vfx, alertCue }, '*');
+  } catch {}
+}
+
+function broadcastHubVisualsToFrames() {
+  document.querySelectorAll('#view iframe, #dotsFloat iframe, #topAppFloat iframe').forEach(syncOneFrameVisuals);
+}
+window.__hubBroadcastVisuals = broadcastHubVisualsToFrames;
+document.addEventListener('load', (e) => {
+  if (e.target && e.target.tagName === 'IFRAME') syncOneFrameVisuals(e.target);
+}, true);
+
 function applyAlertCue(mode, opts = {}) {
   const m = mode === 'important' ? 'important' : 'off';
   hubVfx.setAlertCue(m);
   const pref = $('#hubAlertCue');
   if (pref) pref.value = m;
   try { localStorage.setItem('ach-alert-cue', m); } catch {}
+  broadcastHubVisualsToFrames();
   if (opts.user) {
     if (m === 'important') hubVfx.notify('done', opts.el || pref);
     pushUiPrefs({ alertCue: m });
@@ -3047,6 +3293,7 @@ function applyVfx(mode, opts = {}) {
   const pref = $('#hubVfx');
   if (pref) pref.value = m;
   try { localStorage.setItem('ach-vfx', m); } catch {}
+  broadcastHubVisualsToFrames();
   if (opts.user) {
     if (m !== 'off') { hubVfx.burstEl(opts.el || pref, 'switch'); hubVfx.haptic('switch'); }
     pushUiPrefs({ vfx: m });
@@ -3061,6 +3308,7 @@ function applyStyle(mode, opts = {}) {
   if (pref) pref.value = m;
   try { localStorage.setItem('ach-style', m); } catch {}
   syncThemeColorMeta();
+  broadcastHubVisualsToFrames();
   if (opts.user) {
     hubVfx.burstEl(opts.el || pref, 'switch');
     hubVfx.haptic('switch');
@@ -3078,6 +3326,7 @@ function applyTheme(mode, opts = {}) {
   const metaScheme = $('meta[name="color-scheme"]');
   if (metaScheme) metaScheme.content = spec.scheme;
   syncThemeColorMeta();
+  broadcastHubVisualsToFrames();
   try { localStorage.setItem('ach-theme', m); } catch {}
   const btn = $('#btnTheme');
   if (btn) {
@@ -3127,20 +3376,44 @@ function cycleTheme() {
   applyAlertCue(savedAlertCue);
 })();
 
-// Global delegated Visual VFX + Haptic trigger for buttons, sends, tabs, switches, file attach
-document.addEventListener('click', (e) => {
+// Capture before menus remove their items. Switches need the updated state after click.
+function handleVisualClick(e) {
   if (hubVfx.level() === 'off') return;
-  const t = e.target && e.target.closest ? e.target.closest('button, .srow-open, .nav-item, .tab, .h-stat') : null;
-  if (!t || t.disabled || t.id === 'btnTheme') return;
+  const sakuga = document.documentElement.dataset.style === 'sakuga';
+  const embedded = e.currentTarget !== document;
+  const selector = sakuga
+    ? 'button, a[href], summary, [role="button"], [role="menuitem"], [role="switch"], [role="tab"], input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"]), .srow-open, .snav-item, .nav-item, .tab, .h-stat, .smart-chip, .att-chip, .slash-option, .ts-sub-item'
+    : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
+  const t = e.target?.closest?.(selector);
+  if (!t || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
+  const toggle = t.matches('.smart-switch, [role="switch"], input[type="checkbox"]');
+  if ((e.eventPhase === Event.CAPTURING_PHASE) !== (sakuga && !toggle)) return;
+  if (t.disabled && !toggle) return;
   let kind = 'click';
-  if (t.matches('.chat-send-btn, #btnSend, #tsend')) kind = 'send';
-  else if (t.matches('.smart-switch')) kind = 'switch';
-  else if (t.matches('.session-views .seg button, .srow-open, .nav-item, .tab')) kind = 'tab';
-  if (e.clientX || e.clientY) hubVfx.emit(e.clientX, e.clientY, kind);
-  else hubVfx.burstEl(t, kind);
-  if (kind === 'send') hubVfx.edgePulse();
-  if (kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
-}, { passive: true });
+  if (t.matches('.chat-send-btn, #btnSend, #tsend, #send, #pkSend')) kind = 'send';
+  else if (toggle || t.matches('input[type="radio"]')) kind = 'switch';
+  else if (t.matches('.seg button, [role="tab"], .srow-open, .snav-item, .nav-item, .tab')) kind = 'tab';
+  else if (t.matches('.att-chip')) kind = 'attach';
+  if (embedded || sakuga || !(e.clientX || e.clientY)) hubVfx.burstEl(t, kind);
+  else hubVfx.emit(e.clientX, e.clientY, kind);
+  if (embedded || kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
+}
+
+function bindVisualControls(doc) {
+  doc.addEventListener('click', handleVisualClick, { capture: true, passive: true });
+  doc.addEventListener('click', handleVisualClick, { passive: true });
+  doc.addEventListener('focusin', ({ target }) => {
+    if (document.documentElement.dataset.style !== 'sakuga' || hubVfx.level() === 'off' || window.hubMotion.reduced()) return;
+    if (!target.matches?.('textarea, [contenteditable="true"], select, input:not([type]), input:is([type="text"],[type="search"],[type="number"],[type="email"],[type="password"],[type="url"],[type="range"])')) return;
+    const field = target.closest('.chat-reply-in') || target;
+    field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
+  });
+  doc.addEventListener('change', ({ target }) => {
+    if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('input[type="range"]')) return;
+    hubVfx.burstEl(target, 'switch');
+  });
+}
+bindVisualControls(document);
 document.addEventListener('change', (e) => {
   const inp = e.target;
   if (inp && inp.tagName === 'INPUT' && inp.type === 'file' && inp.files && inp.files.length > 0) {
@@ -3291,10 +3564,12 @@ playHubSplash(false);
       seg.classList.add('has-pill');
     }
     const left = active.offsetLeft;
+    const top = active.offsetTop + 2;
     const width = active.offsetWidth;
-    if (!width) return;
+    const height = Math.max(20, active.offsetHeight - 4);
+    if (!width || !height) return;
     const prev = pill._pos;
-    if (prev && (prev.left !== left || prev.width !== width) && pill.animate && !window.hubMotion?.reduced?.()) {
+    if (prev && (prev.left !== left || prev.width !== width) && prev.top === top && pill.animate && !window.hubMotion?.reduced?.()) {
       const minL = Math.min(prev.left, left);
       const maxR = Math.max(prev.left + prev.width, left + width);
       const stretchW = Math.min(maxR - minL, Math.max(prev.width, width) * 1.65);
@@ -3310,7 +3585,9 @@ playHubSplash(false);
         easing: sakuga ? 'cubic-bezier(0.18, 1, 0.3, 1)' : 'cubic-bezier(0.22, 1.15, 0.36, 1)',
       });
     }
-    pill._pos = { left, width };
+    pill._pos = { left, top, width, height };
+    pill.style.top = `${top}px`;
+    pill.style.height = `${height}px`;
     pill.style.width = `${width}px`;
     pill.style.transform = `translateX(${left}px)`;
     pill.style.opacity = '1';
@@ -3421,12 +3698,17 @@ playHubSplash(false);
 
   document.addEventListener('change', (e) => {
     const grp = e.target && e.target.closest ? e.target.closest('.settings-group') : null;
-    if (grp) pulseClass(grp, 'hub-setting-flash', 540);
+    if (grp && document.documentElement.dataset.style !== 'sakuga') pulseClass(grp, 'hub-setting-flash', 540);
   }, { passive: true });
 
   document.addEventListener('click', (e) => {
-    const t = e.target && e.target.closest ? e.target.closest('button, [data-fav], .srow-open, .h-stat, .snav-item') : null;
+    const t = e.target?.closest?.('button, [data-fav], .srow-open, .h-stat, .snav-item');
     if (!t || t.disabled) return;
+    if (document.documentElement.dataset.style === 'sakuga') {
+      const seg = t.closest('.session-views .seg');
+      if (seg) requestAnimationFrame(() => syncSegPill(seg));
+      return;
+    }
     if ((e.clientX || e.clientY) && t.matches('.srow-open, .h-stat, .snav-item, button.primary, .fx-test-btns button, .more-menu button, .scroll-bottom-btn')) {
       spawnRipple(e.clientX, e.clientY);
     }

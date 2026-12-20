@@ -222,6 +222,74 @@ textarea{min-height:6rem;margin:.8rem 0}
   --m-ease-pop: cubic-bezier(0.22, 1, 0.36, 1);
   --m-ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
 }
+:root[data-style="sakuga"] {
+  --m-t-micro: 150ms;
+  --m-t-ui: 220ms;
+  --m-t-pop: 300ms;
+  --m-stagger: 20ms;
+  --m-blur: 0px;
+  --m-wobble: 1.5deg;
+  --m-wobble-b: 0.65deg;
+  --m-wobble-c: 0deg;
+  --m-ease-glide: cubic-bezier(0.12, 1, 0.24, 1);
+  --m-ease-pop: cubic-bezier(0.18, 1, 0.3, 1);
+}
+:root[data-style="sakuga"] input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--text);
+  border-radius: 3px;
+  background: var(--bg);
+  display: inline-grid;
+  place-content: center;
+  vertical-align: middle;
+  cursor: pointer;
+}
+:root[data-style="sakuga"] input[type="checkbox"]::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2.2px solid var(--bg);
+  border-bottom: 2.2px solid var(--bg);
+  transform: rotate(-45deg) scale(0);
+  margin-top: -2px;
+  transition: transform 140ms var(--m-ease-spring);
+}
+:root[data-style="sakuga"] input[type="checkbox"]:checked {
+  background: var(--text);
+  border-color: var(--text);
+}
+:root[data-style="sakuga"] input[type="checkbox"]:checked::after {
+  transform: rotate(-45deg) scale(1);
+}
+:root[data-style="sakuga"] :is(section, details, .app-reply, .mention-anchor .assistant-mentions, #pkActions, .muse-login) {
+  border-color: color-mix(in srgb, var(--text) 44%, var(--line));
+  border-radius: 6px;
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--text) 22%, transparent);
+}
+:root[data-style="sakuga"] :is(button.primary, #pkSend, #send, #btnSend) {
+  background: var(--text);
+  color: var(--bg);
+  border: 1.5px solid var(--text);
+  border-radius: 5px;
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 30%, transparent);
+}
+:root[data-style="sakuga"] :is(#pkLog article > span, .relay-chat article span, .relay-chat .msg .bubble) {
+  border: 1.5px solid color-mix(in srgb, var(--text) 36%, var(--line));
+  border-radius: 6px;
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 18%, transparent);
+}
+:root[data-style="sakuga"] :is(#pkLog article.mine > span, .relay-chat article.mine span, .relay-chat .msg.user .bubble) {
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 9%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+:root[data-style="sakuga"] [role="tab"][aria-selected="true"] {
+  border-color: var(--text);
+  border-radius: 5px;
+  box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--text) 24%, transparent);
+}
 @media (prefers-reduced-motion: no-preference) {
   :is(button, [role=tab], summary) {
     transition: transform var(--m-t-micro) var(--m-ease-spring), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 160ms ease;

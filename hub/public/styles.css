@@ -242,23 +242,14 @@
     border-color: var(--line-strong);
     box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--line-strong);
   }
-  :root[data-style="sakuga"][data-motion="standard"] button.primary:active:not(:disabled) {
-    animation: sakuga-impact 200ms var(--ease-out);
-  }
   :root[data-style="sakuga"][data-motion="standard"] .session-views .seg button.on::after {
     background: var(--accent);
-  }
-  @keyframes sakuga-impact {
-    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 85%, transparent); transform: scale(0.96); }
-    55% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent); transform: scale(1.01); }
-    100% { box-shadow: none; transform: none; }
   }
 }
 
 /* Global Interactive Visual VFX Primitives (zero layout shift, pointer-events: none) */
 .vfx-ring,
 .vfx-ray,
-.vfx-shard,
 .vfx-dot {
   position: fixed;
   left: 0;
@@ -273,10 +264,6 @@
   border: 2px solid var(--accent);
   box-sizing: border-box;
 }
-:root[data-style="sakuga"] .vfx-ring {
-  border-width: 2.5px;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg) 70%, transparent);
-}
 :root[data-theme="black"] .vfx-ring {
   box-shadow: 0 0 12px -2px color-mix(in srgb, var(--accent) 65%, transparent);
 }
@@ -285,17 +272,6 @@
   border-radius: 999px;
   transform-origin: 0 50%;
   background: linear-gradient(90deg, var(--accent), transparent);
-}
-:root[data-style="sakuga"] .vfx-ray {
-  height: 2.5px;
-  border-radius: 0;
-  background: linear-gradient(90deg, var(--accent) 0%, var(--vfx-spark) 55%, transparent 100%);
-}
-.vfx-shard {
-  width: 6px;
-  height: 6px;
-  background: var(--accent);
-  clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
 }
 .vfx-dot {
   width: 5px;
@@ -308,20 +284,291 @@
   box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
-/* Sakuga Signature: subtle monochrome halftone screentone + 150ms perimeter edge pulse */
+/* Sakuga Signature: subtle monochrome halftone screentone + ink-cut switches/controls + 150ms perimeter edge pulse */
 :root[data-style="sakuga"] .h-stat,
 :root[data-style="sakuga"] #homeLists .sheet {
   background-image: radial-gradient(color-mix(in srgb, var(--text) 7%, transparent) 1px, transparent 1px);
   background-size: 8px 8px;
 }
-.vfx-edge-pulse {
+:root[data-style="sakuga"] input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  border: 2px solid var(--text);
+  border-radius: 3px;
+  background: var(--bg);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 140ms ease, transform 140ms var(--m-ease-spring, ease), box-shadow 140ms ease;
+}
+:root[data-style="sakuga"] input[type="checkbox"]::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2.2px solid var(--bg);
+  border-bottom: 2.2px solid var(--bg);
+  transform: rotate(-45deg) scale(0);
+  margin-top: -2px;
+  transition: transform 140ms var(--m-ease-spring, ease);
+}
+:root[data-style="sakuga"] input[type="checkbox"]:checked {
+  background: var(--text);
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 22%, transparent);
+}
+:root[data-style="sakuga"] input[type="checkbox"]:checked::after {
+  transform: rotate(-45deg) scale(1);
+}
+:root[data-style="sakuga"] input[type="checkbox"]:active {
+  transform: scale(0.86);
+}
+:root[data-style="sakuga"] :is([role="switch"]:not(.smart-switch), .switch, .toggle) {
+  border: 1.5px solid var(--text);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+:root[data-style="sakuga"] :is([role="switch"]:not(.smart-switch)[aria-checked="true"], .switch.on, .toggle.on) {
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 24%, transparent);
+}
+:root[data-style="sakuga"] :is(#bar, .pv-rail) .smart-switch {
+  color: var(--text);
+  background: transparent;
+}
+:root[data-style="sakuga"] .smart-switch i {
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+:root[data-style="sakuga"] .smart-switch i::after {
+  border-radius: 2px;
+  background: var(--text);
+}
+:root[data-style="sakuga"] .smart-switch[aria-checked="true"] i {
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 28%, transparent);
+}
+:root[data-style="sakuga"] .smart-switch[aria-checked="true"] i::after {
+  background: var(--bg);
+}
+:root[data-style="sakuga"] :is(select, .seg) {
+  border-color: color-mix(in srgb, var(--text) 48%, var(--line));
+  border-radius: 5px;
+}
+:root[data-style="sakuga"] select:focus-visible,
+:root[data-style="sakuga"] input:not([type="checkbox"]):focus-visible,
+:root[data-style="sakuga"] textarea:focus-visible {
+  border-color: var(--text);
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 38%, transparent);
+}
+
+/* Sakuga Full-Surface Ink-Frame Elements (Cards, Popovers, Buttons, Bubbles, Chips, Meters, Active Rows) */
+:root[data-style="sakuga"] :is(.card, .acard, .sheet, .h-stat, .srv-pop, .more-menu, .toast-item, .drw-compact .drw-panel, #topAppFloat .taf-panel, #dotsFloat .df-panel, #pkFloat .pkf-panel, .slash-menu, .ts-subagent-list) {
+  border-color: color-mix(in srgb, var(--text) 44%, var(--line));
+  border-radius: 6px;
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--text) 24%, transparent);
+}
+:root[data-style="sakuga"] .drw-panel {
+  border-left: 2px solid color-mix(in srgb, var(--text) 48%, var(--line));
+}
+:root[data-style="sakuga"] button.primary:not(.chat-send-btn) {
+  background: var(--text);
+  color: var(--bg);
+  border: 1.5px solid var(--text);
+  border-radius: 5px;
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 32%, transparent);
+}
+:root[data-style="sakuga"] button.primary:not(.chat-send-btn):active:not(:disabled) {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 0 0 0 transparent;
+}
+:root[data-style="sakuga"] .chat-reply-in button.primary.chat-send-btn {
+  background: var(--text);
+  color: var(--bg);
+  border-radius: 6px;
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 32%, transparent);
+}
+:root[data-style="sakuga"] :is(.fx-test-btns button, .scroll-bottom-btn, .smart-chip, .att-chip, .badge, .srow-tag) {
+  border-radius: 4px;
+  border-color: color-mix(in srgb, var(--text) 40%, var(--line));
+}
+:root[data-style="sakuga"] .scroll-bottom-btn {
+  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 26%, transparent);
+}
+:root[data-style="sakuga"] .msg.user .msg-bubble,
+:root[data-style="sakuga"] .msg.assistant .msg-bubble {
+  border: 1.5px solid color-mix(in srgb, var(--text) 36%, var(--line));
+  border-radius: 6px;
+  box-shadow: 2.5px 2.5px 0 color-mix(in srgb, var(--text) 18%, transparent);
+}
+:root[data-style="sakuga"] .msg.user .msg-bubble {
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 9%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+:root[data-style="sakuga"] .chat-reply-in {
+  border-color: color-mix(in srgb, var(--text) 42%, var(--line));
+  border-radius: 6px;
+}
+:root[data-style="sakuga"] .chat-reply-in:focus-within {
+  border-color: var(--text);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--text) 30%, transparent);
+}
+:root[data-style="sakuga"] :is(.srow.on, .snav-item.on) {
+  border-radius: 4px;
+  box-shadow: inset 3px 0 0 var(--text), 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
+  background-image: radial-gradient(color-mix(in srgb, var(--text) 6%, transparent) 1px, transparent 1px);
+  background-size: 7px 7px;
+}
+:root[data-style="sakuga"] :is(.ubar, .smart-meter) {
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--text) 35%, transparent);
+}
+:root[data-style="sakuga"] :is(.ubar i, .smart-meter i) {
+  border-radius: 1px;
+  background: repeating-linear-gradient(-45deg, var(--text) 0 4px, color-mix(in srgb, var(--text) 72%, var(--bg)) 4px 7px);
+}
+:root[data-style="sakuga"] .session-views .seg .seg-pill {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 14%, var(--panel2));
+  border: 1.5px solid color-mix(in srgb, var(--text) 55%, transparent);
+  box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--text) 22%, transparent);
+}
+.vfx-kana {
   position: fixed;
-  inset: 0;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: baseline;
   pointer-events: none;
-  z-index: 9998;
-  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--accent) 82%, transparent),
-              inset 0 0 22px -6px color-mix(in srgb, var(--accent) 42%, transparent);
-  will-change: opacity;
+  user-select: none;
+  z-index: 9999;
+  font-family: "Yu Gothic", "Hiragino Kaku Gothic ProN", "Meiryo", "Malgun Gothic", sans-serif;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: -0.05em;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text);
+  will-change: transform, opacity;
+  contain: layout style;
+}
+.vfx-kana-ch {
+  display: inline-block;
+  transform-origin: center bottom;
+  -webkit-text-stroke: 1.5px var(--bg);
+  paint-order: stroke fill;
+  text-shadow:
+    -1.6px -1.6px 0 var(--bg),
+     1.6px -1.6px 0 var(--bg),
+    -1.6px  1.6px 0 var(--bg),
+     1.6px  1.6px 0 var(--bg),
+     3.5px  3.5px 0 color-mix(in srgb, var(--text) 36%, transparent);
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-style="sakuga"][data-motion="standard"]:not([data-vfx="off"]) {
+    & :is(.more-menu, .ts-subagent-list, .slash-menu) > :is(button, .slash-option, .ts-sub-item):nth-child(-n+8),
+    & body.drawer-entering .side :is(.snav-item, .srow:nth-child(-n+10)) {
+      animation: sakuga-menu-wave 225ms ease-out calc(var(--mi, var(--si, 0)) * 22ms) backwards;
+    }
+    & :is(.att-chip, .smart-chip, .toast-item, #hubDoneBanner.show, #hubNetBar.show) {
+      animation: sakuga-pop 245ms ease-out;
+    }
+    & :is(.msg.user, .msg.assistant).hub-msg-enter {
+      animation: sakuga-message 210ms ease-out;
+    }
+    & :is(#homeStats, #homeLists > .sheet, .settings-basics > section, .acard, .card,
+          dialog[open], .more-menu, .slash-menu, .ts-subagent-list, #dotsFloat .df-panel, #pkFloat .pkf-panel, #topAppFloat .taf-panel) {
+      animation: sakuga-unfold 250ms ease-out;
+    }
+    & #homeStats .h-stat {
+      animation: sakuga-menu-wave 220ms ease-out calc(var(--stagger-i, 0) * 24ms) backwards;
+    }
+    & :is(.ubar, .smart-meter) i {
+      transform-origin: left;
+      animation: sakuga-fill 260ms ease-out;
+    }
+    & .smart-switch i::after { transition: transform 180ms cubic-bezier(.2,.9,.32,1.08); }
+  }
+  .sakuga-accent {
+    position: fixed;
+    z-index: 9998;
+    pointer-events: none;
+    color: var(--text);
+    fill: currentColor;
+    overflow: visible;
+    height: auto;
+    aspect-ratio: 8 / 3;
+  }
+  .sakuga-accent path {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: sakuga-flare 315ms ease-out both;
+  }
+  .sakuga-wave path:first-child {
+    animation: sakuga-crest 420ms both;
+    fill: var(--bg);
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+  }
+  @keyframes sakuga-crest {
+    0%, 100% { opacity: 0; }
+    16%, 74% { opacity: 1; }
+  }
+  .sakuga-wind path, .sakuga-crack path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-dasharray: 1;
+    animation: sakuga-gust 360ms ease-in-out both;
+  }
+  .sakuga-wind path + path { stroke-width: 1.1; }
+  .sakuga-slash path { transform-origin: left bottom; }
+  @keyframes sakuga-gust {
+    from { stroke-dashoffset: 1; opacity: 0; }
+    40% { stroke-dashoffset: .1; opacity: 1; }
+    to { stroke-dashoffset: -1; opacity: 0; }
+  }
+  @keyframes sakuga-flare {
+    from { scale: .1; opacity: 0; }
+    36% { scale: 1.08; opacity: 1; }
+    64% { scale: .94; opacity: 1; }
+    to { scale: .6; opacity: 0; }
+  }
+  @keyframes sakuga-fill {
+    from { scale: 0 1; }
+    to { scale: 1; }
+  }
+  @keyframes sakuga-unfold {
+    from { translate: 0 6px; scale: .99 .96; opacity: .5; }
+    58% { translate: 0 -1px; scale: 1 1.01; opacity: 1; }
+    to { translate: 0 0; scale: 1; }
+  }
+  @keyframes sakuga-message {
+    from { translate: 0 5px; opacity: .55; }
+    to { translate: 0 0; opacity: 1; }
+  }
+  @keyframes sakuga-pop {
+    from { scale: .94 .88; translate: 0 5px; }
+    64% { scale: 1 1.04; translate: 0 -2px; }
+    to { scale: 1; translate: 0 0; }
+  }
+  @keyframes sakuga-menu-wave {
+    from { translate: -5px 2px; opacity: .55; }
+    65% { translate: 1px -1px; opacity: 1; }
+    to { translate: 0 0; }
+  }
 }
 
 /* Ambient Living States (Working flow, Approval heartbeat, New-reply sweep) */
@@ -382,6 +629,9 @@
   border-radius: 11px;
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--panel2) 55%, transparent);
+}
+:root[data-style="sakuga"][data-motion="standard"]:not([data-vfx="off"]) .fx-test-bar {
+  row-gap: calc(var(--sp-2, 8px) + 3rem);
 }
 .fx-test-bar .fx-test-label {
   font-size: 12px;
@@ -457,6 +707,7 @@
   filter: blur(24px);
   animation: hub-aura-bloom 900ms var(--ease-out) both;
 }
+:root[data-style="sakuga"] .hub-splash-aura { display: none; }
 .hub-splash.flying .hub-splash-aura {
   opacity: 0;
   transform: scale(1.4);
@@ -610,15 +861,19 @@
   --m-ease-pop: cubic-bezier(0.18, 1, 0.3, 1);
 }
 
+.session-views {
+  position: relative;
+  isolation: isolate;
+}
 .session-views .seg {
   position: relative;
   isolation: isolate;
 }
 .session-views .seg .seg-pill {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
+  top: 0;
   left: 0;
+  height: 30px;
   border-radius: 7px;
   background: color-mix(in srgb, var(--accent) 16%, var(--panel2));
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
@@ -626,7 +881,7 @@
   z-index: -1;
   pointer-events: none;
   opacity: 0;
-  transition: transform var(--m-t-ui) var(--m-ease-spring), width var(--m-t-ui) var(--m-ease-spring), opacity 140ms ease;
+  transition: transform var(--m-t-ui) var(--m-ease-spring), width var(--m-t-ui) var(--m-ease-spring), height var(--m-t-ui) var(--m-ease-spring), opacity 140ms ease;
 }
 :root[data-style="sakuga"] .session-views .seg .seg-pill {
   background: color-mix(in srgb, var(--accent) 14%, var(--panel2));

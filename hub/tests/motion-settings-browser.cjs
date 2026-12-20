@@ -48,6 +48,47 @@ const path = require('node:path');
       await page.locator('.motion-bit').first().waitFor({state:'detached'});
       if (process.env.MOTION_QA) await page.locator('[aria-labelledby=sgMotion]').screenshot({
         path:path.join(process.env.MOTION_QA,'mode'+width+'.png') });
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const motion = await page.evaluate(() => {
+        document.documentElement.dataset.style = 'sakuga';
+        window.hubVfx.setLevel('vivid');
+        const tabs = document.createElement('div');
+        tabs.setAttribute('role', 'tablist');
+        tabs.style.cssText = 'position:fixed;top:0;right:0';
+        tabs.innerHTML = '<button role="tab">A</button><button role="tab">B</button>';
+        document.body.append(tabs);
+        const tab = tabs.lastChild;
+        tab.click();
+        const wind = document.querySelector('.sakuga-wind path');
+        const gust = getComputedStyle(wind).animationName;
+        const tabKana = document.querySelectorAll('.vfx-kana').length;
+        const wave = [...tabs.children].map(button =>
+          button.getAnimations().find(a => a.id === 'sakuga-hit')?.effect.getTiming().delay);
+        const toggle = document.createElement('button');
+        toggle.className = 'smart-switch';
+        toggle.innerHTML = '<i></i>';
+        tabs.prepend(toggle);
+        toggle.setAttribute('aria-checked', 'true');
+        toggle.click();
+        const crest = document.querySelector('.sakuga-wave path');
+        const anim = crest.getAnimations().find(a => a.effect.getKeyframes().some(frame => frame.d));
+        anim.pause();
+        anim.currentTime = anim.effect.getTiming().duration / 2;
+        const height = crest.getBBox().height;
+        toggle.setAttribute('aria-checked', 'false');
+        toggle.click();
+        const single = document.querySelectorAll('.sakuga-accent').length === 1
+          && document.querySelectorAll('.sakuga-wave path').length === 1 && tabKana === 1 && document.querySelectorAll('.vfx-kana').length === 1
+          && !document.querySelector('.sakuga-drops,.vfx-ray,.vfx-shard,.vfx-edge-pulse');
+        tab.removeAttribute('role');
+        tab.className = 'chat-send-btn';
+        tab.click();
+        const label = document.querySelector('.vfx-kana').getBoundingClientRect();
+        const slash = document.querySelector('.sakuga-slash').getBoundingClientRect();
+        return [wave, gust, height > 10, single, label.top > slash.bottom,
+          label.left >= 0 && label.right <= innerWidth];
+      });
+      assert.deepEqual(motion, [[45, 0], 'sakuga-gust', true, true, true, true]);
       assert.deepEqual(errors, []);
     }
     console.log('PASS motion modes, storage, particle cleanup');
