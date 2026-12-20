@@ -1870,6 +1870,11 @@ function viewAppearance({ focusSection = '' } = {}) {
             <small class="muted">승인 대기·작업 완료·전송 실패·연결 복구 시에만 울립니다 (일상 클릭 무음).</small></div>
           <select id="hubAlertCue"><option value="off">끄기 (기본)</option><option value="important">중요할 때만</option></select>
         </section>
+        <section class="settings-group" aria-labelledby="sgTopRightApp">
+          <div><h2 id="sgTopRightApp"><label for="hubTopRightApp">${ICO.apps || ICO.spark} 우상단 고정 앱</label></h2>
+            <small class="muted">상단에 고정해 팝업으로 빠르게 여는 앱을 선택합니다 (웹·모바일 동기화).</small></div>
+          <select id="hubTopRightApp"><option value="chbook">CHBook (기본)</option><option value="none">표시 안 함</option></select>
+        </section>
         <div class="fx-test-bar" id="fxTestBar" aria-label="FX 실시간 미리보기">
           <span class="fx-test-label">FX 즉시 시험</span>
           <div class="fx-test-btns">
@@ -2063,6 +2068,31 @@ function viewAppearance({ focusSection = '' } = {}) {
   if (alertCue) {
     alertCue.value = window.hubVfx?.alertCue?.() || 'off';
     alertCue.onchange = () => applyAlertCue(alertCue.value, { user: true, el: alertCue });
+  }
+  const topAppSel = $('#hubTopRightApp', view);
+  if (topAppSel) {
+    const curTop = window.__hubGetTopRightApp?.() || 'chbook';
+    api('/api/apps').then((res) => {
+      const list = Array.isArray(res?.apps) ? res.apps : [];
+      const seen = new Set(['chbook', 'none']);
+      for (const a of list) {
+        if (!a?.id || seen.has(a.id)) continue;
+        seen.add(a.id);
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name || a.id;
+        topAppSel.appendChild(opt);
+      }
+      if (!seen.has(curTop)) {
+        const opt = document.createElement('option');
+        opt.value = curTop;
+        opt.textContent = curTop;
+        topAppSel.appendChild(opt);
+      }
+      topAppSel.value = curTop;
+    }).catch(() => { topAppSel.value = curTop; });
+    topAppSel.value = curTop;
+    topAppSel.onchange = () => applyTopRightApp(topAppSel.value, { user: true, el: topAppSel });
   }
   const fxBar = $('#fxTestBar', view);
   if (fxBar) {
@@ -2822,6 +2852,7 @@ function applyRemoteUiPrefs(prefs) {
   if (prefs.theme && Object.hasOwn(HUB_THEMES, prefs.theme)) applyTheme(prefs.theme, { remote: true });
   if (prefs.vfx && ['vivid', 'subtle', 'off'].includes(prefs.vfx)) applyVfx(prefs.vfx, { remote: true });
   if (prefs.alertCue && ['important', 'off'].includes(prefs.alertCue)) applyAlertCue(prefs.alertCue, { remote: true });
+  if (typeof prefs.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(prefs.topRightApp)) applyTopRightApp(prefs.topRightApp, { remote: true });
   if (prefs.motion && ['standard', 'soft', 'off'].includes(prefs.motion)) {
     window.hubMotion?.setMotion?.(prefs.motion);
     try { localStorage.setItem('ach-motion', prefs.motion); } catch {}
@@ -2829,6 +2860,174 @@ function applyRemoteUiPrefs(prefs) {
     if (mEl) mEl.value = prefs.motion;
   }
 }
+
+const TOP_RIGHT_APP_KEY = 'ach-top-right-app';
+function getTopRightApp() {
+  try {
+    const v = localStorage.getItem(TOP_RIGHT_APP_KEY);
+    if (v && /^[a-z0-9._-]{1,64}$/i.test(v)) return v;
+  } catch {}
+  return 'chbook';
+}
+window.__hubGetTopRightApp = getTopRightApp;
+
+function applyTopRightApp(appId, opts = {}) {
+  const id = (typeof appId === 'string' && /^[a-z0-9._-]{1,64}$/i.test(appId)) ? appId : 'chbook';
+  try { localStorage.setItem(TOP_RIGHT_APP_KEY, id); } catch {}
+  const sel = $('#hubTopRightApp');
+  if (sel && sel.value !== id) sel.value = id;
+  window.__hubSyncTopRightApp?.(id);
+  if (opts.user) pushUiPrefs({ topRightApp: id });
+}
+
+(function mountTopRightApp() {
+  if (window.__hubTopRightMounted) return;
+  window.__hubTopRightMounted = true;
+  let appsCache = null;
+  let currentId = getTopRightApp();
+  let open = false;
+
+  const btn = document.createElement('button');
+  btn.id = 'topRightAppBtn';
+  btn.type = 'button';
+  btn.className = 'ghost icon-btn btn-sm';
+  btn.setAttribute('aria-haspopup', 'dialog');
+  btn.setAttribute('aria-expanded', 'false');
+
+  const wrap = document.createElement('div');
+  wrap.id = 'topAppFloat';
+  wrap.innerHTML = `<div class="taf-panel" role="dialog" aria-label="고정 앱 팝업" hidden>
+    <div class="taf-hd">
+      <span class="taf-title">CHBook</span>
+      <div class="taf-acts">
+        <button type="button" class="ghost btn-sm" data-taf-full="1" title="전체 화면" aria-label="전체 화면">${ICO.external || '↗'}</button>
+        <button type="button" class="ghost btn-sm" data-taf-close="1" title="닫기" aria-label="닫기">${ICO.close || '×'}</button>
+      </div>
+    </div>
+    <iframe title="고정 앱" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals" allow="clipboard-read; clipboard-write; microphone"></iframe>
+  </div>`;
+  document.body.appendChild(wrap);
+
+  const panel = wrap.querySelector('.taf-panel');
+  const titleEl = wrap.querySelector('.taf-title');
+  const frame = wrap.querySelector('iframe');
+  const fullBtn = wrap.querySelector('[data-taf-full]');
+  const closeBtn = wrap.querySelector('[data-taf-close]');
+
+  async function ensureApps() {
+    if (appsCache) return appsCache;
+    try {
+      const res = await api('/api/apps');
+      appsCache = Array.isArray(res?.apps) ? res.apps : [];
+    } catch { appsCache = []; }
+    return appsCache;
+  }
+
+  function labelFor(id) {
+    if (id === 'chbook') return 'CHBook';
+    const found = (appsCache || []).find((a) => a.id === id);
+    return found?.name || id;
+  }
+
+  function badgeTextFor(id) {
+    if (id === 'chbook') return 'CB';
+    const lbl = labelFor(id).trim();
+    return lbl.slice(0, 2).toUpperCase();
+  }
+
+  function placeBtn() {
+    const mobile = matchMedia('(max-width: 760px)').matches;
+    const anchor = document.getElementById(mobile ? 'mBtnNew' : 'btnSideNew');
+    if (currentId === 'none' || !anchor) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    if (anchor.previousElementSibling !== btn) anchor.before(btn);
+    const lbl = labelFor(currentId);
+    btn.textContent = badgeTextFor(currentId);
+    btn.title = `${lbl} 빠르게 열기`;
+    btn.setAttribute('aria-label', `${lbl} 팝업 열기`);
+  }
+
+  function setOpen(next) {
+    open = Boolean(next);
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  }
+
+  async function resolveUrl(id) {
+    if (id === 'chbook') {
+      try {
+        const cfg = await api('/api/chbook/config', { requireOk: true });
+        if (cfg?.launchUrl) return cfg.launchUrl;
+      } catch {}
+      return null;
+    }
+    const list = await ensureApps();
+    const app = list.find((a) => a.id === id);
+    if (!app) return null;
+    const raw = app.entryUrl || app.url || '';
+    if (!raw) return null;
+    if (typeof hubLocalProxyUrl === 'function') {
+      const proxied = hubLocalProxyUrl(raw);
+      if (proxied) return proxied;
+    }
+    return raw;
+  }
+
+  async function openPopup() {
+    if (currentId === 'none') return;
+    if (open) { setOpen(false); return; }
+    const url = await resolveUrl(currentId);
+    if (!url) {
+      if (currentId === 'chbook' && typeof openCHBookWeb === 'function') openCHBookWeb();
+      else if (currentId === 'chbook') select({ kind: 'chbook' });
+      else select({ kind: 'apps', id: currentId });
+      return;
+    }
+    titleEl.textContent = labelFor(currentId);
+    if (frame.dataset.loadedUrl !== url) {
+      frame.src = url;
+      frame.dataset.loadedUrl = url;
+    }
+    setOpen(true);
+  }
+
+  btn.onclick = (e) => { e.stopPropagation(); void openPopup(); };
+  closeBtn.onclick = () => setOpen(false);
+  fullBtn.onclick = () => {
+    setOpen(false);
+    if (currentId === 'chbook') select({ kind: 'chbook' });
+    else select({ kind: 'apps', id: currentId });
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && open) setOpen(false);
+  });
+  document.addEventListener('click', (e) => {
+    if (!open) return;
+    if (panel.contains(e.target) || btn.contains(e.target)) return;
+    setOpen(false);
+  });
+  window.addEventListener('resize', placeBtn, { passive: true });
+
+  window.__hubSyncTopRightApp = (id) => {
+    const changed = currentId !== id;
+    currentId = id || 'chbook';
+    if (changed) {
+      setOpen(false);
+      delete frame.dataset.loadedUrl;
+      frame.removeAttribute('src');
+    }
+    placeBtn();
+    if (currentId !== 'chbook' && currentId !== 'none') {
+      ensureApps().then(placeBtn);
+    }
+  };
+
+  placeBtn();
+  if (currentId !== 'chbook' && currentId !== 'none') ensureApps().then(placeBtn);
+})();
 
 function applyAlertCue(mode, opts = {}) {
   const m = mode === 'important' ? 'important' : 'off';

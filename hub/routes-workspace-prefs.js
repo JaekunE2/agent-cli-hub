@@ -97,6 +97,9 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
       if (typeof patch.alertCue === 'string' && ['important', 'off'].includes(patch.alertCue)) {
         cur.alertCue = patch.alertCue;
       }
+      if (typeof patch.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(patch.topRightApp)) {
+        cur.topRightApp = patch.topRightApp;
+      }
       cur.updatedAt = Date.now();
     }
     uiPrefsCache = cur;

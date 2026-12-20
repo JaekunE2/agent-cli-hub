@@ -848,8 +848,8 @@
     100% { transform: scale(1) rotate(0deg); }
   }
 
-  /* 10. Floating Menus, Popovers & Slash Menu (unified wobble + stagger) */
-  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu) {
+  /* 10. Floating Menus, Popovers, Slash Menu & Top-Right App Popups (unified wobble + stagger) */
+  :root[data-motion="standard"] :is(.more-menu, .ts-subagent-list, .slash-menu, #dotsFloat .df-panel:not([hidden]), #pkFloat .pkf-panel:not([hidden]), #topAppFloat .taf-panel:not([hidden])) {
     animation: hub-menu-spring var(--m-t-pop) var(--m-ease-pop) both;
   }
   @keyframes hub-menu-spring {
@@ -886,7 +886,7 @@
       -webkit-backdrop-filter: blur(6px);
       animation: hub-backdrop-blur-in var(--m-t-ui) var(--m-ease-glide) both;
     }
-    :root[data-motion="standard"] body:has(.srv-pop:not([hidden]), .more-menu:not([hidden]))::after {
+    :root[data-motion="standard"] body:has(.srv-pop:not([hidden]), .more-menu:not([hidden]), #dotsFloat .df-panel:not([hidden]), #pkFloat .pkf-panel:not([hidden]), #topAppFloat .taf-panel:not([hidden]))::after {
       content: "";
       position: fixed;
       inset: 0;
@@ -896,6 +896,14 @@
       backdrop-filter: blur(6px);
       -webkit-backdrop-filter: blur(6px);
       animation: hub-backdrop-blur-in var(--m-t-ui) var(--m-ease-glide) both;
+    }
+    #dotsFloat:has(.df-panel:not([hidden])),
+    #pkFloat:has(.pkf-panel:not([hidden])),
+    #topAppFloat:has(.taf-panel:not([hidden])),
+    #pkFloat .pkf-panel:not([hidden]),
+    #dotsFloat .df-panel:not([hidden]),
+    #topAppFloat .taf-panel:not([hidden]) {
+      z-index: 68 !important;
     }
     :root[data-motion="standard"] main .chat-scroll {
       transition: filter var(--m-t-ui) var(--m-ease-glide);
@@ -1057,6 +1065,97 @@
   z-index: 9997;
   background: radial-gradient(circle, color-mix(in srgb, var(--accent) 32%, transparent) 0%, transparent 72%);
   will-change: transform, opacity;
+}
+
+/* Top-Right Pinned Quick App Launcher & Floating Popup */
+#topRightAppBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 7px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  gap: 4px;
+}
+#topRightAppBtn:hover,
+#topRightAppBtn[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--control-hover);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+#topRightAppBtn[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  #topRightAppBtn { min-width: 38px; height: 38px; padding: 0 6px; }
+}
+#topAppFloat {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 68;
+}
+#topAppFloat .taf-panel {
+  position: fixed;
+  top: 52px;
+  right: 12px;
+  width: min(460px, calc(100vw - 24px));
+  height: min(620px, calc(100dvh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-high);
+  overflow: hidden;
+  pointer-events: auto;
+  transform-origin: top right;
+}
+#topAppFloat .taf-panel[hidden] { display: none !important; }
+#topAppFloat .taf-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 650;
+  background: var(--panel);
+}
+#topAppFloat .taf-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#topAppFloat .taf-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+#topAppFloat iframe {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+}
+@media (max-width: 640px) {
+  #topAppFloat .taf-panel {
+    left: 8px;
+    right: 8px;
+    top: 56px;
+    bottom: 72px;
+    width: auto;
+    height: auto;
+  }
 }
 
 :root:is([data-font="system"], [data-font="mono"]) { --mono: var(--system-mono); }
