@@ -65,7 +65,10 @@ window.ChatProgress = (() => {
   function open(shell,target){
     const host=document.createElement('section'), toggle=document.createElement('button');
     host.className='chat-progress-host';
-    host.hidden=toggle.hidden=true;
+    host.hidden=true;
+    // Reserve the switch's slot from the first frame so the bar never reflows when availability resolves.
+    const setUsable=on=>{ toggle.toggleAttribute('data-unavailable',!on); toggle.inert=!on; };
+    setUsable(false);
     const scroll=$('.chat-scroll',shell);
     const content=scroll || $('#termwrap',shell);
     content.before(host);
@@ -99,8 +102,9 @@ window.ChatProgress = (() => {
     for (const el of [shell,...shell.children]) if(el!==content && el!==host) size.observe(el);
     let hint;
     const paint=()=>{
-      toggle.hidden=!data.available;
+      setUsable(!!data.available);
       toggle.setAttribute('aria-checked',String(data.enabled));
+      window.hubSakuga?.toggle(toggle);
       toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
       if (data.enabled) adjust();
       const stick=scroll && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);

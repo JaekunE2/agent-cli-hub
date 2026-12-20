@@ -1002,7 +1002,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
     };
 
+    const updateSakugaStatus = () => window.hubSakuga?.status($('.chat-working-pill', liveHost),
+      interactive || !activeWorking ? null : awaitingReply ? 'thinking' : 'streaming');
     if (modeKey === lastLiveMode) {
+      updateSakugaStatus();
       const actEl = $('[data-live-action]', liveHost);
       if (actEl && actEl.textContent !== liveAction) actEl.textContent = actEl.title = liveAction;
       const elEl = $('[data-live-elapsed]', liveHost);
@@ -1068,6 +1071,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       </div>
     </div>` : '');
     hydrateSessionReferenceLinks(liveHost);
+    updateSakugaStatus();
 
     if (interactive) {
       const sendKeys = async (keys, writeText = '') => {

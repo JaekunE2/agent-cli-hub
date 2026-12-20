@@ -451,29 +451,43 @@
   pointer-events: none;
   user-select: none;
   z-index: 9999;
-  font-family: "Yu Gothic", "Hiragino Kaku Gothic ProN", "Meiryo", "Malgun Gothic", sans-serif;
-  font-weight: 900;
-  font-style: italic;
-  letter-spacing: -0.05em;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--text);
-  will-change: transform, opacity;
-  contain: layout style;
+  width: max-content;
 }
-.vfx-kana-ch {
-  display: inline-block;
-  transform-origin: center bottom;
-  -webkit-text-stroke: 1.5px var(--bg);
-  paint-order: stroke fill;
-  text-shadow:
-    -1.6px -1.6px 0 var(--bg),
-     1.6px -1.6px 0 var(--bg),
-    -1.6px  1.6px 0 var(--bg),
-     1.6px  1.6px 0 var(--bg),
-     3.5px  3.5px 0 color-mix(in srgb, var(--text) 36%, transparent);
-  will-change: transform, opacity;
+:root:not(.sk-live) :is(canvas.sakuga-fx, .sk-samples, .vfx-kana) { display: none; }
+.sk-live canvas.sakuga-fx { filter: grayscale(1); z-index: 9998; }
+.sk-samples { flex: 1 0 100%; min-width: 0; color: var(--text); }
+.sk-samples summary { cursor: pointer; font-weight: 600; }
+.sk-samples select { margin-block: var(--sp-2); width: 100%; }
+.sk-samples iframe { display: block; width: 100%; height: min(410px, 58vh); background: var(--sk-card); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.sk-samples iframe { filter: grayscale(1); }
+:root:is([data-theme="dark"],[data-theme="black"]).sk-live :is(.sk-samples iframe,canvas.sakuga-fx,sakuga-agent-status[compact]) {
+  filter: grayscale(1) invert(1);
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]).sk-live :is(.sk-samples iframe,canvas.sakuga-fx,sakuga-agent-status[compact]) {
+    filter: grayscale(1) invert(1);
+  }
+}
+.sk-live .smart-switch i:has(sakuga-toggle) {
+  position: relative;
+  overflow: visible;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.sk-live .smart-switch i:has(sakuga-toggle)::before,
+.sk-live .smart-switch i:has(sakuga-toggle)::after { display: none; }
+.sk-live .smart-switch sakuga-toggle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  transform: translate(-50%,-50%) scale(.39);
+  filter: grayscale(1);
+  pointer-events: none;
+}
+.sk-live sakuga-agent-status[compact] { zoom: .44; pointer-events: none; }
+.sk-live sakuga-agent-status[compact]::part(controls) { display: none; }
+.sk-live .chat-working-pill:has(sakuga-agent-status) .typing-dots { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   :root[data-style="sakuga"][data-motion="standard"]:not([data-vfx="off"]) {
     & :is(.more-menu, .ts-subagent-list, .slash-menu) > :is(button, .slash-option, .ts-sub-item):nth-child(-n+8),
@@ -499,53 +513,7 @@
     }
     & .smart-switch i::after { transition: transform 180ms cubic-bezier(.2,.9,.32,1.08); }
   }
-  .sakuga-accent {
-    position: fixed;
-    z-index: 9998;
-    pointer-events: none;
-    color: var(--text);
-    fill: currentColor;
-    overflow: visible;
-    height: auto;
-    aspect-ratio: 8 / 3;
-  }
-  .sakuga-accent path {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: sakuga-flare 315ms ease-out both;
-  }
-  .sakuga-wave path:first-child {
-    animation: sakuga-crest 420ms both;
-    fill: var(--bg);
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linejoin: round;
-  }
-  @keyframes sakuga-crest {
-    0%, 100% { opacity: 0; }
-    16%, 74% { opacity: 1; }
-  }
-  .sakuga-wind path, .sakuga-crack path {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.7;
-    stroke-linecap: round;
-    stroke-dasharray: 1;
-    animation: sakuga-gust 360ms ease-in-out both;
-  }
-  .sakuga-wind path + path { stroke-width: 1.1; }
-  .sakuga-slash path { transform-origin: left bottom; }
-  @keyframes sakuga-gust {
-    from { stroke-dashoffset: 1; opacity: 0; }
-    40% { stroke-dashoffset: .1; opacity: 1; }
-    to { stroke-dashoffset: -1; opacity: 0; }
-  }
-  @keyframes sakuga-flare {
-    from { scale: .1; opacity: 0; }
-    36% { scale: 1.08; opacity: 1; }
-    64% { scale: .94; opacity: 1; }
-    to { scale: .6; opacity: 0; }
-  }
+
   @keyframes sakuga-fill {
     from { scale: 0 1; }
     to { scale: 1; }

@@ -219,6 +219,7 @@ window.createProgressView = host => {
     get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';
     get('time').hidden=!row;
     meter.hidden=!row || status==='no-report' || status==='answered';
+    if (number != null && meter.getAttribute('aria-valuenow') !== String(number)) window.hubSakuga?.meter(meter,number);
     if (number==null) meter.removeAttribute('aria-valuenow');
     else meter.setAttribute('aria-valuenow',number);
     meter.firstChild.style.width=number==null?'':number+'%';

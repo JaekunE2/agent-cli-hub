@@ -489,6 +489,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     <div class="cmdk-foot"><span>↑↓ 이동</span><span data-cmdk-hint aria-live="polite"></span></div>
   </div>`;
   document.body.appendChild(wrap);
+  window.hubSakuga?.palette(wrap.firstElementChild);
   const inp = $('#cmdkIn', wrap), listEl = $('#cmdkList', wrap);
   inp.value = typeof initialQuery === 'string' ? initialQuery : '';
   let items = [], idx = 0;
@@ -1884,6 +1885,11 @@ function viewAppearance({ focusSection = '' } = {}) {
             <button type="button" class="ghost" data-fx-test="done">완료</button>
             <button type="button" class="ghost" data-fx-test="error">실패</button>
           </div>
+          <details class="sk-samples">
+            <summary>원본 Sakuga VFX · 31개 예제</summary>
+            <select aria-label="Sakuga 예제 선택"></select>
+            <div data-sk-stage></div>
+          </details>
         </div>
         <section class="settings-group" aria-labelledby="sgAppearance">
           <div><h2 id="sgAppearance"><label for="hubFont">${ICO.font} 전체 글꼴</label></h2><small class="muted" id="fontPreview">한글 Aa 0123</small></div>
@@ -2097,6 +2103,34 @@ function viewAppearance({ focusSection = '' } = {}) {
   }
   const fxBar = $('#fxTestBar', view);
   if (fxBar) {
+    const samples = $('.sk-samples', fxBar);
+    const picker = $('select', samples);
+    const stage = $('[data-sk-stage]', samples);
+    const names = {
+      toggle:'스위치', button:'기본 버튼', secondary:'보조 버튼', 'agent-status':'AI 작업 상태',
+      composer:'메시지 작성', input:'입력창', checkbox:'체크박스', radio:'라디오 버튼',
+      select:'선택 메뉴', slider:'슬라이더', segmented:'분할 선택', tabs:'탭', progress:'진행률',
+      command:'명령 팔레트', copy:'복사', dropzone:'드롭 영역', 'pull-refresh':'당겨서 새로고침',
+      'swipe-deck':'카드 넘기기', accordion:'아코디언', dialog:'대화상자', popover:'팝오버',
+      toast:'알림', 'notify-stack':'알림 모음', tooltip:'도움말', sortable:'드래그 정렬',
+      'hold-button':'길게 누르기', stepper:'숫자 증감', dial:'다이얼', otp:'인증 번호 예제',
+      rating:'평점', 'star-rating':'별점',
+    };
+    for (const [value, title] of Object.entries(names)) picker.add(new Option(title, value));
+    samples.ontoggle = picker.onchange = () => {
+      stage.replaceChildren();
+      if (!samples.open || !Object.hasOwn(names, picker.value) || !window.hubSakuga?.enabled()) return;
+      // The demos own their keyboard shortcuts and local state, never the Hub document.
+      const frame = document.createElement('iframe');
+      frame.title = 'Sakuga VFX · ' + names[picker.value];
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.srcdoc = `<!doctype html><meta charset="utf-8"><style>
+        body{margin:0;display:grid;place-items:center;min-height:100vh;overflow-x:hidden}
+        main{display:grid;place-items:center}canvas.sakuga-fx{filter:grayscale(1)}
+        </style><main></main><script src="sakuga-core.js"></script><script src="sakuga-controls.js"></script>
+        <script src="sakuga-preview.js" data-sample="${picker.value}"></script>`;
+      stage.append(frame);
+    };
     fxBar.addEventListener('click', (e) => {
       const btn = e.target?.closest?.('[data-fx-test]');
       if (!btn) return;
@@ -2680,16 +2714,13 @@ const hubVfx = (() => {
     return true;
   }
 
+  // SakugaFX.words contains the original brush outlines, not system-font text.
   const SAKUGA_KANA = {
-    click: ['カチッ', 'トン', 'パッ', 'ピッ', 'コッ'],
-    tab: ['シュッ', 'スッ', 'サッ', 'シャッ'],
-    switch: ['パチッ', 'カチッ', 'カッ', 'ピタッ'],
-    send: ['ドッ!', 'バン!', 'ズバッ!', 'バシッ!', 'ドン!', 'シュパッ!'],
-    attach: ['ピタッ!', 'カシャ!', 'ペタッ!', 'ガシッ!', 'パチッ!'],
-    done: ['ジャーン!', 'ビシッ!', 'キラーン!', 'シャキーン!', 'ドンッ!'],
-    approval: ['ゴゴゴ…', 'ピコン!', 'ビクッ!', 'ドクン!', 'ハッ!'],
-    error: ['ガーン!', 'ドカッ!', 'バキッ!', 'ガシャーン!', 'ビリッ!'],
-    reconnect: ['シュピン!', 'バチッ!', 'ギュイーン!', 'ピカーン!'],
+    click: ['kachi','pon','ka'], switch: ['pachin','kacha','kachi'],
+    send: ['don','doon','zubaan','shupa'], tab: ['shu','shun','hyun'],
+    attach: ['kasha','basa','gachan'], done: ['kira','kiraan','shakin'],
+    approval: ['gogo','gigigi'], error: ['dogon','zudon','bachi'],
+    reconnect: ['byun','buon','shururu'],
   };
   const _lastKanaByKind = {};
   function pickKana(kind) {
@@ -2701,60 +2732,51 @@ const hubVfx = (() => {
     _lastKanaByKind[kind] = choice;
     return choice;
   }
-  // Draw in a 64 × 24 box immediately above the control, leaving its label readable.
   function drawAccent(x, { top, bottom }, kind, direction, subtle, target) {
-    document.querySelector('.sakuga-accent')?.remove();
-    const type = kind === 'switch' && direction ? 'wave'
-      : kind === 'tab' || kind === 'reconnect' ? 'wind'
-      : kind === 'send' ? 'slash'
-      : kind === 'done' || kind === 'attach' || target?.matches('input[type="checkbox"],input[type="radio"]') ? 'spark'
-      : kind === 'error' ? 'crack' : null;
-    if (!type) return;
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 64 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.classList.add('sakuga-accent', 'sakuga-' + type);
-    const wave = type === 'wave';
-    const width = wave ? 56 : subtle ? 48 : 64;
-    const left = Math.max(0, Math.min(innerWidth - width, x - width / 2));
-    const flip = top < 22;
-    svg.style.cssText = `width:${width}px;left:${left}px;top:${flip ? bottom : top - width * .375 + 1}px;transform:scale(${direction || 1},${flip ? -1 : 1})`;
-    const path = (d, delay = 0) => {
-      const p = document.createElementNS(svg.namespaceURI, 'path');
-      p.setAttribute('d', d);
-      p.setAttribute('pathLength', '1');
-      p.style.animationDelay = delay + 'ms';
-      svg.append(p);
-      return p;
-    };
-    if (wave) {
-      // A low wake follows the knob. Only the forward stroke curls over.
-      const flat = 'M7 23 Q18 23 24 23 C30 23 38 23 47 23 Q40 23 44 23 Q47 23 57 23 Z';
-      const crest = path(flat);
-      const frames = [flat,
-        'M7 23 Q14 22 20 18 C24 14 30 14 34 16 Q28 16 32 19 Q37 23 57 23 Z',
-        'M7 23 Q22 23 30 15 C36 7 46 1 54 10 Q42 7 46 16 Q48 22 57 23 Z',
-        'M7 23 Q22 23 30 21 C36 19 44 16 51 18 Q47 18 49 20 Q52 22 57 23 Z', flat];
-      if (direction < 0) frames.splice(2, 1);
-      const duration = direction > 0 ? 420 : 260;
-      crest.style.animationDuration = duration + 'ms';
-      crest.animate(frames.map(d => ({ d: 'path("' + d + '")' })), { duration, easing: 'ease-in-out' });
-      if (direction > 0 && !subtle) path('M53 6 Q56 1 59 4 Q58 7 53 6 Z M39 5 Q35 3 38 1 Z', 120);
-    } else if (type === 'wind') {
-      path('M2 17 C21 22 34 4 48 8 C58 11 51 19 46 14');
-      path('M13 22 Q29 22 39 16 T62 12', 50);
-      if (!subtle) path('M10 12 Q20 13 30 6', 25);
-    } else if (type === 'slash') {
-      path('M7 23 L42 6 L26 17 Z M35 18 L60 3 L47 14 Z');
-    } else if (type === 'spark') {
-      path('M43 1 Q44 10 52 11 Q44 12 43 22 Q42 12 34 11 Q42 10 43 1 Z');
-      if (!subtle) path('M17 8 L19 13 L24 15 L19 16 L17 22 L15 16 L10 15 L15 13 Z', 60);
-    } else {
-      path('M12 21 L22 8 L29 15 L39 3 L44 13 L54 8');
+    const fx = window.SakugaFX;
+    if (!fx || !window.hubSakuga?.enabled()) return;
+    const y = (top < 24 ? bottom + 8 : top - 6) + scrollY;
+    x += scrollX;
+    const small = subtle ? .65 : 1;
+    if (target?.matches('.smart-switch') && target.ownerDocument === document) {
+      window.hubSakuga.toggle(target, true);
+      return 'toggle';
     }
-    document.body.append(svg);
-    setTimeout(() => svg.remove(), 480);
-    return type;
+    if (target?.matches('input[type="checkbox"]')) {
+      if (!target.checked) fx.puff(x,y,{n:2,size:5,life:.32});
+      else {
+        fx.slash(x,y,{len:58*small,thick:5,life:.32});
+        if (!subtle) fx.shards(x,y,{n:4,size:4,speed:75,life:.38,grav:240});
+      }
+    } else if (target?.matches('input[type="radio"]')) {
+      fx.ring(x,y,{rx:19,ry:10,w:3,life:.3});
+    } else if (kind === 'tab' || kind === 'reconnect' || target?.matches('summary')) {
+      fx.windRibbon(x,y,{len:76*small,thick:4,curl:.38,ang:direction < 0 ? Math.PI : 0,life:.4});
+    } else if (kind === 'send') {
+      fx.slash(x,y,{len:72*small,ang:-.3,thick:7,life:.4});
+      if (!subtle) fx.puff(x-16,y,{size:6,n:3,life:.42,vx:-24});
+    } else if (kind === 'done' || kind === 'attach') {
+      fx.kira(x+14,y,{r:10*small,life:.46});
+      if (!subtle) fx.kira(x-13,y-4,{r:6,life:.34});
+    } else if (kind === 'error') {
+      fx.kutsunaBolt(x-22,y,x+22,y-4,{width:3,jag:6,branches:1,life:.32});
+    } else if (kind === 'approval') {
+      fx.auraSwirl(x,y,25,{life:.46});
+    } else if (target?.matches('[data-copy],.copy-btn')) {
+      fx.impactFlash(x,y,{r:22,life:.24});
+    } else if (target?.matches('select')) {
+      fx.seamSlash(x,y,64*small,{life:.24});
+    } else if (target?.matches('.cmdk-item')) {
+      fx.slashWrap(x,y,48,18,{life:.32});
+    } else if (target?.matches('button.primary')) {
+      fx.burst(x,y,{r:18*small,spikes:9,life:.25});
+      if (!subtle) fx.puff(x+14,y,{size:5,n:3,life:.38});
+    } else if (direction) {
+      fx.splash(x,y,{w:24*small,h:14,life:.38});
+    } else {
+      fx.ticks(x,y,{n:3,r:4,len:8*small,dir:-Math.PI/2,life:.26});
+    }
+    return kind;
   }
 
   function animateControl(target, kind, subtle) {
@@ -2786,68 +2808,49 @@ const hubVfx = (() => {
     // Large surfaces and text fields keep a stable baseline.
     if (!target.matches('button, a, input, summary, [role="button"], [role="tab"], .tab, .srow-open, .nav-item, .snav-item, .att-chip, .smart-chip, .slash-option, .ts-sub-item, .h-stat')) return;
     const accent = kind === 'send' || kind === 'switch';
-    hit(target, [
-      { scale: '1 1', translate: '0 0' },
-      { scale: subtle ? '1.02 .92' : accent ? '1.07 .8' : '1.04 .86', offset: .2 },
-      { scale: subtle ? '.99 1.04' : '.96 1.1', translate: subtle ? '0 -1px' : '0 -2px', offset: .47 },
-      { scale: '1.01 .98', translate: '0 0', offset: .76 },
-      { scale: '1 1' },
-    ], accent ? 290 : 240);
+    if (window.SakugaFX) {
+      // Sample the library spring into WAAPI so native controls need no persistent frame loop.
+      const spring = new window.SakugaFX.Spring(subtle ? .92 : accent ? .76 : .84, 520, 17);
+      spring.to = 1;
+      const frames = Array.from({ length: 24 }, (_, i) => {
+        const sy = i === 0 ? spring.x : spring.step(1 / 60);
+        return { scale: `${1 + (1 - sy) * .42} ${sy}` };
+      });
+      frames.push({scale:'1 1'});
+      hit(target, frames, 360);
+    } else hit(target, [{scale:'.98 .9'}, {scale:'1 1'}], 180);
     return direction;
   }
 
   function emitKana(x, y, kind, subtle, bounds, accent) {
-    const text = pickKana(kind);
-    const chars = Array.from(text);
-    const strong = kind === 'send' || kind === 'done' || kind === 'approval' || kind === 'error';
+    const fx = window.SakugaFX;
+    if (!fx || !accent) return;
+    const strong = ['send','done','approval','error'].includes(kind);
+    const ink = getComputedStyle(document.body);
+    const paint = fx.paint(pickKana(kind), { col: ink.color, edge: ink.getPropertyValue('--bg').trim() || fx.P.fill });
     const el = document.createElement('span');
     el.className = 'vfx-kana';
-    el.setAttribute('aria-hidden', 'true');
-    const baseSize = Math.round((strong ? 19 : 15) * (subtle ? 0.86 : 1));
-    const dir = Math.random() < 0.5 ? -1 : 1;
-    const baseTilt = dir * (strong ? (6 + Math.random() * 4) : (4 + Math.random() * 3));
-    el.style.fontSize = `${baseSize}px`;
-    el.style.width = 'max-content';
-
-    const stepMs = strong ? 22 : 18;
-    const chDur = strong ? 520 : 420;
-    const totalDur = chDur + chars.length * stepMs + 80;
-    const maxOp = subtle ? 0.86 : 1;
-
+    el.setAttribute('aria-hidden','true');
+    const scale = Math.min((strong ? 84 : 60) / paint.width, (strong ? 38 : 28) / paint.height) * (subtle ? .82 : 1);
+    paint.style.width = Math.round(paint.width * scale) + 'px';
+    paint.style.height = Math.round(paint.height * scale) + 'px';
     document.querySelector('.vfx-kana')?.remove();
+    el.append(paint);
     document.body.append(el);
-    chars.forEach((ch, i) => {
-      const sp = document.createElement('span');
-      sp.className = 'vfx-kana-ch';
-      sp.textContent = ch;
-      const ratio = chars.length > 1 ? i / (chars.length - 1) : 1;
-      const chScale = (ch === '!' || ch === 'ッ') ? 1.18 : (0.9 + ratio * 0.22);
-      const waveY = -Math.sin(ratio * Math.PI) * (strong ? 4 : 2);
-      const chTilt = baseTilt + ((i % 2 === 0 ? -1 : 1) * (strong ? 5 : 3));
-      sp.style.fontSize = `${Math.round(baseSize * chScale)}px`;
-      el.append(sp);
-      try {
-        sp.animate([
-          { transform: 'translateY(5px) scale(.8)', opacity: 0 },
-          { transform: `translateY(${waveY - 2}px) scale(1.08) rotate(${chTilt}deg)`, opacity: maxOp, offset: .17 },
-          { transform: `translateY(${waveY}px) rotate(${chTilt}deg)`, opacity: maxOp, offset: .33 },
-          { transform: `translateY(${waveY}px) rotate(${chTilt}deg)`, opacity: maxOp, offset: .74 },
-          { transform: `translateY(${waveY - 7}px) rotate(${chTilt}deg)`, opacity: 0 },
-        ], {
-          duration: chDur,
-          delay: i * stepMs,
-          easing: 'linear',
-          fill: 'both',
-        });
-      } catch {}
-    });
-
+    const totalDur = strong ? 670 : 510;
+    paint.animate([
+      {transform:'scale(.35,1.15) rotate(-9deg)',opacity:0},
+      {transform:'scale(1.1,.93) rotate(-6deg)',opacity:1,offset:.19},
+      {transform:'scale(1) rotate(-3deg)',opacity:1,offset:.42},
+      {transform:'translateY(-2px) rotate(-4deg)',opacity:1,offset:.75},
+      {transform:'translateY(-8px) rotate(-6deg)',opacity:0}
+    ], {duration:totalDur,fill:'both'});
     // The label is anchored at its bottom center. Reserve space for the rising glyphs.
     const view = window.visualViewport;
     const left = view?.offsetLeft || 0, top = view?.offsetTop || 0;
     const width = view?.width || innerWidth, height = view?.height || innerHeight;
     const half = el.offsetWidth / 2 + 8;
-    const above = (bounds?.top ?? y) - (accent ? 24 : 10);
+    const above = (bounds?.top ?? y) - (accent === 'toggle' ? 36 : 21);
     const below = (bounds?.bottom ?? y) + el.offsetHeight + ((bounds?.top ?? y) < 22 ? 38 : 16);
     el.style.left = (left + Math.max(half, Math.min(width - half, x - left))) + 'px';
     el.style.top = Math.min(top + height - 8, above >= top + el.offsetHeight + 32 ? above : below) + 'px';
@@ -3300,10 +3303,30 @@ function applyVfx(mode, opts = {}) {
   }
 }
 
+// Local-only, lazy: the painted sprite sheet is not part of the default boot bundle.
+let sakugaLoading;
+function loadSakuga() {
+  if (!sakugaLoading) {
+    const load = name => new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = new URL('sakuga-' + name + '.js', document.baseURI);
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+    sakugaLoading = load('core').then(() => load('hub')).catch(() => {
+      sakugaLoading = null;
+      console.warn('Sakuga VFX assets unavailable');
+    });
+  }
+  return sakugaLoading;
+}
+
 function applyStyle(mode, opts = {}) {
   const m = Object.hasOwn(HUB_STYLES, mode) ? mode : 'default';
   if (m === 'default') delete document.documentElement.dataset.style;
   else document.documentElement.dataset.style = m;
+  if (m === 'sakuga') loadSakuga();
   const pref = $('#hubStyle');
   if (pref) pref.value = m;
   try { localStorage.setItem('ach-style', m); } catch {}
@@ -3385,7 +3408,7 @@ function handleVisualClick(e) {
     ? 'button, a[href], summary, [role="button"], [role="menuitem"], [role="switch"], [role="tab"], input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"]), .srow-open, .snav-item, .nav-item, .tab, .h-stat, .smart-chip, .att-chip, .slash-option, .ts-sub-item'
     : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
   const t = e.target?.closest?.(selector);
-  if (!t || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
+  if (!t || t.closest('.sk-samples') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
   const toggle = t.matches('.smart-switch, [role="switch"], input[type="checkbox"]');
   if ((e.eventPhase === Event.CAPTURING_PHASE) !== (sakuga && !toggle)) return;
   if (t.disabled && !toggle) return;
@@ -3408,9 +3431,26 @@ function bindVisualControls(doc) {
     const field = target.closest('.chat-reply-in') || target;
     field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
+  let lastInput = 0;
+  doc.addEventListener('input', ({ target, isComposing }) => {
+    if (!window.hubSakuga?.enabled() || isComposing || performance.now() - lastInput < 180) return;
+    if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
+    lastInput = performance.now();
+    const range = target.type === 'range';
+    const fraction = range ? (target.valueAsNumber - Number(target.min || 0)) / (Number(target.max || 100) - Number(target.min || 0)) : .9;
+    if (!Number.isFinite(fraction)) return;
+    const pos = window.SakugaFX.at(target, fraction, range ? .5 : 1);
+    if (doc !== document) {
+      const frame = doc.defaultView.frameElement?.getBoundingClientRect();
+      if (!frame) return;
+      pos.x += frame.left - doc.defaultView.scrollX;
+      pos.y += frame.top - doc.defaultView.scrollY;
+    }
+    window.SakugaFX.puff(pos.x, pos.y, {size:range ? 5 : 3,n:2,life:.26,vy:-14});
+  });
   doc.addEventListener('change', ({ target }) => {
-    if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('input[type="range"]')) return;
-    hubVfx.burstEl(target, 'switch');
+    if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('select,input[type="range"]')) return;
+    if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
   });
 }
 bindVisualControls(document);
@@ -3481,7 +3521,8 @@ document.addEventListener('change', (e) => {
       pill.classList.remove('ready');
     }
     if (shouldRefresh) {
-      hubVfx.notify('reconnect', pill);
+      if (window.hubSakuga?.enabled()) window.SakugaFX.liquidBurst(innerWidth / 2 + scrollX, 48 + scrollY, {halfW: 50,topH: 24});
+      else hubVfx.notify('reconnect', pill);
       void refreshOverview?.();
       void refreshRecent?.();
       void window.__hubSyncUiPrefs?.();

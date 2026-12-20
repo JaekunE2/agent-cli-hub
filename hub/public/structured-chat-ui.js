@@ -1048,6 +1048,8 @@ function mountStructuredChat(view, gen, chat) {
       const label = [text, progress].filter(Boolean).join(' · ');
       if (status.textContent !== label) status.textContent = label;
       $('.typing-dots', partialNode).hidden = chat.status !== 'working' && chat.status !== 'stopping';
+      window.hubSakuga?.status(status.closest('.chat-working-pill'), chat.status !== 'working' ? null
+        : chat.phase === 'tool' ? 'tool' : chat.phase === 'responding' || chat.partial ? 'streaming' : 'thinking');
       const tools = $('[data-live-tools]', partialNode);
       if (shownTools !== tools || tools.dataset.seq !== String(chat.toolSeq || 0)) {
         shownTools = tools;

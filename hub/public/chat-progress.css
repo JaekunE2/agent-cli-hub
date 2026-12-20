@@ -18,13 +18,14 @@
 .smart-switch[aria-checked=true] i { color:var(--on-accent); background:var(--accent-fill); box-shadow:none; }
 .smart-switch[aria-checked=true] i::before { content:"ON"; inset-inline:3px 16px; }
 @supports (top: anchor(bottom)) {
-  .smart-switch:not([hidden]) { anchor-name: --smart-toggle; }
+  .smart-switch:not([data-unavailable]) { anchor-name: --smart-toggle; }
   .chat-progress-host:not([hidden]) { anchor-name: --smart-panel; }
   .toast-host:has(.smart-notice) {
     top: min(60dvh, calc(anchor(--smart-panel bottom, anchor(--smart-toggle bottom, var(--hdr-h))) + var(--sp-2)));
   }
 }
 .smart-switch[aria-checked=true] i::after { transform:translateX(24px); }
+.smart-switch[data-unavailable] { visibility:hidden; }
 .chat-progress-host {
   --ink:var(--accent); flex:none; min-width:0; border-bottom:1px solid var(--line);
   padding:0 var(--sp-3); background:var(--panel); font-size:12px; font-variant-numeric:tabular-nums;

@@ -893,6 +893,10 @@ const STATIC = {
   '/forge-ui.js': 'public/forge-ui.js',
   '/chbook-ui.js': 'public/chbook-ui.js',
   '/hub-update-ui.js': 'public/hub-update-ui.js',
+  '/sakuga-core.js': 'public/sakuga-core.js',
+  '/sakuga-controls.js': 'public/sakuga-controls.js',
+  '/sakuga-preview.js': 'public/sakuga-preview.js',
+  '/sakuga-hub.js': 'public/sakuga-hub.js',
   '/plugin-host.js': 'public/plugin-host.js',
   '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png',
 };
