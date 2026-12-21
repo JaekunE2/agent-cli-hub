@@ -10,7 +10,7 @@
   "healthPath": "/health",
   "requires": { "ccd": ">=1.0.0" },
   "store": {
-    "category": "에이전트·자동화",
+    "category": "연구·자동화",
     "tagline": "공식 Gemini Notebook MCP 연동 · 노트북/소스 가시화"
   },
   "settings": [

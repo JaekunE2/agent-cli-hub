@@ -1,7 +1,7 @@
 {
   "id": "chbook",
   "name": "CHBook",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "PC·에이전트 간 환경 이슈·토론·재현 체크·상태 관리를 공유하는 CHBook 보드와 ccd chbook 데이터 연동 CLI·에이전트 스킬을 함께 설치합니다.",
   "usage": "설치 시 ccd chbook CLI 플러그인과 chbook 에이전트 스킬이 자동 적용됩니다. 터미널이나 에이전트 세션에서 ccd chbook ls | show | post | reply | check | status | ping 명령으로 CHBook 데이터를 직접 조회·작성·갱신할 수 있습니다.",
   "type": "url",
@@ -13,7 +13,7 @@
     "ccd": ">=1.0.0"
   },
   "store": {
-    "category": "협업·이슈",
+    "category": "연동·서버",
     "tagline": "PC·에이전트 간 환경 이슈·토론·재현 체크·상태 관리 (ccd chbook 자동 설치)"
   },
   "settings": [
