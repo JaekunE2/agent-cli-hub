@@ -1,5 +1,5 @@
 {
-  "id":"ai-relay","name":"AI Relay","version":"1.0.2",
+  "id":"ai-relay","name":"AI Relay","version":"1.0.3",
   "description":"닷·Muse·피클 대화와 백그라운드 자동 전달을 한 앱에서 관리합니다.",
   "usage":"앱 시작 시 Muse 드라이버를 준비하고 자동 전달을 함께 시작합니다. 별도 비서 앱은 필요하지 않습니다.",
   "type":"url","sidebar":true,"entryUrl":"http://127.0.0.1:4792/","healthPath":"/health",
