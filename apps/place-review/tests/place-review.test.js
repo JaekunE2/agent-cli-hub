@@ -13,6 +13,27 @@ const path = require('node:path');
 const APP_DIR = path.resolve(__dirname, '..');
 const SCRIPT = path.join(APP_DIR, 'scripts', 'place_browser.py');
 
+test('copied CLI resolves the package owned by its store installation', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'place-cli-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const plugin = path.join(tmp, 'local', 'plugins', 'place-review');
+  fs.cpSync(path.join(APP_DIR, 'hub-plugin'), plugin, { recursive: true });
+  fs.writeFileSync(path.join(plugin, '.store-app'), 'gh-test');
+  fs.mkdirSync(path.join(tmp, 'data'));
+  const apps = ['loc-old', 'gh-test'].map(id => ({
+    id, cwd: path.join(tmp, id), storeSource: { manifestId: 'place-review' },
+  }));
+  fs.writeFileSync(path.join(tmp, 'data', 'apps.json'), JSON.stringify({ apps }));
+  for (const { cwd, id } of apps) {
+    fs.mkdirSync(path.join(cwd, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'scripts', 'place_browser.py'), `print('${id}')`);
+  }
+  const { stdout } = await execFileAsync(process.execPath, ['-e',
+    "require('./cli')({pos:['place-review','status'], flags:{}, BASE:'http://localhost', die:console.error}).commands['place-review']()",
+  ], { cwd: plugin, env: { ...process.env, HUB_DIR: tmp, PLACE_REVIEW_APP_DIR: '', PLACE_REVIEW_PYTHON: 'python' } });
+  assert.equal(stdout.trim(), 'gh-test');
+});
+
 const MOCK_HTML = `<!doctype html>
 <html lang="ko">
 <head><meta charset="utf-8"><title>Mock MYPlace</title></head>

@@ -432,9 +432,12 @@ def try_auto_login(ctx, page, target_url: str) -> tuple[bool, str | None]:
     keep_login = (os.environ.get("NAVER_KEEP_LOGIN") or "true").strip().lower() not in ("0", "false", "no")
 
     try:
-        if LOGIN_HOST not in (page.url or "").lower():
+        if not page.url.startswith(f"https://{LOGIN_HOST}/"):
             page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=20000)
             page.wait_for_timeout(800)
+
+        if not page.url.startswith(f"https://{LOGIN_HOST}/"):
+            return False, "네이버 로그인 페이지를 확인할 수 없습니다."
 
         id_loc = page.locator(id_sel).first
         pw_loc = page.locator(pw_sel).first

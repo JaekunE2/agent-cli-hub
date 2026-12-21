@@ -4,9 +4,24 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+function findApp() {
+  const hub = findHubDir();
+  if (!hub) return;
+  try {
+    const owner = path.join(__dirname, '.store-app');
+    const id = fs.existsSync(owner) ? fs.readFileSync(owner, 'utf8').trim() : '';
+    const { apps } = JSON.parse(fs.readFileSync(path.join(hub, 'data', 'apps.json'), 'utf8'));
+    return apps.find(a => (!id || a.id === id) &&
+      (a.id === 'place-review' || a.storeSource?.manifestId === 'place-review'));
+  } catch {}
+}
+
+const app = findApp();
+
 function resolveAppDir() {
   const candidates = [
     process.env.PLACE_REVIEW_APP_DIR,
+    app?.cwd,
     path.resolve(__dirname, '..'),
     path.resolve(__dirname, '..', '..', '..', '..', 'apps', 'place-review'),
   ].filter(Boolean);
@@ -91,14 +106,8 @@ function loadAppEnv() {
   const env = {};
   const hubDir = findHubDir();
   if (!hubDir) return env;
-  const appsFile = path.join(hubDir, 'data', 'apps.json');
+  if (!app) return env;
   try {
-    const data = JSON.parse(fs.readFileSync(appsFile, 'utf8'));
-    const app = (data.apps || []).find(
-      (a) => a && (a.id === 'place-review' || a.storeSource?.manifestId === 'place-review')
-    );
-    if (!app) return env;
-
     for (const s of app.settings || []) {
       if (s?.key && s.default !== undefined && s.default !== null) {
         env[s.key] = String(s.default);

@@ -1,6 +1,10 @@
 # Naver Place Review (`apps/place-review`)
 
-Hub 내부 및 Dots 연동용 Playwright 네이버 MY플레이스 리뷰 제어 껍데기 앱입니다.
+Hub와 Dots에서 네이버 MY플레이스 영수증 리뷰를 작성하는 앱입니다.
+
+## 설치
+Python 3.12와 Playwright가 필요합니다. `python -m pip install playwright`와 `python -m playwright install chromium`으로 준비한 뒤 Hub 앱스토어에서 설치하세요.
+첫 로그인은 브라우저에서 직접 진행하세요. 아이디와 비밀번호는 선택 사항이며 입력하면 로컬 앱 설정에 저장됩니다. 리뷰를 게시하기 전에 내용을 확인하세요.
 
 ## AI / Dots 사용 흐름
 1. **상태 확인**: `ccd place-review status`
