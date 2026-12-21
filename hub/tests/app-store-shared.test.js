@@ -8,6 +8,33 @@ const createAppStore = require('../app-store');
 
 const REG = 'https://example.test/store/catalog.json';
 
+test('only exhausted anonymous public metadata can use the signed-in GitHub CLI', async () => {
+  const fetchStore = require('../app-store-fetch');
+  const denied = new Response('', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+  const request = async () => denied;
+  const release = 'https://api.github.com/repos/user/app/releases/latest';
+  const calls = [];
+  const api = async p => {
+    calls.push(p);
+    return p.endsWith('/latest') ? { tag_name: 'v2', assets: [] } : { visibility: 'public' };
+  };
+  const result = await fetchStore(release, {}, request, api);
+  assert.equal((await result.json()).tag_name, 'v2');
+  assert.deepEqual(calls, ['repos/user/app', 'repos/user/app/releases/latest']);
+  for (const url of [release.replace('github.com', 'example.test'), release + '/assets']) {
+    assert.equal(await fetchStore(url, {}, request, api), denied);
+  }
+  assert.equal(await fetchStore(release, { headers: { Authorization: 'mock' } }, request, api), denied);
+  assert.equal(calls.length, 2);
+  assert.equal(await fetchStore(release, {}, request, async () => ({ visibility: 'private' })), denied);
+  const list = 'https://api.github.com/users/user/repos?type=owner&per_page=100&page=1';
+  const page = await fetchStore(list, {}, request, async () => [
+    { private: false }, ...Array(99).fill({ private: true }),
+  ]);
+  assert.deepEqual(await page.json(), [{ private: false }]);
+  assert.match(page.headers.get('link'), /page=2>/);
+});
+
 function store(shared) {
   const asked = [];
   const s = createAppStore({

@@ -141,7 +141,8 @@ function applyTemplate(str, vars) {
 
 module.exports = function appsModule(deps = {}) {
   const dataFile = deps.dataFile || path.join(__dirname, 'data', 'apps.json');
-  const appStore = createAppStore({ dataFile, fetcher: deps.storeFetch, python: deps.python, secretsDir: deps.secretsDir || path.join(__dirname, 'secrets') });
+  const storeFetch = deps.storeFetch || require('./app-store-fetch');
+  const appStore = createAppStore({ dataFile, fetcher: storeFetch, python: deps.python, secretsDir: deps.secretsDir || path.join(__dirname, 'secrets') });
   const runsFile = deps.runsFile || path.join(__dirname, 'data', 'app-runs.json');
   const archiveDir = path.join(path.dirname(runsFile), 'schedule-results');
   const secretsDir = deps.secretsDir || path.join(__dirname, 'secrets');
@@ -1412,7 +1413,7 @@ module.exports = function appsModule(deps = {}) {
   async function latestOf(entry) {
     if (entry.local) return null;
     if (entry.sha256) return { digest: `sha256:${entry.sha256}`, version: entry.ref || entry.version || '' };
-    const fetcher = deps.storeFetch || fetch;
+    const fetcher = storeFetch;
     const r = await fetcher(`https://api.github.com/repos/${entry.repo}/releases/latest`, { headers: { 'User-Agent': 'Agent-CLI-Hub' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const j = await r.json();
@@ -1516,7 +1517,7 @@ module.exports = function appsModule(deps = {}) {
         } else {
           repo = githubSource(value).repo;
           if (!repo) throw new Error('저장소 주소(owner/repository)를 입력하세요');
-          const fetcher = deps.storeFetch || fetch;
+          const fetcher = storeFetch;
           const r = await fetcher(`https://raw.githubusercontent.com/${repo}/HEAD/app.json`, { signal: AbortSignal.timeout(8000) });
           ok('저장소 접근', r.ok, r.ok ? `https://github.com/${repo}` : `HTTP ${r.status}`);
           if (r.ok) manifest = JSON.parse((await r.text()).replace(/^﻿/, ''));
