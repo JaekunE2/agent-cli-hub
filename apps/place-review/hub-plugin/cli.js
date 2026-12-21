@@ -143,7 +143,11 @@ module.exports = ({ die, pos, flags, BASE }) => ({
       }
       const pyArgs = buildPythonArgs(cmd, pos, flags);
       try {
-        const out = execFileSync(process.env.PLACE_REVIEW_PYTHON || 'python', pyArgs, {
+        const fallback = process.platform === 'win32' && process.env.LOCALAPPDATA &&
+          path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe');
+        const python = process.env.PLACE_REVIEW_PYTHON || process.env.CCD_PYTHON ||
+          (fallback && fs.existsSync(fallback) ? fallback : 'python');
+        const out = execFileSync(python, pyArgs, {
           cwd: APP_DIR,
           env: { ...loadAppEnv(), ...process.env },
           encoding: 'utf8',

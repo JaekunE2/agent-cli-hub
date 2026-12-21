@@ -142,7 +142,11 @@ function applyTemplate(str, vars) {
 module.exports = function appsModule(deps = {}) {
   const dataFile = deps.dataFile || path.join(__dirname, 'data', 'apps.json');
   const storeFetch = deps.storeFetch || require('./app-store-fetch');
-  const appStore = createAppStore({ dataFile, fetcher: storeFetch, python: deps.python, secretsDir: deps.secretsDir || path.join(__dirname, 'secrets') });
+  const configured = deps.python || process.env.CCD_PYTHON || safeJsonRead(path.join(__dirname, 'config.json'), {})?.python;
+  const fallback = process.platform === 'win32' && process.env.LOCALAPPDATA &&
+    path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe');
+  const python = configured || (fallback && fs.existsSync(fallback) ? fallback : 'python');
+  const appStore = createAppStore({ dataFile, fetcher: storeFetch, python, secretsDir: deps.secretsDir || path.join(__dirname, 'secrets') });
   const runsFile = deps.runsFile || path.join(__dirname, 'data', 'app-runs.json');
   const archiveDir = path.join(path.dirname(runsFile), 'schedule-results');
   const secretsDir = deps.secretsDir || path.join(__dirname, 'secrets');
@@ -923,6 +927,10 @@ module.exports = function appsModule(deps = {}) {
 
   function buildEnv(app, paramVars) {
     const env = { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', ...process.env, HUB_DIR: hubDir, HUB_NODE: process.execPath, HUB_APP_ID: app.id, HUB_APP_DIR: app.cwd || '' };
+    if (process.platform === 'win32' && path.isAbsolute(python)) {
+      const key = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'Path';
+      env[key] = [env[key], path.dirname(python)].filter(Boolean).join(path.delimiter);
+    }
     if (app.cwd) Object.assign(env, parseDotEnv(path.join(app.cwd, '.env')));
     for (const ref of app.secretRefs || []) {
       const safeName = String(ref || '').replace(/[^a-zA-Z0-9_.-]/g, '');
