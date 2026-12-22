@@ -70,6 +70,7 @@
     });
   }
 
+  const gitFolders=new Map();
   function activeWorkspaceCwd() {
     const sel = state?.sel || {};
     if (sel.kind === 'term') {
@@ -170,6 +171,8 @@
   }
 
   function mountCodeWorkspace(containerEl, { cwd = '', file = '', path: absOrRel = '', line = 0, mode = 'files', query = '', drw = null } = {}) {
+    const ownerTerm=state.sel?.kind==='term' && state.terms.find(t=>String(t.id)===String(state.sel.id));
+    const gitKey=ownerTerm && ownerTerm.id+':'+ownerTerm.startedAt;
     const sessionRoot = cwd || activeWorkspaceCwd();
     const initialPath = file || absOrRel || '';
     const isAbsInitial = /^(?:[A-Za-z]:[\\/]|\/)/.test(initialPath);
@@ -489,6 +492,7 @@
         const r = await api(`/api/code/tree?${new URLSearchParams({ cwd: chosen })}`, { requireOk: true });
         if (!host.isConnected || ticket !== folderChange) return;
         curCwd = r.root;
+        if (gitKey) gitFolders.set(gitKey,curCwd);
         changedRoot = true;
         ++opening;
         ++searchRun;
@@ -788,5 +792,5 @@
     }
   });
 
-  window.HUB_CODE = { open: openCodeWorkspace, mount: mountCodeWorkspace, activeWorkspaceCwd };
+  window.HUB_CODE = { open: openCodeWorkspace, mount: mountCodeWorkspace, activeWorkspaceCwd, gitFolderFor:term=>gitFolders.get(term.id+':'+term.startedAt) };
 })();

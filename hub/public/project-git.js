@@ -127,8 +127,16 @@ function diffMarkup(text) {
   return { html, counts: diffCounts(lines) };
 }
 
+function gitReviewStatus(pull, status) {
+  const review={draft:'초안',changes:'수정 요청',required:'승인 대기',approved:'리뷰 승인',
+    discussion:'미해결 대화',conflict:'병합 충돌',mergeable:'병합 가능'}[pull.review];
+  const detail=[pull.state==='MERGED'?'병합됨':pull.state==='CLOSED'?'닫힘':review,
+    pull.mergedResult && '임시 병합 커밋 검증'].filter(Boolean);
+  return detail.length ? ['CI '+status,...detail].join(' · ') : status;
+}
+
 async function openProjectCi(id, task) {
-  const drawer = openDrawer({ title: 'PR · CI', focus: true, bodyHTML: '<p role="status">PR·MR 상태 확인 중…</p><section></section>' });
+  const drawer = openDrawer({ title: 'PR·MR · CI', focus: true, bodyHTML: '<p role="status">PR·MR 상태 확인 중…</p><section></section>' });
   const status = $('p[role="status"]', drawer);
   const query = new URLSearchParams({ id, ...(task && { task }) });
   try {
@@ -139,11 +147,7 @@ async function openProjectCi(id, task) {
       'different-commit': '현재 작업 커밋과 요청 커밋이 다릅니다.', 'no-checks': '보고된 CI 검사 없음' };
     status.textContent = result.reason || labels[result.state] || '상태 확인 필요';
     if (result.pull) {
-      const review={draft:'초안',changes:'수정 요청',required:'승인 대기',approved:'리뷰 승인',
-        discussion:'미해결 대화',conflict:'병합 충돌',mergeable:'병합 가능'}[result.pull.review];
-      const detail=[result.pull.state==='MERGED'?'병합됨':result.pull.state==='CLOSED'?'닫힘':review,
-        result.pull.mergedResult && '임시 병합 커밋 검증'].filter(Boolean);
-      if(detail.length)status.textContent=['CI '+status.textContent,...detail].join(' · ');
+      status.textContent = gitReviewStatus(result.pull, status.textContent);
       const area = $('section', drawer);
       area.innerHTML = `<p><a href="${esc(result.pull.url)}" target="_blank" rel="noopener noreferrer">${result.pull.url.includes('/-/merge_requests/')?'MR':'PR'} #${esc(result.pull.number)}</a> · <code title="${esc(result.pull.commit)}">${esc(result.pull.commit.slice(0, 8))}</code></p>
         <ul>${result.checks.map(check => `<li>${esc(check.name)} · ${esc(labels[check.status])}</li>`).join('')}</ul>
@@ -181,9 +185,7 @@ async function projectGitView(p, gen) {
   if (!host) return;
   if (typeof window.mountGitReviewPanel === 'function') {
     const version = p.scope?.version;
-    const working = (p.tasks || []).filter(task => task.stage === 'doing');
-    const memo = [version ? 'v' + version.number : '기본 작업', working.length === 1 ? working[0].title : p.name].join(' · ');
-    return window.mountGitReviewPanel(host, { projectId: p.id, cwd: version?.workspace || p.cwd, compact: false, memo });
+    return window.mountGitReviewPanel(host, { projectId: p.id, cwd: version?.workspace || p.cwd, compact: false });
   }
   host.innerHTML = '<div class="empty">Git 상태를 불러오는 중…</div>';
   try {

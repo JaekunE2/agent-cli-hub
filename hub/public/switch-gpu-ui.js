@@ -238,19 +238,24 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
 // ---------- GPU / resource queue ----------
 const fmtMB = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)}G` : `${Math.round(m)}M`);
 async function refreshGpu() {
-  try { state.gpu = await api('/api/gpu'); } catch { return; }
+  try { state.gpu = await api('/api/gpu', { requireOk:true }); } catch { return; }
   for (const el of document.querySelectorAll('[data-gpu-job-metrics]')) {
     const id = el.dataset.gpuJobMetrics;
     const t = [...(state.gpu.active || []), ...(state.gpu.waiting || [])].find((job) => job.id === id);
-    if (t && t.status===el.dataset.queueState) el.innerHTML=gpuJobMetricsHTML(t,t.status==='waiting');
+    if (t && t.status===el.dataset.queueState) {
+      const html = gpuJobMetricsHTML(t,t.status==='waiting');
+      if (el._metrics !== html) {
+        el.innerHTML = html;
+        el._metrics = html;
+      }
+    }
     else {
       const panel=el.closest('.drw-panel');
       panel.querySelectorAll('[data-dg]').forEach(b=>b.disabled=true);
       panel.querySelector('[data-gpu-effect]').textContent='작업 상태가 바뀌었습니다. 목록에서 다시 선택하세요.';
     }
   }
-  renderSide();
-  refreshHomeWidgets();
+  queueHubPaint();
   if (state.sel.kind === 'gpu') paintGpu();
 }
 

@@ -167,8 +167,39 @@ function paintHubPending() {
   box.lastChild.textContent = Math.floor((performance.now()-current.start)/1000) + '초';
 }
 
+// Merge only concurrent snapshot reads. Each consumer can mutate its own result.
+const hubReads = new Map();
+const sharedSnapshot = /^\/api\/(?:overview|recent|projects|calendar|gpu|apps|schedules|relay\/status|research|usage)(?:\?|$)/;
 async function api(path, opts) {
-  return trackHubAction(path, opts, () => requestHub(path, opts));
+  const run = () => trackHubAction(path, opts, () => requestHub(path, opts));
+  if (opts?.body || (opts?.method && opts.method !== 'GET')) {
+    hubReads.clear();
+    try { return await run(); } finally { hubReads.clear(); }
+  }
+  if (!sharedSnapshot.test(path) || (opts && Object.keys(opts).some(k=>k!=='requireOk'))) return run();
+  const key = (opts?.requireOk ? 'strict ' : '') + path;
+  const current = hubReads.get(key);
+  if (current) return current.then(value=>structuredClone(value));
+  const task = trackHubAction(path, opts, () => requestHub(path, {
+    ...opts, signal: AbortSignal.timeout(path === '/api/overview' ? 7000 : window.HUB_RELAY ? 16_000 : 25_000)
+  }));
+  hubReads.set(key, task);
+  try { return await task; }
+  finally { if (hubReads.get(key) === task) hubReads.delete(key); }
+}
+
+// User navigation paints immediately. Background feeds share a frame.
+let hubFrame = 0, refreshFolders = false;
+function queueHubPaint(folders = false) {
+  refreshFolders ||= folders;
+  if (hubFrame) return;
+  hubFrame = requestAnimationFrame(() => {
+    hubFrame = 0;
+    renderSide(false);
+    refreshHomeWidgets();
+    if (refreshFolders) updateFolderBadges();
+    refreshFolders = false;
+  });
 }
 
 function actionFetch(url, opts) {
@@ -549,7 +580,7 @@ async function refreshProjects() {
     if (Array.isArray(r.projects)) state.projects = r.projects;
     if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
   } catch {}
-  renderSide();
+  queueHubPaint();
 }
 window.refreshProjects = refreshProjects;
 let viewTimer = null, viewGen = 0, xterm = null, xws = null, minis = [], homeKey = '';
@@ -855,12 +886,17 @@ async function refreshOverview() {
   const wasHubDown = state.hubDown;
   let buildChanged = false;
   try {
+    const readOverview = async () => {
+      const snapshot = await api('/api/overview', { requireOk:true });
+      if (!Array.isArray(snapshot?.terms)) throw new Error('세션 목록을 다시 확인하고 있습니다.');
+      return snapshot;
+    };
     let o;
-    try { o = await api('/api/overview'); }
+    try { o = await readOverview(); }
     catch (firstErr) {
       if (firstErr?.status === 401) throw firstErr;
       await new Promise((r) => setTimeout(r, 500));
-      o = await api('/api/overview');
+      o = await readOverview();
     }
     if (request < overviewApplied) return;
     overviewApplied = request;
@@ -1014,9 +1050,8 @@ async function refreshOverview() {
   }
   updateDocTitle();
   paintActiveTermStatus();
-  renderSide(false);
+  queueHubPaint(true);
   window.HUB_OPS?.syncInboxBadge?.();
-  updateFolderBadges();
   window.HUB_UX?.syncNetStatus?.(state.hubDown && !state.hubAuthRequired);
   window.HUB_UX?.syncFloatingDirectPill?.();
   if (booted && state.sel.kind === 'projects' && !$('.pj-dialog[open]')) {
@@ -1064,15 +1099,16 @@ async function refreshOverview() {
         }
       } catch (e) { console.warn('[project-handoff]', e.message); }
     } else if (!drawer && (revision > project?.revision || (projTermChanged && ['design', 'board', 'terms'].includes(projectTab)))) {
+      const gen = viewGen;
       if (revision > project?.revision && typeof refreshProjects === 'function') await refreshProjects();
-      if (typeof openProject === 'function') openProject(state.sel.id, projectTab);
+      if (gen === viewGen && !$('.drw-backdrop, .pj-dialog[open]') && typeof openProject === 'function') openProject(state.sel.id, projectTab);
     }
   }
   if (booted && state.sel.kind === 'terms' && homeKeyOf() !== homeKey) {
     select({ kind: 'terms' });
   } else if (booted && state.sel.kind === 'terms' && state.termsTab === 'active' && activeTerminalsKey() !== activeTerminalListKey) {
     paintTermsBody();
-  } else refreshHomeWidgets();
+  }
 }
 const sessionAgents = ['claude','codex','agy','cursor','local','gemini','gflow'];
 try {
@@ -1136,9 +1172,7 @@ async function refreshRecent(fresh = false) {
     const next = state.recent.find(s => s.sessionId === sid);
     if (next && previous?.mtime !== next.mtime) $('.chat-scroll')?._notifyOutput?.();
   }
-  renderSide(false);
-  updateFolderBadges();
-  refreshHomeWidgets();
+  queueHubPaint(true);
 }
 
 const consoleOf = (pid) => state.consoles.find((c) => c.pids.includes(pid));
@@ -1784,9 +1818,9 @@ const foldBtnHTML = (sec, isFolded, label) => {
       postMeta(swReg.installing);
     }
   };
-  window.syncRelayFallbackSW = async () => {
+  window.syncRelayFallbackSW = async (status) => {
     try {
-      const st = await api('/api/relay/status');
+      const st = status || await api('/api/relay/status');
       if (st?.ok && isValidRelayUrl(st.fixedUrl)) {
         lastMeta = { fixedUrl: st.fixedUrl, enabled: Boolean(st.enabled) };
         try { if (st.enabled) localStorage.setItem(RELAY_FIXED_KEY, st.fixedUrl); else localStorage.removeItem(RELAY_FIXED_KEY); } catch {}
@@ -1836,7 +1870,6 @@ const foldBtnHTML = (sec, isFolded, label) => {
       });
     });
     pushToAll();
-    void window.syncRelayFallbackSW();
   }).catch(() => {});
   void window.syncRelayFallbackSW();
 })();

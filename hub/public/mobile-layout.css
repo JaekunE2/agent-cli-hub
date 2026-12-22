@@ -1,3 +1,9 @@
+.chat-hold-menu.more-menu { max-height:calc(var(--mobile-vh,100dvh) - 16px); overscroll-behavior:contain; }
+.chat-hold-menu .mm-item { min-height:42px; }
+@media (any-pointer:coarse) {
+  .msg .msg-bubble { -webkit-touch-callout:none; }
+  .msg .msg-bubble :is(a, img, pre, code), .chat-reply-in textarea { -webkit-touch-callout:default; -webkit-user-select:text; user-select:text; }
+}
 /* Keep mobile rules separate so desktop and preview work can evolve independently. */
 @media (max-width: 760px) {
   html, body { height: var(--mobile-vh, 100dvh); min-height: 0; }

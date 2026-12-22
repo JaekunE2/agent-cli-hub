@@ -162,7 +162,7 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
   const collectWorktreeCtx = () => {
     const activeCwds = [];
     for (const t of (hub.terms?.values?.() || [])) {
-      if (t && t.exited === null && t.cwd) activeCwds.push(t.cwd);
+      if (t && t.exited === null && t.cwd) activeCwds.push(t.cwd,...(t.gitTarget?[t.gitTarget]:[]));
     }
     const referencedNames = [];
     for (const proj of (projects.list?.() || [])) {
@@ -185,16 +185,43 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
 
     try {
+      if (p === '/api/git/target' && ['GET','POST'].includes(req.method)) {
+        const write = req.method === 'POST';
+        const input = write ? await body(req) : {term:url.searchParams.get('term'),startedAt:Number(url.searchParams.get('startedAt'))};
+        send(res,200,await require('./git-target').target(hub,gitCheckpoints,input,write));
+        return true;
+      }
+      if (p === '/api/git/workspace' && req.method === 'GET') {
+        const cwd = url.searchParams.get('cwd');
+        const root = await gitCheckpoints.resolveRepoRoot(cwd).catch(()=>null);
+        const count = root ? await require('./git-workspace').peers(hub,root,gitCheckpoints) : 0;
+        send(res,200,{ok:true,count});
+        return true;
+      }
+      if (p === '/api/git/history' && req.method === 'GET') {
+        const data=await require('./git-history')(url.searchParams.get('cwd') || '',url.searchParams.get('ref') || '',run,url.searchParams.get('scope')==='local');
+        send(res,200,data);
+        return true;
+      }
       if (p === '/api/git/review' && req.method === 'GET') {
         const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
-        const git = await inspectGit(cwd, { includePushTarget: true });
+        const summary = url.searchParams.get('summary') === '1';
+        const view = url.searchParams.get('view');
+        const changesOnly = !summary && ['changes','checkpoints'].includes(view);
+        const git = await inspectGit(cwd, summary ? { summary } : { includePushTarget:true, changesOnly });
         if (!git.ok) { send(res, 200, git); return true; }
-        hub.watchEventGit?.(cwd);
-        const [ck, wt] = await Promise.all([
-          gitCheckpoints.listCheckpoints(git.root).catch(() => ({ checkpoints: [] })),
-          gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
+        if (!summary) hub.watchEventGit?.(cwd);
+        const id = url.searchParams.get('ownerTerm');
+        const [ck, wt, shared] = await Promise.all([
+          ['changes','worktrees'].includes(view) ? {} : gitCheckpoints.listCheckpoints(git.root, { resolved:true }).catch(() => ({ checkpoints: [] })),
+          summary || changesOnly ? {} : gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
+          !summary && id && hub.terms?.has(id) ? require('./git-workspace').peers(hub,git.root,gitCheckpoints,hub.terms.get(id)) : 0,
         ]);
-        send(res, 200, { ...git, checkpoints: ck.checkpoints || [], worktreeDetails: wt.worktrees || [], worktreeCounts: wt.counts || { total: 0, safe: 0, referenced: 0, protected: 0 } });
+        if (summary) {
+          send(res,200,{ok:true,root:git.root,staged:git.staged,unstaged:git.unstaged,untracked:git.untracked,checkpoints:ck.checkpoints || []});
+          return true;
+        }
+        send(res, 200, { ...git, branchHistory:true, shared, lazyTabs:changesOnly ? view : false, checkpoints: ck.checkpoints || [], worktreeDetails: wt.worktrees || [], worktreeCounts: wt.counts || { total: 0, safe: 0, referenced: 0, protected: 0 } });
         return true;
       }
       if (p === '/api/git/diff' && req.method === 'GET') {
@@ -232,7 +259,20 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
 
       if (req.method === 'POST') {
         const b = await body(req);
-        const cwd = resolveCwd(b.id, b.cwd);
+        let cwd = resolveCwd(b.id, b.cwd);
+        if (b.ownerTerm && b.expectedBranch && ['/api/git/commit','/api/git/push','/api/git/pr/create'].includes(p)) {
+          const now = await inspectGit(cwd,{includePushTarget:true});
+          if (!now.ok || now.branch!==b.expectedBranch || now.commits?.[0]?.hash!==b.expectedHead ||
+              (now.origin?.base || '')!==b.expectedRemote || (now.pushTarget || '')!==b.expectedPush)
+            throw Error('브랜치, 커밋 또는 원격 대상이 바뀌었습니다. 새로고침 후 확인하세요.');
+        }
+        if (b.ownerTerm && !['/api/git/commit-message','/api/git/cross-review'].includes(p))
+          cwd = await require('./git-workspace').validateWrite(hub,gitCheckpoints,cwd,b);
+        if (p === '/api/git/session') {
+          if (!local(req)) { send(res, 403, { error: '브랜치 관리는 Hub PC에서 실행하세요.' }); return true; }
+          send(res, 200, await require('./git-session')(hub, b, gitCheckpoints, run));
+          return true;
+        }
         if (p === '/api/git/range') {
           if (!local(req)) { send(res, 403, { error: '로컬 PC에서 적용하세요.' }); return true; }
           send(res, 200, await require('./git-range').applyRange(cwd, b, gitCheckpoints)); return true;
@@ -241,7 +281,7 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
         if (p === '/api/git/unstage') { send(res, 200, await gitCheckpoints.unstageFile(cwd, b.file)); return true; }
         if (p === '/api/git/revert-file') { send(res, 200, await gitCheckpoints.revertFile(cwd, b.file, { untracked: !!b.untracked })); return true; }
         if (p === '/api/git/commit-message') { send(res, 200, await gitCheckpoints.draftCommitMessage(cwd)); return true; }
-        if (p === '/api/git/commit') { send(res, 200, await gitCheckpoints.commitChanges(cwd, b.message, { stageAll: !!b.stageAll })); return true; }
+        if (p === '/api/git/commit') { send(res, 200, await gitCheckpoints.commitChanges(cwd, b.message, { stageAll: !!b.stageAll, expectedStaged:b.expectedStaged })); return true; }
         if (p === '/api/git/push') { send(res, 200, await gitCheckpoints.pushChanges(cwd)); return true; }
         if (p === '/api/git/checkpoint') {
           send(res, 200, await gitCheckpoints.createCheckpoint(cwd, {

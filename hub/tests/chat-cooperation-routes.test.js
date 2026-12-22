@@ -3,6 +3,24 @@ const test=require('node:test')
 const assert=require('node:assert/strict')
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const {createSessionRoutes}=require('../routes-sessions')
+const {spawnCli}=require('../project-plan')
+
+test('AGY 협업은 완전한 성공 응답만 먼저 전달하고 종료 시점을 따로 알린다',async()=>{
+  const run=(status,agyJson=true)=>spawnCli(process.execPath,['-e',`
+    const data=JSON.stringify({status:'${status}',conversation_id:'probe',response:'한글'})
+    const bytes=Buffer.from(data)
+    const i=bytes.indexOf(Buffer.from('한'))+1
+    process.stdout.write(bytes.subarray(0,i))
+    setTimeout(()=>process.stdout.write(bytes.subarray(i)),15)
+    setTimeout(()=>process.exitCode='${status}'==='SUCCESS'?0:1,100)
+  `],{agyJson})
+  const result=await run('SUCCESS')
+  assert.equal(JSON.parse(result.stdout).response,'한글')
+  assert(result.closed instanceof Promise)
+  assert.equal(await result.closed,0)
+  assert.equal((await run('SUCCESS',false)).closed,undefined)
+  await assert.rejects(run('ERROR'))
+})
 test('보조 작업 전용 취소와 재시작 기록, 세션 교체 방지',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'hub-coop-'))
   t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}))
@@ -40,4 +58,39 @@ test('보조 작업 전용 취소와 재시작 기록, 세션 교체 방지',asy
   await pending
   assert.equal((await history()).cancelled,true)
   assert.equal(term.exited,null)
+})
+
+test('협업은 내부 인증으로만 요청하고 세션 및 AI 정책 검사를 유지한다',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hub-coop-auth-'))
+  t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}))
+  const term={id:'5',agent:'codex',startedAt:11,exited:null}
+  const hub={
+    token:require('node:crypto').randomUUID(),port:7777,baseDir:root,claudeDir:root,
+    config:{},terms:new Map([['5',term]]),termSessionId:()=>'',
+    index:{get:()=>null},projects:{hidden:()=>new Set()},
+    aiDelegation:{getConfig:()=>({mode:'auto',allowedAgents:['agy']}),
+      evaluatePolicy:()=>({ok:false,error:'policy denied'})}
+  }
+  const routes=createSessionRoutes(hub,null,assert.fail)
+  const run=async(url,req)=>{
+    let result
+    await routes.handleSessionRoutes(url.pathname,url,req,{},async()=>JSON.parse(req.body),
+      (_,code,data)=>{result={code,...data}},r=>r.headers['x-token']===hub.token)
+    return result
+  }
+  const url=new URL('http://127.0.0.1:7777/api/transcript/sidechat')
+  assert.equal((await run(url,{headers:{}})).code,401)
+  for(const token of ['', 'relay-session','quick-session']){
+    const saved=[],calls=[]
+    const note=require('../chat-cooperation').start({hub,term,mode:'agy',text:'test',token,port:1,
+      save:item=>saved.push(item),post:async(target,req)=>{
+        calls.push([target,req.redirect])
+        const result=await run(new URL(target),req)
+        return {ok:false,json:async()=>result}
+      }})
+    assert.equal(note,'')
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(calls,[[url.href,'error']])
+    assert.equal(saved[0].error,'policy denied')
+  }
 })

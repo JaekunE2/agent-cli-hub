@@ -58,9 +58,9 @@ test('interactive-ux extractPlanSteps, buildPlanChecklistHTML, and buildTurnFoot
 
   // Turn footer proof pills
   const footPass = UX.buildTurnFooterHTML({ elapsedMs: 5200, toolCount: 3, hasEdits: true, gi: 9, editedFiles: ['a.js', 'b.js'], testStatus: 'pass' });
-  assert.ok(footPass.includes('파일 2개 수정'));
+  assert.ok(!footPass.includes('파일 2개 수정'));
   assert.ok(footPass.includes('테스트 통과'));
-  assert.ok(footPass.includes('data-turn-open-diff'));
+  assert.ok(!footPass.includes('data-turn-open-diff'));
 
   const footFail = UX.buildTurnFooterHTML({ elapsedMs: 2000, toolCount: 1, hasEdits: false, gi: 10, testStatus: 'fail' });
   assert.ok(footFail.includes('테스트 실패'));

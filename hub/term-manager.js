@@ -943,6 +943,7 @@ function createTermManager(hub) {
       restoring: false,
     };
     t.vt = new HeadlessTerminal({ cols, rows, scrollback: ACTIVE_SCROLLBACK, allowProposedApi: true, windowOptions: { getWinSizeChars: true } });
+    require('./git-target').observe(t);
     t.vt.onTitleChange((s) => { t.liveTitle = s; });
     // Read-only previews display output without answering CLI terminal queries.
     const canReply = () => !t.restoring && t.exited === null && [...t.clients].every(ws => ws.readOnlyTermViewer || ws.hiddenTermViewer);

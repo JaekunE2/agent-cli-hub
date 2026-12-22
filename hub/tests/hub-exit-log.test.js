@@ -9,9 +9,10 @@ const {port,wait}=require('./side-hub-fixture.cjs');
 for(const code of [0,23])test('Windows Hub observer records exit code '+code,{skip:process.platform!=='win32'},async t=>{
   const temp=fs.realpathSync(os.tmpdir());
   const dir=fs.mkdtempSync(path.join(temp,'hub-exit-'));
-  t.after(()=>{
+  t.after(async()=>{
     assert.equal(path.dirname(fs.realpathSync(dir)),temp);
-    fs.rmSync(dir,{recursive:true,force:true,maxRetries:6});
+    // The observer can still hold its working directory just after writing the exit event.
+    await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:120});
   });
   const p=await port();
   for(const file of ['hub-supervisor.js','hub-restart-watch.js','watch-server-exit.ps1']){

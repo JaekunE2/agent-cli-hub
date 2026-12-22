@@ -38,7 +38,12 @@ test('chat reports image checks based on pixel differences without requiring a r
   assert.match(regionRequest, /sample\.png[\s\S]+빨갛게[\s\S]+33\.3[\s\S]+선택 영역 밖도 변경됨/);
   const html = chatWorkCardHTML({ id: 'test', checks: [{ count: 1 }], files: [] }, false);
   assert.match(html, /테스트 1개 통과/);
-  assert.match(html, /변경 내역/);
+  assert.match(html, /검증 내역/);
+  const work=chatWorkCardHTML({id:'1',checks:[],files:[{path:'a.js',hasDiff:true,added:4,removed:1},{path:'b.js',added:1,removed:2}]},false);
+  assert.match(work,/파일 2개 변경/);
+  assert.match(work,/추가 5줄, 삭제 3줄/);
+  assert.match(work,/data-work-file="a.js"/);
+  assert.doesNotMatch(work,/data-work-file="b.js"/);
   assert.doesNotMatch(html, /정상 확인|확인 필요|검증 미확인|data-work-review/);
   assert.equal(chatWorkOutcomeHTML({ checks: [{ failed: false }] }), '');
   assert.match(chatWorkOutcomeHTML({ checks: [{ passedNames: ['saves after tapping Save'] }] }), /테스트에서 확인된 동작[\s\S]+saves after tapping Save/);
@@ -107,6 +112,25 @@ const rows = (...items) => items.map(item => JSON.stringify(item)).join('\n') + 
 const event = (type, extra = {}) => ({ type: 'event_msg', payload: { type, ...extra } });
 const response = (type, extra) => ({ type: 'response_item', payload: { type, ...extra } });
 const answer = text => response('message', { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text }] });
+
+test('GemLatch associates successful patches with the completed answer only', async t=>{
+  const {file,index}=await fixture(t,'rollout-work-gem.jsonl');
+  const item={id:'edit',type:'McpToolCall',server:'GemLatch',tool:'safe_patch',status:'completed',
+    arguments:{edits:[{path:'src/한글.js'}]},result:{isError:false,content:[{text:'[SNAPSHOT] 1\n--- a/src/한글.js\n+++ b/src/한글.js\n@@ -1 +1,2 @@\n-old\n+new\n+two'}]}};
+  await fs.writeFile(file,rows(event('task_started',{turn_id:'a'}),
+    event('item_completed',{item:{...item,id:'bad',status:'failed'}}),
+    event('item_completed',{item:{...item,id:'other',arguments:{edits:[{path:'other'}]}}}),
+    ...Array.from({length:5},(_,id)=>event('item_completed',{item:{...item,id:'edit'+id}})),
+    answer('Saved'),event('task_complete',{turn_id:'a'})));
+  await index.updateFile(file);
+  const doc=index.get('rollout-work-gem');
+  const [entry]=doc.msgs.at(-1).workResult.files;
+  assert.equal(entry.path,'src/한글.js');
+  assert.deepEqual(entry.stats,{added:10,removed:5});
+  assert.equal(entry.refs.length,4);
+  assert.equal((await chatWorkDiff(doc,entry)).partial,true);
+  assert.doesNotMatch(JSON.stringify(entry),/SNAPSHOT|\+new/);
+});
 
 test('Codex reports only completed results and reads exact patches lazily', async t => {
   const { file, index } = await fixture(t, 'rollout-work-fixture.jsonl');

@@ -7,8 +7,55 @@ const chatQueueLabels = {
   uncertain: '전달 여부 확인 필요',
 };
 
+// Serialize submissions, not the agent's replies. Never borrow the current draft.
+const chatOutboxes = new Map();
+function stageChatSend(key, job, retry) {
+  const list = chatOutboxes.get(key) || [];
+  chatOutboxes.set(key, list);
+  if (retry) list.unshift(job);
+  else list.push(job);
+  if (list[0] !== job) {
+    job.entry.waiting = true;
+    job.ready = new Promise(resolve => { job.release = resolve; });
+  }
+  if (job.host) {
+    const hints = job.host._liveChatHints ||= [];
+    const firstWaiting = retry ? hints.findIndex(item => item.waiting) : -1;
+    if (firstWaiting >= 0) hints.splice(firstWaiting, 0, job.entry);
+    else hints.push(job.entry);
+    paintChatPending(job.host);
+  }
+}
+function advanceChatSend(key, done) {
+  const list = chatOutboxes.get(key);
+  if (!list) return;
+  if (done && list[0] === done) list.shift();
+  if (!list.length) return chatOutboxes.delete(key);
+  if (chatSendRecovery.has(key)) {
+    list[0].entry.held = true;
+    paintChatPending(list[0].host);
+    return;
+  }
+  const next = list[0];
+  if (next.release) {
+    next.entry.waiting = next.entry.held = false;
+    paintChatPending(next.host);
+    next.release();
+    delete next.release;
+  }
+}
+function attachChatOutbox(key, host) {
+  if (!host) return;
+  for (const job of chatOutboxes.get(key) || []) {
+    job.host = host;
+    const hints = host._liveChatHints ||= [];
+    if (!hints.includes(job.entry)) hints.push(job.entry);
+  }
+  if (chatOutboxes.has(key)) paintChatPending(host);
+}
+
 let chatQueuePanelId = 0;
-function mountChatQueue(root) {
+function mountChatQueue(root, chatHost) {
   const endpoint = '/api/term/chat-queue';
   const id = `chat-queue-${++chatQueuePanelId}`;
   root.innerHTML = `<section id="${id}" class="chat-queue-panel" aria-label="메시지 전송 대기열" hidden>
@@ -74,6 +121,7 @@ function mountChatQueue(root) {
     if (!termId || changing || (!action && reading)) return;
     const request = ++revision;
     const currentTerm = termId;
+    const queued = chatHost?._liveChatHints?.filter(item => item.queueId && item.termId === termId) || [];
     const current = () => root.isConnected && request === revision && currentTerm === termId;
     reading = true;
     changing = Boolean(action);
@@ -84,6 +132,19 @@ function mountChatQueue(root) {
         ? await api(endpoint, { requireOk: true, method: 'POST', body: { termId, id: row.dataset.queueId, expectedState: row.dataset.state, action } })
         : await api(`${endpoint}?term=${encodeURIComponent(termId)}`, { requireOk: true });
       if (current()) {
+        for (const hint of queued) {
+          const item = response.items.find(x => x.id === hint.queueId);
+          if (item) {
+            hint.queueLabel = chatQueueLabels[item.state];
+          } else if (response.receipt?.id === hint.queueId && response.receipt.state === 'confirmed') {
+            delete hint.queueId;
+            delete hint.queueLabel;
+            hint.until = Date.now() + 30000;
+          } else {
+            removePendingChatMessage(chatHost, hint);
+          }
+        }
+        if (queued.length) chatHost._triggerPoll?.();
         render(response);
         if (action) window.hubSakuga?.reveal?.(list,'[data-queue-id]');
       }
@@ -148,7 +209,7 @@ function mountChatQueue(root) {
     const count = term?.queuedChatCount || 0;
     const next = `${state}:${count}`;
     if (summary !== next) { summary = next; label(count); lastRead = 0; }
-    if (!panel.hidden && Date.now() - lastRead >= 2500) void load();
+    if ((!panel.hidden || chatHost?._liveChatHints?.some(item => item.queueId)) && Date.now() - lastRead >= 2500) void load();
   };
 }
 

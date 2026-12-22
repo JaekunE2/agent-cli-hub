@@ -21,12 +21,14 @@ function viewSchedules() {
   const runKeys = new Map();
 
   const tick = () => {
+    if (document.hidden) return;
     for (const time of list.querySelectorAll('time[datetime]')) {
       const seconds = Math.max(0, Math.ceil((Date.parse(time.dateTime) - Date.now()) / 1000));
       const days = Math.floor(seconds / 86400);
       const units = [Math.floor((seconds % 86400) / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
       const hms = units.map(value => String(value).padStart(2, '0')).join(':');
-      time.nextElementSibling.textContent = days > 0 ? `${days}일 ${hms} 남음` : `${hms} 남음`;
+      const label = days > 0 ? `${days}일 ${hms} 남음` : `${hms} 남음`;
+      if (time.nextElementSibling.textContent !== label) time.nextElementSibling.textContent = label;
     }
   };
   const render = () => {
@@ -55,14 +57,22 @@ function viewSchedules() {
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
     </div>` : '';
     const closed = new Set([...list.querySelectorAll('[data-flow]:not([open])')].map(x=>x.dataset.flow));
-    list.innerHTML = toolbar + scheduleRows(filtered, capabilities, local, busy, state.projects, items.length > 0, apps, items);
+    const html = toolbar + scheduleRows(filtered, capabilities, local, busy, state.projects, items.length > 0, apps, items);
+    if (list._html === html) return;
+    const previousSearch = list.querySelector('[data-sch-search]');
+    list.innerHTML = html;
+    list._html = html;
+    if (previousSearch && prevSearch !== null) list.querySelector('[data-sch-search]')?.replaceWith(previousSearch);
     for (const group of list.querySelectorAll('[data-flow]')) {
       if (closed.has(group.dataset.flow)) group.open = false;
       if (focused?.parentElement?.dataset.flow === group.dataset.flow) group.querySelector('summary').focus({preventScroll:true});
     }
     const searchEl = $('[data-sch-search]', list);
     if (searchEl) {
-      searchEl.oninput = (ev) => { filterQuery = ev.target.value; render(); };
+      searchEl.oninput = (ev) => {
+        if (!ev.isComposing) { filterQuery = ev.target.value; render(); }
+      };
+      searchEl.oncompositionend = () => { filterQuery = searchEl.value; render(); };
       if (prevSearch !== null) { searchEl.focus({ preventScroll: true }); searchEl.setSelectionRange(prevSearch, prevSearch); }
     }
     if (focused?.matches('[data-sch-filt]')) {
@@ -87,10 +97,11 @@ function viewSchedules() {
         try {
           const result = await scheduleRequest();
           if (stopped) break;
+          if (!Array.isArray(result?.items)) throw Error('스케줄 응답을 확인할 수 없습니다.');
           items = result.items;
-          capabilities = result.capabilities.cli;
-          activateOnSave = result.capabilities.activateOnSave === true;
-          apps = result.capabilities.apps || [];
+          capabilities = result.capabilities?.cli || [];
+          activateOnSave = result.capabilities?.activateOnSave === true;
+          apps = result.capabilities?.apps || [];
           create.disabled = !local || !(capabilities.length || apps.length) || Boolean(busy);
           notice.textContent = !local ? '원격 접속에서는 스케줄과 이력을 볼 수 있습니다.'
             : capabilities.some(cli => cli.available) || apps.length ? '' : '스케줄 실행기를 사용할 수 없습니다.';
@@ -104,7 +115,15 @@ function viewSchedules() {
           error.textContent = '';
           await history?.load();
         } catch (cause) {
-          if (!stopped) error.textContent = cause.message;
+          if (!stopped) {
+            error.textContent = items.length ? '이전 목록을 표시 중입니다. ' : '';
+            error.append(cause.message+' ');
+            const retry = document.createElement('button');
+            retry.className = 'btn-sm';
+            retry.textContent = '다시 불러오기';
+            retry.onclick = () => { retry.disabled = true; void refresh(); };
+            error.append(retry);
+          }
         }
       }
     })().finally(() => { refreshTask = null; });

@@ -26,6 +26,15 @@ function forge(remote, fetcher=fetch, env=process.env, cli) {
       ...(body && {method:'POST',body:JSON.stringify(body)}),
     });
     if (!res.ok) throw Object.assign(Error('저장소 API 오류 HTTP '+res.status),{httpStatus:res.status});
+    if (page?.trace && !body && lab && /^\/jobs\/\d+\/trace$/.test(path)) {
+      let tail=Buffer.alloc(0), size=0;
+      for await (const bytes of res.body) {
+        size+=bytes.length;
+        if (size>8*1024*1024) throw Error('로그가 너무 큽니다. GitLab에서 확인하세요.');
+        tail=Buffer.concat([tail,bytes]).subarray(-16384);
+      }
+      return tail.toString('utf8');
+    }
     if (page) {
       const next=lab && res.headers?.get?.('x-next-page');
       const link=res.headers?.get?.('link');

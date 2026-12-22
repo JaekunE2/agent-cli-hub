@@ -639,24 +639,28 @@
     } catch (e) { toast(e.message, 5000, 'danger'); }
   }
 
+  function showAppSetup(body) {
+    body.insertAdjacentHTML('beforeend', `<div class="h-empty-card apps-first">
+      <b>추가로 설치한 앱이 없습니다.</b>
+      <div><button type="button" class="primary" id="btnEmptyStore">스토어에서 찾기</button>
+        <span class="ums">등록된 카탈로그에서 앱을 골라 설치하세요.</span></div>
+      <div><button type="button" id="btnEmptyAdd">${ICO.plus} 직접 만들기</button>
+        <span class="ums">작업 폴더와 실행할 명령을 준비하세요.</span></div>
+    </div>`);
+    addDeviceButton(body);
+    $('#btnAppStore').hidden = true;
+    const add = $('#btnNewApp');
+    if (add) add.hidden = true;
+    $('#btnEmptyStore').onclick = () => $('#btnAppStore').click();
+    $('#btnEmptyAdd').onclick = () => showAppFormModal();
+  }
+
   async function renderAppBody(app) {
     const body = $('#appsBody');
     if (!body) return;
     if (!app) {
-      body.innerHTML = `<div class="h-empty-card apps-first">
-        <b>등록된 앱이 없습니다.</b>
-        <div><button type="button" class="primary" id="btnEmptyStore">스토어에서 찾기</button>
-          <span class="ums">등록된 카탈로그에서 앱을 골라 설치하세요.</span></div>
-        <div><button type="button" id="btnEmptyAdd">${ICO.plus} 직접 만들기</button>
-          <span class="ums">작업 폴더와 실행할 명령을 준비하세요.</span></div>
-      </div>`;
-      addDeviceButton(body);
-      $('#btnAppStore').hidden = true;
-      const add = $('#btnNewApp');
-      if (add) add.hidden = true;
-      $('#btnEmptyStore').onclick = () => $('#btnAppStore').click();
-      $('#btnEmptyAdd').onclick = () => showAppFormModal();
-      return;
+      body.replaceChildren();
+      return showAppSetup(body);
     }
 
     const needsAgent = app.actions?.some((action) => action.kind === 'agent') && !app.linkedSession?.actionTermId;
@@ -1094,7 +1098,33 @@
         </div>
       </article>`;
     }).join('')}</div>`;
-    addDeviceButton(body);
+    if (apps.length > 4) {
+      const bar = document.createElement('div');
+      bar.className = 'hub-app-filter';
+      bar.innerHTML = `${ICO.search}<input type="search" placeholder="이름 · 설명으로 앱 찾기" aria-label="앱 검색"><span class="ums" role="status"></span>`;
+      body.prepend(bar);
+      const field = bar.querySelector('input');
+      const cards = [...body.querySelectorAll('.app-tile')];
+      const labels = cards.map((card,i)=>(apps[i].name+' '+card.textContent).toLowerCase());
+      const filter = () => {
+        const words = field.value.trim().toLowerCase().split(/\s+/);
+        let count = 0;
+        cards.forEach((card,i) => {
+          card.hidden = !words.every(w=>labels[i].includes(w));
+          if (!card.hidden) count++;
+        });
+        bar.querySelector('[role=status]').textContent = count ? count+'개' : '결과 없음';
+      };
+      field.oninput = filter;
+      field.onkeydown = e => {
+        if (e.isComposing) return;
+        if (e.key==='Escape' && field.value) { e.preventDefault(); e.stopPropagation(); field.value=''; filter(); }
+        if (e.key==='Enter') body.querySelector('.app-tile:not([hidden]) [data-app-open]')?.focus();
+      };
+      filter();
+    }
+    if (installed.length) addDeviceButton(body);
+    else showAppSetup(body);
     body.querySelectorAll('[data-app-open]').forEach((button) => {
       button.onclick = () => {
         const app = apps[Number(button.dataset.appOpen)];
@@ -1439,7 +1469,11 @@
 
     try { await fetchApps(); }
     catch (error) {
-      if (isCurrent()) body.textContent = `앱 목록을 불러오지 못했습니다. ${error.message}`;
+      if (isCurrent()) {
+        body.innerHTML = '<div class="h-empty-card"><p role="alert"></p><button type="button">다시 불러오기</button></div>';
+        $('p',body).textContent = '앱 목록을 불러오지 못했습니다. '+error.message;
+        $('button',body).onclick = () => viewApps(appId);
+      }
       return;
     }
     if (!isCurrent()) return;
@@ -1460,19 +1494,24 @@
     }
     await renderAppBody(app);
     if (isCurrent() && app.status === 'running') {
+      let polling = false;
       pollTimer = setInterval(async () => {
         if (state.sel?.kind !== 'apps') return stopPoll();
-        try { await fetchApps(); } catch { return; }
-        if (!isCurrent()) return;
-        const cur = currentApp();
-        const stillRunning = cur?.status === 'running';
-        if (!stillRunning) stopPoll();
-        showCompletedReport(cur);
-        if (stillRunning && activeTab === 'runs') {
-          const tabBox = $('#appTabContent');
-          if (tabBox) { await renderRunsTab(cur, tabBox); return; }
-        }
-        if (!stillRunning) renderAppBody(cur);
+        if (polling || document.hidden) return;
+        polling = true;
+        try {
+          try { await fetchApps(); } catch { return; }
+          if (!isCurrent()) return;
+          const cur = currentApp();
+          const stillRunning = cur?.status === 'running';
+          if (!stillRunning) stopPoll();
+          showCompletedReport(cur);
+          if (stillRunning && activeTab === 'runs') {
+            const tabBox = $('#appTabContent');
+            if (tabBox) { await renderRunsTab(cur, tabBox); return; }
+          }
+          if (!stillRunning) await renderAppBody(cur);
+        } finally { polling = false; }
       }, 2500);
     }
   };

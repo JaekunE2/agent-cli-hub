@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 async function runGit(cwd, args) {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
+    env: {...process.env, GIT_OPTIONAL_LOCKS:'0'},
     timeout: 5000,
     maxBuffer: 2 * 1024 * 1024,
     windowsHide: true,
@@ -30,13 +31,15 @@ function buildMermaidGitGraph(commits) {
   return lines.join('\n');
 }
 
-async function inspectGit(cwd, { file = '', staged = false, untracked = false, includePushTarget = false } = {}) {
+async function inspectGit(cwd, { file = '', staged = false, untracked = false, includePushTarget = false, summary = false, changesOnly = false } = {}) {
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, error: '작업 폴더를 찾을 수 없습니다.' };
   if (!require('./non-git-turn-snapshot').isGitWorkspace(cwd))
     return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
-  let topLevel = '';
+  let topLevel = '', head = '';
   try {
-    topLevel = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
+    const args = ['rev-parse','--show-toplevel'];
+    if (changesOnly && !summary) args.push('--revs-only','HEAD');
+    [topLevel,head] = (await runGit(cwd,args)).trimEnd().split(/\r?\n/);
   } catch {
     return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
   }
@@ -60,17 +63,24 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
     return { ok: true, file: cleanRel, staged: Boolean(staged), version, diff: diff || '(변경 내용 없음)' };
   }
 
-  const [statusRaw, worktreeRaw, pushRaw, logRaw] = await Promise.all([
-    runGit(topLevel, ['status', '--porcelain=v1', '-b']).catch(() => ''),
-    runGit(topLevel, ['worktree', 'list', '--porcelain']).catch(() => ''),
+  const [statusRaw, worktreeRaw, pushRaw, origin, logRaw] = await Promise.all([
+    runGit(topLevel, ['status', '--porcelain=v1', '-b', '-z', '--untracked-files=normal']),
+    summary || changesOnly ? '' : runGit(topLevel, ['worktree', 'list', '--porcelain']).catch(() => ''),
     includePushTarget ? runGit(topLevel, ['for-each-ref','--points-at=HEAD','--format=%(if)%(HEAD)%(then)%(push:short)%(end)','refs/heads']).catch(()=>'') : '',
-    runGit(topLevel, ['log', '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s', '-n', '20']).catch(() => ''),
+    includePushTarget ? runGit(topLevel, ['config','--get','remote.origin.url'])
+      .then(raw => {
+        const { lab, base } = require('./forge').forge(raw.trim());
+        return { lab, base };
+      }).catch(() => null) : null,
+    summary || changesOnly ? '' : runGit(topLevel, ['log', '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s', '-n', '20']).catch(() => ''),
   ]);
 
   let branch = '', upstream = '', ahead = 0, behind = 0;
   const stagedFiles = [], unstagedFiles = [], untrackedFiles = [];
 
-  for (const line of statusRaw.split(/\r?\n/)) {
+  const records = statusRaw.split('\0');
+  for (let i=0; i<records.length; i++) {
+    const line = records[i];
     if (!line) continue;
     if (line.startsWith('## ')) {
       const hdr = line.slice(3);
@@ -85,7 +95,8 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
       }
       continue;
     }
-    const x = line[0], y = line[1], p = line.slice(3).trim();
+    const x = line[0], y = line[1], p = line.slice(3);
+    if (/[RC]/.test(x+y)) i++; // -z emits destination, then original name.
     if (x === '?' && y === '?') {
       untrackedFiles.push({ status: '?', path: p });
       continue;
@@ -107,7 +118,7 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
   }
   if (curWt) worktrees.push(curWt);
 
-  const commits = [];
+  const commits = head ? [{hash:head,short:head.slice(0,7)}] : [];
   for (const line of logRaw.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const [hash, short, parents, refsRaw, author, ts, subject] = line.split('\x1f');
@@ -127,7 +138,7 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
     root: topLevel,
     branch,
     upstream,
-    ...(includePushTarget ? { pushTarget: upstream ? pushRaw.trim() : '' } : {}),
+    ...(includePushTarget ? { origin, pushTarget: upstream ? pushRaw.trim() : '' } : {}),
     ahead,
     behind,
     worktrees,

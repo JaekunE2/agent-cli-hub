@@ -2,6 +2,7 @@
 // ---------- views ----------
 function stopView() {
   for (const feed of document.querySelectorAll('#view, #view .chat-scroll')) feed._saveChatPosition?.();
+  $('#searchBody')?._abortSearch?.();
   stopSchedulesView();
   if (typeof stopStructuredChatView === 'function') stopStructuredChatView();
   window.ACH_DOCK?.closeWindowTerminal();
@@ -10,7 +11,7 @@ function stopView() {
   clearTimeout(viewTimer);
   if (xws) { xws.close(); xws = null; }
   if (xterm) { xterm.dispose(); xterm = null; }
-  for (const m of minis) { m.ws.close(); m.term.dispose(); }
+  for (const m of [...minis]) unmountMini(m);
   if (miniObserver) { miniObserver.disconnect(); miniObserver = null; }
   minis = [];
   for (const fr of document.querySelectorAll('#view iframe')) {
@@ -321,8 +322,9 @@ function viewSearch() {
   const gen = viewGen;
   const S = state.search;
   setBar(`<h2 style="flex:none">${ICO.search} 전체 검색</h2><input id="sq" class="btn-sm search-query" aria-label="전체 대화 검색어" type="search" value="${esc(S.q)}" placeholder="검색어 (공백 = AND)"><button class="primary btn-sm" id="sGo">검색</button>`);
-  const advanced = Number(!!S.cwd) + Number(!!S.auto) + Number(!!S.code) + Number(!!S.regex) + Number(!!S.days);
+  const advanced = Number(!!S.cwd) + Number(!!S.auto) + Number(!!S.code) + Number(!!S.regex) + Number(!!S.days) + Number(S.role !== 'all') + Number(!S.screens);
   const filterBar = `<div class="subtoolbar search-tools">
+    <details class="search-extra" ${S.details ? 'open' : ''}><summary>검색 조건 <span>${advanced || ''}</span></summary>
     <div class="filters">
       <select id="sRole" class="btn-sm" aria-label="화자 필터"><option value="all">전체</option><option value="user">내 입력</option><option value="assistant">에이전트 답변·명령</option></select>
       <select id="sDays" class="btn-sm" aria-label="기간 필터"><option value="">기간 전체</option><option value="1">24시간</option><option value="7">최근 7일</option><option value="30">최근 30일</option></select>
@@ -330,17 +332,16 @@ function viewSearch() {
       <label><input type="checkbox" id="sRegex" ${S.regex ? 'checked' : ''}> 정규식</label>
       <label><input type="checkbox" id="sScreens" ${S.screens ? 'checked' : ''}> 열린 창 화면</label>
     </div>
-    <details class="search-extra" ${S.details ? 'open' : ''}><summary>상세 조건 <span>${advanced || ''}</span></summary>
       <div class="filters">
         <input id="sCwd" class="btn-sm" aria-label="폴더 포함" placeholder="폴더 포함 (예: myproject)" value="${esc(S.cwd)}">
         <label title="에이전트 SDK에서 자동 실행한 대화 포함"><input type="checkbox" id="sAuto" ${S.auto ? 'checked' : ''}> 자동 실행</label>
       </div>
-    </details>
     <div class="search-scope">
       <span id="searchScope"></span>
-      <button type="button" class="ghost btn-sm" id="resetSearch">필터 해제</button>
-      <button type="button" class="btn-sm" id="searchContext" ${S.q ? '' : 'hidden'} aria-pressed="${!!S.context}">문맥 더 보기</button>
     </div>
+    </details>
+      <button type="button" class="btn-sm" id="searchContext" ${S.q ? '' : 'hidden'} aria-pressed="${!!S.context}">문맥 더 보기</button>
+    <button type="button" class="ghost btn-sm" id="resetSearch">필터 해제</button>
   </div>`;
   $('#view').innerHTML = `${filterBar}<div id="searchBody" class="results">${S.q ? '검색 중…' : '<div class="empty" style="padding:12px 0">검색 예시 · 빌드 오류</div>'}</div>`;
   $('#sRole').value = S.role;
@@ -387,11 +388,14 @@ function viewSearch() {
   if (S.code) params.set('code', '1');
   if (S.regex) params.set('regex', '1');
   if (S.days && Number(S.days) > 0) params.set('since', String(Date.now() - Number(S.days) * 86400_000));
-  const back = state.sel.restoreScroll && S.lastQuery === String(params) && S.result;
-  (back ? Promise.resolve(back) : api('/api/search?' + params, { requireOk: true })).then((d) => {
+  const queryKey = JSON.stringify([S.q,S.role,S.cwd,S.auto,S.screens,S.code,S.regex,S.days]);
+  const back = state.sel.restoreScroll && S.lastQuery === queryKey && S.result;
+  const controller = new AbortController();
+  $('#searchBody')._abortSearch = () => controller.abort();
+  (back ? Promise.resolve(back) : api('/api/search?' + params, { requireOk:true, signal:controller.signal })).then((d) => {
     if (gen !== viewGen) return;
     S.sessions = d.sessions;
-    S.lastQuery = String(params);
+    S.lastQuery = queryKey;
     S.result = d;
     const terms = termsOf(S.q);
     const nHits = d.sessions.reduce((a, r) => a + r.total, 0);
@@ -460,7 +464,7 @@ function viewSearch() {
             next.set('session', r.sessionId);
             next.set('after', String(after));
             next.set('screens', '0');
-            const page = await api('/api/search?' + next, {requireOk:true});
+            const page = await api('/api/search?' + next, {requireOk:true,signal:controller.signal});
             if (gen !== viewGen || !btn.isConnected) return;
             const entry = page.sessions.find(row => row.sessionId === r.sessionId);
             const fresh = entry?.hits.filter(x => x.i > after);
@@ -475,6 +479,7 @@ function viewSearch() {
               btn.textContent = `일치 항목 더 보기 · ${left}건 남음`;
             } else btn.remove();
           } catch (error) {
+            if (gen !== viewGen || controller.signal.aborted) return;
             btn.disabled = false;
             toast(error.message, 4500, 'danger');
           }
@@ -687,6 +692,21 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
         run: () => openFile ? openFile(file, undefined, cwd) : openFileSearchActions(cwd, file),
       })));
       return out;
+    }
+
+    if (/^(?:검증|동작 검증|verify)$/i.test(q)) {
+      const sid = ['structured','gemini'].includes(state.sel?.kind) ? state.sel.id : currentSessionId();
+      if (sid) pushGrp('현재 대화', [{icon:ICO.check, title:'저장된 검증 보기', run:()=>openSessionVerification(sid)}]);
+    }
+    if (cwd && ['term', 'recent', 'projects'].includes(state.sel?.kind) && state.sel.id &&
+        /^(?:git(?:hub|lab)?|깃(?:허브|랩)?|변경 검토|브랜치|커밋|푸시|pr|mr|ci|그래프)$/i.test(q)) {
+      pushGrp('현재 작업 폴더', [{
+        icon: ICO.branch, title: 'Git 변경 검토 · PR/MR · CI', sub: cwd,
+        run: () => window.openSessionGit(cwd),
+      }]);
+    }
+    if (cwd && /^(?:체크포인트|작업 폴더 백업|백업)$/i.test(q)) {
+      pushGrp('현재 작업 폴더', [{icon:ICO.folder, title:'작업 폴더 백업', sub:cwd, run:()=>openSessionWorkspaceTool(cwd)}]);
     }
 
     if (typeof attentionItems === 'function') {
@@ -1208,6 +1228,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(별도 브랜치 · 파일 충돌 방지)</span></label>
+      <span id="nWorktreeTip" role="status" class="ums" hidden></span>
       ${groupName ? '' : '<label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nAdmin"> 관리자 권한으로 실행 (Windows UAC · 외부 콘솔 창)</label>'}
     </div>
     <div id="nRes" hidden style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
@@ -1271,6 +1292,23 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const accountChoices = new Map();
   let accountSequence = 0;
   let accountKind = '', localCtl, launching = false;
+  let suggestionPath, suggestionTimer;
+  const suggestWorktree = (cwd,checked) => {
+    const tip=$('#nWorktreeTip',d);
+    if (suggestionPath===cwd) return;
+    suggestionPath=cwd;
+    clearTimeout(suggestionTimer);
+    tip.hidden=true;
+    if (!cwd || checked) return;
+    suggestionTimer=setTimeout(async()=>{
+      try {
+        const result=await api('/api/git/workspace?cwd='+encodeURIComponent(cwd),{requireOk:true});
+        if (!d.isConnected || suggestionPath!==cwd || !result.count) return;
+        tip.textContent='이 작업 폴더를 '+result.count+'개 세션이 사용 중입니다. 파일과 스테이징을 분리하려면 격리 시작을 선택하세요. 미커밋 변경은 복사되지 않습니다.';
+        tip.hidden=false;
+      } catch {}
+    },350);
+  };
   const explain = () => {
     const k = kindOf(), structured = $('#nStructured',d)?.checked;
     const me = supportsME(k) && nMeCtl?.getValues();
@@ -1278,6 +1316,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const cwd = (remote ? remoteCwdIn : $('#nCwd',d)).value.trim();
     const admin = $('#nAdmin',d)?.checked;
     const worktree = $('#nWorktree',d)?.checked;
+    suggestWorktree(remote || admin || worktree || $('#nWorktree',d).closest('label').hidden ? '' : cwd, worktree);
     const automatic = $('#nSkip',d).checked;
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
     const selected = $('input[name=k]:checked',d)?.closest('label');
@@ -1921,6 +1960,11 @@ function bindPreferenceGroups(view, focus) {
   };
   input.oninput();
   input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing && input.value.trim()) {
+      const first = [...view.querySelectorAll('.settings-group :is(button,input,select,textarea),.settings-link')]
+        .find(el => !el.disabled && el.getClientRects().length);
+      if (first) { e.preventDefault(); first.focus(); }
+    }
     if (e.key === 'Escape' && input.value && !e.isComposing) {
       e.preventDefault(); e.stopPropagation(); input.value=''; input.oninput();
     }
@@ -4631,7 +4675,12 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   else void refreshRecent();
   if (open === 'projects' || open.startsWith('research:')) await refreshProjects();
   else void refreshProjects();
-  setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) void loadCalendar(); }), 60000);
+  setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) {
+    const gen = viewGen;
+    void loadCalendar().then(() => {
+      if (gen === viewGen && state.sel.kind === 'calendar' && !document.querySelector('.drw-backdrop,dialog[open]')) paintCalendar();
+    });
+  } }), 60000);
   booted = true;
   bootedAt = Date.now();
   window.HUB_OPS?.syncInboxBadge?.();
@@ -4746,7 +4795,6 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     else select({ kind: 'home' });
   }
   if (state.sel.kind === 'home') {
-    void loadCalendar();
     void refreshUsage();
     void refreshGpu();
   } else if (state.sel.kind === 'usage') {
@@ -4806,7 +4854,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   state.chatEventsOnline = () => state.transcriptEvents && eventsOnline();
   const pollOverview = async () => {
     try {
-      if (!eventsOnline() && (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
+      if ((!eventsOnline() || state.hubDown) && (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
     } finally {
       const active = !document.hidden && state.terms.some(t => termStateOf(t) === 'busy');
       setTimeout(pollOverview, active ? 2000 : 4000);

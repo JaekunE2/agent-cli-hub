@@ -1,6 +1,368 @@
 // Context-aware interactive UX cues & micro-feedback (Items #1-#18)
 'use strict';
 
+async function openSessionWorkspaceTool(cwd, tool='backups') {
+  const owner = state.sel?.kind==='term' ? state.terms.find(t=>String(t.id)===String(state.sel.id)) : null;
+  let activeCwd=cwd, revision=0;
+  if (owner && owner.exited===null && !owner.remoteRun) {
+    try {
+      const params=new URLSearchParams({term:owner.id,startedAt:owner.startedAt});
+      const target=await api('/api/git/target?'+params,{requireOk:true});
+      if (!target.cwd || !Number.isInteger(target.revision)) throw Error('작업 폴더를 확인할 수 없습니다.');
+      activeCwd=target.cwd;
+      revision=target.revision;
+    } catch (err) { return toast(err.message); }
+  }
+  if (tool==='review') return openCrossReviewDrawer();
+  const drawer=openDrawer({title:'작업 폴더 백업',width:680,focus:true,
+    bodyHTML:'<div class="pg-wrap" data-session-backups></div>'});
+  const host=drawer.querySelector('[data-session-backups]');
+  let expectedRoot;
+  const bodyBase=()=>({cwd:activeCwd, ...(owner ? {
+    ownerTerm:String(owner.id),ownerStarted:owner.startedAt,targetRevision:revision,
+    expectedRoot,sharedConfirmed:!!host.querySelector('[data-confirm-shared]')?.checked
+  } : {})});
+  async function render() {
+    if (!host.isConnected) return;
+    host.innerHTML='<div role="status">백업을 불러오는 중…</div>';
+    const query=new URLSearchParams({cwd:activeCwd,view:'checkpoints'});
+    if (owner) query.set('ownerTerm',owner.id);
+    try {
+      const r=await api('/api/git/review?'+query,{requireOk:true});
+      if (!host.isConnected) return;
+      expectedRoot=r.root;
+      const checkpointDraft=(r.branch || '').slice(0,120);
+      const recovery = '같은 폴더를 쓰는 모든 세션의 파일 변경이 포함됩니다. Git이 무시하는 새 파일은 제외됩니다.';
+      const checkpoints = r.checkpoints || [];
+      const checkpointsHtml = `<div class="pg-card">
+        <div class="pg-top">
+          <h3 tabindex="-1">저장된 백업 (${checkpoints.length}개)</h3>
+          <div class="row" style="gap:6px;flex:1;justify-content:flex-end">
+            <input type="text" class="btn-sm" data-gr-ckpt-label maxlength="120" aria-label="체크포인트 메모" value="${esc(checkpointDraft)}" placeholder="체크포인트 메모 (선택)">
+            <button type="button" class="primary btn-sm" data-gr-save-ckpt>지금 저장</button>
+          </div>
+        </div>
+        <div class="ums" style="margin:0"><code style="overflow-wrap:anywhere">${esc(r.root)}</code><br>${esc(recovery)} 복원 전에 현재 상태를 자동 백업합니다.</div>
+        <div class="pg-ckpt-list">
+          ${checkpoints.length ? checkpoints.map((c) => `<div class="pg-ckpt-row">
+            <div class="pg-ckpt-main">
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                ${sourceBadge(c.source)}
+                <strong class="pg-ckpt-lbl">${esc(c.label)}</strong>
+              </div>
+              <div class="ums">${esc(fmtCkTime(c.createdAt))} · ${esc(c.branch || 'HEAD')} · 변경 ${Number(c.dirtyCount || 0)}건${c.termId ? ` · t:${esc(c.termId)}` : ''}${c.sessionId && Number.isInteger(c.msgIndex) ? ` · 대화 #${c.msgIndex + 1}` : ''}</div>
+            </div>
+            <button type="button" class="btn-sm" data-gr-restore="${esc(c.id)}">복원…</button>
+          </div>`).join('') : '<div class="ums">저장된 백업이 아직 없습니다. 채팅 전송 시 자동 생성되거나 위 버튼으로 직접 저장할 수 있습니다.</div>'}
+        </div>
+      </div>`;
+      host.innerHTML=(owner && r.shared ? `<label class="row"><input type="checkbox" data-confirm-shared>다른 세션 ${Number(r.shared)}개와 공유하는 폴더입니다. 백업 및 복원 허용</label>` : '') + checkpointsHtml;
+      host.onclick=async e=>{
+        const btn=e.target.closest('button');
+        if (!btn || btn.disabled) return;
+        if (owner && r.shared && !bodyBase().sharedConfirmed) return toast('공유 폴더를 먼저 확인하세요.');
+        if (btn.hasAttribute('data-gr-restore')) {
+          const ckpt=checkpoints.find(c=>c.id===btn.dataset.grRestore);
+          if (ckpt) openSplitRestoreDrawer(ckpt);
+          return;
+        }
+        if (!btn.hasAttribute('data-gr-save-ckpt')) return;
+        const label=host.querySelector('[data-gr-ckpt-label]').value.trim() || '수동 백업';
+        btn.disabled=true;
+        btn.textContent='저장 중…';
+        try {
+          await api('/api/git/checkpoint',{method:'POST',body:{...bodyBase(),label,source:'manual'},requireOk:true});
+          toast('작업 폴더 백업 완료');
+          await render();
+        } catch (err) { toast(err.message); }
+        finally { btn.disabled=false; btn.textContent='지금 저장'; }
+      };
+    } catch (err) { host.textContent=err.message || '백업을 불러오지 못했습니다.'; }
+  }
+  function fmtCkTime(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch { return ''; }
+  }
+
+  function sourceBadge(src) {
+    if (src === 'turn') return '<span class="badge c">채팅 전 자동 저장</span>';
+    if (src === 'backup') return '<span class="badge warn">자동 백업</span>';
+    if (src === 'card-reply') return '<span class="badge c">카드 답변</span>';
+    return '<span class="badge">수동 저장</span>';
+  }
+
+  const openSplitRestoreDrawer = (ckpt) => {
+    const hasConv = !!(ckpt.sessionId && Number.isInteger(ckpt.msgIndex));
+    const d = openDrawer({
+      title: '체크포인트 복원',
+      focus: true,
+      bodyHTML: `<div style="display:flex;flex-direction:column;gap:10px">
+        <div><strong>${esc(ckpt.label || '체크포인트')}</strong></div>
+        <div class="ums">${esc(fmtCkTime(ckpt.createdAt))} · ${esc(ckpt.branch || 'HEAD')} · 변경 ${Number(ckpt.dirtyCount || 0)}건${hasConv ? ` · 대화 #${ckpt.msgIndex + 1}` : ' · 연결된 대화 시점 없음'}</div>
+        <code style="overflow-wrap:anywhere">${esc(expectedRoot)}</code>
+        <p class="ums">코드를 복원하면 이 폴더를 쓰는 모든 세션의 파일이 바뀝니다. 복원 전에 현재 파일을 자동 백업합니다.${hasConv ? ' 대화는 원본을 유지하고 새 분기로 엽니다.' : ''}</p>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <button type="button" class="btn-sm primary" data-sr-mode="code">${hasConv?'파일만 복원':'작업 폴더 파일 복원'}</button>
+          ${hasConv ? `<button type="button" class="btn-sm" data-sr-mode="conv">이 시점에서 대화 분기</button>
+          <button type="button" class="btn-sm" data-sr-mode="both">파일 복원 및 대화 분기</button>` : ''}
+        </div>
+        <div data-sr-status role="status"></div>
+      </div>`,
+    });
+    const st = $('[data-sr-status]', d);
+    d.onclick = async (ev) => {
+      const btn = ev.target.closest('[data-sr-mode]');
+      if (!btn || btn.disabled) return;
+      const mode = btn.dataset.srMode;
+      d.querySelectorAll('[data-sr-mode]').forEach((b) => { b.disabled = true; });
+      st.textContent = '복원 중…';
+      try {
+        if (mode === 'code' || mode === 'both') {
+          const res = await api('/api/git/checkpoint/restore', { method: 'POST', body: { ...bodyBase(), checkpointId: ckpt.id }, requireOk: true });
+          toast(`코드 복원 완료 (자동 백업 저장됨 · 제거 ${res.removedCount || 0}건)`);
+        }
+        if (mode === 'conv' || mode === 'both') {
+          const forkRes = await api('/api/transcript/fork', {
+            method: 'POST',
+            requireOk: true,
+            body: { id: ckpt.sessionId, atIndex: ckpt.msgIndex, cwd: activeCwd, prompt: '' },
+          });
+          toast('대화 시점으로 새 분기 대화를 열었습니다.');
+          if (forkRes?.term?.id && typeof select === 'function') {
+            d.close();
+            drawer.close();
+            await refreshOverview?.();
+            select({ kind: 'term', id: forkRes.term.id }, typeof getSavedTermTab === 'function' ? (getSavedTermTab(null) || 'split') : 'split');
+            return;
+          }
+        }
+        d.close();
+        await render();
+      } catch (err) {
+        st.textContent = err.message || '복원 실패';
+        d.querySelectorAll('[data-sr-mode]').forEach((b) => {
+          if (b.dataset.srMode === 'code' || hasConv) b.disabled = false;
+        });
+      }
+    };
+  };
+
+  function openCrossReviewDrawer() {
+    const sesAg = owner?.agent || '';
+    const defRev = sesAg === 'codex' ? 'claude' : sesAg === 'claude' ? 'codex' : 'claude';
+    const d = openDrawer({
+      title: '이종 모델 자동 교차 리뷰',
+      focus: true,
+      bodyHTML: `<div style="display:flex;flex-direction:column;gap:8px">
+        <code style="overflow-wrap:anywhere">${esc(activeCwd)}</code>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <label class="row" style="gap:4px"><span class="ums">리뷰어:</span>
+            <select class="btn-sm" data-xr-agent>
+              <option value="claude" ${defRev === 'claude' ? 'selected' : ''}>Claude</option>
+              <option value="codex" ${defRev === 'codex' ? 'selected' : ''}>Codex</option>
+              <option value="agy" ${defRev === 'agy' ? 'selected' : ''}>Antigravity</option>
+            </select>
+          </label>
+          <label class="row" style="gap:4px"><input type="checkbox" data-xr-staged> Staged만</label>
+          <button type="button" class="primary btn-sm" data-xr-run>리뷰 실행</button>
+        </div>
+        <div class="ums">현재 Diff에서 시크릿을 자동 마스킹한 뒤 읽기 전용으로 1차 검토를 받습니다.${sesAg ? ` (현재 세션: ${esc(sesAg)})` : ''}</div>
+        <div data-xr-status role="status"></div>
+        <pre data-xr-out class="pg-diff-pre wrap" style="min-height:140px;max-height:55vh;overflow:auto;white-space:pre-wrap" hidden></pre>
+        <div class="row" style="justify-content:flex-end;gap:6px" data-xr-acts hidden>
+          <button type="button" class="btn-sm" data-xr-copy>결과 복사</button>
+        </div>
+      </div>`,
+    });
+    const runBtn = $('[data-xr-run]', d);
+    const st = $('[data-xr-status]', d);
+    const outPre = $('[data-xr-out]', d);
+    const acts = $('[data-xr-acts]', d);
+    let lastText = '';
+    runBtn.onclick = async () => {
+      runBtn.disabled = true;
+      outPre.hidden = true;
+      acts.hidden = true;
+      st.textContent = '교차 리뷰를 실행하는 중… (최대 2분)';
+      try {
+        const res = await api('/api/git/cross-review', {
+          method: 'POST', requireOk: true,
+          body: {
+            cwd: activeCwd,
+            sessionAgent: sesAg,
+            reviewerAgent: $('[data-xr-agent]', d).value,
+            stagedOnly: $('[data-xr-staged]', d).checked,
+          },
+        });
+        if (!d.isConnected) return;
+        lastText = res.summary || '';
+        st.textContent = `${res.reviewer} 리뷰 완료 (${res.diffBytes || 0} bytes${res.truncated ? ', 일부 생략' : ''})`;
+        outPre.textContent = lastText;
+        outPre.hidden = false;
+        acts.hidden = false;
+      } catch (err) {
+        if (d.isConnected) st.textContent = err.message || '교차 리뷰 실패';
+      } finally {
+        if (runBtn.isConnected) runBtn.disabled = false;
+      }
+    };
+    $('[data-xr-copy]', d).onclick = () => {
+      window.writeHubClipboard(lastText, $('[data-xr-copy]', d)).then(() => toast('리뷰 결과를 복사했습니다.')).catch(() => toast('복사에 실패했습니다.'));
+    };
+  };
+  await render();
+}
+
+function sessionScope(term, sid) {
+  const id = resolveTermSessionId(term) || sid;
+  const temp = term ? 'term:'+term.id+':'+term.startedAt : '';
+  if (!id && !temp) return null;
+  const key = 'hub.checks.'+(id ? 'session:'+id : temp);
+  const fallback = temp && id ? 'hub.checks.'+temp : '';
+  const read = () => {
+    try {
+      if (fallback && localStorage.getItem(fallback) && !localStorage.getItem(key)) {
+        localStorage.setItem(key,localStorage.getItem(fallback));
+        const revision=localStorage.getItem(fallback+'.revision');
+        if (revision) localStorage.setItem(key+'.revision',revision);
+        localStorage.removeItem(fallback);
+        localStorage.removeItem(fallback+'.revision');
+      }
+      return JSON.parse(localStorage.getItem(key) || '[]');
+    } catch { return []; }
+  };
+  const agent = !term && recentSession(id)?.agent;
+  const target = term ? 'term:'+term.id : 'session:'+(agent || 'claude')+':'+id;
+  const endpoint = '/api/sessions/'+encodeURIComponent(target)+'/checks?generation='+(term?.startedAt || 0);
+  return {key,read,endpoint,label:term ? 't:'+term.id : String(id).slice(0,10)};
+}
+
+function checklistLabel(scope) {
+  const list=scope.read();
+  return '체크리스트'+(list.length ? ' '+list.filter(i=>i.done).length+'/'+list.length : '');
+}
+
+function openSessionChecklist(scope, add=[], changed=()=>{}) {
+  if (!scope) return;
+  const drawer=openDrawer({title:'세션 체크리스트 · '+scope.label,focus:true,bodyHTML:
+    `<section class="pg-card" data-session-checks>
+      <div class="pg-top"><b role="status"></b><button class="btn-sm" data-template>Git 검토 항목 추가</button></div>
+      <progress style="width:100%" aria-label="완료한 항목"></progress>
+      <form class="row"><input required maxlength="240" aria-label="할 일" placeholder="할 일을 입력하세요"><button class="btn-sm primary">추가</button></form>
+      <div data-rows></div>
+      <span class="ums" role="status" data-sync>목록 확인 중…</span>
+    </section>`});
+  const host=drawer.querySelector('[data-session-checks]');
+  bindChecklist(host,scope,add,changed);
+}
+
+async function bindChecklist(host, scope, initial, changed) {
+  const form=host.querySelector('form'), field=form.querySelector('input');
+  const rows=host.querySelector('[data-rows]');
+  const status=host.querySelector('[data-sync]');
+  let items=scope.read(), revision=null, busy=false;
+  const request=opts=>api(scope.endpoint,{...opts,requireOk:true,signal:AbortSignal.timeout(8000)});
+  const cacheRevision=scope.key+'.revision';
+  function accept(data){
+    revision=data.revision;
+    items=data.items;
+    status.textContent='Hub 동기화 · 체크해도 작업이 실행되지 않습니다.';
+    try { localStorage.setItem(scope.key,JSON.stringify(items)); localStorage.setItem(cacheRevision,String(revision)); } catch {}
+    paint();
+  }
+  async function sync(first=false){
+    if (!host.isConnected || busy) return;
+    busy=true;
+    if (first) host.inert=true;
+    try {
+      const data=await request();
+      if (!Number.isInteger(data.revision)||!Array.isArray(data.items)) throw Error();
+      let unsynced=false;
+      try { unsynced=!localStorage.getItem(cacheRevision); } catch {}
+      const missing=first && unsynced ? items.filter(row=>!data.items.some(item=>
+        row.url ? row.url===item.url : row.text===item.text)) : [];
+      if (missing.length)
+        accept(await request({method:'PUT',body:{revision:data.revision,items:[...data.items,...missing]}}));
+      else if (revision!==data.revision) accept(data);
+      else status.textContent='Hub 동기화';
+    } catch(e) {
+      status.textContent=revision===null?'이 브라우저에만 저장 · Hub 연결 확인 필요':'동기화 지연 · '+e.message;
+    } finally {busy=false;host.inert=false;}
+  }
+  function paint(){
+    host.querySelector('b').textContent='체크리스트 '+items.filter(x=>x.done).length+'/'+items.length;
+    const progress=host.querySelector('progress');
+    progress.max=items.length || 1;
+    progress.value=items.filter(x=>x.done).length;
+    rows.innerHTML=items.map(({text,done,url},i)=>`<div class="row">
+      <label class="row"><input type="checkbox" data-check="${i}" ${done?'checked':''}>
+      <span class="${done?'ums':''}">${esc(text)}</span></label>
+      ${url && /^https:\/\//.test(url)?`<a href="${esc(url)}" rel="noopener noreferrer" target="_blank">열기</a>`:''}
+      <button class="btn-sm ghost" data-remove="${i}" aria-label="${esc(text)} 삭제">삭제</button>
+    </div>`).join('') || '<p class="ums">작업 계획에서 선택하거나 직접 추가하세요.</p>';
+    changed();
+  }
+  async function save(next){
+    if (revision!==null) {
+      if (busy) { paint();toast('목록을 확인 중입니다. 다시 시도하세요.');return false; }
+      busy=host.inert=true;
+      try {
+        accept(await request({method:'PUT',body:{revision,items:next}}));
+        return true;
+      } catch(e) {
+        if (e.status===409) try { accept(await request()); } catch {}
+        paint();
+        status.textContent='저장하지 못했습니다. '+e.message;
+        return false;
+      } finally { busy=host.inert=false; }
+    }
+    try {
+      if (JSON.stringify(scope.read())!==JSON.stringify(items)) {
+        items=scope.read(); paint(); toast('다른 창에서 변경했습니다. 다시 확인하세요.');return false;
+      }
+      localStorage.setItem(scope.key,JSON.stringify(next));
+      localStorage.removeItem(cacheRevision);
+    } catch { toast('저장 공간을 확인하세요.');return false; }
+    items=next;
+    paint();
+    return true;
+  }
+  function add(lines){
+    const next=items.slice();
+    for (const item of lines) {
+      const row=typeof item==='string'?{text:item.trim(),done:false}:item;
+      if (!next.some(x=>row.url?x.url===row.url:x.text===row.text)) next.push(row);
+    }
+    if (items.length===next.length) {toast('이미 추가한 항목입니다.');return false;}
+    return save(next);
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if (field.value.trim() && await add([field.value])) field.value='';
+    field.focus();
+  };
+  rows.onchange=async e=>{
+    const i=Number(e.target.dataset.check);
+    await save(items.map((item,j)=>j===i?{...item,done:e.target.checked}:item));
+    rows.querySelectorAll('input')[i]?.focus();
+  };
+  rows.onclick=e=>{
+    const i=Number(e.target.dataset.remove);
+    if (items[i] && confirm('이 항목을 삭제할까요?\n'+items[i].text)) save(items.filter((_,j)=>i!==j));
+  };
+  host.querySelector('[data-template]').onclick=()=>add(['브랜치와 변경 파일 확인','테스트 결과 확인','커밋 범위와 푸시 대상 확인','PR/MR 리뷰와 CI 확인']);
+  paint();
+  await sync(true);
+  if (initial.length && host.isConnected) await add(initial);
+  if (revision!==null) setTimeout(async function poll(){
+    if (!host.isConnected) return;
+    if (!document.hidden) await sync();
+    setTimeout(poll,6000);
+  },6000);
+}
+
 window.HUB_UX = (() => {
   const DRAFT_KEY = 'ach.chatDrafts.v1';
   const SEEN_KEY = 'ach.lastSeenGi.v1';
@@ -172,34 +534,23 @@ window.HUB_UX = (() => {
   }
 
   // ---------- #4 & #16 Turn Completion Summary Footer + Checkpoint Actions ----------
-  const diffSigns = '<span class="diff-counts" aria-hidden="true"><b>+</b> <b>-</b></span>';
   function changedFiles(git) {
     if (Array.isArray(git.files)) return git.files.length;
     return new Set([...(git.staged || []), ...(git.unstaged || []), ...(git.untracked || [])]
       .map(file => file.path).filter(Boolean)).size;
   }
-  function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, hasEdits = false, gi = -1, ts = '', editedFiles = null, testStatus = '' }) {
-    const fileList = Array.isArray(editedFiles) ? editedFiles.filter(Boolean) : [];
-    if (!toolCount && !fileList.length && !testStatus && elapsedMs < 3000) return '';
+  function buildTurnFooterHTML({ elapsedMs = 0, toolCount = 0, gi = -1, ts = '', testStatus = '' }) {
+    if (!toolCount && !testStatus && elapsedMs < 3000) return '';
     const bits = [];
     if (elapsedMs >= 1000 && elapsedMs < 3600_000) {
       bits.push(`${(elapsedMs / 1000).toFixed(1)}초`);
     }
     if (toolCount > 0) bits.push(`도구 ${toolCount}건`);
     const proof = [];
-    if (fileList.length > 0) {
-      proof.push(`<span class="badge turn-proof-pill" title="${safeEsc(fileList.slice(0, 10).join('\n'))}">파일 ${fileList.length}개 수정</span>`);
-    } else if (hasEdits) {
-      proof.push('<span class="badge turn-proof-pill">파일 수정됨</span>');
-    }
     if (testStatus === 'pass') proof.push('<span class="badge ok turn-proof-pill">테스트 통과</span>');
     else if (testStatus === 'fail') proof.push('<span class="badge warn turn-proof-pill">테스트 실패</span>');
-    const diffBtn = (hasEdits || fileList.length > 0)
-      ? `<button type="button" class="ghost btn-sm" data-turn-open-diff aria-label="변경 내용 보기">${diffSigns} 변경</button>`
-      : '';
-    return `<div class="turn-ux-foot" data-turn-gi="${gi}" data-turn-ts="${safeEsc(ts)}" data-turn-edits="${hasEdits ? '1' : '0'}">
+    return `<div class="turn-ux-foot" data-turn-gi="${gi}" data-turn-ts="${safeEsc(ts)}">
       <span class="turn-ux-meta">✓ 완료${bits.length ? ` · ${safeEsc(bits.join(' · '))}` : ''}${proof.length ? ` ${proof.join(' ')}` : ''}</span>
-      <span class="turn-ux-acts" data-turn-ck-host>${diffBtn}</span>
     </div>`;
   }
 
@@ -219,7 +570,8 @@ window.HUB_UX = (() => {
       if (num) numberedSteps.push(num[1].replace(/\*\*|`/g, '').trim());
     }
     if (checkboxSteps.length >= 2) return checkboxSteps.slice(0, 12);
-    const hasPendingAsk = /(?:진행할까요|실행할까요|적용할까요|진행해볼까요|수정할까요|구현할까요|골라주시면|선택해\s*주시면|원하시는\s*(?:번호|항목)|말씀해\s*주시면|원하시면\s*(?:바로|진행|적용)|승인해\s*주시면|\b(?:shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+proceed|approve\s+this\s+plan|confirm\s+to\s+proceed)\b)/i.test(raw); const hasPlanHeading = /(?:실행\s*계획|구현\s*계획|작업\s*계획|수정\s*계획|진행\s*계획|적용\s*계획|다음\s*단계|체크리스트|개선안|할\s*일\s*목록|\b(?:implementation\s+plan|action\s+plan|execution\s+plan|next\s+steps|todo\s+list)\b)/i.test(raw); const isCompletedReport = /(?:^|\n)\s*#{1,4}\s*(?:적용\s*내용|변경\s*내용|수정\s*내용|구현\s*내용|검증\s*결과|완료\s*요약|작업\s*결과)/i.test(raw) || (/(?:완료했습니다|적용했습니다|수정했습니다|구현했습니다|검증했습니다|반영했습니다)/.test(raw) && !/(?:다음\s*단계|남은\s*작업|추가로\s*진행)/.test(raw)); const actionableSteps = numberedSteps.filter((s) => !/(?:완료됨|통과|PASS\b|적용됨|수정됨|반영됨)$/.test(s)); const hasPlanCue = hasPendingAsk && hasPlanHeading && !isCompletedReport && actionableSteps.length >= 2;
+    const hasPendingAsk = /(?:진행할까요|실행할까요|적용할까요|진행해볼까요|수정할까요|구현할까요|골라주시면|선택해\s*주시면|원하시는\s*(?:번호|항목)|말씀해\s*주시면|원하시면\s*(?:바로|진행|적용)|승인해\s*주시면|\b(?:shall\s+i|would\s+you\s+like\s+me\s+to|ready\s+to\s+proceed|approve\s+this\s+plan|confirm\s+to\s+proceed)\b)/i.test(raw); const hasPlanHeading = /(?:실행\s*계획|구현\s*계획|작업\s*계획|수정\s*계획|진행\s*계획|적용\s*계획|다음\s*단계|체크리스트|개선안|할\s*일\s*목록|\b(?:implementation\s+plan|action\s+plan|execution\s+plan|next\s+steps|todo\s+list)\b)/i.test(raw); const isCompletedReport = /(?:^|\n)\s*#{1,4}\s*(?:적용\s*내용|변경\s*내용|수정\s*내용|구현\s*내용|검증\s*결과|완료\s*요약|작업\s*결과)/i.test(raw) || (/(?:완료했습니다|적용했습니다|수정했습니다|구현했습니다|검증했습니다|반영했습니다)/.test(raw) && !/(?:다음\s*단계|남은\s*작업|추가로\s*진행)/.test(raw)); const actionableSteps = numberedSteps.filter((s) => !/(?:완료됨|통과|PASS\b|적용됨|수정됨|반영됨)$/.test(s)); const explicitPlan = /^\s*(?:#{1,4}\s*)?(?:(?:실행|구현|작업|수정|진행|적용)\s*계획|체크리스트|다음\s*단계)(?:입니다)?\s*[:：.]?\s*$/m.test(raw);
+    const hasPlanCue = (hasPendingAsk || explicitPlan) && hasPlanHeading && !isCompletedReport && actionableSteps.length >= 2;
     if (hasPlanCue) return actionableSteps.slice(0, 12);
     return [];
   }
@@ -231,22 +583,35 @@ window.HUB_UX = (() => {
       <summary>계획 체크리스트 (${steps.length}단계) — 선택 항목만 실행</summary>
       <div class="plan-check-list">${steps.map((s, idx) => `<label class="plan-check-item"><input type="checkbox" checked data-plan-idx="${idx}" data-plan-text="${safeEsc(s)}"><span>${safeEsc(s)}</span></label>`).join('')}</div>
       <div class="plan-check-acts">
+        <button type="button" class="btn-sm" data-plan-save>체크리스트에 추가</button>
         <button type="button" class="btn-sm" data-plan-stage="${gi}">선택 항목 입력창에 넣기</button>
         <button type="button" class="primary btn-sm" data-plan-run="${gi}">선택 항목 바로 실행</button>
       </div>
     </details>`;
   }
 
-  async function getGitReviewCached(cwd, force = false) {
+  function cachedGit(cwd) {
+    const hit = gitCache.get(String(cwd).toLowerCase());
+    return hit && Date.now() - hit.at < 15_000 ? hit.data : null;
+  }
+
+  async function getGitReviewCached(cwd) {
     if (!cwd || typeof api !== 'function') return null;
     const key = String(cwd).toLowerCase();
     const hit = gitCache.get(key);
-    if (!force && hit && Date.now() - hit.at < 15_000) return hit.data;
-    try {
-      const data = await api(`/api/git/review?cwd=${encodeURIComponent(cwd)}`);
-      gitCache.set(key, { at: Date.now(), data });
-      return data;
-    } catch { return hit?.data || null; }
+    if (hit?.pending) return hit.pending;
+    if (cachedGit(cwd)) return hit.data;
+    const entry = { at: 0 };
+    gitCache.set(key, entry);
+    entry.pending = api(`/api/git/review?summary=1&view=changes&cwd=${encodeURIComponent(cwd)}`)
+      .then(data => {
+        if (gitCache.get(key) === entry) gitCache.set(key, { at: Date.now(), data });
+        return data;
+      }).catch(() => {
+        if (gitCache.get(key) === entry) gitCache.delete(key);
+        return null;
+      });
+    return entry.pending;
   }
 
   async function openToolFile(file, cwd) {
@@ -278,77 +643,6 @@ window.HUB_UX = (() => {
     }
     const missing = '파일을 찾을 수 없습니다.';
     if (gen === viewGen) toast(`${missing} (${file})`, 5000, 'danger');
-  }
-
-  const turnActions = new WeakMap();
-  async function hydrateTurnCheckpoints(msgsHost, cwd, sid) {
-    const previous = turnActions.get(msgsHost);
-    turnActions.delete(msgsHost);
-    if (!msgsHost || !cwd) return;
-    const footers = [...msgsHost.querySelectorAll('.turn-ux-foot')];
-    if (!footers.length) return;
-    // Keep the same turn's controls in place while Git refreshes in the background.
-    const lastFooter = footers.at(-1);
-    const actions = new Map();
-    for (const ft of footers) {
-      const { turnGi, turnTs, turnEdits } = ft.dataset;
-      const key = JSON.stringify([turnGi, turnTs, turnEdits, ft === lastFooter]);
-      const slot = ft.querySelector('[data-turn-ck-host]');
-      const saved = previous?.cwd === cwd && previous.sid === sid && previous.actions.get(key);
-      if (saved && saved !== slot) slot.replaceWith(saved);
-      actions.set(key, saved || slot);
-    }
-    turnActions.set(msgsHost, { cwd, sid, actions });
-    const git = await getGitReviewCached(cwd);
-    if (!lastFooter.isConnected || !git?.ok) return;
-    const checkpoints = Array.isArray(git.checkpoints) ? git.checkpoints : [];
-    const dirtyCount = changedFiles(git);
-
-    for (const ft of footers) {
-      const host = ft.querySelector('[data-turn-ck-host]');
-      if (!host) continue;
-      const tsMs = ft.dataset.turnTs ? new Date(ft.dataset.turnTs).getTime() : 0;
-      const isLast = ft === lastFooter;
-      let matchedCk = null;
-      if (tsMs && checkpoints.length) {
-        matchedCk = checkpoints.find((c) => {
-          const ct = new Date(c.createdAt || c.ts || 0).getTime();
-          return ct && Math.abs(ct - tsMs) < 120_000;
-        }) || (isLast && ft.dataset.turnEdits === '1' ? checkpoints[0] : null);
-      }
-      const btns = [];
-      if (isLast && dirtyCount > 0 && ft.dataset.turnEdits === '1') {
-        const label = `변경 파일 ${dirtyCount}개`;
-        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-open-diff="1" aria-label="${label}" title="${label}"><span>${diffSigns} ${label}</span><span class="turn-compact">${diffSigns} ${dirtyCount}개</span></button>`);
-      }
-      if (matchedCk?.id) {
-        const label = '↺ 이 시점으로 복구';
-        btns.push(`<button type="button" class="ghost btn-sm turn-ux-btn" data-ux-restore-ck="${safeEsc(matchedCk.id)}" aria-label="${label}" title="${safeEsc(matchedCk.label || '체크포인트 복구')}"><span>${label}</span><span class="turn-compact">복구</span></button>`);
-      }
-      const html = btns.join('');
-      if (host._checkpointHTML === html) continue;
-      host._checkpointHTML = html;
-      host.innerHTML = html;
-      if (btns.length) {
-        host.querySelector('[data-ux-open-diff]')?.addEventListener('click', () => {
-          if (typeof window.mountGitReviewPanel === 'function' && typeof openDrawer === 'function') {
-            const drw = openDrawer({ title: `Git 변경 검토 (${base(cwd)})`, width: 760, bodyHTML: '<div id="uxGitReviewHost"></div>' });
-            const h = drw?.querySelector?.('#uxGitReviewHost') || document.getElementById('uxGitReviewHost');
-            if (h) window.mountGitReviewPanel(h, { cwd, compact: true });
-          }
-        });
-        host.querySelector('[data-ux-restore-ck]')?.addEventListener('click', async (ev) => {
-          const cid = ev.currentTarget.dataset.uxRestoreCk;
-          if (!cid || !confirm('작업 폴더를 이 체크포인트 시점으로 되돌릴까요?')) return;
-          try {
-            const r = await api('/api/git/checkpoint/restore', { method: 'POST', body: { cwd, checkpointId: cid } });
-            if (!r?.ok) throw new Error(r?.error || '복구에 실패했습니다.');
-            gitCache.delete(String(cwd).toLowerCase());
-            toast('체크포인트 시점으로 복구했습니다');
-          } catch (e) { toast(e.message || '복구 실패', 5000, 'danger'); }
-        });
-      }
-    }
   }
 
   // Question rail. Assistant output can grow the transcript without adding a question.
@@ -574,16 +868,16 @@ window.HUB_UX = (() => {
     const hasDomFailure = !!(lastA && (lastA.querySelector('.chat-work-failure, [data-work-fix], [data-verify-fix]') || chatHost?.querySelector?.('.msg-direct-a:last-of-type [style*="--danger"]')));
     const looksResolved = /(?:오류\s*0건|0\s*errors?|모두\s*통과|전체\s*통과|수정\s*완료|해결\s*완료|검증\s*완료|정상\s*확인)/i.test(lastText);
     const hasRealError = hasDomFailure || (!looksResolved && /(?:Traceback \(most recent call last\)|AssertionError|SyntaxError:|TypeError:|ReferenceError:|Command exited with code [1-9]|ERR_ASSERTION|실패했습니다|오류가 발생했습니다|실행하지 못했습니다)/i.test(lastText));
-    const git = cwd ? await getGitReviewCached(cwd) : null;
+    const git = cwd ? cachedGit(cwd) : null;
     if (!hostEl.isConnected || hostEl.closest('.chat-reply-bar')?.querySelector('[data-chat-prompt]')?.value.trim()) return;
-    const dirtyCount = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
+    const dirtyCount = git?.ok ? changedFiles(git) : 0;
 
     const curAg = String(agent || '').toLowerCase();
     const otherClis = ['claude', 'codex', ...(state?.features?.agy === false ? [] : ['agy'])].filter((a) => a !== curAg);
 
     const chips = [];
     if (dirtyCount > 0) {
-      chips.push({ id: 'git-review', label: `변경 검토 (${dirtyCount})`, kind: 'git' });
+      chips.push({ id: 'git-review', label: `저장소 변경 검토 (${dirtyCount})`, kind: 'git' });
       chips.push({ id: 'commit-push', label: '커밋 · 푸시', prompt: '변경된 파일 확인하고 커밋 후 푸시 진행해줘' });
     }
     if (hasRealError) {
@@ -725,7 +1019,7 @@ window.HUB_UX = (() => {
     const bar = document.getElementById('bar');
     if (!bar) return;
     const termBtn = bar.querySelector('[data-dock-toggle="term"]');
-    const filesBtn = bar.querySelector('[data-tab="files"]');
+    const gitBtn = bar.querySelector('[data-session-git-open]');
     const moreBtn = bar.querySelector('[data-session-views]');
 
     const setDot = (btn, show, tone = '') => {
@@ -739,21 +1033,14 @@ window.HUB_UX = (() => {
     const needsAttention = !!(term && !term.startupHandling && (['conversation-lock', 'permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu'].includes(term.startupBlock) || term.needsInput));
     setDot(termBtn, needsAttention, 'warn');
 
-    const git = cwd ? await getGitReviewCached(cwd) : null;
+    const git = cwd ? cachedGit(cwd) : null;
     if (!bar.isConnected) return;
-    const dirtyN = git?.ok && Array.isArray(git.files) ? git.files.length : 0;
+    const dirtyN = git?.ok ? changedFiles(git) : 0;
 
-    if (filesBtn) {
-      let cnt = filesBtn.querySelector('[data-bar-art-cnt]');
-      if (dirtyN > 0) {
-        if (!cnt) { cnt = document.createElement('span'); cnt.className = 'seg-cnt'; cnt.dataset.barArtCnt = '1'; filesBtn.append(cnt); }
-        cnt.textContent = String(dirtyN > 99 ? '99+' : dirtyN);
-      } else if (cnt) {
-        cnt.textContent = '';
-      }
-    }
+    setDot(gitBtn, dirtyN > 0, 'info');
+    if (gitBtn) gitBtn.title = dirtyN ? `Git 변경 파일 ${dirtyN}개` : 'Git 변경 검토 · 브랜치 · 그래프';
     const subBusy = !!bar.querySelector('[data-ts-subagents].busy');
-    setDot(moreBtn, subBusy || dirtyN > 0, subBusy ? 'warn' : 'info');
+    setDot(moreBtn, subBusy, 'warn');
   }
 
   // ---------- #12 Background Session Completion Interactive Banner ----------
@@ -1401,7 +1688,10 @@ window.HUB_UX = (() => {
     buildTurnFooterHTML,
     extractPlanSteps,
     buildPlanChecklistHTML,
-    hydrateTurnCheckpoints,
+    rememberGit(cwd, data) {
+      gitCache.set(String(cwd).toLowerCase(), { at:Date.now(), data });
+      document.querySelector('#view .chat-comp-host')?._syncWorkspaceState?.(cwd);
+    },
     invalidateGit: (cwd) => gitCache.delete(String(cwd).toLowerCase()),
     syncQuestionRail,
     syncSmartFollowups,

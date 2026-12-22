@@ -1101,10 +1101,10 @@ function renderSide(refreshLists = true) {
   const filtering = fTerms.length || agent || rf || sf;
   const showBranchFolders = groupBranches && rf !== 'live';
   const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
-  const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => !policy.assigned({kind:'console',item:c})?.hidden && sessionOfConsole(c)?.agent && matchSide(consoleLabel(c), '콘솔'));
+  const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => !policy.assigned({kind:'console',item:c})?.hidden && sessionOfConsole(c)?.agent && (!fTerms.length || matchSide(consoleLabel(c), '콘솔')));
   const allTerms = sortTermsForSide(state.terms || [])
     .filter(t => t.agent && policy.visibleTerm(t))
-    .filter((t) => matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
+    .filter((t) => !fTerms.length || matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
       showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
   const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => matchesAgent(t) && isProjectSubSession(t)).length;
   const cons = allCons.filter(c => matchesAgent(sessionOfConsole(c)));
@@ -1128,7 +1128,7 @@ function renderSide(refreshLists = true) {
 
   const attentionKeySet = new Set([...replies, ...attention].map((item) => item.key).filter(Boolean));
   const baseTerms = rf === 'live' ? activeTerms : terms;
-  const termNeedsAttention = (t) => {
+  const needsAttention = (t) => {
     const meta = termStatusMeta(t, now);
     if (sideAttentionReason(t)) return true;
     if (t.exited === null && (['not-sent', 'uncertain'].includes(t.queuedChatState) || t.needsInput)) return true;
@@ -1136,6 +1136,8 @@ function renderSide(refreshLists = true) {
     if (meta.state !== 'exited' && (meta.outcome === 'failed' || meta.outcome === 'interrupted')) return true;
     return attentionKeySet.has(`term:${t.id}`) || (!!t.sessionId && attentionKeySet.has(`recent:${t.sessionId}`));
   };
+  const attentionTerms = new Set(baseTerms.filter(needsAttention));
+  const termNeedsAttention = t => attentionTerms.has(t);
   const termIsBusy = (t) => !termNeedsAttention(t) && termStatusMeta(t, now).state === 'busy';
   const termIsDone = (t) => {
     if (termNeedsAttention(t)) return false;
@@ -1180,14 +1182,15 @@ function renderSide(refreshLists = true) {
   const isBranchRelated = r => showBranchFolders && policy.related(r);
   const activeApiById = new Map((state.activeApiChats || []).map(chat => [chat.sessionId,chat]));
   const available = policy.records(agent).filter(r => !seenSids.has(r.sessionId)
-    && matchSide(sessionLabel(r),r.cwd || '', r.agent || '',showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : ''));
+    && (!fTerms.length || matchSide(sessionLabel(r),r.cwd || '', r.agent || '',showBranchFolders ? r.branch?.rootTitle || r.branch?.parentTitle || '' : '')));
   const liveRecord = r => liveBySid.has(r.sessionId) || activeApiById.has(r.sessionId);
   const rawRecent = sf ? [] : (rf === 'live' ? available.filter(liveRecord) : available);
   const hiddenProjRecent = showProjTerms ? 0 : rawRecent.filter(r => !policy.general(r)).length;
   const hiddenProjCount = hiddenProjTerms + hiddenProjRecent;
   const unlinkedRecent = rawRecent.filter(r => showProjTerms || policy.general(r))
     .map(r => ({ kind:'recent', rank:liveRecord(r) ? 0 : 9, item:r }));
-  const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort((a, b) => compareSideEntries(a, b, recentMap));
+  const order = sideOrderMode() === 'stable' ? stableEntryCompare : (a,b) => compareUnifiedEntries(a,b,recentMap);
+  const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort(order);
   if (sf === 'done' && unreadDone) {
     const unread = entry => Number(state.unreadTerms.has(String(entry.item.id)));
     unifiedEntries.sort((a, b) => unread(b) - unread(a));

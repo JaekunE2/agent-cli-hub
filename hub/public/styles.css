@@ -2500,7 +2500,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
 /* Invert the whole target. Status chips and nested controls keep their own surfaces. */
 :root:not([data-nav-effect=plain]) {
   & :is(#homeStats .h-stat, .home-attention button, :is(#homeLists,#termsBody) .m-row,
-    #side :is(.snav-item,.snav-subitem,.srow,.sgrp-name,.ssec-title[data-key],.side-status-chip),
+    #side :is(.snav-item,.snav-subitem,.srow,.side-status-chip),
     .side-attention .srow-open, .app-tile, .uring-account-open, [data-hnav].btn-sm,
     [data-hfolder],[data-hgrp-manage],[data-hgrp-add-res],[data-hgrp-go-srv]) {
     @media (hover:hover) {
@@ -2536,6 +2536,7 @@ body.side-collapsed .side-float-btn { display: inline-flex; }
       &:is(.h-stat,.m-row,.app-tile,[data-home-attention],.srow,.snav-item,.snav-subitem) {
         /* Only the two sheets tilt. The hit target and keyboard outline stay put. */
         position:relative; isolation:isolate; background:transparent; border-radius:0;
+        overflow-x:clip; /* Keep the moving layers out of the parent list's scroll width. */
         &.h-stat { background:var(--panel); }
         --cut:polygon(0 6px,100% 0,calc(100% - 15px) calc(100% - 7px),5px 100%);
         --shade:color-mix(in srgb,currentColor 26%,transparent);

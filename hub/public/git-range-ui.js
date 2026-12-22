@@ -1,6 +1,6 @@
 'use strict';
 
-const diffAnnotationQueue = [];
+const diffAnnotationQueues = new Map();
 let diffAnnotationSeq = 0;
 
 function formatDiffBatch(items) {
@@ -13,7 +13,9 @@ function formatDiffBatch(items) {
   return [header, '', ...blocks].join('\n\n');
 }
 
-function mountDiffComments(pre, { lines, file, staged, version, untracked, scope, render }) {
+function mountDiffComments(pre, { lines, file, staged, version, untracked, scope, render, readOnly=false, noteKey='', target=null }) {
+  if (!diffAnnotationQueues.has(noteKey)) diffAnnotationQueues.set(noteKey, []);
+  const diffAnnotationQueue=diffAnnotationQueues.get(noteKey);
   const bar = pre.nextElementSibling;
   let old = 0, next = untracked ? 1 : 0, anchor = -1;
   const rows = [...pre.children];
@@ -64,7 +66,7 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
     $('[data-gr-batch-send]', batchEl).onclick = () => {
       const snapshot = diffAnnotationQueue.splice(0, diffAnnotationQueue.length);
       renderBatch();
-      deliverDiffComment('', [], formatDiffBatch(snapshot));
+      deliverDiffComment('', [], formatDiffBatch(snapshot), target);
     };
     batchEl.querySelectorAll('[data-gr-batch-rm]').forEach((btn) => {
       btn.onclick = () => {
@@ -99,14 +101,14 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
     const start = Math.min(anchor,index), end = Math.max(anchor,index);
     rows.forEach((row,i) => row.classList.toggle('selected-change', i >= start && i <= end));
     const where = file + ':' + refs[start] + (end > start ? ' ~ ' + refs[end] : '');
-    const actions = version && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+    const actions = !readOnly && version && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)
       ? staged ? [['unstage','선택 해제']] : [['stage','선택 스테이지'],['revert','선택 되돌리기']] : [];
     bar.hidden = false;
     bar.innerHTML = '<code>' + esc(where) + '</code><form class="review-controls"><input aria-label="줄 코멘트" placeholder="수정 지시 또는 질문" required><button class="btn-sm primary">채팅에 넣기</button><button type="button" class="btn-sm" data-gr-queue title="여러 줄의 메모를 모아 한 번에 전송">메모 담기</button></form><div class="review-controls"></div>';
     $('form',bar).onsubmit = e => {
       e.preventDefault();
       const value = $('input',bar).value.trim();
-      if (value) deliverDiffComment(where, lines.slice(start,end+1), value);
+      if (value) deliverDiffComment(where, lines.slice(start,end+1), value, target);
     };
     $('[data-gr-queue]', bar).onclick = () => {
       const inp = $('input', bar);
@@ -121,10 +123,12 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'btn-sm'; b.textContent = label;
       b.onclick = async () => {
+        const shared=pre.closest('.pg-wrap')?.querySelector('[data-gr-share]');
+        if (shared && !shared.checked) return toast('공유 작업 폴더를 먼저 확인하세요.');
         if (action === 'revert' && !confirm(where + ' 선택 범위를 백업한 뒤 되돌릴까요?')) return;
         b.disabled = true;
         try {
-          await api('/api/git/range', { method:'POST', requireOk:true, body:{ ...scope, file, version, start, end, action } });
+          await api('/api/git/range', { method:'POST', requireOk:true, body:{ ...scope, sharedConfirmed:!!pre.closest('.pg-wrap')?.querySelector('[data-gr-share]')?.checked, file, version, start, end, action } });
           await render();
         } catch (err) { toast(err.message, 5000, 'danger'); b.disabled = false; }
       };
@@ -133,9 +137,9 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
   }
 }
 
-function deliverDiffComment(where, lines, value) {
+function deliverDiffComment(where, lines, value, targetSession) {
   const text = lines.length ? [where, '```diff', ...lines, '```', value].join('\n') : value;
-  if (stageReviewInChat(text, '')) { toast('채팅 초안에 추가했습니다.'); return; }
+  if (stageReviewInChat(text, '', targetSession, {navigate:!!targetSession})) { toast('채팅 초안에 추가했습니다.'); return; }
   const terms = state.terms.filter(t => t.exited === null && ['codex','claude','agy'].includes(t.agent));
   const drawer = openDrawer({ title:'검토할 세션', focus:true, bodyHTML:'<div data-diff-target></div>' });
   const target = $('[data-diff-target]',drawer);

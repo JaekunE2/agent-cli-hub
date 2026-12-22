@@ -273,7 +273,7 @@ function killProcessTree(child) {
   try { child.kill(); } catch {}
 }
 
-function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 * 1024, onProgress, onStdout, stdinText = null, signal = null } = {}) {
+function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 * 1024, onProgress, onStdout, agyJson = false, stdinText = null, signal = null } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('작업 흐름 생성이 취소되었습니다.'));
     let stdout = '';
@@ -326,12 +326,24 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const outBuf = { rest: '' };
     const errBuf = { rest: '' };
 
-    if (onStdout) child.stdout.setEncoding?.('utf8');
+    if (onStdout || agyJson) child.stdout.setEncoding?.('utf8');
     child.stdout.on('data', (d) => {
+      if (settled) return;
       const chunkText = d.toString('utf8');
       if (stdout.length < maxBuffer) stdout += chunkText;
       if (onStdout) { try { onStdout(chunkText); } catch {} }
       emitLines(outBuf, d);
+      // AGY can spend minutes on repository housekeeping after its final JSON.
+      if (!agyJson || !stdout.trimEnd().endsWith('}')) return;
+      let final;
+      try { final = JSON.parse(stdout); } catch { return; }
+      if (final?.status !== 'SUCCESS' || !final.conversation_id ||
+          typeof final.response !== 'string' || !final.response.trim()) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      const closed = new Promise(done => child.once('close', done));
+      resolve({ stdout, stderr, closed });
     });
     child.stderr.on('data', (d) => {
       if (stderr.length < maxBuffer) stderr += d.toString('utf8');

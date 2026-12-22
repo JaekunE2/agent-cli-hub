@@ -303,19 +303,20 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   function isAppOnlyTerm(t) {
     return t.meta?.appId && !t.meta?.args?.some(arg => ['resume','--resume','--conversation'].includes(arg));
   }
-  function isOpenClawManagedSession(cwd) {
-    const c = String(cwd || '').trim();
-    if (!c) return false;
-    if (/[\\/]ccd-openclaw(?:[\\/]|$)/i.test(c)) return true;
+  function openClawFilter() {
+    let custom = '';
     try {
       const apps = hub.appsMod?.()?.list?.() || [];
-      const oc = apps.find((a) => a && a.id === 'openclaw');
-      const customDir = String(oc?.env?.OPENCLAW_DATA_DIR || '').trim();
-      if (customDir && c.toLowerCase().startsWith(path.resolve(customDir).toLowerCase())) return true;
+      const dir = String(apps.find(a => a?.id === 'openclaw')?.env?.OPENCLAW_DATA_DIR || '').trim();
+      if (dir) custom = path.resolve(dir).toLowerCase();
     } catch {}
-    return false;
+    return cwd => {
+      const c = String(cwd || '').trim();
+      return /[\\/]ccd-openclaw(?:[\\/]|$)/i.test(c) || (!!custom && c.toLowerCase().startsWith(custom));
+    };
   }
   function liveSessionsNow() {
+    const isOpenClawManagedSession = openClawFilter();
     const dir = path.join(claudeDir, 'sessions');
     const out = [];
     for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
@@ -484,7 +485,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         const ov = edits[String(start + idx)];
         const { workResult, ...message } = m;
         const result = workResult ? { ...workResult,
-          files: workResult.files.map(({ path, refs }) => ({ path, hasDiff: refs.some(ref => ref.diff) })) } : undefined;
+          files: workResult.files.map(({ path, refs, stats }) => ({
+            path, hasDiff: refs.some(ref => ref.diff),
+            ...(stats ? {added:stats.added, removed:stats.removed} : {})
+          })) } : undefined;
         return ov ? { ...message, workResult: result, text: String(ov.text || '').slice(0, 24000), edited: true }
           : { ...message, workResult: result, text: m.text.slice(0, 24000) };
       }),
@@ -522,24 +526,37 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     return probeInFlight;
   };
+  async function waitForOverview(pending) {
+    let timer;
+    try {
+      await Promise.race([Promise.allSettled(pending), new Promise(done => { timer = setTimeout(done, 300); })]);
+    } finally { clearTimeout(timer); }
+  }
   async function buildOverview() {
-    if (!probeCache) await refreshSystemProbes();
+    // Let optional probes finish in the background if a helper or transcript stalls.
+    if (!probeCache) await waitForOverview([refreshSystemProbes()]);
     else if (Date.now() - probeAt > 2500) refreshSystemProbes().catch(() => {});
-    const [cons, usageOk] = probeCache;
+    const [cons, usageOk] = probeCache || [{ consoles: [] }, false];
+    const pending = [];
     const needAgyPid = [...hub.terms.values()].filter((t) => hub.isAgyTerm(t) && !t.pid && t.exited === null && (!t._pidTryAt || Date.now() - t._pidTryAt > 10_000));
     if (needAgyPid.length && !hub.isMatchBusy()) {
       const now = Date.now();
       for (const t of needAgyPid) t._pidTryAt = now;
       hub.setMatchBusy(true);
-      await hub.matchTermPids(cons.consoles || []).catch(() => {}).finally(() => hub.setMatchBusy(false));
+      pending.push(hub.matchTermPids(cons.consoles || []).finally(() => hub.setMatchBusy(false)));
     }
-    const live = liveSessions();
-    await Promise.all(live.map(async (s) => {
+    const live = liveSessions().map(s => ({ ...s }));
+    for (const s of live) {
       const d = index.get(s.sessionId);
-      if (d) { await index.updateFile(d.file); if (d.limit) s.limit = d.limit; }
-    }));
+      if (d) pending.push(index.updateFile(d.file));
+    }
+    if (pending.length) await waitForOverview(pending);
+    for (const s of live) {
+      const limit = index.get(s.sessionId)?.limit;
+      if (limit) s.limit = limit;
+    }
     const byPid = new Map(live.map((s) => [s.pid, s]));
-    if (!hub.isMatchBusy()) { hub.setMatchBusy(true); hub.matchTermPids(cons.consoles || []).catch(() => {}).finally(() => hub.setMatchBusy(false)); }
+    if (!needAgyPid.length && !hub.isMatchBusy()) { hub.setMatchBusy(true); hub.matchTermPids(cons.consoles || []).catch(() => {}).finally(() => hub.setMatchBusy(false)); }
     hub.setConsoleTitleCache(new Map((cons.consoles || []).filter((c) => c.visible && !/^[A-Za-z]:[\\/]/.test(c.title)).flatMap((c) => c.pids.map((p) => [p, c.title]))));
     const consoles = (cons.consoles || []).map((c) => ({
       ...c, claude: c.pids.map((x) => byPid.get(x)).filter(Boolean).map((s) => s.sessionId),
@@ -2239,6 +2256,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const { internalHubConversation } = require('./public/project-run-visibility');
       const appSessions = new Set([...hub.terms.values()].filter(isAppOnlyTerm)
         .map(t => hub.termSessionId?.(t)).filter(Boolean));
+      const isOpenClawManagedSession = openClawFilter();
       const isInternalEphemeral = (s, titleText, hasCustomTitle) => {
         if (appSessions.has(s.sessionId) || internalHubConversation(s)) return true;
         if (s.structured) return false;
@@ -2759,7 +2777,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const sessionId = String(b.sessionId || '').trim();
       const cwd = String(b.cwd || '').trim();
       const pipe = del.createPipeline({ kind: 'after', agent: [...targetAgents, ...apiTargets.map(target => target.label)].join(','), question, sessionId, termId, cwd });
-      const tok = req.headers['x-token'] || url.searchParams.get('t') || '';
+      const tok = hub.token;
       // Server-side watcher: waits for active terminal turn to finish, then runs ALL target reviewer AIs in parallel
       const started = Date.now();
       let idleTicks = 0;
@@ -2799,7 +2817,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
             const pinnedEffort = String(b.effort || delCfg.efforts?.[ag] || '').trim();
             const callId = `dc-after-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const resp = await fetch(`http://127.0.0.1:${port}/api/transcript/sidechat`, {
-              method: 'POST',
+              method: 'POST', redirect: 'error',
               headers: { 'x-token': tok, 'content-type': 'application/json' },
               body: JSON.stringify({
                 callId,
@@ -3130,11 +3148,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           } finally { safeRm(outFile); }
         } else if (agent === 'agy') {
           const logFile = path.join(os.tmpdir(), `sidechat-agy-${crypto.randomUUID()}.log`);
-          let convId = '';
+          let convId = '', closed;
           try {
             const agyPrompt = prompt.length > 14_000 ? `${prompt.slice(0, 14_000)}\n...(truncated)` : prompt;
             const permissionArgs = coop ? ['--sandbox'] : allowReadTools ? ['--dangerously-skip-permissions'] : [];
-            const { stdout } = await spawnCli(hub.agyExe(), ['--mode', 'plan', ...permissionArgs, '--disable-slash-commands', ...meArgs, '--print', wire(agyPrompt), '--output-format', smart ? 'stream-json' : 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal, onStdout: smart?.agy });
+            const result = await spawnCli(hub.agyExe(), ['--mode', 'plan', ...permissionArgs, '--disable-slash-commands', ...meArgs, '--print', wire(agyPrompt), '--output-format', smart ? 'stream-json' : 'json', '--log-file', logFile], { cwd, env: cliEnv, timeoutMs: cliTimeoutMs, signal: ac.signal, onStdout: smart?.agy, agyJson: !smart });
+            const { stdout } = result;
+            closed = result.closed;
             if (!smart) try {
               const parsed = JSON.parse(stdout.slice(stdout.indexOf('{'), stdout.lastIndexOf('}') + 1));
               convId = parsed.conversation_id || '';
@@ -3144,11 +3164,15 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
               try { convId = hub.readAgySession(logFile) || ''; } catch {}
             }
           } finally {
-            safeRm(logFile);
-            if (convId && hub.deleteCliRecord) {
-              try { await hub.deleteCliRecord({ id: convId, agent: 'agy' }, { agyRoots: index.agyRoot }); } catch {}
-              try { index.docs?.delete?.(convId); } catch {}
-            }
+            const cleanup = async () => {
+              safeRm(logFile);
+              if (convId && hub.deleteCliRecord) {
+                try { await hub.deleteCliRecord({ id: convId, agent: 'agy' }, { agyRoots: index.agyRoot }); } catch {}
+                try { index.docs?.delete?.(convId); } catch {}
+              }
+            };
+            if (closed) void closed.then(cleanup);
+            else await cleanup();
           }
         } else {
           const customAccount = !!(b.account && b.account !== 'default' && b.account !== '__cli__:claude');
@@ -3603,7 +3627,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (payload?.ok && reviewText && !payload.queued) {
           try {
             const note=require('./chat-cooperation').start({
-              hub,term:t,mode:b.cooperate,text:reviewText,port,token:req.headers?.['x-token']||url.searchParams.get('t')||'',
+              hub,term:t,mode:b.cooperate,text:reviewText,
               save(entry){
                 directHistory.save(directKeys(entry.sessionId,entry.termId)[0],entry);
                 hub.publishEvent?.('direct',{sessionId:entry.sessionId,termId:entry.termId});

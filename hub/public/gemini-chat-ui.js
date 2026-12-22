@@ -45,7 +45,6 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
         <span class="chat-conn-pill" title="${esc(chat.cwd)}"><span>Gemini API${chat.cwd ? ` · ${esc(chat.cwd)}` : ''}</span></span>
         ${chat.cli ? '<button class="ghost btn-sm" data-gemini-open-cli>이어받은 CLI 열기</button>'
           : '<button class="ghost btn-sm" data-gemini-settings aria-expanded="false" aria-controls="gemini-cli-settings">CLI 전환 설정</button>'}
-        ${chat.id ? '<button class="ghost btn-sm" type="button" data-gemini-verify>동작 검증</button>' : ''}
       </div>
       <div class="chat-me-bar" role="status" data-gemini-status hidden><span data-gemini-status-text></span><span class="typing-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span></div>
       ${chat.cli ? '' : `<div class="chat-me-bar">
@@ -68,7 +67,6 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       </form>`}
     </div>
   </div>`;
-  $('[data-gemini-verify]', view)?.addEventListener('click', () => openSessionVerification(chat.id));
   const progressView = !chat.cli && window.ChatProgress?.mount($('.chat-shell',view),chat.id ? {sessionId:chat.id} : {draft:true});
   const host = $('[data-gemini-messages]', view);
   const status = $('[data-gemini-status]', view);

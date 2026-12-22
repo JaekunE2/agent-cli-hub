@@ -20,8 +20,8 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   inner.setAttribute('translate', 'no');
   inner.classList.add('notranslate');
   term.open(inner);
-  const ws = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`));
-  const m = { id: String(t.id), term, ws, host };
+  const url = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`);
+  const m = { id:String(t.id), term, host, attempts:0 };
   const output = host.parentElement?.querySelector('.mini-output');
   const refresh = output ? () => {
     if (m.paint || !output.isConnected || !output.getClientRects().length) return;
@@ -34,18 +34,37 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
     });
   } : undefined;
   m.refresh = refresh;
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === 'data') term.write(msg.data, refresh);
-    if (msg.type === 'resize') { term.resize(msg.cols, msg.rows); requestAnimationFrame(() => fitMini(m)); }
-    if (msg.type === 'exit') term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`, refresh);
+  const connectMini = () => {
+    if (m.disposed || !inner.isConnected) return;
+    const ws = m.ws = new WebSocket(url);
+    let initial = true;
+    ws.onclose = () => {
+      if (m.disposed || m.exited || !inner.isConnected) return;
+      m.retry = setTimeout(connectMini, Math.min(15000,1000 * 2 ** Math.min(m.attempts++,4)));
+    };
+    ws.onmessage = (ev) => {
+      if (m.disposed || ws !== m.ws) return;
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'data') {
+        if (initial && m.attempts) term.write('\x1bc');
+        initial = false;
+        m.attempts = 0;
+        term.write(msg.data, refresh);
+      }
+      if (msg.type === 'exit') m.exited = true;
+      if (msg.type === 'resize') { term.resize(msg.cols, msg.rows); requestAnimationFrame(() => fitMini(m)); }
+      if (msg.type === 'exit') term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`, refresh);
+    };
   };
+  connectMini();
   if (track) minis.push(m);
   requestAnimationFrame(() => fitMini(m));
   applyTerminalFont(term, () => fitMini(m));
   return m;
 }
 function unmountMini(m) {
+  m.disposed = true;
+  clearTimeout(m.retry);
   if (m.paint) cancelAnimationFrame(m.paint);
   try { m.ws.close(); } catch {}
   try { m.term.dispose(); } catch {}
@@ -805,6 +824,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
     } catch (error) {
+      if (!current() || !polling) return;
       httpReady = false;
       awaitingSnapshot = false;
       if (current() && polling) showConnection(error.message);
@@ -838,11 +858,12 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const connect = (upgradeFromPoll = false) => {
     if (!current() || exited || (httpReady && !upgradeFromPoll)) return;
+    if (!upgradeFromPoll && ws && ws.readyState < WebSocket.CLOSING) return;
     clearTimeout(retryWsTimer);
     const socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}`));
     if (!upgradeFromPoll) ws = socket;
     if (!embedded && !upgradeFromPoll) xws = socket;
-    const timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, 3500);
+    let timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, window.HUB_RELAY ? 8000 : 3500);
     let opened = false, receivedSnapshot = false;
     socket.onopen = () => {
       clearTimeout(timeout);
@@ -853,22 +874,28 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       ws = socket;
       if (!embedded) xws = socket;
       opened = true;
+      timeout = setTimeout(() => {
+        if (socket === ws && !receivedSnapshot && current()) socket.close();
+      }, 10_000);
       clientIncident('WebSocket', termId, '연결됨');
       polling = false;
       httpReady = false;
       awaitingSnapshot = true;
       clearTimeout(pollTimer);
-      if (connected) screen?.write('\x1bc');
-      connected = true;
+
       wasVisible = undefined;
       lastCols = 0; lastRows = 0;
-      showConnection('');
+      if (connected) showConnection('터미널 화면 복구 중…');
     };
     socket.onmessage = (m) => {
       if (!current() || socket !== ws) return;
       const msg = JSON.parse(m.data);
       if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
       if (msg.type === 'data' && !receivedSnapshot) {
+        clearTimeout(timeout);
+        if (connected) screen?.write('\x1bc');
+        connected = true;
+        showConnection('');
         receivedSnapshot = true;
         detectedResume ||= detectResumeFromText(msg.data);
         screen.write(msg.data || '', () => {
@@ -888,7 +915,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     };
     socket.onclose = event => {
       clearTimeout(timeout);
-      if (!current() || exited) return;
+      if (!current() || exited || (!upgradeFromPoll && ws !== socket)) return;
       clientIncident('WebSocket', termId, '연결 종료 · ' + event.code);
       if (upgradeFromPoll && socket !== ws) {
         if (polling) retryWsTimer = setTimeout(() => connect(true), 10_000);
@@ -896,8 +923,10 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
       awaitingSnapshot = false;
       showConnection('터미널 연결이 끊겼습니다. 재연결 중…');
-      setTimeout(() => connect(false), opened ? 500 : 1500);
-      if (!opened && !polling) {
+      if (opened && receivedSnapshot) {
+        retryWsTimer = setTimeout(() => connect(false), 500);
+      } else {
+        if (!polling) cursor = '';
         polling = true;
         poll();
         retryWsTimer = setTimeout(() => connect(true), 10_000);
@@ -1092,6 +1121,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   bindFilePick(fullEl, insert, t?.cwd, { onFiles: onTermFiles });
   const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
   const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
+  const wakeTerminal = () => {
+    if (!current() || exited || document.hidden) return;
+    if (polling) refreshOutput();
+    else if (!ws || ws.readyState === WebSocket.CLOSED) connect();
+  };
   const cleanupTermListeners = () => {
     clearTimeout(retryWsTimer);
     clearTimeout(resizeTimer);
@@ -1101,10 +1135,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     window.removeEventListener('resize', onResizeEv);
     window.removeEventListener('focus', onResizeEv);
     document.removeEventListener('visibilitychange', onVisEv);
+    window.removeEventListener('online',wakeTerminal);
+    window.removeEventListener('pageshow',wakeTerminal);
   };
   window.addEventListener('resize', onResizeEv);
   window.addEventListener('focus', onResizeEv);
   document.addEventListener('visibilitychange', onVisEv);
+  window.addEventListener('online',wakeTerminal);
+  window.addEventListener('pageshow',wakeTerminal);
   const syncChatPane = (next) => {
     if (!!next === !!chatHost) return;
     chatHost = next;

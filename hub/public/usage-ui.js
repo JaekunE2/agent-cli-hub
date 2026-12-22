@@ -81,15 +81,13 @@ async function refreshUsage(force, dashboardOnly=false) {
             state.agySwapRefreshing = !!next?.swapRefreshing;
             state.agyRefreshing = !!next?.refreshing;
             state.agyError = next?.ok===false ? (next.error || '조회 실패') : next?.lastError || null;
-            renderSide();
-            refreshHomeWidgets();
+            queueHubPaint();
             if (state.sel.kind === 'usage') paintUsage();
           } catch (err) { failed(err); }
         }, 4500);
       }
       paintBrandStatus();
-      renderSide();
-      refreshHomeWidgets();
+      queueHubPaint();
       if (state.sel.kind === 'usage') paintUsage();
     }).catch(failed);
   }
@@ -99,8 +97,7 @@ async function refreshUsage(force, dashboardOnly=false) {
   state.usageLoading=false;
   state.usage=usageResult(result,state.usage);
   paintBrandStatus();
-  renderSide();
-  refreshHomeWidgets();
+  queueHubPaint();
   if (state.sel.kind === 'usage') paintUsage();
 }
 // usage percents: whole numbers (APIs send values like 6.593538461538461)
@@ -168,8 +165,7 @@ async function openAgyUsage(btn) {
     if (typeof r.swapAvailable === 'boolean') state.agySwapAvailable = r.swapAvailable;
     if (Array.isArray(r.swapAccounts)) state.agySwapAccounts = r.swapAccounts;
     state.agyError = r.ok === false ? (r.error || '조회 실패') : null;
-    renderSide();
-    refreshHomeWidgets();
+    queueHubPaint();
     if (state.sel.kind === 'usage') paintUsage();
     if (r.ok === false) {
       toast(`Antigravity 조회 실패: ${r.error || '오류'}`, 6000, 'danger');

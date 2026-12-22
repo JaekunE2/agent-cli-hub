@@ -1,4 +1,5 @@
 'use strict';
+const {patchOf,gemPatch}=require('./chat-work-patch');
 
 const MAX_LINE = 512 * 1024;
 const TEST_COMMANDS = /^(?:npm (?:run )?test(?::[\w-]+)?|(?:pnpm|yarn|bun) test|node --test|(?:python(?:3)? -m )?pytest|npx playwright test|cargo test|go test|dotnet test)(?=\s|$)/i;
@@ -14,14 +15,33 @@ function testCommand(cmd) {
 
 function workState() { return { calls: [], files: [], checks: [] }; }
 
+function editCounts(row,agent,file,id) {
+  return countLines(patchOf(row,agent,file,id,1));
+}
+
+function countLines(patch) {
+  if (!patch) return null;
+  let added=0, removed=0, inHunk=false;
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('@@')) inHunk=true;
+    else if (line.startsWith('diff --git ')) inHunk=false;
+    else if (line.startsWith('+') && (inHunk || !line.startsWith('+++ '))) added++;
+    else if (line.startsWith('-') && (inHunk || !line.startsWith('--- '))) removed++;
+  }
+  return {added,removed};
+}
+
 function addFile(state, file, ref) {
   if (typeof file !== 'string' || !file || file.length > 512 || /[\x00-\x1f]/.test(file)) return;
   const entry = state.files.find(item => item.path === file);
   if (entry) {
     if (ref.id && entry.refs.some(item => item.id === ref.id)) return;
+    entry.stats = entry.stats && ref.stats ? {
+      added:entry.stats.added+ref.stats.added, removed:entry.stats.removed+ref.stats.removed
+    } : null;
     entry.refs.push(ref);
     if (entry.refs.length > 4) { entry.refs.shift(); entry.partial = true; }
-  } else if (state.files.length < 20) state.files.push({ path: file, refs: [ref] });
+  } else if (state.files.length < 20) state.files.push({ path: file, refs: [ref], stats:ref.stats || null });
   else state.moreFiles = true;
 }
 
@@ -77,12 +97,17 @@ function take(state, id) {
 function codexEvidence(state, row, ref) {
   const p = row.payload || {};
   const item = p.type === 'item_completed' ? p.item : null;
+  if (row.type==='event_msg' && item?.type==='McpToolCall') {
+    const change=gemPatch(item);
+    if (change) addFile(state,change.file,{...ref,id:item.id,diff:true,stats:countLines(change.patch)});
+    return;
+  }
   const patch = p.type === 'patch_apply_end' && p.success === true ? p
     : item?.type === 'FileChange' && String(item.status).toLowerCase() === 'completed' ? item : null;
   if (row.type === 'event_msg' && patch) {
     for (const [file, change] of Object.entries(patch.changes || {})) {
       const diff = !!change?.unified_diff || typeof change?.content === 'string';
-      addFile(state, file, { ...ref, id: patch.call_id || patch.id, diff });
+      addFile(state, file, { ...ref, id: patch.call_id || patch.id, diff, stats:diff && editCounts(row,'codex',file,patch.call_id || patch.id) });
     }
   }
   if (item?.type === 'CommandExecution' && Number.isInteger(item.exit_code) && item.exit_code >= 0) {
@@ -121,7 +146,7 @@ function claudeEvidence(state, row, ref) {
       if (call.file && !block.is_error) {
         const diff = Array.isArray(result.structuredPatch) && result.structuredPatch.length > 0
           || result.type === 'create' && typeof result.content === 'string';
-        addFile(state, call.file, { ...ref, id: block.tool_use_id, diff });
+        addFile(state, call.file, { ...ref, id: block.tool_use_id, diff, stats:diff && editCounts(row,'claude',call.file,block.tool_use_id) });
       }
       if (call.command && !result.interrupted && !result.backgroundTaskId && !result.task_id) {
         addCheck(state, call.command, !!block.is_error, result.stdout || block.content);
@@ -145,6 +170,7 @@ function agyEvidence(state, row, ref) {
       const { name, args = {} } = tool;
       const id = row.step_index + index + 1;
       const context = { name, ref: { ...ref, id: index } };
+      if (name === 'edit_file' || name === 'write_file') context.ref.stats=editCounts(row,'agy',args.Path,index);
       if (name === 'edit_file' || name === 'write_file') remember(state, id, { ...context, file: args.Path });
       if (name === 'finish') remember(state, id, context);
       if (name === 'run_command') {
@@ -171,7 +197,7 @@ function agyEvidence(state, row, ref) {
     const start = /^Made \d+ replacements? in .* starting at line (\d+) /m.exec(output);
     const created = /^Created file\./m.test(output);
     if (start || created || /^Overwrote file\./m.test(output)) {
-      addFile(state, call.file, { ...call.ref, start: Number(start?.[1]) || 1, diff: !!start || created });
+      addFile(state, call.file, { ...call.ref, stats:(created || start) ? call.ref.stats : null, start: Number(start?.[1]) || 1, diff: !!start || created });
     }
   }
   return false;

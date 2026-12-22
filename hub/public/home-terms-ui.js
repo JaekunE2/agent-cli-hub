@@ -48,7 +48,7 @@ function homeAttentionHTML() {
   const shownReplies = homeAttentionExpanded ? replies : replies.slice(0, attention.length ? 4 : 5);
   const shownAttention = homeAttentionExpanded ? attention : attention.slice(0, Math.max(0, 5 - shownReplies.length));
   const group = (title, items) => items.length ? `<div class="home-attention-list" role="group" aria-label="${title}">
-    <h3 class="ums">${title}</h3>
+    <h3 class="${shownReplies.length && shownAttention.length ? 'ums' : 'sr-only'}">${title}</h3>
     ${items.map(({ title, reason, key, tab, target }) =>
       `<button type="button" class="ghost" data-home-attention="${esc(JSON.stringify({ key, tab, target }))}">
         <strong>${esc(title)}</strong><span class="badge warn">${esc(reason)}</span>
@@ -785,12 +785,13 @@ function viewHome() {
         <button type="button" class="primary" data-hopen-new="1">${ICO.plus} 새 AI 대화</button>
       </div>
     </header>
-    <div id="homeAttention">${homeAttentionHTML()}</div>
-    <div class="h-stats" id="homeStats">${homeStatsHTML()}</div>
-    <div class="h-two" id="homeLists">${homeListsHTML()}</div>
-    <div id="homeGroupResources">${homeGroupResourcesHTML()}</div>
+    <div id="homeAttention"></div>
+    <div class="h-stats" id="homeStats"></div>
+    <div class="h-two" id="homeLists"></div>
+    <div id="homeGroupResources"></div>
   </div>`;
-  loadHomeExtras();
+  refreshHomeWidgets();
+  void loadCalendar();
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hfolder]')) return openFolderPickerDialog('', folder => openNewTermDrawer(folder));
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();

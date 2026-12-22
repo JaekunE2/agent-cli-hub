@@ -39,10 +39,10 @@ function goalProgress(p) {
 }
 
 async function refreshResearch() {
-  let r; try { r = await api('/api/research'); } catch { return; }
+  let r; try { r = await api('/api/research', { requireOk:true }); } catch { return; }
   state.researchEnabled = Array.isArray(r.projects);
   state.research = r.projects || [];
-  renderSide();
+  queueHubPaint();
   if (state.sel.kind === 'research') paintResearch(true);
 }
 

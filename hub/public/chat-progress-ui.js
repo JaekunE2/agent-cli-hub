@@ -149,7 +149,7 @@ window.ChatProgress = (() => {
       toggle.disabled=true;
       paint();
       try {
-        data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true});
+        data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true,signal:AbortSignal.timeout(8000)});
         if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.').classList?.add('smart-notice');
         offline=false;
       } catch (error) {

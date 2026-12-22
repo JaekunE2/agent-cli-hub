@@ -76,7 +76,9 @@
 
     const copyText = (txt, msg) => window.writeHubClipboard(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
 
+    let retryStatus;
     const paint = (st) => {
+      clearTimeout(retryStatus);
       curStatus = st;
       if (!d.isConnected) return;
       badge.className = `badge ${st.connected ? 'ok' : st.enabled ? 'warn' : ''}`;
@@ -86,7 +88,11 @@
       toggleBtn.className = `btn-sm ${st.enabled ? 'ghost danger' : 'primary'}`;
       urlEl.textContent = st.fixedUrl || '-';
       urlEl.title = st.fixedUrl || '';
-      serverInp.value = st.relayUrl || '';
+      if (document.activeElement !== serverInp && !serverInp.dataset.edited) serverInp.value = st.relayUrl || '';
+      serverInp.oninput = () => { serverInp.dataset.edited = '1'; };
+      if (st.enabled && !st.connected) retryStatus = setTimeout(() => {
+        if (d.isConnected) void reload();
+      }, 5000);
       if (st.lastError) {
         errEl.hidden = false;
         errEl.textContent = st.lastError;
@@ -108,12 +114,17 @@
       </div>`).join('') : '<div class="ums">등록된 외부 기기가 없습니다.</div>';
     };
 
+    let revision = 0, saving = false;
     const reload = async () => {
+      const current = ++revision;
       try {
         const st = await api('/api/relay/status', { requireOk: true });
+        if (current !== revision || !d.isConnected) return;
         paint(st);
-        window.syncRelayFallbackSW?.();
+        window.syncRelayFallbackSW?.(st);
       } catch (err) {
+        if (current !== revision || !d.isConnected) return;
+        retryStatus = setTimeout(() => { if (d.isConnected) void reload(); }, 5000);
         errEl.hidden = false;
         errEl.textContent = err.message || '상태를 불러오지 못했습니다.';
       }
@@ -121,7 +132,14 @@
 
     root.onclick = async (ev) => {
       const btn = ev.target.closest('button');
-      if (!btn || btn.disabled) return;
+      if (!btn || btn.disabled || saving) return;
+      const changing = btn.matches('[data-rl-toggle],[data-rl-save-url]');
+      if (changing) {
+        if (!curStatus) return;
+        saving = true;
+        revision++;
+        clearTimeout(retryStatus);
+      }
       try {
         if (btn.hasAttribute('data-rl-copy')) {
           return copyText(curStatus?.fixedUrl || '', '고정 URL을 복사했습니다.');
@@ -134,7 +152,7 @@
           const next = !curStatus?.enabled;
           const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: next, relayUrl: serverInp.value.trim() || undefined } });
           paint(st);
-          window.syncRelayFallbackSW?.();
+          window.syncRelayFallbackSW?.(st);
           toast(next ? '고정 URL 릴레이를 켰습니다.' : '고정 URL 릴레이를 껐습니다.');
           return;
         }
@@ -142,7 +160,7 @@
           btn.disabled = true;
           const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: !!curStatus?.enabled, relayUrl: serverInp.value.trim() } });
           paint(st);
-          window.syncRelayFallbackSW?.();
+          window.syncRelayFallbackSW?.(st);
           toast('릴레이 서버 주소를 저장했습니다.');
           return;
         }
@@ -170,9 +188,13 @@
           await reload();
         }
       } catch (err) {
+        if (changing && d.isConnected) retryStatus = setTimeout(() => {
+          if (d.isConnected) void reload();
+        }, 5000);
         errEl.hidden = false;
         errEl.textContent = err.message || '요청 실패';
       } finally {
+        if (changing) saving = false;
         if (btn.isConnected) btn.disabled = false;
       }
     };

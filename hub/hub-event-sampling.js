@@ -28,14 +28,19 @@ function watchHubEvents({ events, overview, gpu, recent, notify, push }) {
       if (!events.hasClients() || Date.now() - lastSlow < 8000) return;
       lastSlow = Date.now();
       update('recent', recent());
-      await Promise.all([...git].map(async ([cwd, old]) => {
+      await Promise.all([...git].map(async ([cwd, entry]) => {
+        // No clients use the short-lived review cache after an idle minute.
+        if (entry.until <= Date.now()) {
+          git.delete(cwd);
+          return;
+        }
         try {
           const { stdout } = await exec('git', ['-C', cwd, 'status', '--porcelain=v2', '--branch', '--untracked-files=normal'], {
             windowsHide: true, timeout: 2500, maxBuffer: 512 * 1024,
           });
-          if (!git.has(cwd)) return;
-          if (old != null && old !== stdout) events.publish('git', { cwd });
-          git.set(cwd, stdout);
+          if (git.get(cwd) !== entry) return;
+          if (entry.status != null && entry.status !== stdout) events.publish('git', { cwd });
+          entry.status = stdout;
         } catch {}
       }));
     } catch (error) {
@@ -47,7 +52,7 @@ function watchHubEvents({ events, overview, gpu, recent, notify, push }) {
     if (!cwd) return;
     const old = git.get(cwd);
     git.delete(cwd);
-    git.set(cwd, old);
+    git.set(cwd, { status:old?.status, until:Date.now()+60_000 });
     if (git.size > 8) git.delete(git.keys().next().value);
   };
 }

@@ -8,7 +8,7 @@ function fixture(api) {
   const window = {};
   const source = fs.readFileSync(require.resolve('../public/git-review-ui.js'), 'utf8');
   const esc = s => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  vm.runInNewContext(source, { window, api, esc, URLSearchParams, ICO: {} });
+  vm.runInNewContext(source, { window, state: {}, sessionScope: () => null, api, esc, URLSearchParams, ICO: {}, UI_ICO: {} });
   const box = { isConnected: true, replaceChildren() { this.innerHTML = ''; } };
   return { box, window };
 }
@@ -23,7 +23,11 @@ test('Git review shows escaped evidence and optional folder separation', async (
     assert.equal(url.searchParams.get('root'), '/repo');
     return { overlaps };
   });
-  const host = { isConnected: true, dataset: {}, querySelector: s => s === '[data-gr-overlaps]' ? box : null };
+  const node = { addEventListener() {}, append() {}, querySelectorAll: () => [] };
+  const host = { isConnected: true, dataset: {}, querySelectorAll: () => [], querySelector(s) {
+    if (s === '[data-gr-overlaps]') return box;
+    return ['.pg-wrap', '.pg-more', '.pg-branch', '.pg-review'].includes(s) ? node : null;
+  } };
   await window.mountGitReviewPanel(host, { compact: true, cwd: '/repo/작업' });
   assert.match(host.innerHTML, /data-gr-overlaps/);
   assert.equal(box.hidden, false);

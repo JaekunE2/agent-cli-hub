@@ -442,7 +442,7 @@ class SearchIndex {
     // Re-read only active SMART cursors from AGY builds that required a finish tool.
     if (agy && doc?._smart && doc._smart.agyReply === undefined) doc = null;
     if (codex && codexAnswers && doc && !doc.codexAnswers) doc = null;
-    if (workResults && doc && !doc.workIndexed) doc = null;
+    if (workResults && doc && doc.workIndexed !== 2) doc = null;
     const bestMtime = (d, stMs) => {
       for (let i = d.msgs.length - 1; i >= 0; i--) {
         const ts = Date.parse(d.msgs[i]?.ts || '');
@@ -466,7 +466,7 @@ class SearchIndex {
     }
     if (!doc || doc.file !== file || st.size < doc.offset) {
       doc = { id, file, offset: 0, mtime: 0, cwd: null, title: null, firstPrompt: null, auto: null, msgs: [], tokens: emptyTokens(), _tokMap: {}, agent: codex ? 'codex' : agy ? 'agy' : 'claude', ...(codex ? { codexAnswers: true } : {}) };
-      doc.workIndexed = true;
+      doc.workIndexed = 2;
       this.docs.set(id, doc);
     }
     if (!doc.tokens) doc.tokens = emptyTokens();

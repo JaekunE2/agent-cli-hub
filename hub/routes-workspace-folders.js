@@ -75,10 +75,18 @@ function createWorkspaceFolderRoutes(store, resolveSession, logError) {
   return async function handle(p, url, req, res, send, authed) {
     const trust = /^\/api\/trusted-folders(?:\/([^/]+))?$/.exec(p);
     const folders = /^\/api\/sessions\/([^/]+)\/folders$/.exec(p);
-    if (!trust && !folders) return false;
+    const checks = /^\/api\/sessions\/([^/]+)\/checks$/.exec(p);
+    if (!trust && !folders && !checks) return false;
     const method = req.method;
     try {
       if (!authed(req, url)) throw new WorkspaceError(401, 'UNAUTHORIZED', 'Authentication required');
+      if (checks) {
+        if (!['GET','PUT'].includes(method)) throw new WorkspaceError(405,'METHOD_NOT_ALLOWED','GET or PUT');
+        const input = method === 'PUT' ? await inputJson(req,['revision','items']) : null;
+        const session = resolveSession(decoded(checks[1]));
+        send(res,200,require('./session-checks')(session,url.searchParams.get('generation'),input));
+        return true;
+      }
       const isLocal = local(req);
       if ((trust || method !== 'GET') && !isLocal) {
         throw new WorkspaceError(403, 'LOCAL_REQUIRED', 'Local access required');

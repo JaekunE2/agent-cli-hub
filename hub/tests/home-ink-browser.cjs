@@ -25,10 +25,16 @@ try{
  const paint=await term.evaluate(el=>{const c=getComputedStyle(el,'::after');return [c.backgroundImage,c.backgroundSize]})
  assert.match(paint[0],/linear-gradient\(103deg/)
  assert.match(paint[1],/^62% /)
- const cards=['#homeStats .h-stat','#homeLists [data-hrecent]','#homeLists .home-schedule','#homeLists [data-home-plugin]','#side .snav-item','#side .snav-subitem']
+ // Freeze the first frame to catch transient overflow.
+ await p.addStyleTag({content:'#homeLists .m-row:hover::after{animation-play-state:paused!important}'})
+ const cards=['#homeStats .h-stat','#homeLists [data-open-term]','#homeLists [data-hrecent]','#homeLists .home-schedule','#homeLists [data-home-plugin]','#side .snav-item','#side .snav-subitem']
  for(const selector of cards){
    const el=p.locator(selector).first()
    await el.hover()
+   if(selector.startsWith('#homeLists')) {
+     const extra=await el.evaluate(e=>e.parentElement.scrollWidth-e.parentElement.clientWidth)
+     assert.equal(extra,0,selector+' hover overflow')
+   }
    assert.equal(await el.evaluate(e=>getComputedStyle(e,'::after').backgroundColor),'rgb(0, 0, 0)',selector)
  }
  assert.equal(await term.evaluate(el=>el.style.getPropertyValue('--task-done')),'')

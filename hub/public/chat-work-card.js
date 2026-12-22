@@ -44,17 +44,34 @@ function chatWorkCardHTML(result, open) {
   const testCount = checks.length === 1 ? checks[0].count : null;
   const status = failed ? '' : testCount ? `테스트 ${testCount}개 통과`
     : completed === 1 ? '검증 명령 완료' : completed ? `검증 완료 ${completed}건` : '';
+  const counts=rows=>{
+    if (!rows.length || rows.some(f=>!Number.isInteger(f.added) || !Number.isInteger(f.removed))) return '';
+    const plus=rows.reduce((n,f)=>n+f.added,0);
+    const minus=rows.reduce((n,f)=>n+f.removed,0);
+    return `<span class="diff-counts" title="기록된 편집 기준" aria-label="추가 ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>−${minus}</b></span>`;
+  };
+  const fileRows=files.map(file=>{
+    const name=esc(file.path.split(/[\\/]/).pop());
+    const path=esc(file.path);
+    const tag=file.hasDiff?'button':'span';
+    const attrs=file.hasDiff?`type="button" data-work-file="${path}" aria-label="${path} ${'변경 내용 보기'}"`:'';
+    return `<${tag} class="chat-work-file${file.hasDiff?' ghost btn-sm':''}" ${attrs} title="${path}">
+      <span><bdi>${name}</bdi><small>${path}</small></span>
+      ${counts([file])}${file.hasDiff?'':'<small>비교 기록 없음</small>'}
+    </${tag}>`;
+  }).join('');
   return `<details class="chat-work-card" data-work-result="${esc(result.id)}"${open ? ' open' : ''}>
-    <summary><span class="chat-work-summary"><b>변경 내역</b>
-      ${status ? `<strong class="badge ok chat-work-verdict">${status}</strong>` : ''}
+    <summary${files.length?' data-turn-open-diff':''}><span class="chat-work-summary">
+      <b>${files.length ? '파일 '+files.length+'개'+(result.moreFiles?' 이상':'')+' 변경' : '검증 내역'}</b>
+      ${result.moreFiles ? '' : counts(files)}
+      ${!files.length && status ? `<strong class="badge ok chat-work-verdict">${status}</strong>` : ''}
     </span></summary>
     <div class="chat-work-body">
+      ${fileRows}
+      ${result.moreFiles ? '<small>기록된 파일 20개만 표시합니다.</small>' : ''}
       ${checks.map(check => `<div class="chat-work-check"><code>${esc(check.command)}</code>
         <span class="badge ${check.failed ? 'lim' : 'ok'}">${check.failed ? '실패' : check.count ? `테스트 ${check.count}개 통과` : '종료 코드 0'}</span>
         ${check.failureNames?.length ? `<span>${check.failureNames.map(esc).join(' · ')}</span>` : ''}</div>`).join('')}
-      ${files.map(file => file.hasDiff
-        ? `<button type="button" class="ghost btn-sm chat-work-file" data-work-file="${esc(file.path)}" title="${esc(file.path)}">${esc(file.path)}</button>`
-        : `<span class="chat-work-file muted" title="${esc(file.path)}">${esc(file.path)}</span>`).join('')}
     </div>
   </details>`;
 }

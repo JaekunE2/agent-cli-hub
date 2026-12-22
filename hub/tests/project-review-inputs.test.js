@@ -15,7 +15,8 @@ function fixture(t, options = {}) {
     { ...task, ...options }, { ...task, id: 'prep', stage: 'planned', autoExclude: true },
   ] });
   const hub = { projects, baseDir: cwd, config: {}, terms: new Map() };
-  const get = () => projects.list()[0];
+  // A board request carries its own copy, separate from the cached server state.
+  const get = () => structuredClone(projects.list()[0]);
   return { hub, get, review: () => completeAutopilotTask(hub, id, task.id) };
 }
 

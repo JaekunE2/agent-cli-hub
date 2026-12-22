@@ -12,7 +12,7 @@ function choose(mode,main,cfg){
   return allowed.includes(mode)?[mode]:[]
 }
 
-function start({hub,term,mode,text,token,port,save,post=fetch}){
+function start({hub,term,mode,text,save,post=fetch}){
   if(active.has(term))return '이전 협업이 진행 중입니다.'
   const agents=choose(mode,hub.agentOf?.(term)||term.agent||term.meta?.agent,hub.aiDelegation?.getConfig())
   if(!agents.length)return '설정 → AI 간 호출에서 다른 AI를 허용하세요. 병렬은 2명이 필요합니다.'
@@ -26,9 +26,9 @@ function start({hub,term,mode,text,token,port,save,post=fetch}){
     const entry={id,sessionId,termId,agent,question,startedAt:ts,ts,afterIndex:-1,cooperation:true,
       compareId:agents.length>1?'cmp-coop-'+batch:''}
     try{
-      const res=await post('http://127.0.0.1:'+port+'/api/transcript/sidechat',{
+      const res=await post('http://127.0.0.1:'+hub.port+'/api/transcript/sidechat',{
         method:'POST',redirect:'error',signal:AbortSignal.timeout(420000),
-        headers:{'x-token':token,'content-type':'application/json'},
+        headers:{'x-token':hub.token,'content-type':'application/json'},
         body:JSON.stringify({...entry,callId:id,expectedStartedAt:term.startedAt||term.meta?.spawnedAt,
           cwd:term.cwd||term.meta?.cwd,caller:'ai',fast:true})
       })

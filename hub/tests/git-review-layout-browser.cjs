@@ -12,7 +12,10 @@ const fixture=require('./browser-fixture');
    p.setDefaultTimeout(3500);
    await p.route('**/api/git/**',r=>{
     if(r.request().method()!=='GET')writes.push(r.request().url());
-    return r.fulfill({json:{ok:true,branch:'dev',pushTarget:'mirror/side',diff:'+'+'line'.repeat(141),
+    return r.fulfill({json:{ok:true,root:'D:/demo',lazyTabs:new URL(r.request().url()).searchParams.get('view'),
+     worktreeDetails:[{path:'D:/demo',branch:'dev',name:'demo',isMain:true,head:'123abcd'}],
+     checkpoints:[{id:'manual',source:'manual',label:'manual'},{id:'turn',source:'turn',sessionId:'s',msgIndex:0,label:'chat'}],
+     branch:'dev',pushTarget:'mirror/side',diff:'+'+'line'.repeat(141),
      staged:[{status:'M',path:'file-1'}],unstaged:[{status:'M',path:'file-2'}],untracked:[{status:'?',path:'new-3'}]}});
    });
    await p.goto(app.url);
@@ -34,19 +37,27 @@ const fixture=require('./browser-fixture');
    await p.click('[data-gr-refresh]');
    await p.locator('[data-gr-revert]:enabled').waitFor();
    assert.equal(await p.inputValue('[data-gr-commit-msg]'),'keep me');
-   await p.evaluate(()=>mountGitReviewPanel(document.querySelector('#view'),{projectId:'p',cwd:'demo',memo:'v2.5.0 · 카드 B'}));
+   await p.evaluate(()=>mountGitReviewPanel(document.querySelector('#view'),{projectId:'p',cwd:'demo'}));
    await p.click('[data-gr-tab=changes] .seg-cnt');
    assert.equal(await p.evaluate(()=>document.activeElement.dataset.grFile),'file-1');
    assert.equal(await p.locator('[data-gr-graph]').count(),0);
-   await p.click('[data-gr-tab=checkpoints]');
-   const memo=p.locator('[data-gr-ckpt-label]');
-   assert.equal(await memo.inputValue(),'v2.5.0 · 카드 B');
-   await memo.fill('직접 메모');
+   assert.equal(await p.locator('.pg-toolbar [role=tab]').count(),2);
+   assert.equal(await p.locator('[data-gr-tab=checkpoints],[data-gr-save-ckpt],[data-gr-restore]').count(),0);
+   await p.click('.pg-more summary');
    await p.click('[data-gr-tab=worktrees]');
    await p.waitForSelector('[data-gr-prune-safe]');
    assert.ok(await p.isDisabled('[data-gr-prune-safe]'));
-   await p.click('[data-gr-tab=checkpoints]');
-   assert.equal(await memo.inputValue(),'직접 메모');
+   assert.equal(await p.locator('.pg-wt-row [title=HEAD]').innerText(),'123abcd');
+   assert.equal(await p.locator('.pg-wt-row [data-gr-wt-rm]').count(),0);
+   await p.evaluate(()=>openSessionWorkspaceTool('D:/demo'));
+   await p.waitForSelector('[data-gr-ckpt-label]');
+   for (const [id,count] of [['manual',1],['turn',3]]) {
+    await p.click('[data-gr-restore='+id+']');
+    const panel=p.locator('[role=dialog][aria-label="체크포인트 복원"]');
+    assert.match(await panel.innerText(),/D:\/demo/);
+    assert.equal(await panel.locator('[data-sr-mode]').count(),count);
+    await panel.locator('[data-drw-close]').click();
+   }
    assert.deepEqual(writes,[]);
    console.log('PASS git read and cancel',width);
    await p.close();

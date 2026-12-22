@@ -43,9 +43,15 @@ const calDayLabel = (s,withYear=false) => { const d = new Date(s + 'T00:00:00');
 const dDay = (s) => { const n = Math.round((new Date(s + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 864e5); return n === 0 ? 'D-day' : n > 0 ? `D-${n}` : `D+${-n}`; };
 
 async function loadCalendar() {
-  try { CAL.data = await api('/api/calendar'); } catch (e) { CAL.data = { items: [], error: e.message, google: {} }; }
-  if (state.sel.kind !== 'calendar') renderSide();
-  if (typeof refreshHomeWidgets === 'function') refreshHomeWidgets();
+  const request = CAL.read = Symbol();
+  try {
+    const next = await api('/api/calendar', {requireOk:true});
+    if (!Array.isArray(next?.items)) throw Error('일정 응답이 올바르지 않습니다.');
+    if (request === CAL.read) CAL.data = next;
+  } catch (e) {
+    if (request === CAL.read) CAL.data = { items:[], google:{}, ...CAL.data, loadFailed:true, error:e.message };
+  }
+  queueHubPaint();
   return CAL.data;
 }
 
@@ -54,7 +60,13 @@ function viewCalendar() {
   if (!CAL.month) { const d = new Date(); CAL.month = new Date(d.getFullYear(), d.getMonth(), 1); }
   if (CAL.data) paintCalendar();
   else $('#view').innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
-  $('#view').onclick = calClick;
+  $('#view').onclick = async e => {
+    const retry = e.target.closest('[data-cal-retry]');
+    if (!retry) return calClick(e);
+    retry.disabled = true;
+    await loadCalendar();
+    if (gen === viewGen) paintCalendar();
+  };
   loadCalendar().then(() => { if (gen === viewGen) paintCalendar(); });
 }
 
@@ -301,7 +313,7 @@ function paintCalendar(notice='') {
     }).join('') || '<div class="empty">이 달에 등록된 일정이 없습니다.</div>'
     : `<div class="cgrid">${head}${cells}${bands.html}</div>`;
   const extSummary = [...srcNotes, msNote, gNote, d.todoError ? `<span style="color:var(--danger)">${esc(d.todoError)}</span>` : ''].filter(Boolean).join(' · ');
-  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain">${toolbar}${main}
+  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain">${d.loadFailed ? '<div class="hub-stale" role="status">일정 연결을 확인하고 있습니다. <button type="button" class="btn-sm" data-cal-retry>다시 불러오기</button></div>' : ''}${toolbar}${main}
       <div class="empty" style="padding:6px 2px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <span class="ck-legend"><span class="cdot ck-ev"></span>일정 <span class="cdot ck-task"></span>할 일 <span class="cdot ck-ms"></span>마일스톤 <span class="cdot ck-ms365"></span>Teams <span class="cdot ck-g"></span>구글</span>
         <span>${extSummary}</span>

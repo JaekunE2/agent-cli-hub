@@ -72,8 +72,8 @@ function createStore(dataDir) {
 function createGitCheckpoints({ dataDir } = {}) {
   const store = createStore(dataDir);
 
-  async function listCheckpoints(cwd) {
-    const root = await resolveRepoRoot(cwd);
+  async function listCheckpoints(cwd, { resolved = false } = {}) {
+    const root = resolved ? path.resolve(cwd) : await resolveRepoRoot(cwd);
     const data = store.load();
     const list = Array.isArray(data.repos?.[repoKey(root)]) ? data.repos[repoKey(root)] : [];
     return { ok: true, root, checkpoints: list };
@@ -449,10 +449,16 @@ function createGitCheckpoints({ dataDir } = {}) {
     return { ok: true, root, scope, message: `${prefix}: update ${preview}${more}` };
   }
 
-  async function commitChanges(cwd, message, { stageAll = false } = {}) {
+  async function commitChanges(cwd, message, { stageAll = false, expectedStaged } = {}) {
     const root = await resolveRepoRoot(cwd);
     const msg = String(message || '').trim();
     if (!msg) throw new Error('커밋 메시지를 입력하세요.');
+    if (expectedStaged !== undefined) {
+      const files = (await gitExec(root,['diff','--cached','--name-only','-z'])).split('\0').filter(Boolean);
+      const allowed = new Set(Array.isArray(expectedStaged) ? expectedStaged : []);
+      if (stageAll || !files.length || files.length!==allowed.size || files.some(file=>!allowed.has(file)))
+        throw Error('스테이지 목록이 바뀌었습니다. 전체 변경을 확인하세요.');
+    }
     if (stageAll) {
       await gitExec(root, ['add', '-A']);
     }

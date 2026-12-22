@@ -129,7 +129,7 @@ test('Markdown links open read-only content and session snapshots open the origi
       }
       throw new Error('Unexpected request');
     },
-    fetch: async () => ({ ok: true, text: async () => 'External note' }),
+    actionFetch: async () => ({ ok: true, text: async () => 'External note' }),
   });
   vm.runInContext(source, ctx);
   ctx.attachFileInput = () => {};

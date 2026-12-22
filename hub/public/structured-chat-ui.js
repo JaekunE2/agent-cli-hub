@@ -681,7 +681,6 @@ function mountStructuredChat(view, gen, chat) {
   const canRun = chat.cwd && typeof openPreviewLab === 'function' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
   const scope = {sid:id};
   verify.onclick = () => openMoreMenu(verify, [
-    {label:'저장된 검증 보기',onClick:()=>openSessionVerification(id)},
     {label:'테스트 기기',onClick:()=>openAndroidTestDevice(file => attached.addFiles([file]))},
     ...(canRun ? [
       {label:'새 화면 실행 및 검증',onClick:()=>openPreviewLab(scope)},

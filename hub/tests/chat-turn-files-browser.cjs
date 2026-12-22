@@ -1,0 +1,36 @@
+'use strict';
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+(async()=>{
+ const f=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
+ const b=await chromium.launch({args:['--disable-gpu']});
+ try {
+  const p=await b.newPage({isMobile:true,hasTouch:true,viewport:{width:360,height:805}});
+  const errors=[],requests=[],patches=[];
+  p.on('pageerror',e=>errors.push(e.message));
+  p.setDefaultTimeout(12000);
+  await p.route('**/api/overview',r=>r.fulfill({json:{terms:[{id:'2',title:'Chat',agent:'codex',cwd:'D:/demo',sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000001',exited:null}],live:[],consoles:[]}}));
+  await p.route('**/api/git/**',r=>{requests.push(r.request().url());return r.fulfill({json:{ok:true}})});
+  await p.route('**/api/transcript?*',r=>r.fulfill({json:{cwd:'D:/demo',size:4,total:4,messages:['first','last'].flatMap(id=>[
+    {role:'user',text:id},{role:'assistant',text:'수정했습니다.',workResult:{id,checks:[],files:[{path:id+'/한글.js',hasDiff:true,added:3,removed:1}]}}
+  ])}}));
+  await p.route('**/api/transcript/work-diff?*',r=>{
+    patches.push(new URL(r.request().url()).searchParams.get('result'));
+    return r.fulfill({json:{patch:'@@ -1 +1 @@\n-old\n+new'}});
+  });
+  await p.goto(f.url);
+  await p.waitForFunction(()=>booted&&state.terms.length);
+  await p.evaluate(()=>select({kind:'term',id:'2'},'chat',true));
+  const work=p.locator('[data-work-result=first]');
+  await work.locator('summary').tap();
+  assert.match(await work.innerText(),/파일 1개 변경/);
+  assert.match(await work.innerText(),/first\/한글.js/);
+  assert.deepEqual(patches,[]);
+  await work.locator('[data-work-file]').tap();
+  await p.locator('.chat-work-dialog').getByText('+new',{exact:false}).first().waitFor();
+  assert.deepEqual(patches,['first']);
+  assert.equal(requests.filter(url=>url.includes('/review?')).length,0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS mobile per-turn files, lazy diff and no Git scans');
+ } finally {await b.close();await f.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

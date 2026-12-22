@@ -1,7 +1,7 @@
 'use strict';
 
 window.startHubEvents = (handlers) => {
-  let heartbeat;
+  let heartbeat, lastFrame = 0;
   let retryTimer;
   let activeController;
   let online = false;
@@ -35,11 +35,16 @@ window.startHubEvents = (handlers) => {
   const loop = async () => {
     if (stopped) return;
     if (activeController) {
+      if (online) {
+        online = false;
+        handlers.disconnected?.();
+      }
       try { activeController.abort(); } catch {}
     }
     const controller = new AbortController();
     activeController = controller;
     const resetHeartbeat = () => {
+      lastFrame = Date.now();
       clearTimeout(heartbeat);
       heartbeat = setTimeout(() => controller.abort(), 28000);
     };
@@ -49,7 +54,11 @@ window.startHubEvents = (handlers) => {
         await new Promise((resolve) => {
           const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
           const socket = new WebSocket(protocol + '//' + location.host + '/ws/events');
-          socket.onmessage = (event) => { resetHeartbeat(); receive(event.data); };
+          socket.onmessage = (event) => {
+            if (controller !== activeController) return;
+            resetHeartbeat();
+            receive(event.data);
+          };
           socket.onclose = resolve;
           controller.signal.onabort = () => {
             socket.onmessage = null;
@@ -69,7 +78,7 @@ window.startHubEvents = (handlers) => {
       let buffer = '';
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || controller !== activeController) break;
         resetHeartbeat();
         buffer += decoder.decode(value, { stream: true });
         let end;
@@ -82,7 +91,8 @@ window.startHubEvents = (handlers) => {
     } catch {
       // Refresh timers cover unavailable streams until the next connection.
     } finally {
-      if (activeController === controller) activeController = null;
+      if (activeController !== controller) return;
+      activeController = null;
       const wasOnline = online;
       online = false;
       if (wasOnline) handlers.disconnected?.();
@@ -93,7 +103,7 @@ window.startHubEvents = (handlers) => {
 
   const wake = () => {
     if (stopped || document.hidden) return;
-    if (!online) scheduleReconnect(true);
+    if (!online || (window.HUB_RELAY && Date.now() - lastFrame > 22_000)) scheduleReconnect(true);
   };
   document.addEventListener('visibilitychange', wake);
   window.addEventListener('online', wake);

@@ -245,7 +245,15 @@
     if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
     if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
     top = Math.max(8, Math.min(top, window.innerHeight - mh - 8));
-    if (point && (point.clientX || point.clientY)) {
+    if (point?.touch) {
+      const vp = window.visualViewport;
+      const y = vp?.offsetTop || 0, x = vp?.offsetLeft || 0;
+      const bottom = y + (vp?.height || innerHeight) - 8;
+      const right = x + (vp?.width || innerWidth) - 8;
+      left = Math.max(x + 8, Math.min(point.clientX - mw / 2, right - mw));
+      const below = point.clientY + 16;
+      top = below + mh <= bottom ? below : Math.max(y + 8, point.clientY - mh - 16);
+    } else if (point && (point.clientX || point.clientY)) {
       left = Math.max(8, Math.min(point.clientX, window.innerWidth - mw - 8));
       top = Math.max(8, Math.min(point.clientY, window.innerHeight - mh - 8));
     }
@@ -261,7 +269,7 @@
       closeMoreMenu();
     };
     const onKey = (e) => {
-      if (!menu.contains(e.target) && e.target !== anchorEl) return;
+      if (!menu.contains(e.target) && e.target !== anchorEl && !(point?.touch && e.key==='Escape')) return;
       if (e.key === 'Escape') { e.preventDefault(); closeMoreMenu(); anchorEl.focus(); return; }
       if (e.key === 'Tab') { closeMoreMenu(); anchorEl.focus({ preventScroll: true }); return; }
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -291,7 +299,8 @@
     }, 0);
 
     activeMenu = { el: menu, anchor: anchorEl, point: !!point, onDocClick, onKey, onScroll };
-    focusables()[0]?.focus({ preventScroll: true });
+    if (point?.touch) menu.onmousedown = e => e.preventDefault();
+    else focusables()[0]?.focus({ preventScroll: true });
     return menu;
   }
   window.openMoreMenu = openMoreMenu;

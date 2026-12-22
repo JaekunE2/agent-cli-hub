@@ -28,6 +28,7 @@ function wsUrlFor(base) {
 
 function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetcher = fetch }) {
   const cfgPath = configFile || path.join(os.homedir(), '.agent-cli-hub', 'chbook-relay.json');
+  let connecting = null;
   let tunnelWs = null;
   let reconnectTimer = null;
   let pingTimer = null;
@@ -100,12 +101,18 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   }
 
   function handleHttpReq(msg) {
+    const source = tunnelWs;
+    let completed = false;
+    const reply = msg => {
+      if (!completed && tunnelWs === source) sendJson(msg);
+      completed = true;
+    };
     const reqId = String(msg.reqId || '');
     const method = String(msg.method || 'GET');
     const reqPath = String(msg.path || '/');
     const role = msg.role === 'readonly' ? 'readonly' : 'full';
     if (reqPath === '/api/events' || reqPath.startsWith('/api/events?')) {
-      sendJson({ type: 'http_res', reqId, status: 204, headers: {}, body: '' });
+      reply({ type: 'http_res', reqId, status: 204, headers: {}, body: '' });
       return;
     }
     const bodyBuf = msg.body ? Buffer.from(String(msg.body), 'base64') : Buffer.alloc(0);
@@ -126,8 +133,14 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     if (serverSupportsGzip && clientGzip) headers['accept-encoding'] = 'gzip';
     if (bodyBuf.length) headers['content-length'] = String(bodyBuf.length);
 
+    const fail = err => reply({
+      type: 'http_res', reqId, status: 502,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: Buffer.from(JSON.stringify({ error: err.message })).toString('base64'),
+    });
     const up = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 25_000 }, (res) => {
       const chunks = [];
+      res.on('error', fail);
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
         const outHeaders = {};
@@ -135,7 +148,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
           if (['connection', 'transfer-encoding', 'set-cookie'].includes(k.toLowerCase())) continue;
           if (v !== undefined) outHeaders[k] = v;
         }
-        sendJson({
+        reply({
           type: 'http_res',
           reqId,
           status: res.statusCode || 200,
@@ -144,15 +157,8 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         });
       });
     });
-    up.on('error', (err) => {
-      sendJson({
-        type: 'http_res',
-        reqId,
-        status: 502,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-        body: Buffer.from(JSON.stringify({ error: err.message })).toString('base64'),
-      });
-    });
+    up.on('timeout', () => up.destroy(new Error('허브 응답 시간 초과')));
+    up.on('error', fail);
     if (bodyBuf.length) up.write(bodyBuf);
     up.end();
   }
@@ -161,7 +167,10 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     const sockId = String(msg.sockId || '');
     const targetPath = String(msg.path || '/');
     const role = msg.role === 'readonly' ? 'readonly' : 'full';
+    const previous = localSockets.get(sockId);
+    if (previous) previous.ws.close();
     const localWs = new WebSocket(`ws://127.0.0.1:${port}${targetPath}`, {
+      handshakeTimeout:12_000,
       headers: {
         'x-hub-relay-internal': internalSecret,
         'x-hub-relay-role': role,
@@ -170,12 +179,14 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     const entry = { ws: localWs, queue: [] };
     localSockets.set(sockId, entry);
     localWs.on('open', () => {
+      if (localSockets.get(sockId) !== entry) return;
       for (const frame of entry.queue) {
         if (localWs.readyState === WebSocket.OPEN) localWs.send(frame);
       }
       entry.queue.length = 0;
     });
     localWs.on('message', (data, isBinary) => {
+      if (localSockets.get(sockId) !== entry) return;
       sendJson({
         type: 'ws_msg',
         sockId,
@@ -184,10 +195,10 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
       });
     });
     localWs.on('close', () => {
-      if (localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
+      if (localSockets.get(sockId) === entry && localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
     });
     localWs.on('error', () => {
-      if (localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
+      if (localSockets.get(sockId) === entry && localSockets.delete(sockId)) sendJson({ type: 'ws_close', sockId });
     });
   }
 
@@ -218,36 +229,58 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   }
 
   async function connect() {
-    if (stopping) return;
+    if (stopping || connecting) return;
     const cfg = ensureCfg();
     if (!cfg.enabled) return;
     if (tunnelWs && (tunnelWs.readyState === WebSocket.OPEN || tunnelWs.readyState === WebSocket.CONNECTING)) return;
 
+    const attempt = connecting = {};
     try {
       const hubId = cfg.hubId || await resolveHubId();
+      if (attempt !== connecting) return;
       const fullCfg = { ...cfg, hubId };
       await registerRemote(fullCfg);
-      const ws = new WebSocket(wsUrlFor(fullCfg.relayUrl));
+      if (attempt !== connecting) return;
+      const ws = new WebSocket(wsUrlFor(fullCfg.relayUrl), {handshakeTimeout:12_000});
       tunnelWs = ws;
 
+      const authTimer = setTimeout(() => {
+        if (tunnelWs !== ws || connected) return;
+        lastError = '릴레이 인증 응답 시간 초과';
+        ws.terminate();
+      }, 20_000);
+      authTimer.unref?.();
+      let missed = 0;
+      ws.on('pong', () => { missed = 0; });
       ws.on('open', () => {
+        if (tunnelWs !== ws) return;
         ws.send(JSON.stringify({ type: 'auth', hubId, secret: fullCfg.secret }));
       });
       ws.on('message', (raw) => {
+        if (tunnelWs !== ws) return;
         let msg;
         try { msg = JSON.parse(String(raw)); } catch { return; }
         if (msg.type === 'auth_ok') {
+          if (connected) return;
+          clearTimeout(authTimer);
           connected = true;
           serverSupportsGzip = Boolean(msg.supportsGzip);
           retries = 0;
           lastError = '';
           pingTimer = setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) { try { ws.ping(); } catch {} }
-          }, 20_000);
+            if (ws !== tunnelWs || ws.readyState !== WebSocket.OPEN) return;
+            if (missed >= 2) {
+              lastError = '릴레이 응답 없음 · 다시 연결 중';
+              ws.terminate();
+              return;
+            }
+            missed++;
+            try { ws.ping(); } catch { ws.terminate(); }
+          }, 12_000);
           pingTimer.unref?.();
         } else if (msg.type === 'auth_err') {
           lastError = msg.error || '릴레이 인증 실패';
-          ws.close();
+          ws.terminate();
         } else if (msg.type === 'http_req') {
           handleHttpReq(msg);
         } else if (msg.type === 'ws_open') {
@@ -266,23 +299,30 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         }
       });
       ws.on('close', () => {
+        clearTimeout(authTimer);
+        if (tunnelWs !== ws) return;
         connected = false;
         serverSupportsGzip = false;
         cleanupLocalSockets();
         if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
-        if (tunnelWs === ws) tunnelWs = null;
+        tunnelWs = null;
         scheduleReconnect();
       });
       ws.on('error', (err) => {
+        if (tunnelWs !== ws) return;
         lastError = err?.message || '릴레이 연결 오류';
       });
     } catch (err) {
+      if (attempt !== connecting) return;
       lastError = err?.message || '릴레이 연결 실패';
       scheduleReconnect();
+    } finally {
+      if (attempt === connecting) connecting = null;
     }
   }
 
   function disconnect() {
+    connecting = null;
     clearTimers();
     connected = false;
     serverSupportsGzip = false;
@@ -297,9 +337,11 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   async function toggle({ enabled, relayUrl } = {}) {
     const patch = { enabled: Boolean(enabled) };
     if (relayUrl !== undefined && String(relayUrl).trim()) patch.relayUrl = String(relayUrl).trim();
+    const previous = loadCfg();
     const cfg = ensureCfg(patch);
     if (!cfg.hubId) cfg.hubId = await resolveHubId();
     if (cfg.enabled) {
+      if (connected && tunnelWs?.readyState === WebSocket.OPEN && previous.relayUrl === cfg.relayUrl) return status();
       lastError = '';
       disconnect();
       await connect();
@@ -333,7 +375,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     return {
       ok: true,
       enabled: cfg.enabled,
-      connected: connected || remote.online,
+      connected: cfg.enabled && connected && remote.online,
       hubId,
       relayUrl: cfg.relayUrl,
       fixedUrl,

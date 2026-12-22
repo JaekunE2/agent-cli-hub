@@ -356,6 +356,33 @@ function rememberLongPrompt(entry, container) {
   }).catch(() => {}); // Server receipts also include the digest.
 }
 
+function pendingChatHtml(pending, { stopped, activeWorking, canImmediate } = {}) {
+  if (!pending.length) return '';
+  const waiting = pending.filter(item => item.waiting || item.queueId).length;
+  const paused = pending.some(item => item.held || ['미전송','전달 여부 확인 필요'].includes(item.queueLabel));
+  const label = paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
+    : stopped ? '작업 중단' : pending.some(item => item.sending) ? '전송 중…'
+    : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중';
+  const rows = pending.map(item => {
+    const reference = window.messageQuote.parse(item.text);
+    const status = item.queueLabel || (item.waiting || item.queueId ? '전송 대기' : item.sending && waiting ? '전송 중' : '');
+    const state = status ? `<span class="ums">${esc(status)}</span>` : '';
+    return `<div class="pending-line"><div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? item.text))}</div>${state}</div>`;
+  });
+  const now = canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : '';
+  return `<div class="msg user msg-pending"><div class="msg-bubble">${rows.join('')}</div><div class="msg-meta"><span>${label}</span>${now}</div></div>`;
+}
+
+// Do not wait for a transcript or terminal read to echo a submitted prompt.
+function paintChatPending(container) {
+  const live = container?.querySelector('#chatLiveHost');
+  if (!live?.isConnected) return;
+  const follow = ChatFeed.atEnd(container);
+  live.querySelector('.msg-pending')?.remove();
+  live.insertAdjacentHTML('afterbegin', pendingChatHtml(container._liveChatHints || []));
+  if (follow) container.scrollTop = container.scrollHeight;
+}
+
 function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, sending = false, cursor = chatSendCursor(container) }) {
   if (!container) return null;
   const entry = { ...cursor, termId, consolePid, text, sending, submittedText: submittedText || text,
@@ -371,6 +398,7 @@ function removePendingChatMessage(container, entry) {
   const idx = container._liveChatHints.indexOf(entry);
   if (idx >= 0) {
     container._liveChatHints.splice(idx, 1);
+    paintChatPending(container);
     container._triggerPoll?.();
   }
 }
@@ -1174,10 +1202,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     (messages || []).forEach((message, i) => {
       const row = base + i;
       if (!pending.length || message.role !== 'user' || confirmedPendingRows.has(row)) return;
-      const eligible = hint => isNewChatRecord(hint, message, row);
+      const eligible = hint => !hint.waiting && isNewChatRecord(hint, message, row);
       const agy = (lt?.agent || ag) === 'agy';
       const content = chatPromptKey(message.text, agy);
-      const exact = pending.findIndex(hint => matchesChatRecord(hint, message, row, agy));
+      const exact = pending.findIndex(hint => !hint.waiting && matchesChatRecord(hint, message, row, agy));
       if (exact >= 0) pending.splice(exact, 1);
       else if (agy && !message.promptDigest) {
         // Antigravity can store several queued prompts as a single user message.
@@ -1294,14 +1322,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     // Keep last preview steady throughout the active turn so live bubble height never collapses & jumps
     const preview = freshPreview || lastPreviewText;
 
-    const canImmediate = !!(hint && !hint.sending && activeWorking && (lt || conPid));
+    const canImmediate = !!(hint && !pending.some(item => item.sending || item.queueId) && activeWorking && (lt || conPid));
     const hasScreen = !!(showLiveScreen && preview);
     const hasToggle = !!preview;
     const liveAction = !awaitingReply && window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
     lastLiveAction = liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
     window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: activeWorking, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
-    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text, item.sending]), stopped, activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
+    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text, item.sending, item.waiting, item.queueId, item.queueLabel, item.held]), stopped, activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
     const wasNearBottom = !editing() && stickyBottom;
     const updateScreen = (pre, force = false) => {
       if (!pre || !lastPreviewText || ChatFeed.locked(pre)) return;
@@ -1343,12 +1371,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const readingTop = oldScreen && !ChatFeed.atEnd(oldScreen) ? oldScreen.scrollTop : null;
     lastLiveMode = modeKey;
 
-    const userHtml = hint
-      ? `<div class="msg user msg-pending"><div class="msg-bubble">${pending.map(item => {
-        const reference = window.messageQuote.parse(item.text);
-        return `<div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? item.text))}</div>`;
-      }).join('')}</div><div class="msg-meta"><span>${stopped ? '작업 중단' : hint.sending ? '전송 중…' : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중'}</span>${canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : ''}</div></div>`
-      : '';
+    const userHtml = pendingChatHtml(pending, { stopped, activeWorking, canImmediate });
     const toggleBtn = hasToggle
       ? `<button type="button" class="ghost btn-sm" data-live-toggle>${showLiveScreen ? '터미널 출력 숨기기' : '터미널 출력 보기'}</button>`
       : '';
@@ -1728,7 +1751,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
       ChatFeed.patch(msgsHost, [`<div class="h-empty-card" style="margin:24px auto;max-width:480px">
         <b>아직 기록된 대화 내역이 없습니다</b>
-        <span class="ums">터미널 화면에서 첫 프롬프트를 전송하면 대화 기록이 자동으로 여기에 실시간 표시됩니다.</span>
+        <span class="ums">아래 입력창에서 첫 메시지를 보내면 여기에 대화가 표시됩니다.</span>
         ${!hostEl ? `<div class="row" style="gap:8px;margin-top:6px"><button class="primary" data-goto-tab="screen">터미널 화면으로</button><button data-goto-tab="split">${ICO.split} 터미널 + 대화 함께 보기</button></div>` : ''}
       </div>`]);
       msgsHost.querySelectorAll('[data-goto-tab]').forEach((b) => (b.onclick = () => select(state.sel, b.dataset.gotoTab, true)));
@@ -1846,8 +1869,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const parts = [];
       let toolBuf = [];
       let turnToolCount = 0;
-      let turnHasEdits = false;
-      let turnEditedFiles = new Set();
       let turnTestStatus = '';
       const PINS_KEY = 'ach.pinnedMsgs.v1';
       const readAllPins = () => { try { const p = JSON.parse(localStorage.getItem(PINS_KEY) || '{}'); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
@@ -1864,13 +1885,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const flushTools = () => {
         if (!toolBuf.length) return;
         turnToolCount += toolBuf.length;
-        if (toolBuf.some((x) => /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || '')))) {
-          turnHasEdits = true;
-          for (const x of toolBuf) {
-            const fm = /(?:[A-Za-z]:\\|\/)?(?:[\w.-]+[\\/])*([\w.-]+\.(?:js|cjs|mjs|ts|tsx|jsx|css|html|json|py|md|yml|yaml|toml))\b/.exec(String(x.m.text || ''));
-            if (fm && /\b(?:edit_file|write_file|Edit|Write|replace|multi_replace)\b/i.test(String(x.m.text || ''))) turnEditedFiles.add(fm[1]);
-          }
-        }
         for (const x of toolBuf) {
           const tStr = String(x.m.text || '');
           if (/\b(?:node\s+--test|npm\s+test|pytest|cargo\s+test|go\s+test)\b/i.test(tStr)) {
@@ -1967,8 +1981,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         } else if (m.role === 'user') {
           resultRequest = rawTxt;
           turnToolCount = 0;
-          turnHasEdits = false;
-          turnEditedFiles = new Set();
           turnTestStatus = '';
           lastUserTs = dt && !Number.isNaN(dt.getTime()) ? dt.getTime() : 0;
           const reference = window.messageQuote.parse(rawTxt);
@@ -2003,14 +2015,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             else if (/(?:테스트 실패|exit code [1-9]|\b[1-9]\d*\s+fail(?:ed|ing)\b)/i.test(rawTxt)) turnTestStatus = 'fail';
           }
           const turnFoot = window.HUB_UX?.buildTurnFooterHTML
-            ? window.HUB_UX.buildTurnFooterHTML({ elapsedMs, toolCount: turnToolCount, hasEdits: turnHasEdits, gi, ts: m.ts || '', editedFiles: [...turnEditedFiles], testStatus: turnTestStatus })
+            ? window.HUB_UX.buildTurnFooterHTML({ elapsedMs, toolCount: turnToolCount, gi, ts: m.ts || '', testStatus: turnTestStatus })
             : '';
           const planCard = k >= d.messages.length - 3 && window.HUB_UX?.buildPlanChecklistHTML
             ? window.HUB_UX.buildPlanChecklistHTML(rawTxt, gi)
             : '';
           turnToolCount = 0;
-          turnHasEdits = false;
-          turnEditedFiles = new Set();
           turnTestStatus = '';
           parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
         }
@@ -2087,16 +2097,19 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           } catch (err) { toast(err.message || '플레이북 추출 실패', 4000, 'danger'); }
         };
       }
-      for (const db of msgsHost.querySelectorAll('[data-turn-open-diff]')) {
-        db.onclick = () => {
-          if (typeof openCodeDrawer === 'function') openCodeDrawer();
-          else document.querySelector('#bar [data-dock-toggle="code"]')?.click();
-        };
-      }
       const collectPlanText = (card) => {
         const picked = [...card.querySelectorAll('[data-plan-idx]:checked')].map((el) => el.dataset.planText).filter(Boolean);
         return picked.length ? `아래 선택된 계획 항목만 순서대로 진행해 주세요:\n${picked.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '';
       };
+      for (const button of msgsHost.querySelectorAll('[data-plan-save]')) {
+        const scope = sessionScope(tCur, sid);
+        button.hidden = !scope;
+        button.onclick = () => {
+          const items = [...button.closest('[data-plan-card]').querySelectorAll('[data-plan-idx]:checked')].map(el => el.dataset.planText);
+          if (items.length) openSessionChecklist(scope, items);
+          else toast('1개 이상 항목을 선택하세요.');
+        };
+      }
       for (const stBtn of msgsHost.querySelectorAll('[data-plan-stage]')) {
         stBtn.onclick = () => {
           const text = collectPlanText(stBtn.closest('[data-plan-card]'));
@@ -2121,7 +2134,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           finally { runBtn.disabled = false; }
         };
       }
-      void window.HUB_UX?.hydrateTurnCheckpoints?.(msgsHost, d.cwd || tCur?.cwd || '', curSid);
       if (!jump && latestReply >= 0) {
         const reply = b + latestReply;
         if (reply !== previousResultReply) shownResultFeedback.clear();
@@ -2485,7 +2497,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const sameSnapshot = applied.sig === lastSig;
     if (!sameSnapshot || !ChatFeed.locked(msgsHost)) {
       if (sameSnapshot && lastRevision !== d.rev) {
-        void window.HUB_UX?.hydrateTurnCheckpoints?.(msgsHost, d.cwd || tCur?.cwd || '', curSid);
         refreshPreviews?.();
       }
       lastRevision = d.rev;
