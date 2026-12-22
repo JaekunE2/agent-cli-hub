@@ -12,7 +12,7 @@ module.exports=async function history(root,ref,run,localOnly=false,skip=0,after=
     throw Error('브랜치 이름을 확인하세요.');
   const git=(...args)=>run('git',args,{cwd:root,timeout:8000,env:{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}});
   const [refs,log]=await Promise.all([
-    git('for-each-ref','--sort=-committerdate','--format=%(objectname)%00%(refname)%00%(symref)','refs/heads','refs/remotes'),
+    git('for-each-ref','--sort=-committerdate','--format=%(objectname)%00%(refname)%00%(symref)%00%(if)%(worktreepath)%(then)1%(end)%00%(committerdate:unix)%00%(subject)','refs/heads','refs/remotes'),
     git('log','--topo-order','-n',skip?'82':'81','--skip='+Math.max(0,skip-1),'--no-show-signature','--no-patch','--decorate=full',
       '-z','--format=%H%x00%h%x00%P%x00%an%x00%at%x00%s%x00%b%x00%D',
       ...(ref ? [ref] : ['--branches',...(localOnly?[]:['--remotes']),'--ignore-missing','HEAD']),'--')
@@ -20,11 +20,17 @@ module.exports=async function history(root,ref,run,localOnly=false,skip=0,after=
   const branches=[];
   const tips=new Map();
   for(const line of refs.stdout.trimEnd().split(/\r?\n/)){
-    const [hash,id,symbolic]=line.split('\0');
+    const [hash,id,symbolic,attached,seconds,subject]=line.split('\0');
     if(!id || symbolic) continue;
     const remote=id.startsWith('refs/remotes/');
     const name=id.replace(/^refs\/(?:heads|remotes)\//,'');
-    branches.push({id,hash,name,remote});
+    const branch={id,hash,name,remote};
+    if (!remote && /^hub-task\/[a-f0-9]{8}$/.test(name)) {
+      branch.subject=subject?.slice(0,240);
+      branch.ts=Number(seconds)*1000;
+      branch.attached=attached==='1';
+    }
+    branches.push(branch);
     if(!tips.has(hash)) tips.set(hash,[]);
     tips.get(hash).push(name);
   }

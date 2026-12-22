@@ -31,6 +31,11 @@ test('branch graph, merge, remote tips, detached HEAD and hidden snapshots', asy
  git('update-ref','refs/hub-checkpoints/test',git('commit-tree','HEAD^{tree}','-m','hidden'));
  const {data}=await read();
  assert.equal(data.branches.length,3);
+ git('branch','hub-task/1234abcd','topic');
+ const task=(await read()).data.branches.find(b=>b.name==='hub-task/1234abcd');
+ assert.equal(task.subject,'change');
+ assert.equal(task.attached,false);
+ git('branch','-d','hub-task/1234abcd');
  assert.equal(data.commits.length,4);
  assert.equal(data.commits[0].parents.length,2);
  assert.equal(data.commits[0].current,true);

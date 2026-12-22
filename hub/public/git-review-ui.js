@@ -292,18 +292,31 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     return ordered;
   }
 
-  function branchMenu(branches,selected,total,current) {
+  function branchMenu(branches,selected,commits,current) {
     const picked=new Set(selected.map(b=>b.id));
     const remote=branches.filter(b=>b.remote);
     const local=branches.filter(b=>!b.remote);
-    const jump=b=>`<button type="button" class="btn-sm ghost" data-ref-jump="${esc(b.id)}"
-      title="${esc(b.name)} · ${esc(b.hash.slice(0,8))}" ${b.id===current?'aria-current="true"':''}>
-      ${b.id===current?'<strong>HEAD</strong> ':''}<bdi>${esc(b.name)}</bdi></button>`;
     const here=local.find(b=>b.id===current);
+    const tasks=local.filter(b=>b!==here && /^hub-task\/[a-f0-9]{8}$/.test(b.name));
+    const automatic=new Set(tasks);
+    const normal=local.filter(b=>b!==here && !automatic.has(b));
+    const byHash=new Map(commits.map(c=>[c.hash,c]));
+    const included=new Set(here?[here.hash]:[]);
+    for (const id of included) for (const parent of byHash.get(id)?.parents||[]) included.add(parent);
+    const jump=(b,task=false)=>{
+      let subject=task && (b.subject || byHash.get(b.hash)?.subject);
+      if (task && b.ts && (!subject || subject==='hub: task '+b.name.slice(9)))
+        subject='마지막 커밋 · '+new Date(b.ts).toLocaleDateString(document.documentElement.lang||'ko');
+      return `<button type="button" class="btn-sm ghost" data-ref-jump="${esc(b.id)}"
+        title="${esc(b.name)} · ${esc(b.hash.slice(0,8))}${subject?' · '+esc(subject):''}" ${b===here?'aria-current="true"':''}>
+        ${ICO.branch}${b===here?'<strong>현재</strong>':''}<bdi>${esc(b.name)}</bdi>
+        ${task && b.attached?'<small>작업 폴더 연결됨</small>':task && included.has(b.hash)?'<small>현재 브랜치에 포함</small>':''}
+        ${subject?'<span class="pg-ref-subject">'+esc(subject)+'</span>':''}</button>`;
+    };
     return `<div class="pg-history-tools">
       <div class="pg-ref-nav">
-        ${here?jump(here):''}<span class="ums">로컬 ${local.length}</span>
-        ${remote.length?'<button type="button" class="btn-sm ghost" data-ref-group="remote" aria-expanded="false">＋ 원격 추가</button>':''}
+        <strong>로컬 브랜치 · ${local.length}개</strong>
+        ${remote.length?'<button type="button" class="btn-sm ghost" data-ref-group="remote" aria-expanded="false">＋ 원격 비교</button>':''}
       </div>
       <div data-ref-panel hidden>
         <input type="search" data-ref-search placeholder="원격 브랜치 검색" aria-label="원격 브랜치 검색">
@@ -315,23 +328,20 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         </div>
         <div class="row"><button type="button" class="btn-sm primary" data-ref-apply>적용</button></div>
       </div>
-      <div class="pg-ref-locals">${local.filter(b=>b!==here).map(jump).join('')}</div>
-      <div class="pg-ref-picked"><button type="button" class="btn-sm ghost" data-ref-expand aria-expanded="false" hidden>펼치기</button>${selected.map(b=>`<button class="btn-sm ghost" type="button"
+      <div class="pg-ref-guide">이름을 누르면 전환 없이 커밋으로 이동합니다.</div>
+      <div class="pg-ref-locals">${here?jump(here):''}${normal.map(b=>jump(b)).join('')}</div>
+      ${tasks.length?`<details class="pg-ref-tasks">
+        <summary>자동 생성된 작업 브랜치 · ${tasks.length}개</summary>
+        <div class="pg-ref-locals">${tasks.map(b=>jump(b,true)).join('')}</div>
+      </details>`:''}
+      <div class="pg-ref-picked">${selected.map(b=>`<button class="btn-sm ghost" type="button"
         data-ref-remove="${esc(b.id)}" aria-label="${esc(b.name)} 선택 해제">${esc(b.name)} ×</button>`).join('')}
-        <span class="ums">커밋 ${total}개</span></div>
+        </div>
+      <div class="pg-log-heading"><strong>커밋 이력</strong><span>${commits.length}개 불러옴</span></div>
     </div>`;
   }
 
   function bindBranchMenu(graph,show,ids) {
-    const locals=graph.querySelector('.pg-ref-locals');
-    const expand=graph.querySelector('[data-ref-expand]');
-    expand.hidden=locals.scrollHeight<=locals.clientHeight+1;
-    expand.onclick=()=>{
-      const open=locals.classList.toggle('expanded');
-      expand.setAttribute('aria-expanded',String(open));
-      expand.textContent=open?'접기':'펼치기';
-      if (!open) locals.scrollTop=0;
-    };
     const toggle=graph.querySelector('[data-ref-group]');
     if (!toggle) return;
     const panel=graph.querySelector('[data-ref-panel]');
@@ -441,7 +451,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         selection.ids=new Set(selected.map(b=>b.id));
         graph.querySelector('.pg-history-tools')?.remove();
         if (branches.length) {
-          graph.insertAdjacentHTML('afterbegin',branchMenu(branches,selected,commits.length,current));
+          graph.insertAdjacentHTML('afterbegin',branchMenu(branches,selected,commits,current));
           bindBranchMenu(graph,show,selection.ids);
         }
         status.textContent='';
@@ -985,8 +995,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             <button type="button" class="btn-sm" data-gr-ci>${lab ? 'MR' : 'PR'} · CI 확인</button>
           </div>
             <div class="seg" role="tablist" data-keyboard-tabs aria-label="Git 보기">
-              <button type="button" role="tab" class="${activeTab === 'changes' ? 'on' : ''}" data-gr-tab="changes" aria-selected="${activeTab === 'changes'}">변경 <span class="seg-cnt">${totalChanges}</span></button>
-              <button type="button" role="tab" class="${activeTab==='graph'?'on':''}" data-gr-tab="graph" aria-selected="${activeTab==='graph'}">그래프</button>
+              <button type="button" role="tab" class="${activeTab === 'changes' ? 'on' : ''}" data-gr-tab="changes" aria-selected="${activeTab === 'changes'}">변경 항목 <span class="seg-cnt">${totalChanges}</span></button>
+              <button type="button" role="tab" class="${activeTab==='graph'?'on':''}" data-gr-tab="graph" aria-selected="${activeTab==='graph'}">커밋 그래프</button>
             </div>
 
         </div>
