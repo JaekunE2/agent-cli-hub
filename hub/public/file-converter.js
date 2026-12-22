@@ -11,6 +11,10 @@
       <div style="width:100%;display:flex;gap:4px;flex-wrap:wrap;max-height:12vh;overflow:auto"></div>
       <output aria-live="polite" class="ums"></output>`;
     const [input,add,clear,list,note]=bar.children;
+    const zone=document.createElement('sakuga-dropzone');
+    zone.setAttribute('hub','');
+    add.replaceWith(zone);
+    zone.append(add);
     view.append(bar);
     let files=initial?[initial]:[];
     function change(next,auto=true){
@@ -68,7 +72,7 @@
   async function input({name,url}) {
     const src = new URL(url,location.href);
     if(src.origin!==location.origin || src.pathname!==new URL(hubAuthUrl('/api/artifact-file'),location.href).pathname) throw Error();
-    const res=await fetch(src,{redirect:'error',signal:AbortSignal.timeout(30000)});
+    const res=await actionFetch(src,{redirect:'error',signal:AbortSignal.timeout(30000)});
     if(!res.ok || Number(res.headers.get('content-length'))>32*1024*1024) throw Error();
     const blob=await res.blob();
     if(blob.size>32*1024*1024)throw Error();

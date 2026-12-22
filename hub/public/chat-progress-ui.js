@@ -2,7 +2,6 @@
 
 window.ChatProgress = (() => {
   let active, preview, current;
-  const live=()=>state.recentFilter==='live';
   const url='/api/chat-progress';
   const matches=(target,key,event)=>!event ||
     (event.sessionId && (event.sessionId===key || event.sessionId===target.sessionId)) ||
@@ -11,7 +10,6 @@ window.ChatProgress = (() => {
 
   // Only the visible hint subscribes. Reuse the open chat when it owns this session.
   function watch(target,paint) {
-    if (!live()) return;
     if (active?.attach(target,paint)) {
       const panel=active;
       return ()=>panel.attach(target,null);
@@ -40,11 +38,9 @@ window.ChatProgress = (() => {
     active=current=null;
   }
   function filterChanged(){
-    if(!live()){
-      preview?.stop();
-      preview=null;
-    }
-    // The sidebar filter controls hints, never the open conversation.
+    // The filter replaces its rows. Release the previous hover subscription.
+    preview?.stop();
+    preview=null;
     if(!active && current?.shell.isConnected) active=open(current.shell,current.target);
     else active?.place();
   }

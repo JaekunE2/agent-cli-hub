@@ -40,9 +40,9 @@
   function sync() {
     const on = enabled();
     document.documentElement.classList.toggle('sk-live', on);
-    if (on) document.querySelectorAll('.smart-switch').forEach(button => toggle(button));
+    if (on) document.querySelectorAll('.smart-switch, .nav-effects .sw').forEach(button => toggle(button));
     else {
-      document.querySelectorAll('.smart-switch sakuga-toggle, sakuga-agent-status[compact], .vfx-kana, .sk-ink-hit, .sk-ink-scroll').forEach(el => el.remove());
+      document.querySelectorAll('.smart-switch sakuga-toggle, .nav-effects sakuga-toggle, sakuga-agent-status[compact], .vfx-kana, .sk-ink-hit, .sk-ink-scroll').forEach(el => el.remove());
       document.querySelectorAll('.sk-samples').forEach(el => { el.open = false; });
     }
   }
@@ -155,7 +155,7 @@
   }
   // Specific actions take precedence over the button's generic role.
   const accents = [
-    ['#btnSideNew,#mBtnNew', 'don', (x,y) => { fx.groundSlamSmoke(x,y+6,{halfW:19,height:16,bolts:false,life:.48});fx.burst(x,y,{r:17,spikes:9,life:.24});fx.shards(x,y,{n:4,size:3,speed:56,life:.32}); }],
+    ['#btnSideNew,#mBtnNew', 'don', (x,y) => { fx.groundSlamSmoke(x,y+6,{halfW:19,height:16,bolts:false,life:.48});fx.burst(x,y,{r:17,spikes:9,life:.24});fx.scatter(x,y,22,vivid); }],
     ['[data-chat-retry],[data-att-retry],[data-review-retry]', 'doon', (x,y) => { fx.ignitionFlare(x,y,{r:24,life:.25}); }],
     ['[data-live-stop],[data-structured-stop],[data-chat-pipeline-cancel]', 'zuza', (x,y) => { fx.brakeDust(x,y,{scale:.28,life:.42}); }],
     ['[data-fork-mi],[data-ed-fork]', 'bashi', (x,y) => { fx.animeBolt(x-21,y+6,x+21,y-6,{width:4,life:.32}); }],
@@ -172,11 +172,11 @@
     ['.scroll-bottom-btn,[data-new-output]', 'byun', (x,y) => { fx.zipTail(x,y,{height:36,width:10,life:.29}); }],
     ['[data-pin-jump],[data-open-parent-sid]', 'hyun', (x,y) => { fx.itanoContrail(t=>[x-23+46*t,y-10*Math.sin(t*Math.PI)],{life:.38,width:5,cardW:12,cardH:6}); }],
     ['[data-drw-close],[data-br-close]', 'shun', (x,y) => { fx.dialogZipDismiss(x,y,{bladeW:12,bladeH:26,tailH:36,life:.29}); }],
-    ['[data-fav]', 'kiraan', (x,y) => { fx.starNova(x,y,{r:19,life:.32}); }],
+    ['[data-fav]', 'kiraan', (x,y) => { fx.starNova(x,y,{r:19,life:.32});fx.scatter(x,y,19,vivid); }],
     ['[data-cal="prev"],[data-cal="next"]', 'shu', (x,y,target) => { fx.windSpear(x,y,{dir:target.dataset.cal==="prev"?-1:1,len:34,thick:3,life:.26}); }],
     ['[data-cal="today"]', 'ka', (x,y) => { fx.impactRays(x,y,{innerR:10,outerR:27,life:.29}); }],
-    ['[data-cal="addev"]', 'bon', (x,y) => { fx.inkBurst(x,y,{r:21,spikes:9,life:.28});fx.yutaponCubes(x,y,{n:4,size:4,speed:60,grav:200,life:.32}); }],
-    ['[data-cal="addtask"]', 'basa', (x,y) => { fx.inkBurst(x,y,{r:18,spikes:7,life:.26}); }],
+    ['[data-cal="addev"]', 'bon', (x,y) => { fx.inkBurst(x,y,{r:21,spikes:9,life:.28});fx.scatter(x,y,21,vivid); }],
+    ['[data-cal="addtask"]', 'basa', (x,y) => { fx.inkBurst(x,y,{r:18,spikes:7,life:.26});fx.scatter(x,y,18,vivid); }],
     ['[data-cit],[data-cday],[data-cal-day]', 'kacha', (x,y) => { fx.pebble(x,y,{size:4,vy:-25,life:.35,drift:5}); }],
     ['#btnSideCollapse', 'shururu', (x,y) => { fx.scrollRollShut(x,y,38,23,{life:.32}); }],
     ['#btnSideReopen,#btnMenu', 'buon', (x,y) => { fx.windRibbon(x,y,{len:52,thick:4,life:.32}); }],
@@ -192,7 +192,22 @@
   // Thin out secondary particles during rapid actions without delaying the controls.
   let lastHit = -Infinity, streak = 0;
   const crowded = () => streak >= 3 && performance.now()-lastHit < 240;
-  document.addEventListener('pointerdown', () => {
+  // Touch browsers can defer :active until release. Leave scroll and taps native.
+  let pressedCard;
+  function clearPress() {
+    pressedCard?.classList.remove('ink-press');
+    pressedCard = null;
+  }
+  for (const event of ['pointerup','pointercancel']) {
+    document.addEventListener(event, e => { if (e.isPrimary) clearPress(); }, true);
+  }
+  window.addEventListener('blur', clearPress);
+  document.addEventListener('pointerdown', e => {
+    if (e.isPrimary && e.pointerType === 'touch') {
+      clearPress();
+      pressedCard = e.target.closest?.('.h-stat,.m-row,.srow,.snav-item,.snav-subitem,.app-tile,[data-home-attention]');
+      pressedCard?.classList.add('ink-press');
+    }
     const now = performance.now();
     streak = now-lastHit < 240 ? streak+1 : 0;
     lastHit = now;
@@ -423,10 +438,6 @@
     const step = ((prev?.step ?? -1) + 1) % 5;
     rhythm.set(el,{at:now,step});
     const dir = x - scrollX < 40 ? 1 : x - scrollX > innerWidth-40 ? -1 : step%2 ? 1 : -1;
-    if (type.startsWith('delete')) {
-      fx.shards(x+3,y-3,{n:fast?2:3,size:2.6,dir:-2.2,arc:1.7,speed:48+speed*27,grav:250,life:.24});
-      return;
-    }
     if (type === 'insertLineBreak' || type === 'insertParagraph') {
       fx.smokePlume(x,y,{ang:-Math.PI/2+dir*.35,startR:1,len:12,headR:4,life:.34});
       return;
@@ -519,7 +530,7 @@
         const target = document.elementFromPoint(x-scrollX,y-scrollY)?.closest('button');
         target?.animate([{filter:'grayscale(1) contrast(2) invert(1)'},{filter:'none'}],{duration:85,easing:'steps(2,end)'});
       }
-      if (!crowded()) fx.shards(x,y,{n:7,size:4,speed:118,arc:Math.PI*2,grav:155,life:.43});
+      if (!crowded()) fx.scatter(x,y,38,vivid);
       fx.smokeRingWisp(x,y,{r:25+Math.random()*5,life:.41});
     }
     aboveModal();
@@ -532,7 +543,7 @@
     clearTimeout(layerTimer);
     canvas.popover = 'manual';
     if (!canvas.matches(':popover-open')) canvas.showPopover();
-    layerTimer = setTimeout(() => canvas.removeAttribute('popover'), 500);
+    layerTimer = setTimeout(() => canvas.removeAttribute('popover'), 720);
   }
   const trails = new WeakMap();
   function trail(ghost,e) {

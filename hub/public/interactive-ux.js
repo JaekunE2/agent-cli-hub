@@ -959,6 +959,7 @@ window.HUB_UX = (() => {
       const next=hintSessionRow(node,titled);
       const replacement=next && sessionHintInfo(next);
       if (replacement?.key!==info.key || JSON.stringify(replacement.target)!==JSON.stringify(target)) return dismissHint();
+      paintRowProgress(next);
       releaseHintAnchor();
       hintTarget=el=next;
       if (!keyboard) {muteTitle(el);muteTitle(titled);}
@@ -967,13 +968,20 @@ window.HUB_UX = (() => {
       placeHint(el,tip,true);
     });
     observer.observe(root,{subtree:true,childList:true});
+    let percent;
+    function paintRowProgress(row) {
+      if (percent == null) row.style.removeProperty('--task-done');
+      else row.style.setProperty('--task-done', percent + '%');
+    }
     const stop=target && window.ChatProgress?.watch(target,(data,offline)=>{
       if (!el.isConnected || hintTarget!==el) return;
       details.hidden=!data.enabled;
+      percent=null;
       if (data.enabled) {
         const {row,status,label}=progressSummary(data,offline);
         const number=row?.percent;
         const known=Number.isInteger(number) && number>=0 && number<=100;
+        if (known) percent=number;
         const text=status==='running' && !row.confirming && !known ? '진행률 보고 대기' : label;
         details.dataset.status=status || 'idle';
         details.innerHTML=`<div><b>SMART</b><span>${safeEsc(text)}</span>${known?`<strong>AI 추정 ${number}%</strong>`:''}</div>
@@ -981,9 +989,10 @@ window.HUB_UX = (() => {
           ${row?.message?`<p><span class="smart-tag"></span> ${safeEsc(progressText(row.message))}</p>`:''}`;
         if(row?.message)paintProgressTag(details.querySelector('.smart-tag'),progressPhase(row.message,number));
       } else details.replaceChildren();
+      paintRowProgress(el);
       placeHint(el,tip,true);
     });
-    stopHint=()=>{observer.disconnect();root.removeEventListener('pointermove',move);stop?.();};
+    stopHint=()=>{el.style.removeProperty('--task-done');observer.disconnect();root.removeEventListener('pointermove',move);stop?.();};
   }
   function bindHints() {
     function reveal(e) {

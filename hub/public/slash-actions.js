@@ -133,7 +133,7 @@ async function runSlashNotebook(rawArgs) {
   if (!txt) return select(window.HubPlugins?.views?.notebook ? { kind: 'notebook' } : { kind: 'apps', id: 'gemini-notebook' });
   const nbBase = state.webApps ? hubWebAppBase('gemini-notebook') : 'http://127.0.0.1:4788';
   const nbFetch = async (p, body = null) => {
-    const res = await fetch(`${nbBase}${p}`, {
+    const res = await actionFetch(`${nbBase}${p}`, {
       method: body ? 'POST' : 'GET',
       headers: { 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),

@@ -389,6 +389,7 @@ function openGpuDeviceDrawer(g) {
   const clkInfo = [g.pstate ? `${g.pstate}${/^P[358]$/i.test(g.pstate) ? ' (절전 유휴)' : ''}` : '', g.clockMHz ? `${g.clockMHz}${g.maxClockMHz ? '/' + g.maxClockMHz : ''} MHz` : ''].filter(Boolean).join(' · ');
   const body = `
     <div class="gpu-total">${gpuHeadroom(g)}</div>
+    ${!g.error && Number.isFinite(g.util) ? `<sakuga-dial hub value="${g.util}" label="GPU 코어 사용률"></sakuga-dial>` : ''}
     <div class="um"><div class="umt"><span>GPU 코어 사용률</span>${Number.isFinite(g.util)?`<span class="up ${level(g.util)}">${g.util}%</span>`:'미측정'}</div>${Number.isFinite(g.util)?bar(g.util):''}</div>
     ${g.totalMB>0 && Number.isFinite(g.usedMB) ? `<div class="um"><div class="umt"><span>VRAM · ${fmtMB(g.usedMB)} / ${fmtMB(g.totalMB)}</span><span class="up ${level(memPct)}">${memPct}%</span></div>
       ${g.leasedMB>0?`<span class="ubar gstack">${seg(Math.min(g.leasedMB,g.usedMB),'lease')}${seg(ext,'ext')}</span>
@@ -628,6 +629,7 @@ function paintGpu() {
           ${g.totalMB>0 && Number.isFinite(g.usedMB)?`<div class="gpu-list-bar"><span class="gpu-list-lbl">VRAM</span>${bar(memPct,true)}<span class="up ${level(memPct)}">${memPct}%</span></div>`:''}
         </div>`;
         return `<div class="gpu-list-row" data-device-row="${esc(g.key||g.index)}">
+          ${!g.error && Number.isFinite(g.util) ? `<sakuga-dial hub value="${g.util}" label="GPU ${g.index} 코어 사용률"></sakuga-dial>` : ''}
           <div class="gpu-list-main">
             <button type="button" class="ghost gpu-link" data-gdev="${esc(g.key||g.index)}"><span class="dot ${dotCls}"></span> GPU ${g.index} · ${esc(shortModel(g.name))} ${ICO.chevRight}</button>
             ${gpuHeadroom(g)}

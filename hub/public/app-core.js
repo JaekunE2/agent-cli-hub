@@ -90,7 +90,92 @@ window.addEventListener('unhandledrejection', () => clientIncident('비동기 �
 window.addEventListener('offline', () => clientIncident('네트워크', null, '연결 끊김'));
 window.addEventListener('online', () => clientIncident('네트워크', null, '연결 복원'));
 
-async function api(path, { requireOk = false, responseAsBlob = false, ...opts } = {}) {
+// Only associate requests started by a user action, never a later polling cycle.
+let hubTrigger;
+for (const type of ['click', 'submit', 'change', 'drop']) {
+  document.addEventListener(type, e => {
+    const control = e.submitter || e.target.closest?.('button, [role=button], [role=menuitem], select, input[type=file], [data-file-input]');
+    if (!control) return;
+    const trigger = hubTrigger = {control};
+    setTimeout(() => { if (hubTrigger === trigger) hubTrigger = null; }, 0);
+  }, true);
+}
+const hubPending = new Set();
+const actionNames = {
+  '/api/transcript/fork':'대화 분기 생성', '/api/term/new':'새 세션 시작',
+  '/api/term/cleanup':'세션 정리', '/api/session/archive':'세션 보관',
+  '/api/projects/plan':'작업 계획 생성', '/api/git/push':'Git 푸시',
+  '/api/term/hibernate':'세션 보류', '/api/term/wake':'세션 다시 열기', '/api/term/close':'세션 종료',
+  '/api/term/remote-reattach':'원격 세션 다시 연결', '/api/term/discard-unused':'미사용 세션 정리',
+  '/api/git/checkpoint/restore':'체크포인트 복원', '/api/git/commit':'Git 커밋',
+  '/api/git/pr/create':'PR 생성', '/api/git/commit-message':'커밋 메시지 생성',
+  '/api/projects/start':'프로젝트 시작', '/api/projects/plan/cancel':'계획 취소',
+  '/api/apps/import':'앱 가져오기', '/api/artifacts/open-native':'산출물 열기',
+  '/api/drive/upload':'Drive 업로드',
+  '/api/upload':'파일 업로드', '/api/artifacts/add':'산출물 추가'
+};
+async function trackHubAction(path, opts, run) {
+  const endpoint = String(path).split('?')[0];
+  const control = hubTrigger?.control;
+  const name = endpoint === '/api/transcript/edit'
+    ? ({'fork-edit':'분기 후 재실행','rewind-edit':'되감기 후 재실행'}[opts?.body?.mode] || '대화 수정')
+    : endpoint === '/api/code/file' && opts?.method === 'POST' ? '파일 저장'
+    : endpoint === '/api/converter-kit' && opts?.method === 'POST' ? '파일 변환'
+    : actionNames[endpoint];
+  if (endpoint === '/api/term/seen') return run();
+  if (!control && !name) return run();
+  const caption = name || control.getAttribute('aria-label') || control.title ||
+    (control.matches('button,[role=menuitem]') && control.innerText?.trim()) || '요청';
+  const task = {control, start:performance.now(), caption:caption.replace(/\s+/g,' ').slice(0,42)};
+  let tick;
+  const show = setTimeout(() => {
+    hubPending.add(task);
+    if (control?.isConnected && !control.hasAttribute('aria-busy')) {
+      control.dataset.hubPending = '';
+      control.setAttribute('aria-busy','true');
+    }
+    paintHubPending();
+    tick = setInterval(paintHubPending,1000);
+  }, 400);
+  try { return await run(); }
+  finally {
+    clearTimeout(show);
+    clearInterval(tick);
+    if (hubPending.delete(task)) {
+      if (control?.hasAttribute('data-hub-pending') && ![...hubPending].some(t => t.control === control)) {
+        delete control.dataset.hubPending;
+        control.removeAttribute('aria-busy');
+      }
+      paintHubPending();
+    }
+  }
+}
+function paintHubPending() {
+  const current = [...hubPending].at(-1);
+  let box = document.getElementById('hubPending');
+  if (!current) return box?.remove();
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'hubPending';
+    box.innerHTML = '<i aria-hidden="true"></i><span role="status"></span><time></time>';
+  }
+  const parent = current.control?.closest('dialog[open]');
+  const host = parent?.isConnected ? parent : document.body;
+  if (box.parentNode !== host) host.append(box);
+  const label = current.caption + ' 처리 중' + (hubPending.size > 1 ? ' 외 ' + (hubPending.size-1) + '건' : '');
+  if (box.children[1].textContent !== label) box.children[1].textContent = label;
+  box.lastChild.textContent = Math.floor((performance.now()-current.start)/1000) + '초';
+}
+
+async function api(path, opts) {
+  return trackHubAction(path, opts, () => requestHub(path, opts));
+}
+
+function actionFetch(url, opts) {
+  return trackHubAction(url, opts, () => fetch(url, opts));
+}
+
+async function requestHub(path, { requireOk = false, responseAsBlob = false, ...opts } = {}) {
   const message = path === '/api/term/send' && opts.body?.submit && opts.body.text && !opts.body.keys?.length;
   const launch = path === '/api/term/new' && state.features?.launchReceipts && opts.body
     && !opts.body.admin;

@@ -1755,7 +1755,7 @@ function bindPreferenceGroups(view, focus) {
   const info = {
     sgTheme: [null, '화면 밝기 theme light dark'],
     sgStyle: [null, '스타일 VFX 라이트 다크 블랙'],
-    sgNavEffect: [null, '탭 버튼 모양 사선 윤곽 사이드바 화면 전환 이동 애니메이션'],
+    sgNavEffect: [null, '탭 버튼 모양 만화적 표현 사선 윤곽 사이드바 화면 전환 이동 애니메이션'],
     sgVfx: [null, '시각 특수효과 이펙트 임팩트 스피드라인 파티클 완료 오류'],
     sgAlertCue: [null, '중요 이벤트 알림음'],
     sgTopRightApp: [null, '우상단 고정 앱'],
@@ -2109,14 +2109,12 @@ function viewAppearance({ focusSection = '' } = {}) {
             <small class="muted">모든 색상 테마와 호환</small></div>
           <select id="hubStyle"><option value="default">기본 (앰버 도트)</option><option value="sakuga">Sakuga VFX</option></select>
         </section>
-        <section class="settings-group" aria-labelledby="sgNavEffect">
-          <div><h2 id="sgNavEffect"><label for="hubNavEffect">${ICO.layers} 탭과 화면 전환</label></h2>
-            <small class="muted" id="navEffectHelp" aria-live="polite"></small></div>
-          <select id="hubNavEffect" aria-describedby="navEffectHelp">
-            <option value="full">사선 + 화면 이동</option>
-            <option value="ink">사선만</option>
-            <option value="plain">기본 모양 · 이동 없음</option>
-          </select>
+        <section class="settings-group nav-effects" aria-labelledby="sgNavEffect">
+          <h2 id="sgNavEffect"><label for="hubNavEffect">${ICO.layers} 만화적 표현</label></h2>
+          <button type="button" class="sw" id="hubNavEffect" role="switch" aria-labelledby="sgNavEffect" aria-controls="hubNavMove"><i aria-hidden="true"></i><span></span></button>
+          <label for="hubNavMove" id="navMoveLabel">${ICO.chevRight} 화면 이동</label>
+          <button type="button" class="sw" id="hubNavMove" role="switch" aria-labelledby="navMoveLabel" aria-describedby="navEffectHelp"><i aria-hidden="true"></i><span></span></button>
+          <small class="muted" id="navEffectHelp" aria-live="polite"></small>
         </section>
         <section class="settings-group" aria-labelledby="sgVfx">
           <div><h2 id="sgVfx"><label for="hubVfx">${ICO.bolt || ICO.spark} 효과 강도 (VFX)</label></h2>
@@ -2288,8 +2286,8 @@ function viewAppearance({ focusSection = '' } = {}) {
           </div>
           <fieldset data-del-api hidden><legend>/after API 검토 모델</legend><p class="ums">선택한 모델은 작업 완료 후 병렬로 검토합니다. API만 실행하려면 <code>/after @api</code>를 사용하세요.</p><div data-del-api-targets></div></fieldset>
           <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
-            <label class="row" style="gap:6px">세션당 상한 <input id="delMaxSess" type="number" min="1" max="20" value="3" style="width:64px"></label>
-            <label class="row" style="gap:6px">일일 상한 <input id="delMaxDay" type="number" min="1" max="500" value="30" style="width:72px"></label>
+            <div class="row" style="gap:6px"><label for="delMaxSess">세션당 상한</label><sakuga-stepper hub label="세션당 상한"><input id="delMaxSess" type="number" min="1" max="20" value="3" style="width:64px"></sakuga-stepper></div>
+            <div class="row" style="gap:6px"><label for="delMaxDay">일일 상한</label><sakuga-stepper hub label="일일 상한"><input id="delMaxDay" type="number" min="1" max="500" value="30" style="width:72px"></sakuga-stepper></div>
             <label class="row" style="gap:5px"><input id="delRedact" type="checkbox" checked>시크릿·토큰 자동 마스킹</label>
           </div>
           </details>
@@ -2334,10 +2332,14 @@ function viewAppearance({ focusSection = '' } = {}) {
     style.value = document.documentElement.dataset.style || 'default';
     style.onchange = () => applyStyle(style.value, { user: true, el: style });
   }
-  const navEffect = $('#hubNavEffect', view);
-  navEffect.value = document.documentElement.dataset.navEffect || 'full';
   updateNavEffectHelp();
-  navEffect.onchange = () => applyNavEffect(navEffect.value, true);
+  $('#hubNavEffect', view).onclick = () => {
+    let resume = 'full';
+    try { if (localStorage.getItem('ach-nav-last-on') === 'ink') resume = 'ink'; } catch {}
+    applyNavEffect(document.documentElement.dataset.navEffect === 'plain' ? resume : 'plain', true);
+  };
+  $('#hubNavMove', view).onclick = () =>
+    applyNavEffect(document.documentElement.dataset.navEffect === 'full' ? 'ink' : 'full', true);
   const vfx = $('#hubVfx', view);
   if (vfx) {
     vfx.value = window.hubVfx?.level() || 'vivid';
@@ -2364,6 +2366,14 @@ function viewAppearance({ focusSection = '' } = {}) {
   const alertCue = $('#hubAlertCue', view);
   if (alertCue) {
     alertCue.value = window.hubVfx?.alertCue?.() || 'off';
+    const combo = document.createElement('sakuga-select');
+    combo.id = 'skAlertCue';
+    combo.setAttribute('hub', '');
+    combo.setAttribute('label', '알림음과 진동');
+    combo.setAttribute('value', alertCue.value);
+    combo.append(...Array.from(alertCue.options, o => o.cloneNode(true)));
+    combo.onchange = () => applyAlertCue(combo.value, { user: true, el: combo });
+    alertCue.after(combo);
     alertCue.onchange = () => applyAlertCue(alertCue.value, { user: true, el: alertCue });
   }
   const topAppSel = $('#hubTopRightApp', view);
@@ -2511,7 +2521,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       'fx-wob': '홈 통계 카드',
       'fx-smokePlume': '터미널 출력 표시 전환',
       'fx-splash': '표시 옵션·캘린더 연동 메뉴',
-      'toggle': 'SMART 스위치',
+      'toggle': 'SMART · 만화적 표현 · 화면 이동 스위치',
       'button': '기본 작업 버튼',
       'secondary': '취소·보조 버튼',
       'agent-status': 'AI 응답 상태',
@@ -2519,14 +2529,14 @@ function viewAppearance({ focusSection = '' } = {}) {
       'input': '검색·텍스트 입력',
       'checkbox': '설정 체크박스',
       'radio': '단일 선택 버튼',
-      'select': '설정과 모델 선택',
+      'select': '알림음과 진동 드롭다운',
       'slider': '패널 폭 조절',
       'segmented': '세션 보기 선택',
       'tabs': '화면 전환 탭',
-      'progress': 'SMART 진행률',
+      'progress': '프로젝트 카드 완료율',
       'command': '빠른 이동 및 검색',
       'copy': '메시지·코드 복사',
-      'dropzone': '파일을 끌어 놓는 영역',
+      'dropzone': '파일 변환기 · 파일 선택과 드롭',
       'pull-refresh': '모바일 당겨서 새로고침',
       'swipe-deck': '모바일 메시지 밀기',
       'accordion': '접이식 정보',
@@ -2538,12 +2548,16 @@ function viewAppearance({ focusSection = '' } = {}) {
       'sortable': '사이드바 세션·그룹 정렬',
       'hold-button': '파일 링크 길게 누르기',
       'stepper': 'AI 호출 한도 증감',
-      'dial': '예제 전용 · 회전 다이얼',
+      'dial': '홈 · GPU 목록 · 장치 상세의 사용률 계기판 (RPM)',
       'otp': 'Delta Hub 인증번호',
-      'rating': '예제 전용 · 다단계 평가',
-      'star-rating': '세션 즐겨찾기',
+      'rating': '스킬 평가 품질 점수',
+      'star-rating': '프로젝트 코드 건강도 점수',
     };
+    const live = new Set(['toggle','agent-status','select','progress','dropzone','stepper','dial','rating','star-rating']);
+    const usage = key => key.startsWith('fx-') ? destinations[key]
+      : (live.has(key) ? '실제 컴포넌트' : '허브 기본 UI') + ' · ' + destinations[key];
     const search = $('#skSearch', samples);
+    search.placeholder = '적용 위치 검색 · 실제 컴포넌트 ' + live.size + '개 · 허브 기본 UI ' + (picker.length - Object.keys(effects).length - live.size) + '개';
     const steps = [...samples.querySelectorAll('[data-step]')];
     const groups = [...picker.children];
     let timer;
@@ -2562,7 +2576,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       const filtered = groups.map(group => {
         const copy = group.cloneNode(false);
         for (const opt of group.children) {
-          const label = [group.label, opt.text, opt.value, destinations[opt.value]].join(' ');
+          const label = [group.label, opt.text, opt.value, usage(opt.value)].join(' ');
           if (label.replace(/\s+/g,'').toLowerCase().includes(query)) copy.append(opt.cloneNode(true));
         }
         return copy;
@@ -2597,7 +2611,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         $('#skMatch',samples).textContent = '검색 결과가 없습니다. 다른 단어를 입력하세요.';
         return;
       }
-      const match = destinations[picker.value] || '';
+      const match = usage(picker.value) || '';
       $('#skMatch',samples).textContent = match.startsWith('예제 전용') ? match : '적용 위치 · ' + match;
       if (!samples.open || !Object.hasOwn(names, picker.value) || !window.hubSakuga?.enabled()) return;
       // The demos own their keyboard shortcuts and local state, never the Hub document.
@@ -3258,7 +3272,7 @@ const hubVfx = (() => {
       fx.slashWrap(x,y,48,18,{life:.32});
     } else if (target?.matches('button.primary')) {
       fx.burst(x,y,{r:18*small,spikes:9,life:.25});
-      if (!subtle) fx.puff(x+14,y,{size:5,n:3,life:.38});
+      if (!subtle) fx.scatter(x,y,18,()=>window.hubSakuga?.enabled() && hubVfx.level()==='vivid');
     } else if (direction) {
       fx.splash(x,y,{w:24*small,h:14,life:.38});
     } else {
@@ -3775,8 +3789,18 @@ function syncOneFrameVisuals(frame) {
 function updateNavEffectHelp() {
   const help = $('#navEffectHelp');
   if (!help) return;
+  const mode = document.documentElement.dataset.navEffect;
+  for (const [id, on] of [['hubNavEffect', mode !== 'plain'], ['hubNavMove', mode === 'full']]) {
+    const button = document.getElementById(id);
+    button.setAttribute('aria-checked', String(on));
+    button.classList.toggle('on', on);
+    button.querySelector('span').textContent = on ? '켜짐' : '꺼짐';
+    window.hubSakuga?.toggle(button);
+  }
+  $('#hubNavMove').disabled = mode === 'plain';
   if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림`;
-  else if (document.documentElement.dataset.navEffect !== 'full') help.textContent = '화면 이동 없음';
+  else if (mode === 'plain') help.textContent = '만화적 표현을 켜면 화면 이동을 설정할 수 있습니다.';
+  else if (mode === 'ink') help.textContent = '탭과 버튼에만 만화적 표현 적용';
   else help.textContent = window.hubMotion.reduced() ? '모션 설정으로 이동 꺼짐' : 'VFX 꺼짐';
 }
 
@@ -3795,6 +3819,9 @@ function applyAlertCue(mode, opts = {}) {
   hubVfx.setAlertCue(m);
   const pref = $('#hubAlertCue');
   if (pref) pref.value = m;
+  const combo = $('#skAlertCue');
+  if (combo?.matches(':defined')) combo.value = m;
+  else combo?.setAttribute('value', m);
   try { localStorage.setItem('ach-alert-cue', m); } catch {}
   broadcastHubVisualsToFrames();
   if (opts.user) {
@@ -3827,7 +3854,7 @@ function loadSakuga() {
       script.onerror = reject;
       document.head.append(script);
     });
-    sakugaLoading = load('core').then(() => load('hub')).catch(() => {
+    sakugaLoading = load('core').then(() => load('hub')).then(() => load('controls')).catch(() => {
       sakugaLoading = null;
       console.warn('Sakuga VFX assets unavailable');
     });
@@ -3839,9 +3866,10 @@ function applyNavEffect(mode, user = false) {
   const value = ['plain', 'ink', 'full'].includes(mode) ? mode : 'full';
   const root = document.documentElement;
   root.dataset.navEffect = value;
-  const select = $('#hubNavEffect');
-  if (select) select.value = value;
-  try { localStorage.setItem('ach-nav-effect', value); }
+  try {
+    localStorage.setItem('ach-nav-effect', value);
+    if (value !== 'plain') localStorage.setItem('ach-nav-last-on', value);
+  }
   catch { if (user) toast('탭 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
   broadcastHubVisualsToFrames();
   if (user) pushUiPrefs({ navEffect: value });
@@ -3996,7 +4024,7 @@ function bindVisualControls(doc) {
   });
   const lastInput = new WeakMap();
   function inputPuff({target, isComposing, inputType = ''}) {
-    if (!window.hubSakuga?.enabled() || isComposing) return;
+    if (!window.hubSakuga?.enabled() || isComposing || inputType.startsWith('delete')) return;
     if (target.closest?.('.sk-samples') || target.matches?.('[autocomplete="one-time-code"],[type="password"]')) return;
     if (hubVfx.level() === 'subtle' && target.type !== 'range') return;
     if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
@@ -4039,7 +4067,7 @@ function bindVisualControls(doc) {
   doc.addEventListener('compositionend', inputPuff);
   doc.addEventListener('change', ({ target }) => {
     if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('select,input[type="range"]')) return;
-    if (!target.matches('#hubStyle,#hubNavEffect,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
+    if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
   });
 }
 bindVisualControls(document);

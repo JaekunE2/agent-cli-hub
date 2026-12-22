@@ -780,7 +780,7 @@
     if (isTauri && isLocal) {
       try {
         const tok = (typeof TOKEN !== 'undefined' && TOKEN) || window.TOKEN || localStorage.getItem('hub-token') || localStorage.getItem('ccd-token') || '';
-        const r = await fetch('/api/open-url', {
+        const r = await actionFetch('/api/open-url', {
           method: 'POST',
           credentials: 'same-origin', headers: tok ? { 'x-token': tok, 'content-type': 'application/json' } : { 'content-type': 'application/json' },
           body: JSON.stringify({ url: abs }),

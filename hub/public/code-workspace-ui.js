@@ -395,7 +395,7 @@
       saving = true;
       saveBtn.disabled = true;
       try {
-        const res = await fetch('/api/code/file', {
+        const res = await actionFetch('/api/code/file', {
           method: 'POST',
           headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
           body: JSON.stringify({

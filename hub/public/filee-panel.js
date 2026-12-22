@@ -83,7 +83,7 @@ async function convertAll(host,files,exts,to,note,mount){
     if(!host.isConnected)throw Error();
     note.textContent=tr('허브 PC에서 변환 중 ','Converting on Hub PC ')+(i+1)+' / '+files.length;
     const q=new URLSearchParams({op:'run',ext:exts[i],to});
-    const r=await fetch('/api/converter-kit?'+q,{method:'POST',headers:{'x-token':TOKEN,'x-hub-convert':'1'},body:src,redirect:'error'});
+    const r=await actionFetch('/api/converter-kit?'+q,{method:'POST',headers:{'x-token':TOKEN,'x-hub-convert':'1'},body:src,redirect:'error'});
     if(!r.ok)throw Error((await r.json()).error);
     const blob=await r.blob(),ext=r.headers.get('x-output-format');
     if(!blob.size||!/^\w{1,20}$/.test(ext))throw Error();

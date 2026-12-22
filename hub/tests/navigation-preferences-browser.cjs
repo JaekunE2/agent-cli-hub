@@ -27,14 +27,18 @@ const { createWorkspacePrefs } = require('../routes-workspace-prefs');
       await page.selectOption('#hubStyle', width === 320 ? 'sakuga' : 'default');
       await page.selectOption('#motionMode', 'standard');
       await page.selectOption('#hubVfx', 'vivid');
-      for (const mode of ['plain', 'ink', 'full']) {
+      const comic = page.getByRole('switch', { name: '만화적 표현' });
+      const move = page.getByRole('switch', { name: '화면 이동' });
+      for (const [mode,control] of [['ink',move], ['plain',comic], ['ink',comic], ['full',move]]) {
         const saved = page.waitForResponse(r => r.url().endsWith('/api/ui-prefs') &&
           r.request().method() === 'POST' && r.request().postDataJSON().navEffect === mode);
-        await page.selectOption('#hubNavEffect', mode);
+        await control.press(mode === 'plain' ? 'Space' : 'Enter');
         assert.equal((await (await saved).json()).prefs.navEffect, mode);
         assert.equal(prefs.saveUiPrefs({navEffect: 'invalid'}).navEffect, mode);
         await page.reload();
-        assert.equal(await page.inputValue('#hubNavEffect'), mode);
+        assert.equal(await comic.getAttribute('aria-checked'), String(mode !== 'plain'));
+        assert.equal(await move.getAttribute('aria-checked'), String(mode === 'full'));
+        assert.equal(await move.isDisabled(), mode === 'plain');
         const result = await page.evaluate(() => {
           const shaped = selector => getComputedStyle(document.querySelector(selector), '::after')
             .clipPath.startsWith('polygon(');

@@ -580,7 +580,7 @@
           </button>
           <button type="button" class="h-stat fm-interactive" data-fm-go-sub="health">
             <div class="h-stat-lbl"><span>코드 점검</span><span class="badge ${checked ? scoreCls : ''}">${healthStatus(fp)}</span></div>
-            ${checked ? `<div class="h-stat-val">${score}점</div>` : ''}
+            ${checked ? `<div class="h-stat-val">${score}점</div><sakuga-star-rating hub inert aria-hidden="true" value="${Math.round(score/20)}"></sakuga-star-rating>` : ''}
             <div class="h-stat-sub">${issues[0] ? esc(issues[0].title) : esc(scanScope(fp))}</div>
           </button>
         </div>`;

@@ -410,7 +410,7 @@ window.HubSidebarApps = {
       return '<span class="assistant-icon" aria-hidden="true"></span>';
     }
     if (!custom && key === 'dots') {
-      return '<span style="width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block;flex:none" aria-hidden="true"></span>';
+      return '<span style="width:8px;height:8px;border-radius:50%;background:var(--card-face,var(--accent));display:inline-block;flex:none" aria-hidden="true"></span>';
     }
     return `<span class="snav-ico" aria-hidden="true">${esc(val)}</span>`;
   },

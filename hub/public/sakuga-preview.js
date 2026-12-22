@@ -19,6 +19,7 @@
   function demoEffect(f,k,x,y){
  const puff=()=>f.puff(x,y,{size:24,n:10,vy:-52,spread:1.4,life:1})
  const slam=()=>f.groundSlamSmoke(x,y+38,{halfW:68,height:68,life:.92})
+ if (['blast','blastInk','burst','inkBurst','starNova'].includes(k)) f.scatter(x,y+(k==='blast'?17:0),52)
  switch(k){
  case 'blast': slam();f.burst(x,y+17,{r:50});f.shards(x,y+24,{n:9,size:6,speed:135});break
  case 'blastInk': f.inkBurst(x,y,{r:74,doubleLayer:true});f.yutaponCubes(x,y,{n:10,speed:148,size:9,grav:200});break

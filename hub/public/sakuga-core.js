@@ -291,6 +291,21 @@ function shards(x, y, { n = 7, speed = 190, size = 5, life = 0.75, dir = -Math.P
     }, layer);
   }
 }
+// Start the debris beyond the initial flash so it travels visibly out of the silhouette.
+function scatter(x, y, radius = 24, allowed) {
+  later(105, () => {
+    if (calm || document.hidden || (allowed && !allowed())) return;
+    const reach = clamp(radius * 2.35, 50, 112);
+    impactRays(x, y, { innerR: radius * .68, outerR: reach, life: .34 });
+    const start = rnd(TAU);
+    for (let i = 0; i < 9; i++) {
+      const dir = start + TAU * i / 9, d = radius * .65;
+      shards(x + Math.cos(dir)*d, y + Math.sin(dir)*d,
+        { n:1, dir, arc:.36, size:clamp(radius*.14,3,6), speed:reach*3.2, grav:95, life:.56 });
+    }
+  });
+}
+
 function ring(x, y, { rx = 40, ry = 12, rot = 0, life = 0.5, w = 5, col, stroke, layer } = {}) {
   rx *= tune.fxScale; ry *= tune.fxScale; w *= tune.fxScale;
   add(life, (k) => {
@@ -2654,7 +2669,7 @@ const api = window.SakugaFX = {
   TAU, clamp, lerp, rnd, out, inn, back, Spring,
   advance, later, persist, add, blob, shape, get g() { return g; },
   // v1 effects
-  puff, burst, shards, ring, splash, slash, lines, ticks, donut, wob, kira, sfx, hollow, dotted,
+  puff, burst, scatter, shards, ring, splash, slash, lines, ticks, donut, wob, kira, sfx, hollow, dotted,
   // v2 new effects
   yutaponCubes, smokePlume, impactRays, kutsunaBolt, focusLines, windRibbon, smearTrail, splashCrown, liquidBurst, pebble, afterimageRoll,
   impactFlash, afterimageDash, capeVortex, windSpear, brakeDust, ignitionFlare, beamJet, smokeRingWisp, groundSlamSmoke, zipTail,

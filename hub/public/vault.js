@@ -1282,7 +1282,7 @@
 
   function skillReport(c,hideSecurity){
     const status=({passed:'통과',failed:'실패',incomplete:'미완료'})[c.status]||c.status;
-    return `<p><b>NVIDIA SkillEvaluator · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
+    return `<p><b>NVIDIA SkillEvaluator · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 ${Number.isFinite(c.score)?`<sakuga-rating hub inert aria-hidden="true" value="${Math.round(c.score/20)}"></sakuga-rating>`:''} · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
       <p class="ums">${esc(c.profiles.map(p=>p.name+' · '+(p.notes.join(', ')||'특이사항 없음')).join(' / '))}</p>
       ${c.missing.length?'<p>검사 누락 · '+esc(c.missing.join(', '))+'</p>':''}
       ${c.issues.length?'<b>수정 권장 사항</b><ul>'+c.issues.map(i=>{

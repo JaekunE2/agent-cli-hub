@@ -307,7 +307,7 @@
       if (it.size > 3e6) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">파일이 커서 미리보기를 생략합니다 — 새 탭으로 여세요.</div>'; return; }
       const hadContent = !!bodyEl.querySelector('.pv-doc, .pv-code');
       if (!hadContent) bodyEl.innerHTML = '<div class="empty" style="padding:18px">불러오는 중…</div>';
-      const r = await fetch(url);
+      const r = await actionFetch(url);
       if (!current()) return;
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const txt = await r.text();

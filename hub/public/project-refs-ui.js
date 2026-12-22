@@ -163,7 +163,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
         const nm = btn.dataset.refView;
         const ext = (btn.dataset.refExt || '').replace(/^\./, '').toLowerCase() || 'text';
         try {
-          const r = await fetch(fileUrl(nm), { headers: { 'x-token': authTok() } });
+          const r = await actionFetch(fileUrl(nm), { headers: { 'x-token': authTok() } });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const code = await r.text();
           if (window.ACH_PREVIEW?.openCodeModal) {

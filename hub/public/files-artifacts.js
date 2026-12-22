@@ -316,7 +316,7 @@ async function uploadChatFile(f, cwd, progress) {
   }
   const n = toast(`업로드 중: ${f.name} (${(f.size / 1e6).toFixed(1)}MB)`, 600_000);
   try {
-    const r = await fetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: f });
+    const r = await actionFetch(`/api/upload?name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: f });
     return (await r.json()).path;
   } finally { n.remove(); }
 }
@@ -641,7 +641,7 @@ async function openMarkdownLink(file, { cwd, sid, termId }) {
         const items = await loadChatArtifactItems(sid, termId);
         const item = items.find(x => pathKey(x.path) === fileKey);
         if (!item || item.size > 1_048_576) throw error;
-        const response = await fetch(artUrl(sid, item.path, termId));
+        const response = await actionFetch(artUrl(sid, item.path, termId));
         if (!response.ok) throw error;
         content = await response.text();
       }
@@ -1548,7 +1548,7 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
   const tryUpload = async () => {
     if (btn) btn.disabled = true;
     try {
-      const r = await fetch('/api/drive/upload', {
+      const r = await actionFetch('/api/drive/upload', {
         method: 'POST',
         headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
         body: JSON.stringify({ path: item.path, folderName, title: item.name || item.title }),
@@ -1935,7 +1935,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     if (it.size > 3e6) { renderArtifactUnavailable(body, { title: '파일이 커서 미리보기를 생략합니다.', detail: onHubFileHost() ? '허브 PC에서 원본을 확인하세요.' : '다운로드한 뒤 확인하세요.' }); return; }
     let txt;
     try {
-      const response = await fetch(url);
+      const response = await actionFetch(url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       txt = await response.text();
     } catch (error) {
@@ -2052,7 +2052,7 @@ async function uploadReviewCrop(image, area) {
   canvas.getContext('2d').drawImage(image, sx, sy, w, h, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('선택 영역 이미지를 만들 수 없습니다.');
-  const r = await fetch('/api/upload?name=review-area.png', { method: 'POST', headers: { 'x-token': TOKEN }, body: blob });
+  const r = await actionFetch('/api/upload?name=review-area.png', { method: 'POST', headers: { 'x-token': TOKEN }, body: blob });
   const data = await r.json();
   if (!r.ok || !data.path) throw new Error(data.error || '선택 영역 이미지를 첨부하지 못했습니다.');
   return data.path;

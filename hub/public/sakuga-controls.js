@@ -947,7 +947,21 @@ class SakugaDial extends fx.Base {
     .presets button { padding: 5px 10px; border: 2px solid var(--sk-ink); border-radius: 9px; background: var(--sk-card); color: var(--sk-ink); font: 700 11.5px/1 -apple-system, "Segoe UI", system-ui, sans-serif; cursor: pointer; }
     .presets button:hover { background: #efeeff; }
     .presets button.hot { border-color: var(--sk-acc); color: var(--sk-acc); }
+    :host([hub]) .gauge { cursor:default; touch-action:auto; }
+    :host([hub]) .read { bottom:9px; font-size:21px; }
+    :host([hub]) .needle { fill:var(--sk-acc); }
   `;
+
+  attributeChangedCallback() {
+    if (!this.ang || !this.hasAttribute('hub')) return;
+    const percent = clamp(Number(this.getAttribute('value')) || 0, 0, 100);
+    this._val = percent;
+    this.read.textContent = percent + '%';
+    this.gauge.setAttribute('aria-valuenow', percent);
+    this.ang.to = this.valToAng(percent / 50);
+    this.updateRedArc(percent / 50);
+    this.wake();
+  }
 
   get value() { return this._val ?? 0.4; }
   set value(v) { this.setValue(v, true); }
@@ -1005,6 +1019,16 @@ class SakugaDial extends fx.Base {
     this.smC = this.$('.smear-c');
     this.smL = this.$('.smear-lines');
     this.read = this.$('.read');
+    if (this.hasAttribute('hub')) {
+      this.$('.presets').remove();
+      this.gauge.removeAttribute('tabindex');
+      this.gauge.setAttribute('role', 'meter');
+      this.gauge.setAttribute('aria-label', this.getAttribute('label'));
+      this.gauge.setAttribute('aria-valuemax', '100');
+      this.ang = new Spring(MIN_ANG, 210, 24);
+      this.attributeChangedCallback();
+      return;
+    }
     this.back = this.backLayer();
 
     this._val = 0.4;
@@ -1208,6 +1232,12 @@ class SakugaDial extends fx.Base {
   }
 
   frame(dt) {
+    if (this.hasAttribute('hub')) {
+      const angle = this.ang.step(dt);
+      this.ptr.setAttribute('transform', `translate(88 88) rotate(${angle})`);
+      if (Math.abs(angle - this.ang.to) < .05 && Math.abs(this.ang.v) < 1) this.rest();
+      return;
+    }
     this._t += dt;
     if (this._burstCd > 0) this._burstCd = Math.max(0, this._burstCd - dt);
     if (this._burstShake > 0) this._burstShake = Math.max(0, this._burstShake - dt * 2.4);
@@ -1504,6 +1534,12 @@ class SakugaDropzone extends fx.Base {
   static delegates = true;
   static observedAttributes = ['label', 'accept'];
   static css = `
+    :host([hub]) .zone { width:100%; height:auto; min-height:52px; }
+    :host([hub]) .zone svg.box { inset:0; width:100%; height:100%; display:var(--hub-zone,none); }
+    :host([hub]) .zone path { vector-effect:non-scaling-stroke; }
+    :host([hub]) .zone .bg { stroke-width:1.5; }
+    :host([hub]) .zone .dash { stroke-width:1; }
+    :host([hub]) ::slotted(button) { width:100%; position:relative; z-index:1; }
     :host { display: inline-block; }
     .wrap { position: relative; display: flex; flex-direction: column; align-items: center; gap: 14px; user-select: none; -webkit-user-select: none; perspective: 560px; }
     .demo-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px; border: 2.6px solid var(--sk-ink); border-radius: 10px; background: var(--sk-card); color: var(--sk-ink); font: 700 13px/1.1 -apple-system, "Segoe UI", system-ui, sans-serif; box-shadow: 3px 4px 0 var(--sk-soft); cursor: grab; touch-action: none; transition: transform .12s; }
@@ -1597,6 +1633,23 @@ class SakugaDropzone extends fx.Base {
     this.t = 0;
     this.seq = 0;
     this.file = null;
+    if (this.hasAttribute('hub')) {
+      this.demo.remove();
+      this.zone.removeAttribute('role');
+      this.zone.removeAttribute('aria-label');
+      this.zone.removeAttribute('tabindex');
+      this.zone.replaceChildren(this.$('svg.box'), document.createElement('slot'));
+      this.$('svg.box').setAttribute('preserveAspectRatio','none');
+      this.zone.addEventListener('dragover', e => {
+        if (!e.dataTransfer.types.includes('Files') || !window.hubSakuga?.enabled()) return;
+        this.wake();
+        this.setHover(true);
+      });
+      const leave = () => this.setHover(false);
+      this.zone.addEventListener('dragleave', leave);
+      this.zone.addEventListener('drop', leave);
+      return;
+    }
 
     // Click dropzone opens file picker (or if done, ignores reset button handled separately)
     this.zone.addEventListener('click', (e) => {
@@ -1771,6 +1824,7 @@ class SakugaDropzone extends fx.Base {
     const still = Math.abs(y - 1) < 0.001 && Math.abs(this.sy.v) < 0.01 && Math.abs(p - 1) < 0.001 && Math.abs(r) < 0.02 && Math.abs(rx) < 0.05 && Math.abs(ry) < 0.05;
     this.zone.style.transform = still ? '' : `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) rotateZ(${r.toFixed(2)}deg) scale(${((1 + (1 - y) * 0.28) * p).toFixed(3)}, ${(y * p).toFixed(3)})`;
 
+    if (this.hasAttribute('hub') && !this.hovering && still && Math.abs(bow) < .02) this.rest();
     if (this.hovering) {
       this.hoverAcc += dt * 4.5;
       if (this.hoverAcc >= 1) {
@@ -2635,18 +2689,24 @@ class SakugaProgress extends fx.Base {
     n = clamp(+n || 0); if (this.doneAt && n >= 1) return;
     if (n < this.p - 0.001 || instant) { if (n < this.p) this.clear(); this.p = n; }
     this.goal = n;
+    if (this.hasAttribute('hub')) this.wake();
   }
   reset() { this.clear(); this.p = 0; this.goal = 0; }
   clear() { this.doneAt = 0; this.said = false; }
   setup() {
-    this.box = this.$('.prog'); this.bar = this.$('.bar'); this.pct = this.$('.pct'); this.back = this.backLayer();
+    this.box = this.$('.prog'); this.bar = this.$('.bar'); this.pct = this.$('.pct');
+    if (this.hasAttribute('hub')) {
+      this.goal = clamp(+this.getAttribute('value') || 0);
+      return;
+    }
+    this.back = this.backLayer();
     this.p = 0; this.goal = clamp(+this.getAttribute('value') || 0); this.doneAt = 0; this.said = false; this.t = 0; this.acc = 0; this.spd = 0; this.lastPct = ''; this.vis = false;
     this.lobes = LOBES.map(([x, y, r], i) => ({ x, y, r, ph: rnd(6.28), w: rnd(1.4, 2.6), i }));
     this.peb = [0.14, 0.31, 0.5, 0.69, 0.87].map((u) => ({ u, s: rnd(3.4, 5.6), ph: rnd(6.28), rot: rnd(-0.5, 0.5), lift: new Spring(0, 70, 7), pts: [[-1, 0.4], [-0.5, -0.8], [0.5, -1], [1, 0.1], [0.3, 0.9]].map(([x, y]) => [x * rnd(0.8, 1.2), y * rnd(0.8, 1.2)]) }));
     this.size = new Spring(0, 90, 13); this.lag = new Spring(0, 120, 16); this.ck = new Spring(0, 260, 13); this.tag = new Spring(1, 500, 13); this.rest = new Spring(0, 160, 14);
     this.box.addEventListener('click', () => { if (this.hasAttribute('demo')) this.reset(); });
   }
-  connectedCallback() { super.connectedCallback(); if (this.ready && !this.layer) this.layer = persist((k, tt, dt) => this.paint(tt, dt)); }
+  connectedCallback() { super.connectedCallback(); if (!this.hasAttribute('hub') && this.ready && !this.layer) this.layer = persist((k, tt, dt) => this.paint(tt, dt)); }
   disconnectedCallback() { super.disconnectedCallback(); if (this.layer) { this.layer.dead = true; this.layer = null; } }
   // the ground, the pebbles, the cloud and the check: drawn every frame on the effects layer
   paint(tt, dt) {
@@ -2671,6 +2731,11 @@ class SakugaProgress extends fx.Base {
       const s = 15 * (0.9 + 0.1 * Math.sin(tt * 5)), q = s * 0.14, sp = new Path2D(); g.translate(74, 28); sp.moveTo(0, -s); sp.quadraticCurveTo(q, -q, s * 0.75, 0); sp.quadraticCurveTo(q, q, 0, s); sp.quadraticCurveTo(-q, q, -s * 0.75, 0); sp.quadraticCurveTo(-q, -q, 0, -s); g.fillStyle = P.fill; g.fill(sp); g.strokeStyle = P.ink; g.lineWidth = 2.4; g.stroke(sp); g.restore(); }
   }
   frame(dt) {
+    if (this.hasAttribute('hub')) {
+      this.box.style.setProperty('--v', this.goal);
+      this.box.setAttribute('aria-valuenow', Math.round(this.goal * 100));
+      return this.rest();
+    }
     this.t += dt; const r = this.box.getBoundingClientRect(); this.vis = r.bottom > -80 && r.top < innerHeight + 80;
     const demo = this.hasAttribute('demo');
     if (demo && !this.doneAt) this.goal = Math.min(1, this.goal + dt * (0.14 + 0.115 * Math.sin(this.t * 2.1) + 0.07 * Math.sin(this.t * 4.7)));   // it loads in surges, not at one speed
@@ -3041,7 +3106,7 @@ class SakugaRating extends fx.Base {
     });
     this.set(clamp(Math.round(+this.getAttribute('value') || 0), 0, 5), true);
   }
-  frame(dt) { this.btns.forEach((b, i) => { const y = this.sp[i].step(dt); b.style.transform = Math.abs(y - 1) < 0.001 ? '' : `scale(${y}) rotate(${(1 - y) * -34}deg)`; }); }
+  frame(dt) { if (this.hasAttribute('hub')) return this.rest(); this.btns.forEach((b, i) => { const y = this.sp[i].step(dt); b.style.transform = Math.abs(y - 1) < 0.001 ? '' : `scale(${y}) rotate(${(1 - y) * -34}deg)`; }); }
 }
 fx.define('sakuga-rating', SakugaRating);
 }
@@ -3073,6 +3138,9 @@ class SakugaSelect extends fx.Base {
     .opt[aria-selected="true"] { background: var(--sk-soft); color: var(--sk-ink); }
     .chk { width: 20px; height: 15px; fill: none; stroke: var(--sk-acc); stroke-width: 4.2; stroke-linecap: round; stroke-linejoin: round; opacity: 0; transform: scale(.4); transition: transform .16s cubic-bezier(.3,1.8,.5,1), opacity .1s; }
     .opt[aria-selected="true"] .chk { opacity: 1; transform: scale(1); }
+    :host([hub]) { min-width:0; }
+    :host([hub]) :is(.trig,.opt) { font:inherit; padding:var(--sp-2) var(--sp-3); min-height:36px; border-radius:var(--radius-sm); box-shadow:none; }
+    :host([hub]) .opt:is(:hover,:focus-visible) { color:var(--bg); background:var(--accent); }
   `;
 
   get value() { return this._val ?? ''; }
@@ -3107,6 +3175,16 @@ class SakugaSelect extends fx.Base {
     this.seq = 0;
     this._val = this.getAttribute('value') || '';
     this.syncUI();
+    if (this.hasAttribute('hub')) {
+      this.addEventListener('focusout', () => queueMicrotask(() => { if (!this.root.activeElement) this.close(false); }));
+      this.root.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !this.open) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.close(false);
+        this.trig.focus();
+      }, true);
+    }
 
     this.trig.addEventListener('click', () => (this.open ? this.close(true) : this.openMenu()));
     this.trig.addEventListener('keydown', (e) => {
@@ -3126,6 +3204,7 @@ class SakugaSelect extends fx.Base {
     if (!this.opts) return;
     const found = this._opts.find((o) => o.v === this._val);
     this.lbl.textContent = found ? found.t : (this.getAttribute('placeholder') || 'Choose model');
+    if (this.hasAttribute('hub')) this.trig.setAttribute('aria-label', this.getAttribute('label') + ' · ' + this.lbl.textContent);
     this.opts.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.v === this._val)));
     this.internals?.setFormValue(this._val);
   }
@@ -3136,6 +3215,11 @@ class SakugaSelect extends fx.Base {
     this.open = true;
     this.sel.classList.add('open');
     this.trig.setAttribute('aria-expanded', 'true');
+    if (this.hasAttribute('hub')) {
+      this.menu.classList.remove('closed');
+      (this.opts.find(b => b.dataset.v === this.value) || this.opts[0]).focus();
+      return;
+    }
     this.tsq.s.x = 0.72; this.tsq.pop.x = 1.1;
 
     const c = at(this.trig);
@@ -3177,6 +3261,12 @@ class SakugaSelect extends fx.Base {
     const n = ++this.seq;
     this._val = val;
     this.syncUI();
+    if (this.hasAttribute('hub')) {
+      this.close(false);
+      this.trig.focus();
+      this.emit('change', { value: val });
+      return;
+    }
     const rb = at(this.opts[idx]);
     ticks(rb.x + rb.w / 2 + 10, rb.y, { dir: 0, n: 3, r: 4, len: 15, fan: 0.48, life: 0.42 });
     this.emit('change', { value: val });
@@ -3200,6 +3290,7 @@ class SakugaSelect extends fx.Base {
   }
 
   frame(dt) {
+    if (this.hasAttribute('hub')) return this.rest();
     this.tsq.step(dt);
     const ms = this.menuSc.step(dt);
     if (this.open && !this.menu.classList.contains('closed')) {
@@ -3623,6 +3714,7 @@ class SakugaStarRating extends fx.Base {
     this.sy = new Spring(1, 500, 15);
     this.pop = new Spring(1, 360, 13);
     this.starSc = this.stars.map(() => new Spring(1, 520, 13));
+    if (this.hasAttribute('hub')) { this.value = this.getAttribute('value'); return; }
 
     this.stars.forEach((btn, idx) => {
       const i = idx + 1;
@@ -3726,6 +3818,7 @@ class SakugaStarRating extends fx.Base {
   }
 
   frame(dt) {
+    if (this.hasAttribute('hub')) return this.rest();
     const y = this.sy.step(dt), p = this.pop.step(dt);
     const still = Math.abs(y - 1) < 0.001 && Math.abs(this.sy.v) < 0.01 && Math.abs(p - 1) < 0.001;
     this.pill.style.transform = still ? '' : `scale(${((1 + (1 - y) * 0.2) * p).toFixed(3)}, ${(y * p).toFixed(3)})`;
@@ -3758,6 +3851,9 @@ class SakugaStepper extends fx.Base {
     .cap:disabled { opacity: .35; cursor: not-allowed; }
     .readout { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 78px; font: 900 26px/1 -apple-system, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--sk-ink); }
     .br { color: var(--sk-ink); font-weight: 800; opacity: .82; font-size: 23px; }
+    :host([hub]) .pill { border:0; background:none; padding:0; gap:3px; box-shadow:none; }
+    :host([hub]) .cap { display:var(--hub-cap,none); width:34px; height:34px; font-size:19px; border-radius:5px; background:var(--sk-soft); }
+    :host([hub]) .cap:hover { background:var(--sk-ink); color:var(--sk-card); }
     .num { display: inline-block; min-width: 34px; text-align: center; will-change: transform; }
   `;
 
@@ -3779,6 +3875,25 @@ class SakugaStepper extends fx.Base {
     this.pill = this.$('.pill');
     this.bDec = this.$('.dec');
     this.bInc = this.$('.inc');
+    if (this.hasAttribute('hub')) {
+      const input = this.querySelector('input');
+      this.pill.removeAttribute('role');
+      this.pill.removeAttribute('tabindex');
+      this.$('.readout').replaceWith(document.createElement('slot'));
+      for (const [button, direction] of [[this.bDec, -1], [this.bInc, 1]]) {
+        button.setAttribute('aria-label', this.getAttribute('label') + (direction < 0 ? ' 감소' : ' 증가'));
+        button.onclick = () => {
+          if (input.disabled || input.readOnly) return;
+          const previous = input.value;
+          input.stepUp(direction);
+          if (previous === input.value) return;
+          input.dispatchEvent(new Event('input', {bubbles:true}));
+          input.dispatchEvent(new Event('change', {bubbles:true}));
+          window.hubSakuga?.feedback(button, 'pin');
+        };
+      }
+      return;
+    }
     this.numEl = this.$('.num');
     this._v = +(this.getAttribute('value') ?? 4);
     this.ps = new Spring(1, 480, 16);
@@ -3851,6 +3966,7 @@ class SakugaStepper extends fx.Base {
   }
 
   frame(dt) {
+    if (this.hasAttribute('hub')) return this.rest();
     const s = this.ps.step(dt), r = this.ptilt.step(dt), ny = this.ny.step(dt);
     const still = Math.abs(s - 1) < 0.001 && Math.abs(this.ps.v) < 0.01 && Math.abs(r) < 0.02;
     this.pill.style.transform = still ? '' : `rotate(${r.toFixed(2)}deg) scale(${(1 + (1 - s) * 0.24).toFixed(3)}, ${s.toFixed(3)})`;

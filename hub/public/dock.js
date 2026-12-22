@@ -497,7 +497,7 @@
       if (!compact) wideSet = new Set(openSet);
       mobileLabel.hidden = !compact || wideSet.size < 2;
       if (!mobileLabel.hidden) mobileLabel.textContent = `열린 보기 ${new Set([...wideSet, ...openSet]).size}개 · ${panelsMeta[visibleIds[0]].title}`;
-      markFocus(openSet.has(focused) ? focused : visibleIds.length === 1 ? visibleIds[0] : '');
+      markFocus(openSet.has(focused) ? focused : openSet.has('chat') ? 'chat' : visibleIds[0] || '');
       saveDockOpen(mode, [...openSet]);
       onOpenChange?.([...openSet], [...order]);
       requestAnimationFrame(() => {

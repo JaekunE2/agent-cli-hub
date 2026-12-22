@@ -279,7 +279,10 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
   $('form', d).onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('#brSubmit', d);
+    if (btn.disabled) return;
+    $('.pj-error',d).textContent = '';
     btn.disabled = true;
+    btn.innerHTML = ICO.branch + ' 분기 생성 중…';
     try {
       const fd = new FormData(e.target);
       const meVals = brMeCtl ? brMeCtl.getValues() : { model: '', effort: '' };
@@ -310,6 +313,7 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
           : '분기점 맥락을 전달한 새 대화를 시작했습니다');
     } catch (err) {
       $('.pj-error', d).textContent = err.message;
+      btn.innerHTML = ICO.branch + ' 여기서 분기 시작';
       btn.disabled = false;
     }
   };

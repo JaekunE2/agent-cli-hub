@@ -136,7 +136,6 @@ function homeStatsHTML() {
   const g = state.gpu;
   const g0 = (g?.gpus || []).find((x) => x.index >= 0 && x.enabled !== false);
 
-  const remColor = minRemaining == null ? '' : minRemaining <= 10 ? ' style="color:var(--danger)"' : minRemaining <= 30 ? ' style="color:var(--warn)"' : ' style="color:var(--ok)"';
   const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
   const gpuWait = g?.waiting?.length || 0;
   const gpuUtil = g0?.util != null && Number.isFinite(Number(g0.util)) ? Number(g0.util) : null;
@@ -157,14 +156,14 @@ function homeStatsHTML() {
     : dots(fallback);
   const dateMark = `<time class="h-dots" datetime="${today}" aria-label="오늘 ${now.getDate()}일">${now.getDate()}</time>`;
   return `
-    <button type="button" class="h-stat h-stat-term" data-hnav="terms">
+    <button type="button" class="h-stat h-stat-term" data-hnav="terms"${busyN ? ' data-home-busy' : ''}>
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>
       <div class="h-reading"><div class="h-stat-val">${runTerms.length + cons.length}개</div>${dots([' #        ','  #       ','   #      ','  #       ',' #   #####'])}</div>
       <div class="h-stat-sub">${busyN ? `실행 중 ${busyN}` : '실행 중인 세션 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${remTone === 'lo' ? 'AI 남은 한도' : 'AI 한도 임박'}</span></div>
-      <div class="h-reading"><div class="h-stat-val"${remColor}>${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
+      <div class="h-reading"><div class="h-stat-val">${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
       <div class="h-stat-sub">${minRemaining != null ? `조회된 ${rems.length}개 계정 중 최저` : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
@@ -174,7 +173,7 @@ function homeStatsHTML() {
     </button>
     <button type="button" class="h-stat h-stat-gpu" data-hnav="gpu">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${gpuWait ? 'warn' : 'gpu'}">${ICO.gpu}</span>${gpuWait ? `GPU 대기 ${gpuWait}건` : 'GPU 사용률'}</span></div>
-      <div class="h-reading"><div class="h-stat-val">${gpuUtil != null ? `${gpuUtil}%` : '—'}</div>${meter(gpuUtil, ['   # # #  ','  ####### ',' ##  #  ##','  ####### ','   # # #  '])}</div>
+      <div class="h-reading"><div class="h-stat-val">${gpuUtil != null ? `${gpuUtil}%` : '—'}</div>${gpuUtil != null ? `<sakuga-dial hub inert aria-hidden="true" label="GPU 사용률" value="${gpuUtil}"></sakuga-dial>` : ''}${meter(gpuUtil, ['   # # #  ','  ####### ',' ##  #  ##','  ####### ','   # # #  '])}</div>
       <div class="h-stat-sub">${g0 ? `VRAM ${fmtMB(g0.usedMB)} / ${fmtMB(g0.totalMB)}` : !g ? '확인 중…' : '활성 GPU 없음'}</div>
     </button>`;
 }

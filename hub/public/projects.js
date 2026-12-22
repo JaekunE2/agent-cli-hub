@@ -1190,7 +1190,7 @@ async function viewProjects() {
           ${current && projectTab !== 'versions' ? '<button type="button" class="ghost btn-sm" id="projectRelease">출시 상태</button>' : ''}
         </div>
         <div class="pj-top-right">
-          ${total ? `<span class="pj-prog-lbl" role="progressbar" aria-label="작업 진행률" aria-valuenow="${pct}" title="${esc(progress)}">${esc(progress)}</span>` : ''}
+          ${total ? `<span class="pj-prog-lbl" role="progressbar" aria-label="작업 진행률" aria-valuenow="${pct}" title="${esc(progress)}">${esc(progress)}<sakuga-progress hub aria-hidden="true" value="${pct/100}"></sakuga-progress></span>` : ''}
           ${leaderAvailable ? '<button type="button" id="projectLeader" class="primary" aria-controls="projectLeaderPanel" aria-expanded="false">메인 채팅</button><button type="button" id="projectCreateVersion" class="btn-sm">새 버전</button>'
             : '<button type="button" id="projectImprove" class="primary">개선 시작</button>'}
           ${projectTab === 'versions' ? '' : unopened
