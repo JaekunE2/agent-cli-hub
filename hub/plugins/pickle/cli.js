@@ -156,7 +156,7 @@ module.exports = function cli(ctx) {
         if (!r.ok) process.exitCode = 1;
         return;
       }
-      if (/^\/screen(\.png|\.jpe?g)/.test(p)) {   // binary: save it
+      if (/^\/(agent\/)?screen(\.png|\.jpe?g)/.test(p)) {   // binary: save it
         const ext = /^\/screen\.png/.test(p) && !/[?&]fmt=jpe?g/.test(p) ? 'png' : 'jpg';
         const out = flags.out || require('path').join(require('os').tmpdir(), `phone-${Date.now()}.${ext}`);
         const r = await fetch(`${ctx.BASE}${url}`, { headers: { 'x-token': ctx.token() } });

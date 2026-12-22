@@ -17,6 +17,7 @@
 // URLs:  /android/                 → device picker (auto-redirects when there is only one device)
 //        /android/<id>/            → that device's control page       /android/<id>/api/…  that device's JSON API
 //        /android/api/…            → the default device (back-compat for existing scripts)
+//        /android/<id>/api/agent/… → answered here, not by the bridge: the goal-driven phone agent (phone-agent.js)
 const http = require('http');
 const net = require('net');
 
@@ -85,10 +86,23 @@ border:1px solid #333;border-radius:12px;text-decoration:none;color:#eee;backgro
 <h1>조작할 Android 기기를 선택하세요</h1>${cards}`;
 }
 
-function createAndroid(getCfg) {
+function createAndroid(getCfg, { dir = '', getHubCfg = () => ({}), log = () => {} } = {}) {
   let agent = null, agentFor = '';
   const cfg = () => normalize(getCfg());
+  // one buffered call to a device's bridge → { status, buf }  (phone agent)
+  const call = (id, method, p, body, { signal } = {}) => new Promise((ok, bad) => {
+    const dev = cfg()?.devices.find((d) => d.id === id);
+    if (!dev) return bad(new Error(`no android device "${id}"`));
+    const [host, port] = dev.target.split(':'), data = body == null ? null : Buffer.from(JSON.stringify(body));
+    const up = http.request({ host, port: Number(port), method, path: `/api${p}`, signal, agent: dev.socks ? new SocksAgent(dev.socks) : undefined,
+      headers: { ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}), ...(dev.token ? { 'x-agent-token': dev.token } : {}) } }, (r) => {
+      const c = []; r.on('data', (d) => c.push(d)); r.on('error', bad); r.on('end', () => ok({ status: r.statusCode, buf: Buffer.concat(c) }));
+    });
+    up.on('error', (e) => bad(signal?.aborted ? signal.reason : e)); up.end(data || undefined);
+  });
+  const phoneAgent = dir ? require('./phone-agent').createPhoneAgent({ call, dir, log, getHubCfg, getCfg: () => getCfg()?.agent || {} }) : null;
   return {
+    stop: () => phoneAgent?.stopAll(),
     enabled: () => !!cfg(),
     // rest = path parts after /android
     handle(req, res, rest, query) {
@@ -114,6 +128,7 @@ function createAndroid(getCfg) {
         dev = c.devices.find((d) => d.id === c.defaultId); fwd = rest; // back-compat: /android/api/… → default device
       }
 
+      if (phoneAgent && fwd[0] === 'api' && fwd[1] === 'agent') return phoneAgent.handle(req, res, dev.id, fwd.slice(2), query);
       const [host, port] = String(dev.target).split(':');
       if (dev.socks && agentFor !== dev.socks) { agent = new SocksAgent(dev.socks); agentFor = dev.socks; }
       const up = http.request({ host, port: Number(port), method: req.method, path: `/${fwd.map(encodeURIComponent).join('/')}${query || ''}`,
@@ -173,6 +188,15 @@ function createAndroid(getCfg) {
   작업이 도는 동안 tap 같은 단일 조작은 409(기기 사용 중)로 막힙니다.
   루틴 저장(반복 출석·광고 패턴): ${Po}/routines {"name":"tiktok-ads","description":"..","steps":[...],"vars":{"rounds":10}}
      ${G}/routines  목록    ${Po}/routines/<이름>/run {"vars":{"rounds":5}}  → job (짧으면 "sync":true 로 batch처럼)
+
+### ★ 목표만 주고 맡기기 — 화면을 보고 스스로 한 동작씩 하는 에이전트 (허브에서 실행)
+  ${Po}/agent/run     {"goal":"설정에서 배터리 잔량 확인","max_steps":20,"timeout_s":300,"start":"com.android.settings"} → {id}
+     옵션: "dry_run":true (첫 행동만 제안, 누르지 않음)  "start": 먼저 열 앱 패키지|https 주소  "home_on_finish":true
+           "observe":"auto|web|ui|vision" (기본 auto: 웹 본문 → 요소 목록 → 화면 캡처, 쉬지 않는 화면은 바로 캡처)  "backend":"local-fast" (목록·웹 화면 판단이 약 3배 빠름) 등은 ${G}/agent/backends
+  ${G}/agent/status?wait=60   끝날 때까지 기다렸다 상태·이유·로그 (&id=, &log=all)   status: running|done|blocked|failed|stopped|timeout
+  ${Po}/agent/stop    즉시 중단     ${G}/agent/screen.jpg 마지막 캡처     ${G}/agent/runs 최근 실행
+     결제·송금·주문 확정·비밀번호/인증번호·삭제·메시지 전송은 누르지 않고 blocked 로 멈춥니다 → reason 을 보고 사용자에게 물어보세요.
+     실행 중에는 기기를 점유합니다(다른 조작은 409). goal 에 비밀번호를 적지 마세요. 정해진 반복은 routines 가 더 빠르고 정확합니다.
 
 ### 광고 자동닫기(adcloser) 연동 — 화면 캡처/AI 판단 없이 닫힘 확인
   ${G}/adcloser/status   {installed,active,count,lastClosePkg,lastCloseTs,closeSeq,settleSeq,...}

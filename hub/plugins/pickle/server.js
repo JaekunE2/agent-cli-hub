@@ -768,7 +768,7 @@ module.exports = function picklePlugin(api) {
   const onUpload = (f) => {
     if (f.task) { try { const it = store.pickleReply(f.task, `${f.note ? `${f.note}\n` : ''}@${f.id}`); onReply(it); } catch (e) { api.log?.(`[pickle] upload to ${f.task}: ${e.message}`); } } else event();
   };
-  const android = createAndroid(() => override().android ?? C?.android ?? null);
+  const android = createAndroid(() => override().android ?? C?.android ?? null, { dir: api.dataDir, log: (m) => api.log?.(m), getHubCfg: () => ({ llm: api.config.llm, gpt: api.config.gpt }) });
   // the hub's own API (Dots dispatch / jobs / send) with its local token
   const hubCall = async (method, p, payload) => {
     const base = api.hub.localBaseUrl?.() || `http://127.0.0.1:${api.config.port || 7777}`;
@@ -900,7 +900,7 @@ module.exports = function picklePlugin(api) {
       hPoll = setInterval(() => { handoffs.poll().catch((e) => api.log?.(`[pickle] handoffs: ${e.message}`)); }, 20000);
       hPoll.unref?.();
     },
-    stop() { if (retry) clearInterval(retry); if (sessPoll) clearInterval(sessPoll); if (hPoll) clearInterval(hPoll); retry = null; sessPoll = null; hPoll = null; if (srv && srv === SHARED) { try { srv.close(); } catch {} SHARED = null; } srv = null; },
+    stop() { android.stop(); if (retry) clearInterval(retry); if (sessPoll) clearInterval(sessPoll); if (hPoll) clearInterval(hPoll); retry = null; sessPoll = null; hPoll = null; if (srv && srv === SHARED) { try { srv.close(); } catch {} SHARED = null; } srv = null; },
     overview: () => ({ pickleInbox: { waiting: store.fresh().items.filter((x) => x.status === 'open').length, doing: store.fresh().items.filter((x) => x.status === 'doing').length, asks: (sessions.data().reqs || []).filter((q) => q.status === 'pending').length + handoffs.list().filter((h) => h.status === 'approval').length } }),
     async handleApi(p, url, req, res, body, send) {
       if (!p.startsWith(R)) return false;

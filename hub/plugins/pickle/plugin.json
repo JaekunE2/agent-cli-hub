@@ -25,7 +25,7 @@
   ],
   "help": [
     "  pickle [ls] [--all] | add \"task\" [--title T] | show <id> | say <id> \"text\" | attach <file> [--to P3] [--note N] | files | watch|unwatch <id> [--to t:N] | wait <id> | done|drop|reopen <id> | url | config [--public-url U] [--port N] [--stt auto|off|CMD] [--python PY] | sessions [--mode off|ask|on] [--cwd DIR] | allow|deny <S1> | share|unshare t:N   web tasks and files (@F3) for the Pickle agent; Pickle-opened sessions (plugin pickle)",
-    "  pickle phone [GET|POST|DELETE] /path [json|@file|-] [--device ID] [--out f.png] | phone guide   drive the remote Android phone from this PC (batch, jobs, routines, ui?compact=1, web)",
+    "  pickle phone [GET|POST|DELETE] /path [json|@file|-] [--device ID] [--out f.png] | phone guide   drive the remote Android phone from this PC (batch, jobs, routines, ui?compact=1, web, agent/run = give it a goal)",
     "  pickle handoff [ls|show H1|new \"…\"|allow|deny|cancel H1] | pickle report H1 [--status doing|done|blocked] \"…\"   Pickle → GPT (Codex) handoffs; the GPT session reports with report"
   ],
   "routes": [
@@ -45,6 +45,7 @@
     "POST /api/plugins/pickle/sessions/mode   { mode?: off|ask|on, cwd? }",
     "external listener 127.0.0.1:<port>: /login, /, /tasks, /t/<id>, /t/<id>/reply, /new, /upload, /files, /f/<id>[/transcript], /sessions, /sessions/new, /s/<n>, /s/<n>/send|stop|close, /handoff, /handoffs, /handoff/<H1>[/cancel], /mcp (put an HTTPS relay in front)",
     "ANY  /api/plugins/pickle/android/<device>/api/…   the phone bridge for agents on this PC (hub token)",
+    "POST /api/plugins/pickle/android/<device>/api/agent/run { goal, max_steps?, timeout_s?, dry_run?, backend?, model?, observe?, start?, home_on_finish? } | /agent/stop   GET …/agent/status?wait=60 | /runs | /backends | /screen.jpg   goal-driven phone control",
     "GET  /api/plugins/pickle/handoffs | /handoff/<H1>   POST /handoff {remaining,done,notes,…} | /handoff/report {id,text,status} | /handoff/decide {id,ok} | /handoff/cancel {id}"
   ],
   "requires": {
