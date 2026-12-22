@@ -118,12 +118,13 @@ function bindSessionGit(area,note,request,snapshot,refresh) {
     ours:'이 파일 전체를 현재 기준 쪽 버전으로 교체하고 스테이징합니다. 직접 편집한 내용은 사라집니다.',
     theirs:'이 파일 전체를 적용 중인 변경 쪽 버전으로 교체하고 스테이징합니다. 직접 편집한 내용은 사라집니다.',
     resolved:'현재 파일 내용을 해결 결과로 스테이징합니다.',
-    fetch:'origin의 원격 추적 브랜치를 갱신합니다. 현재 파일은 유지합니다.',
+    fetch:'선택한 원격 저장소의 추적 브랜치를 갱신합니다. 현재 파일은 유지합니다.',
     pull:'현재 브랜치의 추적 대상에서 가져옵니다. 이력이 갈라졌으면 중단합니다.',
     merge:'선택한 로컬 브랜치로 현재 브랜치를 앞당깁니다. 병합 커밋이 필요하면 중단합니다.',
     stash:'새 파일을 포함한 작업 폴더의 변경을 Git stash에 보관하고 작업 폴더에서 치웁니다. 무시된 파일은 그대로 둡니다.',
     apply:'저장소 전체가 공유하는 보관본을 현재 폴더에 적용합니다. 충돌이 생길 수 있으며 원본은 유지됩니다.',
-    track:'origin의 브랜치와 연결된 로컬 브랜치를 만들고 전환합니다.'
+    pruneTask:'현재 HEAD에 병합된 로컬 작업 브랜치를 삭제합니다. 원격 브랜치는 유지됩니다.',
+    track:'선택한 원격 저장소의 브랜치와 연결된 로컬 브랜치를 만들고 전환합니다.'
   };
   area.onclick=async e=>{
     const btn=e.target.closest('[data-git-op]');
@@ -140,7 +141,7 @@ function bindSessionGit(area,note,request,snapshot,refresh) {
         action:btn.textContent})) return;
       if (!btn.isConnected) return;
       note.textContent=btn.textContent+' 진행 중…';
-      const result=await request({...snapshot,action,value,version:btn.dataset.version});
+      const result=await request({...snapshot,action,value,tip:field?.selectedOptions?.[0]?.dataset.tip,version:btn.dataset.version});
       toast(result.paused?'충돌 해결이 필요합니다.':btn.textContent+' 완료');
       await refresh();
     } catch(e) { note.textContent=e.message; }
@@ -168,8 +169,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         dirty ? '먼저 커밋 또는 임시 보관하세요.' : '작업 폴더 깨끗함'].join(' · ');
       function row(items, actions) {
         if (items && !items.length) return;
-        const field=items ? '<select class="btn-sm" aria-label="대상 '+actions[0][1]+'">'+items.map(item=>
-          '<option value="'+esc(item.id || item)+'">'+esc(item.label || item)+'</option>').join('')+'</select>' :
+        const field=items ? '<select class="btn-sm" aria-label="'+'대상'+' '+actions[0][1]+'">'+items.map(item=>
+          '<option data-tip="'+esc(item.tip || '')+'" value="'+esc(item.id || item)+'">'+esc(item.label || item)+'</option>').join('')+'</select>' :
           actions[0][0]==='create' ? '<input class="btn-sm" placeholder="새 브랜치 이름" aria-label="새 브랜치 이름">' : '';
         area.insertAdjacentHTML('beforeend','<div class="row">'+field+actions.map(([id,name])=>
           '<button type="button" class="btn-sm" data-git-op="'+id+'">'+name+'</button>').join('')+'</div>');
@@ -187,12 +188,14 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         }
         if (info.rebase) row(null,[...(!conflicts.length?[['continue','리베이스 계속']]:[]),['abort','리베이스 취소']]);
       } else {
-      row(null,[['fetch','origin 가져오기'],...(!shared&&!dirty&&branch?[['pull','현재 브랜치 당겨오기']]:[])]);
+      row(info.remotes || ['origin'],[['fetch','원격 가져오기']]);
+      if (!shared&&!dirty&&branch) row(null,[['pull','현재 브랜치 당겨오기']]);
       if (!shared && dirty) row(null,[['stash','변경 임시 보관']]);
       if (!shared && !dirty) {
         row(null,[['create','생성 후 전환']]);
         row(local.filter(b=>b!==branch),[['switch','전환'],...(branch?[['merge','빠른 병합'],['rebase','리베이스']]:[])]);
-        row(remote.filter(b=>!local.includes(b)),[['track','원격 브랜치 추적']]);
+        row(info.tracking?.filter(b=>!local.includes(b.slice(b.indexOf('/')+1))) || remote.filter(b=>!local.includes(b)),[['track','원격 브랜치 추적']]);
+        if (info.merged?.length) row(info.merged.map(b=>({...b,label:b.id+' · '+b.tip.slice(0,8)})),[['pruneTask','병합된 작업 브랜치 삭제']]);
         row(saves,[['apply','보관본 적용']]);
       }
       }
@@ -385,7 +388,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     graph.innerHTML='<div role="status" class="ums" data-history-status></div><div data-log-list></div><section hidden class="pg-log-detail" aria-label="커밋 상세"></section>';
     const status=graph.querySelector('[data-history-status]');
     const list=graph.querySelector('[data-log-list]');
-    async function show(ids,jump) {
+    const pages=new Map([[null,{...data,commits:base}]]);
+    async function show(ids,jump,fetchMore=false) {
+      const scroll=list.scrollTop,shown=list.querySelectorAll('[data-commit]').length;
       const selected=remote.filter(b=>ids.has(b.id));
       const logs=new Map([[null,base],...extra]);
       const pending=[];
@@ -395,9 +400,19 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       try {
         for (const b of [...selected,...(jump?[jump]:[])]) {
           if (logs.has(b.hash)) continue;
-          const rows=branchSlice(base,b.hash);
+          const rows=pages.get(b.hash)?.commits || branchSlice(base,b.hash);
           logs.set(b.hash,rows);
           if (!rows) pending.push(b);
+        }
+        if (fetchMore) for (const [key,rows] of logs) {
+          const page=pages.get(key);
+          if (!page?.more) continue;
+          status.textContent='커밋 이력을 불러오는 중…';
+          const ref=key?branches.find(b=>b.hash===key).id:'';
+          const next=await read(ref,key,rows.length,rows.at(-1).hash);
+          if (!graph.isConnected) return;
+          rows.push(...next.commits);
+          page.more=next.more;
         }
         const load=async()=>{
           while (pending.length && graph.isConnected) {
@@ -405,6 +420,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             status.textContent=b.name+' 이력 조회 중…';
             const result=await read(b.id,b.hash);
             if (result.commits[0]?.hash!==b.hash) throw Error('브랜치가 바뀌었습니다. 새로고침하세요.');
+            pages.set(b.hash,result);
             logs.set(b.hash,result.commits);
           }
         };
@@ -432,16 +448,22 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         const paint=limit=>{
           graph.querySelector('.pg-log-detail').hidden=true;
           list.innerHTML=commitGraph(commits.slice(0,limit),head,names);
-          if (limit>=commits.length) return;
+          const older=[...logs.keys()].some(key=>pages.get(key)?.more);
+          if (limit>=commits.length && !older) return;
           const more=document.createElement('button');
           more.className='btn-sm';
-          more.textContent='더 보기 · '+(commits.length-limit)+'개 남음';
-          more.onclick=()=>paint(limit+80);
+          if (limit<commits.length) {
+            more.textContent='더 보기 · '+(commits.length-limit)+'개 남음';
+            more.onclick=()=>paint(limit+80);
+          } else {
+            more.textContent='이전 커밋 불러오기';
+            more.onclick=()=>show(selection.ids,null,true);
+          }
           list.append(more);
         };
-        paint(160);
-        list.scrollTop=0;
-        bindCommitDetails(graph,list,commits);
+        paint(fetchMore?Math.max(160,shown+80):160);
+        list.scrollTop=fetchMore?scroll:0;
+        bindCommitDetails(graph,list,commits,data.root);
         const locate=b=>{
           const index=commits.findIndex(c=>c.hash===b.hash);
           if (index<0) return show(selection.ids,b);
@@ -518,7 +540,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     </div>`).join('');
   }
 
-  function bindCommitDetails(graph,list,commits) {
+  function bindCommitDetails(graph,list,commits,root) {
     const detail=graph.querySelector('.pg-log-detail');
     const select=btn=>{
       const c=commits[Number(btn.dataset.commit)];
@@ -536,6 +558,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         ${c.members?.length>1?'<div>공통 이력 · '+c.members.map(esc).join(' · ')+'</div>':''}
         <div>${parents.length>1?'병합한 부모 커밋':parents.length?'부모 커밋':'첫 커밋'} ${parents.map(p=>esc(p.slice(0,8))).join(' · ')}</div>
         ${c.body?`<p>${esc(c.body)}</p>`:''}`;
+      if (root && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(c.hash))
+        window.hubCommitFiles?.(detail,root,c.hash,parents.length>1);
       detail.scrollTop=0;
       detail.querySelector('[data-close-detail]').onclick=()=>{select(btn);btn.focus();};
       btn.scrollIntoView({block:'nearest'});
@@ -1036,11 +1060,12 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           branchSelection.current=r.branchHistory && hasBranch && r.commits?.length ? 'refs/heads/'+r.branch : '';
           branchSelection.ids=new Set();
         }
-        const read=async (ref,tip=ref)=>{
+        const read=async (ref,tip=ref,skip=0,after='')=>{
+          if (skip) tip=JSON.stringify([tip,skip,after]);
           let entry=cache.get(tip);
           if (!entry || Date.now()-entry.at>30000) {
             const request=r.branchHistory
-              ? api('/api/git/history?'+new URLSearchParams({cwd:key,ref,scope:'local'}),{requireOk:true})
+              ? api('/api/git/history?'+new URLSearchParams({cwd:key,ref,scope:'local',skip,after}),{requireOk:true})
               : r.lazyTabs ? api('/api/projects/git?'+querySuffix(),{requireOk:true}) : Promise.resolve(r);
             entry={at:Date.now(),request};
             cache.set(tip,entry);

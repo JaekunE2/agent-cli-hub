@@ -2161,6 +2161,11 @@ button.ghost.settings-disclosure { color:var(--text); display:flex; width:100%; 
 .pg-log-detail [data-close-detail] { float:right; }
 .pg-log-detail code { color:var(--muted); white-space:normal; }
 .pg-log-detail p { margin:var(--sp-2) 0 0; white-space:pre-wrap; }
+.pg-commit-files { display:grid; grid-template-columns:minmax(0,1fr); }
+.pg-commit-files button { text-align:start; white-space:normal; overflow-wrap:anywhere; min-height:32px; }
+.pg-commit-files button[aria-pressed=true] { color:var(--accent); background:var(--panel); }
+.pg-log-detail pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:var(--sp-2); background:var(--panel); }
+.pg-log-detail:has(pre:not([hidden])) { max-height:40vh; }
 @container (max-width:550px) {
   .pg-ref-nav .btn-sm { font-size:12px; padding-inline:var(--sp-1); min-height:36px; }
   .pg-ref-nav [data-ref-group=remote] { margin:0; }

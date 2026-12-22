@@ -57,4 +57,4 @@ async function validateWrite(hub,store,cwd,b) {
   check();
   return root;
 }
-module.exports={peers,owner,validateWrite};
+module.exports={canonical,peers,owner,validateWrite};

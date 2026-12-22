@@ -8,9 +8,10 @@ function progressTranscript(doc, change) {
   const notify = (status,info,id=doc._smart?.id) => {
     if (id) change?.(doc.id,id,status,info);
   };
-  function user(text) {
+  function user(text,record) {
     const prompt = extractProgress(text);
     if (prompt.id) {
+      if (record) record.smartRequestId=prompt.id;
       const prior = doc._smart;
       const same = doc.agent === 'codex' && doc._codexTurn && prior?.turn === doc._codexTurn;
       if (same && prior.waiting) notify('running');

@@ -1225,7 +1225,7 @@ function renderSide(refreshLists = true) {
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
-        t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="서브에이전트 활동 바로 보기 (${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
+        t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="${'서브에이전트 활동 바로 보기 ('}${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
         branchTagHTML(t.branch, true),
         subKindTag,
         st !== 'busy' && lastActivity ? `<span data-session-age>${esc(ago(lastActivity))}</span>` : '',
@@ -1519,8 +1519,8 @@ function renderSide(refreshLists = true) {
       }
     }
     return `<div class="sgrp-block" data-sgrp-id="_stale_old">
-      <div class="sgrp-hd" title="기본 ${staleDays === 0 ? '사용 안 함' : staleDays + '일 이상'} 미사용 (설정·그룹 관리에서 변경 가능)">
-        <button type="button" class="ghost icon-btn sgrp-fold" data-stale-fold="1" aria-expanded="${staleOpen}" aria-label="장기 미사용 ${staleOpen ? '접기' : '펼치기'}">${staleOpen ? ICO.chevDown : ICO.chevRight}</button>
+      <div class="sgrp-hd" title="${'기본'} ${staleDays === 0 ? '사용 안 함' : staleDays + '일 이상'} 미사용 (설정·그룹 관리에서 변경 가능)">
+        <button type="button" class="ghost icon-btn sgrp-fold" data-stale-fold="1" aria-expanded="${staleOpen}" aria-label="${'장기 미사용'} ${staleOpen ? '접기' : '펼치기'}">${staleOpen ? ICO.chevDown : ICO.chevRight}</button>
         <span class="sgrp-name" data-stale-fold="1" style="cursor:pointer">장기 미사용</span>
         <span class="srow-meta">${staleEntries.length}</span>
         <button type="button" class="ghost btn-sm" data-stale-clean>종료·보관</button>

@@ -71,7 +71,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
       const name = `<span class="att-chip-name"${reference ? ` data-session-ref="${reference}"` : ''}>${esc(label)}</span>`;
       const contents = visual + name + meta + check;
       const preview = ready && !it.isDir
-        ? `<a href="#" class="att-preview artlink" data-apath="${esc(it.path)}" data-link-cwd="${esc(cwd || '')}" title="미리보기 · ${esc(label)}">${contents}</a>`
+        ? `<a href="#" class="att-preview artlink" data-apath="${esc(it.path)}" data-link-cwd="${esc(cwd || '')}" title="${'미리보기 ·'} ${esc(label)}">${contents}</a>`
         : contents;
       return `<span class="att-chip${it.failed ? ' att-failed' : ''}${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${preview}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">${window.UI_ICO.close}</button></span>`;
     }).join('');

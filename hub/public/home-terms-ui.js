@@ -154,7 +154,7 @@ function homeStatsHTML() {
   const meter = (pct, fallback) => Number.isFinite(pct)
     ? `<span class="h-dots h-load" aria-hidden="true" style="--level:${Math.max(0,Math.min(100,pct))}%"></span>`
     : dots(fallback);
-  const dateMark = `<time class="h-dots" datetime="${today}" aria-label="오늘 ${now.getDate()}일">${now.getDate()}</time>`;
+  const dateMark = `<time class="h-dots" datetime="${today}" aria-label="${'오늘'} ${now.getDate()}일">${now.getDate()}</time>`;
   return `
     <button type="button" class="h-stat h-stat-term" data-hnav="terms"${busyN ? ' data-home-busy' : ''}>
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>

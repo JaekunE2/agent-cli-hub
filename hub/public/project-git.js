@@ -115,7 +115,7 @@ function diffCounts(lines) {
     if (kind === 'pg-dl-add') plus++;
     if (kind === 'pg-dl-del') minus++;
   }
-  return plus || minus ? `<span class="diff-counts" aria-label="추가 ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>-${minus}</b></span>` : '';
+  return plus || minus ? `<span class="diff-counts" aria-label="${'추가'} ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>-${minus}</b></span>` : '';
 }
 
 function diffMarkup(text) {

@@ -2033,6 +2033,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           emitDirect(dc);
         }
       }
+      window.HubEvidence?.capture(msgsHost,d.messages,curSid,verification,b,d.cwd || '',directCalls);
       const prevHeight = v.scrollHeight;
       const prevTop = v.scrollTop;
       const olderBanner = b > 0

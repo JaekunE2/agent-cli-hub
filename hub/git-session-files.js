@@ -12,7 +12,7 @@ module.exports = async function sessionFiles(doc, start, selected) {
     let root;
     try {
       await fs.stat(path.join(dir,'.git'));
-      root = await fs.realpath(dir);
+      root = {root:await fs.realpath(dir),dir};
     } catch (e) {
       const parent = path.dirname(dir);
       if (e.code==='ENOENT' && parent!==dir) root = await rootOf(parent);
@@ -31,9 +31,10 @@ module.exports = async function sessionFiles(doc, start, selected) {
       if (seen.has(file)) continue;
       if (seen.size>=200) { partial=true; break; }
       seen.add(file);
-      const root = await rootOf(path.dirname(file));
-      if (!root) continue;
-      const rel = path.relative(root,file);
+      const repo = await rootOf(path.dirname(file));
+      if (!repo) continue;
+      const {root,dir}=repo;
+      const rel = path.relative(dir,file);
       if (path.isAbsolute(rel) || rel.startsWith('..'+path.sep)) continue;
       if (!groups.has(root)) groups.set(root,{root,files:[]});
       groups.get(root).files.push(rel.split(path.sep).join('/'));
@@ -41,7 +42,7 @@ module.exports = async function sessionFiles(doc, start, selected) {
     if (seen.size>=200) { partial=true; break; }
   }
   const repos = [...groups.values()];
-  const startRoot = repos.length ? await rootOf(start) : undefined;
+  const startRoot = repos.length ? (await rootOf(start))?.root : undefined;
   const suggested = !selected && !partial && repos.length===1 && repos[0].root!==startRoot
     ? repos[0].root : undefined;
   if (startRoot && !groups.has(startRoot)) repos.push({root:startRoot,files:[]});

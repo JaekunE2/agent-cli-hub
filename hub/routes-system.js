@@ -27,6 +27,10 @@ function createSystemRoutes(hub) {
 
   async function handleSystemRoutes(p, url, req, res, body, send, authed) {
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }
+    if (p==='/api/smart/health' && req.method==='GET') {
+      send(res,200,require('./smart-health')(hub,url));
+      return true;
+    }
 
     if (p === '/api/project-memory' && ['GET','POST'].includes(req.method)) {
       const request = req.method === 'GET' ? null : await body(req) || {};

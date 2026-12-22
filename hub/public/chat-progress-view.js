@@ -177,6 +177,7 @@ window.createProgressView = host => {
     const items=log.hidden || recent===groups[0]?currentItems:progressTimeline(recent);
     get('.smart-count').textContent=items.length ? '기록 '+items.length : '진행 기록';
     if(log.hidden)return;
+    window.HubEvidence?.attach(log,recent?.[0]);
     const options=groups.map((group,i)=>{
       const first=group.slice().reverse().find(r=>r.history?.length)?.history[0];
       const status=progressDisplayStatus(group[0]);

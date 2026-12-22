@@ -34,6 +34,28 @@ test('branch graph, merge, remote tips, detached HEAD and hidden snapshots', asy
  assert.equal(data.commits.length,4);
  assert.equal(data.commits[0].parents.length,2);
  assert.equal(data.commits[0].current,true);
+ const details=async (hash,file)=>{
+   const url=new URL('http://localhost/api/git/commit-files');
+   url.search=new URLSearchParams({cwd,hash,...(file?{file}:{})});
+   const res={};
+   await route.handle(url.pathname,url,{method:'GET'},res);
+   return res;
+ };
+ assert.equal((await details('HEAD')).status,400);
+ assert.equal((await details(git('rev-parse','refs/hub-checkpoints/test'))).status,400);
+ fs.writeFileSync(path.join(cwd,'수정.txt'),'abc');
+ git('add','-A');git('commit','-qm','file');
+ const id=git('rev-parse','HEAD');
+ assert.equal((await details(id)).data.files[0].path,'수정.txt');
+ assert.match((await details(id,'수정.txt')).data.patch,/\+abc/);
+ assert.equal((await details(id,'../other')).status,400);
+ const page=new URL('http://localhost/api/git/history');
+ page.search=new URLSearchParams({cwd,skip:1,after:id});
+ const res={};
+ await route.handle(page.pathname,page,{method:'GET'},res);
+ assert.equal(res.data.commits[0].hash,head);
+ git('reset','--soft',head);
+ git('restore','--staged','수정.txt');
  assert.equal(data.commits.find(c=>c.subject==='change').body,'details <test>');
  assert.ok(data.commits.find(c=>c.subject==='change').refs.includes('태그 v1'));
  assert.equal((await read('refs/remotes/origin/topic')).data.commits.length,2);

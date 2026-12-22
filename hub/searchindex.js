@@ -547,7 +547,7 @@ class SearchIndex {
         if (r.tokens && r.tokens.total >= (doc.tokens?.total || 0)) doc.tokens = r.tokens;
         if (!r.msg) return;
         if (p.type === 'message') {
-          r.msg.text = r.msg.role === 'user' ? smart.user(r.msg.text) : smart.assistant(r.msg.text,e.timestamp);
+          r.msg.text = r.msg.role === 'user' ? smart.user(r.msg.text,r.msg) : smart.assistant(r.msg.text,e.timestamp);
           if (!r.msg.text.trim()) return;
         }
         if (p.type === 'function_call' && p.name === 'request_user_input') smart.wait();
@@ -579,7 +579,7 @@ class SearchIndex {
         const completed = doc._work && lineBuf.length <= MAX_LINE
           && agyEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
         const r = agyLine(e);
-        if (r.msg?.role === 'user') r.msg.text = smart.user(r.msg.text);
+        if (r.msg?.role === 'user') r.msg.text = smart.user(r.msg.text,r.msg);
         if (e.type === 'PLANNER_RESPONSE' && e.source === 'MODEL') {
           const text = smart.agy(e,r.msg?.text);
           if (text?.trim()) r.msg.text = text;
@@ -682,7 +682,8 @@ class SearchIndex {
           });
         }
         let text = textOf(content);
-        if (e.type === 'user' && !e.isCompactSummary && !isNoise(text)) text = smart.user(text);
+        const requestMeta={};
+        if (e.type === 'user' && !e.isCompactSummary && !isNoise(text)) text = smart.user(text,requestMeta);
         if (e.type === 'assistant' && doc._smart) {
           if (e.isApiErrorMessage || e.error || e.apiErrorStatus) smart.finish('failed');
           else if (e.message?.stop_reason === 'end_turn') smart.finish('done',!!text.trim());
@@ -700,7 +701,7 @@ class SearchIndex {
         }
         if (e.type === 'user' && !doc.firstPrompt && !e.isCompactSummary && !text.startsWith('This session is being continued') && !text.startsWith('⚙')) { const c = cleanPromptTitle(expandChatPrompt(text)); if (c && !isNoise(c)) doc.firstPrompt = c; }
         if (e.type === 'user' && !e.isCompactSummary) doc._work = workState();
-        pushMsg({ role: e.type, text, ts: e.timestamp });
+        pushMsg({ ...requestMeta, role: e.type, text, ts: e.timestamp });
         if (e.type === 'assistant' && e.message?.stop_reason === 'end_turn' && !e.isApiErrorMessage) {
           if(!e.error && !e.apiErrorStatus && text.trim()){
             doc.completedReply=String(consumed);

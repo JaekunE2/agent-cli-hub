@@ -3,7 +3,9 @@ const fs=require('node:fs');
 const path=require('node:path');
 
 // Read only branch tips and their ancestry. --all would include private Hub backups.
-module.exports=async function history(root,ref,run,localOnly=false) {
+module.exports=async function history(root,ref,run,localOnly=false,skip=0,after='') {
+  if (!Number.isSafeInteger(skip) || skip<0 || skip>1000000 ||
+      (skip && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(after))) throw Error('Invalid history cursor.');
   if (!path.isAbsolute(root) || !fs.existsSync(path.join(root,'.git')))
     throw Error('Git 작업 폴더를 다시 확인하세요.');
   if (ref && (!/^refs\/(heads|remotes)\//.test(ref) || /[\x00-\x20~^:?*\[\\]|\.\.|@\{/.test(ref)))
@@ -11,7 +13,7 @@ module.exports=async function history(root,ref,run,localOnly=false) {
   const git=(...args)=>run('git',args,{cwd:root,timeout:8000,env:{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}});
   const [refs,log]=await Promise.all([
     git('for-each-ref','--sort=-committerdate','--format=%(objectname)%00%(refname)%00%(symref)','refs/heads','refs/remotes'),
-    git('log','--topo-order','-n','80','--no-show-signature','--no-patch','--decorate=full',
+    git('log','--topo-order','-n',skip?'82':'81','--skip='+Math.max(0,skip-1),'--no-show-signature','--no-patch','--decorate=full',
       '-z','--format=%H%x00%h%x00%P%x00%an%x00%at%x00%s%x00%b%x00%D',
       ...(ref ? [ref] : ['--branches',...(localOnly?[]:['--remotes']),'--ignore-missing','HEAD']),'--')
   ]);
@@ -34,5 +36,6 @@ module.exports=async function history(root,ref,run,localOnly=false) {
     commits.push({current:/(^|, )HEAD(?: -> |, |$)/.test(decorations),hash,short,parents:parents.split(' ').filter(Boolean),author,ts:Number(seconds)*1000,
       subject,body:message.trim().slice(0,4000),refs:[...(tips.get(hash)||[]),...tags]});
   }
-  return {ok:true,root,branches,commits};
+  if (skip && commits.shift()?.hash!==after) throw Error('브랜치가 바뀌었습니다. 새로고침하세요.');
+  return {ok:true,root,branches,commits:commits.slice(0,80),more:commits.length>80};
 };

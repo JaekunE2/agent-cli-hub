@@ -34,13 +34,16 @@ function dictionary() {
 
 // ---------- text pieces ----------
 // A "piece" is a run of Korean-containing text between HTML tags / line breaks, or an HTML attribute value.
-const PIECE = /[^<>\n]*[가-힣][^<>\n]*/g;
+const PIECE = /[^<>\n]+/g;
+// Regex fragments used by credential redaction are program logic, even in templates.
+const pattern = text => text.includes('|password|passwd|passcode|') || /^(?:\(\?:|\)\()/.test(text) && text.includes('\\\\s');
 // whole tags, plus a tag cut by a ${...} expression: its end at the start of a run, its start at the end
 const TAG = /<[^<>]*>|^[^<>]*>|<[^<>]*$/g;
 // An interpolation can split a quoted label directly before its localized suffix.
 const ATTR_TAIL = /^(?=[ \t가-힣])[^"<>\n]*[가-힣][^"<>\n]*(?="(?:\s|>))/;
 const CLI_PLACEHOLDER = /^<(?=[^<>\n]*[가-힣])[^<>"'=\n]+>$/;
 function* pieces(text) {
+  if (!HANGUL.test(text) || pattern(text)) return;
   for (const tag of text.match(TAG) || []) {
     if (CLI_PLACEHOLDER.test(tag)) yield tag;
     const tail = tag.match(ATTR_TAIL);
@@ -48,11 +51,11 @@ function* pieces(text) {
     for (const m of tag.matchAll(/=\s*"([^"]*[가-힣][^"]*)"/g)) yield m[1].trim();
   }
   const outside = text.replace(TAG, '\n').replace(/\\n/g, '\n');
-  for (const m of outside.match(PIECE) || []) { const t = m.trim(); if (t) yield t; }
+  for (const m of outside.match(PIECE) || []) { const t = m.trim(); if (HANGUL.test(t)) yield t; }
 }
 /** translate the pieces of one text run; quote = the delimiter of the JS string it sits in (to escape) */
 function translateText(text, quote = '') {
-  if (!HANGUL.test(text)) return text;
+  if (!HANGUL.test(text) || pattern(text)) return text;
   const d = dictionary();
   const esc = (s, inAttr) => {
     let r = s;
@@ -65,6 +68,7 @@ function translateText(text, quote = '') {
     return r;
   };
   const one = (m, inAttr) => {
+    if (!HANGUL.test(m)) return m;
     const t = m.trim();
     const tr = overlay && typeof overlay[t] === 'string' ? overlay[t] : d[t]; // "" is a real translation (Korean counters like 개 / 건 have no English word)
     return typeof tr === 'string' ? m.replace(t, () => esc(tr, inAttr)) : m;

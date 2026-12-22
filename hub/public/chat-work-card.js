@@ -48,7 +48,7 @@ function chatWorkCardHTML(result, open) {
     if (!rows.length || rows.some(f=>!Number.isInteger(f.added) || !Number.isInteger(f.removed))) return '';
     const plus=rows.reduce((n,f)=>n+f.added,0);
     const minus=rows.reduce((n,f)=>n+f.removed,0);
-    return `<span class="diff-counts" title="기록된 편집 기준" aria-label="추가 ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>−${minus}</b></span>`;
+    return `<span class="diff-counts" title="기록된 편집 기준" aria-label="${'추가'} ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>−${minus}</b></span>`;
   };
   const fileRows=files.map(file=>{
     const name=esc(file.path.split(/[\\/]/).pop());

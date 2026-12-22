@@ -198,8 +198,13 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
         send(res,200,{ok:true,count});
         return true;
       }
+      if (p === '/api/git/commit-files' && req.method === 'GET') {
+        send(res,200,await require('./git-commit-files')(url.searchParams,run));
+        return true;
+      }
       if (p === '/api/git/history' && req.method === 'GET') {
-        const data=await require('./git-history')(url.searchParams.get('cwd') || '',url.searchParams.get('ref') || '',run,url.searchParams.get('scope')==='local');
+        const data=await require('./git-history')(url.searchParams.get('cwd') || '',url.searchParams.get('ref') || '',run,url.searchParams.get('scope')==='local',
+          Number(url.searchParams.get('skip')),url.searchParams.get('after'));
         send(res,200,data);
         return true;
       }

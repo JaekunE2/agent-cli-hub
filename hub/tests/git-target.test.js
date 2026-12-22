@@ -28,7 +28,7 @@ test('select nested repo from non-Git session, commit and push only to local bar
  };
  const owner={term:'2',startedAt:12,revision:0};
  const target=await call('target',{...owner,cwd:sub});
- assert.equal(target.cwd,repo);assert.equal(term.cwd,cwd);
+ assert.equal(target.cwd,fs.realpathSync.native(repo));assert.equal(term.cwd,cwd);
  assert.equal((await call('target',{...owner,cwd})).code,400);
  const body={cwd:repo,ownerTerm:'2',ownerStarted:12,targetRevision:1,expectedRoot:repo};
  assert.equal((await call('stage',{...body,file:'src/demo'})).code,200);

@@ -233,9 +233,9 @@ function paintCalendar(notice='') {
   const unit = weekly ? '주' : '달';
   const calActs = `
     <div class="btn-grp" role="group" aria-label="${unit} 이동">
-      <button data-cal="prev" aria-label="이전 ${unit}" title="이전 ${unit}">${ico.chevLeft || '‹'}</button>
+      <button data-cal="prev" aria-label="${'이전'} ${unit}" title="${'이전'} ${unit}">${ico.chevLeft || '‹'}</button>
       <b class="cal-month">${esc(period)}</b>
-      <button data-cal="next" aria-label="다음 ${unit}" title="다음 ${unit}">${ico.chevRight || '›'}</button>
+      <button data-cal="next" aria-label="${'다음'} ${unit}" title="${'다음'} ${unit}">${ico.chevRight || '›'}</button>
     </div>
     <button class="ghost btn-sm" data-cal="today" aria-disabled="${t===selected}" title="${t===selected?'오늘을 보고 있습니다':'오늘로 이동'}">오늘</button>
     <button class="btn-sm" data-cal="addtask" aria-label="할 일 추가" title="todo.md에 마감 있는 할 일 추가">${ico.plus || ''} 할 일</button>
