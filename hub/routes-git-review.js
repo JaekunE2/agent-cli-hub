@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const sessionGit = require('./git-session');
 const { promisify } = require('node:util');
 const { redactSecrets } = require('./ai-delegation');
 const { apiReviewTargets, runApiReview } = require('./api-chat-handoff');
@@ -275,7 +276,7 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
           cwd = await require('./git-workspace').validateWrite(hub,gitCheckpoints,cwd,b);
         if (p === '/api/git/session') {
           if (!local(req)) { send(res, 403, { error: '브랜치 관리는 Hub PC에서 실행하세요.' }); return true; }
-          send(res, 200, await require('./git-session')(hub, b, gitCheckpoints, run));
+          send(res, 200, await sessionGit(hub, b, gitCheckpoints, run));
           return true;
         }
         if (p === '/api/git/range') {

@@ -31,7 +31,10 @@ test('one changed transcript is updated without a full index refresh', { timeout
   const index = new SearchIndex(root, null, []);
   index.save = () => {};
   index.refresh = () => assert.fail('filesystem updates should be targeted');
-  const notified = new Promise(resolve => {
+  const notified = new Promise((resolve, reject) => {
+    // The watcher and its debounce timer are intentionally unref'd.
+    const timer = setTimeout(() => reject(new Error('No transcript event')), 4500);
+    t.after(() => clearTimeout(timer));
     const close = index.watchFiles(resolve)();
     t.after(close);
   });

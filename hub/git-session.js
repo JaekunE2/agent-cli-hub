@@ -2,9 +2,9 @@
 
 // Run only named operations in the initiating terminal's own worktree.
 const path = require('node:path');
+const {canonical,owner,peers}=require('./git-workspace');
 const busy = new Set();
 module.exports = async function sessionGit(hub, input, checkpoints, run) {
-  const {canonical,owner,peers}=require('./git-workspace');
   const active=()=>{
     const t=owner(hub,input.term,input.startedAt);
     if ((t.gitTargetRevision || 0)!==(input.targetRevision || 0))
