@@ -12,6 +12,32 @@ try{
  await p.evaluate(()=>{applyNavEffect('full');applyTheme('light');applyStyle('sakuga');hubMotion.setMotion('standard');hubVfx.setLevel('vivid')})
  await p.waitForFunction(()=>customElements.get('sakuga-dial')&&window.hubSakuga?.enabled())
  await p.evaluate(()=>select({kind:'term',id:'2'},'chat',true))
+ const prompt=p.locator('[data-chat-prompt]:visible').first()
+ await prompt.fill('AB')
+ await p.evaluate(()=>{
+   SakugaFX.paused=true
+   SakugaFX.advance(2)
+ })
+ await prompt.press('Backspace')
+ assert.equal(await prompt.inputValue(),'A')
+ const flash=await prompt.evaluate(async el=>{
+   await new Promise(requestAnimationFrame)
+   const {x,y}=hubSakuga.caret(el)
+   const ctx=document.querySelector('canvas.sakuga-fx').getContext('2d')
+   return [.11,.25].map(dt=>{
+     SakugaFX.advance(dt)
+     const pixels=ctx.getImageData(Math.round(x)-12,Math.round(y)-16,24,24).data
+     const arms=[false,false,false,false]
+     for(let i=0;i<576;i++) if(pixels[i*4+3]>60){
+       const dx=i%24-12,dy=Math.floor(i/24)-12
+       if(Math.abs(dx)<=2 && Math.abs(dy)>5) arms[dy<0?0:1]=true
+       if(Math.abs(dy)<=2 && Math.abs(dx)>4) arms[dx<0?2:3]=true
+     }
+     return arms.filter(Boolean).length
+   })
+ })
+ assert.deepEqual(flash,[4,0],'Backspace shows a four-point flash at the caret, then clears it')
+ await p.evaluate(()=>{SakugaFX.paused=false})
  const toggle=id=>p.click('[data-dock-toggle='+id+']')
  const open=p.locator('.bar-dock-seg .on')
  for(const [id,ends] of [['term',1],['code',1],['windows',1],['chat',2]]){
@@ -29,18 +55,6 @@ try{
    assert.equal(new Set(faces.map(x=>x[5])).size,2)
    assert.equal(await p.locator('.bar-dock-seg .on.is-focused').count(),1)
  }
- await p.evaluate(()=>{
-   const input=document.createElement('textarea')
-   input.dataset.chatPrompt=''
-   input.value='AB'
-   document.body.append(input)
-   input.focus()
-   window.deletionEffects=0
-   hubSakuga.typing=()=>deletionEffects++
- })
- await p.keyboard.press('Backspace')
- await p.waitForTimeout(150)
- assert.deepEqual(await p.evaluate(()=>[document.activeElement.value,deletionEffects]),['A',0])
  const radii=await p.evaluate(()=>{
    const fx=SakugaFX
    fx.paused=true

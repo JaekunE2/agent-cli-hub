@@ -4022,17 +4022,20 @@ function bindVisualControls(doc) {
     const field = target.closest('.chat-reply-in') || target;
     field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
-  const lastInput = new WeakMap();
+  const lastInput = new WeakMap(), lastErase = new WeakMap();
   function inputPuff({target, isComposing, inputType = ''}) {
-    if (!window.hubSakuga?.enabled() || isComposing || inputType.startsWith('delete')) return;
+    if (!window.hubSakuga?.enabled() || isComposing) return;
     if (target.closest?.('.sk-samples') || target.matches?.('[autocomplete="one-time-code"],[type="password"]')) return;
-    if (hubVfx.level() === 'subtle' && target.type !== 'range') return;
     if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
     const chat = target.matches('[data-chat-prompt],.chat-reply-in textarea,.sk-compose-demo textarea');
+    const erase = chat && /^delete.*Backward$/.test(inputType);
+    if (!erase && (inputType.startsWith('delete') || (hubVfx.level() === 'subtle' && target.type !== 'range'))) return;
     const special = chat && ['insertLineBreak','insertParagraph','insertFromPaste'].includes(inputType);
     const now = performance.now();
-    if (now - (lastInput.get(target) ?? -Infinity) < (special ? 32 : chat ? 125 : 165)) return;
-    lastInput.set(target,now);
+    // A keystroke immediately before Backspace must not suppress its flash.
+    const recent = erase ? lastErase : lastInput;
+    if (now - (recent.get(target) ?? -Infinity) < (erase ? 65 : special ? 32 : chat ? 125 : 165)) return;
+    recent.set(target,now);
     requestAnimationFrame(() => {
       if (!target.isConnected || !window.hubSakuga.enabled()) return;
       const range = target.type === 'range';
@@ -4053,6 +4056,11 @@ function bindVisualControls(doc) {
         if (!frame) return;
         pos.x += frame.left;
         pos.y += frame.top;
+      }
+      if (erase) {
+        const fx = window.SakugaFX;
+        fx.kira(pos.x, pos.y - 4, {r:hubVfx.level() === 'subtle' ? 7 : 11, life:.23, col:fx.P.fill, edge:fx.P.ink});
+        return;
       }
       if (chat) {
         if (hubVfx.level() === 'vivid' && !target.classList.contains('chat-waving'))
