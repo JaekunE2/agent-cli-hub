@@ -13,7 +13,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await page.goto(fixture.url + '/?open=appearance');
-      await page.locator('.settings-disclosure').first().waitFor({ timeout: 4000 });
+      await page.locator('.settings-index button').first().waitFor({ timeout: 4000 });
       const result = await page.evaluate(async () => {
         const filter = document.querySelector('#sideFilter');
         filter.value = 'test';

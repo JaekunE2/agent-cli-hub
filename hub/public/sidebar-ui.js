@@ -653,6 +653,116 @@ function attentionItems() {
   return { replies, attention };
 }
 
+let refreshAttentionDrawer;
+function openAttentionDrawer() {
+  if (refreshAttentionDrawer) return;
+  const en = isEnUI();
+  const drawer = openDrawer({ title: en ? 'Needs attention' : '확인 필요', width: 460, focus: true,
+    onClose: () => { refreshAttentionDrawer = null; } });
+  const body = $('.drw-body', drawer);
+  let html, items;
+  function section(label, rows, icon) {
+    if (!rows.length) return '';
+    return `<section class="ssec side-attention" aria-label="${label}">
+      <h3 class="ssec-title">${icon}${label} <span class="badge lim">${rows.length}</span></h3>
+      <div class="side-attention-list">${rows.map(item => {
+        const idx = items.push(item) - 1;
+        const approve = item.tab === 'screen' && item.reason?.startsWith('승인 필요') && /^term:\d+$/.test(item.key);
+        return `<div class="row"><button type="button" class="ghost srow-main srow-open" data-attention-index="${idx}" data-side-attention="${esc(item.key)}">
+          <span class="srow-t">${esc(item.title || item.key)}</span><span class="srow-tag attention-reason">${esc(item.reason || label)}</span></button>
+          ${approve ? `<button class="btn-sm primary" data-quick-approve="${item.key.slice(5)}" data-quick-key="enter">${en ? 'Approve' : '승인'}</button>
+          <button class="btn-sm" data-quick-approve="${item.key.slice(5)}" data-quick-key="esc">${en ? 'Reject' : '거절'}</button>` : ''}</div>`;
+      }).join('')}</div></section>`;
+  }
+  refreshAttentionDrawer = (replies, reviews) => {
+    items = [];
+    const next = section(en ? 'Needs reply' : '내 응답 필요', replies, ICO.chat)
+      + section(en ? 'Review' : '확인·검토', reviews, ICO.bell)
+      || `<p role="status">${en ? 'Nothing needs attention.' : '확인할 항목이 없습니다.'}</p>`;
+    if (html === next) return;
+    const focus = body.contains(document.activeElement) && document.activeElement.closest('.row')?.querySelector('[data-side-attention]')?.dataset.sideAttention;
+    body.innerHTML = html = next;
+    if (focus) (body.querySelector(`[data-side-attention="${CSS.escape(focus)}"]`) || $('[data-drw-close]', drawer)).focus({preventScroll:true});
+  };
+  const { replies, attention } = attentionItems();
+  refreshAttentionDrawer(replies, attention);
+  body.onclick = async e => {
+    const open = e.target.closest('[data-attention-index]');
+    if (open) {
+      const item = items[open.dataset.attentionIndex];
+      drawer.close();
+      return openAttentionItem(item);
+    }
+    const button = e.target.closest('[data-quick-approve]');
+    if (!button || button.disabled) return;
+    const id = button.dataset.quickApprove, key = button.dataset.quickKey;
+    const term = state.terms.find(t => String(t.id) === id);
+    if (!term || !sideAttentionReason(term)?.startsWith('승인 필요')) return renderSide();
+    const controls = button.closest('.row').querySelectorAll('[data-quick-approve]');
+    controls.forEach(b => b.disabled = true);
+    try {
+      await api('/api/term/send', {method:'POST', requireOk:true, body:{id, keys:[key]}});
+      toast(key === 'enter' ? '승인(Enter) 전송됨' : '거절(Esc) 전송됨');
+      setTimeout(() => void refreshOverview(), 400);
+    } catch (err) { toast(err.message || '전송 실패', 4000, 'danger'); }
+    finally { controls.forEach(b => b.disabled = false); }
+  };
+}
+
+let pendingAttention = new Set();
+function syncAttentionShortcut(replies, reviews) {
+  refreshAttentionDrawer?.(replies, reviews);
+  const filter = $('#sideFilter');
+  if (!filter) return;
+  const items = [...replies, ...reviews];
+  const count = items.length;
+  const keys = new Set(items.map(i => JSON.stringify([i.key, i.event, i.task, i.reason])));
+  const arrived = [...keys].some(key => !pendingAttention.has(key));
+  pendingAttention = keys;
+  const en = isEnUI();
+  const label = en ? `Needs reply: ${replies.length}, review: ${reviews.length}`
+    : `내 응답 필요 ${replies.length}건 · 확인 필요 ${reviews.length}건`;
+  const short = (en ? 'Alerts ' : '알림 ') + (count > 99 ? '99+' : count);
+  const reopen = $('#btnSideReopen');
+  if (reopen) {
+    if (count) {
+      reopen.dataset.attentionCount = count > 9 ? '9+' : count;
+      reopen.setAttribute('aria-description', label);
+    } else {
+      delete reopen.dataset.attentionCount;
+      reopen.removeAttribute('aria-description');
+    }
+  }
+  for (const anchor of [filter, $('#mBrandHome')]) {
+    if (!anchor) continue;
+    const mobile = anchor !== filter;
+    const id = mobile ? 'mobileAttentionJump' : 'attentionJump';
+    let jump = document.getElementById(id);
+    if (!jump && count) {
+      jump = document.createElement('button');
+      jump.id = id;
+      jump.className = 'attention-jump';
+      jump.type = 'button';
+      jump.setAttribute('aria-haspopup', 'dialog');
+      jump.onclick = openAttentionDrawer;
+      anchor.after(jump);
+    }
+    if (!jump) continue;
+    if (!count && jump === document.activeElement) anchor.focus();
+    jump.hidden = !count;
+    if (jump.textContent !== short) jump.textContent = short;
+    jump.title = label;
+    jump.setAttribute('aria-label', (en ? 'Alerts · ' : '알림 · ') + label + (en ? ' · Show list' : ' · 목록 보기'));
+    if (arrived && jump.offsetWidth && viewMotionEnabled()) {
+      const amount = hubVfx.level() === 'subtle' ? .4 : 1;
+      jump.getAnimations().find(a => a.id === 'attention-arrival')?.cancel();
+      jump.animate([[14,-4,.83],[-3,2,1.07],[1,-1,.98],[0,0,1]].map(([x,r,s]) => ({
+        translate: x*amount+'px 0', rotate: r*amount+'deg', scale: 1+(s-1)*amount
+      })), { duration:440, id:'attention-arrival', easing:'ease-out' });
+    }
+  }
+}
+
 function openAttentionItem({ key, tab, target }) {
   if (target) {
     const item = JSON.parse(target);
@@ -722,7 +832,101 @@ function visibleRecentSessions(agent = '') {
     .sort((a,b)=>(b.lastUserAt || b.mtime || 0) - (a.lastUserAt || a.mtime || 0));
 }
 
+let staleGroups = [];
+
+function openStaleCleanup() {
+  const rows = [];
+  const key = ({kind, item}) => kind === 'term' ? 't:' + item.id : 's:' + item.sessionId;
+  const allowed = ({kind, item: t}) => !window.HUB_UX?.drafts?.has?.(t.sessionId, kind === 'term' ? t.id : '')
+    && (kind === 'recent' || (!t.operator && !t.hibernation && (t.exited != null || canOfferDormantCleanup(t))));
+  const body = staleGroups.map(g => `<section>
+    <label class="row"><input type="checkbox" data-group><strong style="overflow-wrap:anywhere">${esc(g.label)}</strong></label>
+    ${g.items.map(entry => {
+      const term = entry.kind === 'term';
+      const name = term ? termLabel(entry.item) : sessionLabel(entry.item);
+      const action = !allowed(entry) ? '보호됨' : !term ? '보관' : entry.item.exited == null ? '종료' : '목록 정리';
+      return `<label class="row" style="min-height:40px;overflow-wrap:anywhere">
+        <input type="checkbox" data-row="${rows.push(entry)-1}" ${allowed(entry) ? '' : 'disabled'}>
+        <span>${esc(name)} · ${esc(key(entry))} · ${action}</span></label>`;
+    }).join('')}</section>`).join('');
+  let running = false;
+  const d = openDrawer({title:'장기 미사용 세션', focus:true, beforeClose: () => !running,
+    bodyHTML: '<p>유휴 터미널을 종료하고 저장된 대화는 보관합니다. 보관된 대화에서 복원할 수 있습니다.</p><label class="row"><input type="checkbox" data-all>전체 선택</label>' + body,
+    footerHTML:'<button data-drw-close>취소</button><button class="danger" data-run disabled>선택 종료·보관</button>'});
+  const run = $('[data-run]', d);
+  const boxes = root => [...root.querySelectorAll('[data-row]:enabled')];
+  const selected = () => boxes(d).filter(b => b.checked);
+  const sync = () => {
+    for (const b of d.querySelectorAll('[data-group],[data-all]')) {
+      const list = boxes(b.closest('section') || d);
+      b.disabled = !list.length;
+      b.checked = !!list.length && list.every(x => x.checked);
+      b.indeterminate = !b.checked && list.some(x => x.checked);
+    }
+    run.disabled = !selected().length;
+    run.textContent = '선택 종료·보관 (' + selected().length + ')';
+  };
+  d.onchange = ({target}) => {
+    if (!target.hasAttribute('data-row')) {
+      for (const b of boxes(target.closest('section') || d)) b.checked = target.checked;
+    }
+    sync();
+  };
+  sync();
+  run.onclick = async () => {
+    const chosen = selected().map(b => rows[b.dataset.row]);
+    if (!confirm(`선택한 ${chosen.length}개를 정리할까요? 유휴 터미널을 종료하면 저장하지 않은 작업이 사라질 수 있습니다.`)) return;
+    running = true;
+    d.querySelectorAll('button,input').forEach(b => b.disabled = true);
+    let done = 0, skipped = 0, failed = 0, closedOnly = 0;
+    for (const entry of chosen) {
+      run.textContent = `처리 중 ${done+skipped+failed+closedOnly+1}/${chosen.length}`;
+      const current = staleGroups.flatMap(g => g.items).find(x => key(x) === key(entry));
+      const t = entry.item;
+      if (!current || !allowed(current) || current.item.startedAt !== t.startedAt || current.item.exited !== t.exited) {
+        skipped++;
+        continue;
+      }
+      let cleaned = false;
+      try {
+        if (entry.kind === 'term') {
+          const r = await api('/api/term/cleanup', {method:'POST', body:{id:t.id, startedAt:t.startedAt, cleanup:t.exited == null ? 'dormant' : 'exited'}});
+          if (r.skipped) { skipped++; continue; }
+          if (!r.ok) { failed++; continue; }
+          cleaned = true;
+        }
+        if (t.sessionId) await api('/api/session/archive', {method:'POST', requireOk:true, body:{action:'archive', id:t.sessionId}});
+        done++;
+      } catch {
+        if (cleaned) closedOnly++;
+        else failed++;
+      }
+    }
+    running = false;
+    d.close();
+    await Promise.allSettled([refreshOverview(), refreshRecent(true)]);
+    toast(`정리 완료 ${done}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개${closedOnly ? ` · 터미널 정리 후 보관 실패 ${closedOnly}개` : ''}`, 5000, failed || closedOnly ? 'danger' : undefined);
+  };
+}
+
+function setSessionStatusFilter(next) {
+  state.sideStatusFilter = state.sideStatusFilter === next ? '' : next;
+  try { localStorage.setItem('ach-side-status-filter', state.sideStatusFilter); } catch {}
+  renderSide();
+}
+
+function markCompletedSessionsSeen() {
+  const count = state.unreadTerms.size;
+  if (!count) return;
+  state.unreadTerms.clear();
+  updateDocTitle();
+  renderSide();
+  void api('/api/term/seen', { method: 'POST', body: { all: true, at: Date.now() } }).catch(() => {});
+  toast(`미확인 완료 ${count}건을 모두 확인 처리했습니다.`);
+}
+
 function renderSide(refreshLists = true) {
+  staleGroups = [];
   const projectRuns = projectRunVisibility(state.projects, state.terms);
   const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
   if (isSideDragging) { pendingSideRender = true; return; }
@@ -731,8 +935,7 @@ function renderSide(refreshLists = true) {
   const prevTop = side.scrollTop;
   const prevHistoryTop = $('.side-history', side)?.scrollTop || 0;
   const focusedNav = side.contains(document.activeElement) && document.activeElement.closest('.snav-item')?.dataset.key;
-  const focusedAttention = side.contains(document.activeElement) && document.activeElement.closest('[data-side-attention]')?.dataset;
-  const filterFocus = document.activeElement?.closest('#side [data-session-agent], #side [data-session-menu], #side [data-rfilt]');
+  const filterFocus = document.activeElement?.closest('#side [data-session-agent], #side [data-session-menu], #side [data-rfilt], #side [data-sfilt]');
   const focusedBranchFold = document.activeElement?.closest('[data-branch-family] [data-sec-fold]')?.dataset.secFold;
   const focusedControl = side.contains(document.activeElement) && document.activeElement.closest('.srow-open, .folder-badge');
   const focusedSession = focusedControl?.closest?.('[data-key]')?.dataset.key;
@@ -877,18 +1080,8 @@ function renderSide(refreshLists = true) {
     </div>`;
   }).join('') || `<div class="srow-empty">${fTerms.length ? '필터 일치 항목 없음' : '프로젝트 없음'}</div>`);
   const { replies, attention } = attentionItems();
-  const attentionSection = (label, items) => items.length ? `<section class="ssec side-attention"><div class="ssec-hd">
-    <span class="ssec-title">${label} <span class="badge lim">${items.length}</span></span></div>
-    <div class="side-attention-list">${items.map(item => {
-      const canQuickApprove = String(item.reason || '').startsWith('승인 필요') && /^term:\d+$/.test(item.key || '');
-      const tid = canQuickApprove ? item.key.slice(5) : '';
-      const quickBtns = canQuickApprove
-        ? `<span class="row" style="gap:3px;flex-shrink:0"><button type="button" class="btn-sm primary" data-quick-approve="${esc(tid)}" data-quick-key="enter" title="승인 (Enter)" style="padding:2px 6px;font-size:11px">승인</button><button type="button" class="btn-sm" data-quick-approve="${esc(tid)}" data-quick-key="esc" title="거절/취소 (Esc)" style="padding:2px 6px;font-size:11px">거절</button></span>`
-        : '';
-      return `<div class="row" style="gap:4px;align-items:center"><button type="button" class="ghost srow-main srow-open" style="flex:1;min-width:0" data-side-attention="${esc(item.key)}" data-attention-event="${esc(item.event || item.task || '')}" data-attention-target="${esc(item.target || '')}" data-attention-tab="${item.tab}">
-      <span class="srow-t">${esc(item.title)}</span><span class="srow-tag busy">${esc(item.reason)}</span></button>${quickBtns}</div>`;
-    }).join('')}</div></section>` : '';
-  let h = `${navigation}${attentionSection('내 응답 필요', replies)}${attentionSection('확인 필요', attention)}<div class="ssec">
+  syncAttentionShortcut(replies, attention);
+  let h = `${navigation}<div class="ssec">
     <div class="ssec-hd">
       ${foldBtnHTML('projects', pjFolded, '프로젝트')}
       <span class="ssec-title" data-key="projects">프로젝트 <span class="srow-meta">${projects.length || ''}</span>${pjFolded && pjBusyN ? `<span class="srow-tag busy">실행 ${pjBusyN}</span>` : ''}</span>
@@ -961,7 +1154,19 @@ function renderSide(refreshLists = true) {
     : baseTerms;
   const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy')
     : sf ? [] : cons;
-  const sChip = (val, label, cnt = 0) => `<button type="button" class="side-status-chip${sf === val ? ' on' : ''}${val && cnt ? ` has-${val}` : ''}" data-sfilt="${val}" aria-pressed="${sf === val}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+  const unreadDone = visibleBaseTerms.filter(t => state.unreadTerms.has(String(t.id)) && termIsDone(t)).length;
+  const statusButton = (val, label, count = 0) => {
+    const pending = val === 'done' ? unreadDone : val === 'attention' ? count : 0;
+    const name = label + (val ? ` ${count}건` : '') + (val === 'done' && pending ? `, 미확인 완료 ${pending}건` : '');
+    const number = pending || count;
+    const badge = number ? `<b class="${pending ? 'status-alert' : 'seg-cnt'}${number > 9 ? ' many' : ''}">${val === 'done' && pending ? '새 ' : ''}${number > 99 ? '99+' : number}</b>` : '';
+    return `<button type="button" class="ghost side-status-chip" data-sfilt="${val}" aria-pressed="${sf === val}"
+      aria-label="${name}" title="${name}">${label}${badge}</button>`;
+  };
+  const statusSummary = `<div class="side-status-chips" role="group" aria-label="세션 상태 필터">
+    ${statusButton('', '전체')}${statusButton('attention', '확인 필요', statusAttentionCnt)}
+    ${statusButton('busy', '실행 중', statusBusyCnt)}${statusButton('done', '완료', statusDoneCnt)}
+  </div>`;
   const seenSids = new Set([
     ...shownTerms.map(t => t.sessionId),
     ...shownCons.map(c => sessionOfConsole(c)?.sessionId),
@@ -983,6 +1188,10 @@ function renderSide(refreshLists = true) {
   const unlinkedRecent = rawRecent.filter(r => showProjTerms || policy.general(r))
     .map(r => ({ kind:'recent', rank:liveRecord(r) ? 0 : 9, item:r }));
   const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort((a, b) => compareSideEntries(a, b, recentMap));
+  if (sf === 'done' && unreadDone) {
+    const unread = entry => Number(state.unreadTerms.has(String(entry.item.id)));
+    unifiedEntries.sort((a, b) => unread(b) - unread(a));
+  }
   const liveCount = activeTermCount + available.filter(r => liveRecord(r) && (showProjTerms || policy.general(r))).length;
   const groupButton = `<button type="button" class="ghost icon-btn side-group-btn" data-side-group title="그룹 지정" aria-label="그룹 지정">${ICO.folder}</button>`;
   const renderUnifiedRow = (entry, bucketKey = '_ungrouped', leading = '') => {
@@ -1009,9 +1218,9 @@ function renderSide(refreshLists = true) {
       const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
-        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : unread && st === 'idle' && !meta.needsInput ? '' : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
-        unread && st !== 'busy' ? '<span class="srow-tag done">완료</span>' : '',
+        unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
         t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="서브에이전트 활동 바로 보기 (${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
         branchTagHTML(t.branch, true),
@@ -1268,23 +1477,25 @@ function renderSide(refreshLists = true) {
     if (!staleEntries.length) return '';
     const staleOpen = !!state.sideStaleOpen;
     let bodyHtml = '';
-    if (staleOpen) {
-      const grouped = new Map();
-      const ungroupedStale = [];
-      for (const entry of staleEntries) {
-        const cg = assignedGroupForEntry(entry);
-        const pj = state.termGroupByProject ? projectForEntry(entry) : null;
-        if (pj) {
-          const gk = `pj:${pj.id}`;
-          if (!grouped.has(gk)) grouped.set(gk, { id: gk, label: pj.name, color: '', isProj: true, items: [] });
-          grouped.get(gk).items.push(entry);
-        } else if (cg && !cg.hidden) {
-          if (!grouped.has(cg.id)) grouped.set(cg.id, { id: cg.id, label: cg.name, color: cg.color, isProj: false, items: [] });
-          grouped.get(cg.id).items.push(entry);
-        } else {
-          ungroupedStale.push(entry);
-        }
+    const grouped = new Map();
+    const ungroupedStale = [];
+    for (const entry of staleEntries) {
+      const cg = assignedGroupForEntry(entry);
+      const pj = state.termGroupByProject ? projectForEntry(entry) : null;
+      if (pj) {
+        const gk = `pj:${pj.id}`;
+        if (!grouped.has(gk)) grouped.set(gk, { id: gk, label: pj.name, color: '', isProj: true, items: [] });
+        grouped.get(gk).items.push(entry);
+      } else if (cg && !cg.hidden) {
+        if (!grouped.has(cg.id)) grouped.set(cg.id, { id: cg.id, label: cg.name, color: cg.color, isProj: false, items: [] });
+        grouped.get(cg.id).items.push(entry);
+      } else {
+        ungroupedStale.push(entry);
       }
+    }
+    staleGroups = [...grouped.values()];
+    if (ungroupedStale.length) staleGroups.push({label:'미분류', items:ungroupedStale});
+    if (staleOpen) {
       if (grouped.size > 0) {
         const parts = [];
         for (const g of grouped.values()) {
@@ -1309,6 +1520,7 @@ function renderSide(refreshLists = true) {
         <button type="button" class="ghost icon-btn sgrp-fold" data-stale-fold="1" aria-expanded="${staleOpen}" aria-label="장기 미사용 ${staleOpen ? '접기' : '펼치기'}">${staleOpen ? ICO.chevDown : ICO.chevRight}</button>
         <span class="sgrp-name" data-stale-fold="1" style="cursor:pointer">장기 미사용</span>
         <span class="srow-meta">${staleEntries.length}</span>
+        <button type="button" class="ghost btn-sm" data-stale-clean>종료·보관</button>
       </div>
       ${staleOpen ? `<div class="sgrp-body">${bodyHtml}</div>` : ''}
     </div>`;
@@ -1409,7 +1621,9 @@ function renderSide(refreshLists = true) {
         <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
       </span>
     </div>
-    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div><div class="side-status-chips" role="group" aria-label="세션 상태 빠른 필터">${sChip('', '전체')}${sChip('attention', '확인 필요', statusAttentionCnt)}${sChip('busy', '실행 중', statusBusyCnt)}${sChip('done', '완료', statusDoneCnt)}${state.unreadTerms.size ? `<button type="button" class="side-status-chip" data-mark-all-seen="1" title="미확인 완료 표시를 모두 확인 처리">✓ 전체 확인 <span class="seg-cnt">${state.unreadTerms.size}</span></button>` : ''}</div><div class="side-history">${recentRows}</div>`}
+    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div>
+      ${statusSummary}
+      <div class="side-history">${recentRows}</div>`}
   </div>`;
 
   // Section 4: Autonomous Research (collapsible; only when active)
@@ -1455,7 +1669,10 @@ function renderSide(refreshLists = true) {
     }
     if (termDoneMotion.size) {
       for (const row of side.querySelectorAll('.srow.just-done')) {
-        if (termDoneMotion.has(row.dataset.key)) row.classList.add('srow-done-arrived');
+        if (termDoneMotion.has(row.dataset.key)) {
+          row.classList.add('srow-done-arrived');
+          window.hubSakuga?.feedback?.(row.querySelector('.srow-unread') || row, 'unread');
+        }
       }
       termDoneMotion.clear();
     }
@@ -1463,15 +1680,13 @@ function renderSide(refreshLists = true) {
     if (historyList) historyList.scrollTop = prevHistoryTop;
     side.scrollTop = prevTop;
     if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
-    if (focusedAttention) [...side.querySelectorAll('[data-side-attention]')]
-      .find((row) => row.dataset.sideAttention === focusedAttention.sideAttention && row.dataset.attentionTab === focusedAttention.attentionTab && row.dataset.attentionEvent === focusedAttention.attentionEvent)
-      ?.focus({ preventScroll: true });
     if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
       ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
     if (filterFocus) {
       const selector = filterFocus.matches('select') ? '[data-session-agent]' :
+        filterFocus.hasAttribute('data-sfilt') ? `[data-sfilt="${filterFocus.dataset.sfilt}"]` :
         filterFocus.hasAttribute('data-session-menu') ? '[data-session-menu]' : `[data-rfilt="${filterFocus.dataset.rfilt}"]`;
-      $(selector, side)?.focus({ preventScroll: true });
+      ($(selector, side) || $('[data-session-menu]', side))?.focus({ preventScroll: true });
     }
     if (focusedBranchFold) $(`button[data-sec-fold="${CSS.escape(focusedBranchFold)}"]`, side)?.focus({ preventScroll: true });
   }
@@ -1623,6 +1838,8 @@ $('#side')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     const hiddenGroups = getSessionGroupsData().groups.filter(g => g.hidden).length;
     return openMoreMenu(more, [
+      state.unreadTerms.size > 0 && {label:`완료 ${state.unreadTerms.size}건 모두 읽음 처리`, icon:ICO.check, onClick:markCompletedSessionsSeen},
+      state.unreadTerms.size > 0 && {divider:true},
       {label:'일반 세션 그룹 관리' + (hiddenGroups ? ` · 숨김 ${hiddenGroups}` : ''), icon:ICO.folder, onClick:()=>openSessionGroupModal()},
       {label:'프로젝트별 묶기', checked:!!state.termGroupByProject, icon:ICO.layers, onClick:()=>{
         state.termGroupByProject = !state.termGroupByProject;
@@ -1745,6 +1962,7 @@ $('#side')?.addEventListener('click', async (e) => {
     if (state.sel.kind === 'terms') paintTermsBody();
     return;
   }
+  if (e.target.closest('[data-stale-clean]')) return openStaleCleanup();
   const staleFoldBtn = e.target.closest('[data-stale-fold]');
   if (staleFoldBtn) {
     e.stopPropagation();
@@ -1752,24 +1970,10 @@ $('#side')?.addEventListener('click', async (e) => {
     renderSide();
     return;
   }
-  const markAllBtn = e.target.closest('[data-mark-all-seen]');
-  if (markAllBtn) {
-    e.stopPropagation();
-    const count = state.unreadTerms.size;
-    state.unreadTerms.clear();
-    updateDocTitle();
-    renderSide();
-    void api('/api/term/seen', { method: 'POST', body: { all: true, at: Date.now() } }).catch(() => {});
-    if (count) toast(`미확인 완료 ${count}건을 모두 확인 처리했습니다.`);
-    return;
-  }
   const sfBtn = e.target.closest('[data-sfilt]');
   if (sfBtn) {
     e.stopPropagation();
-    const next = sfBtn.dataset.sfilt || '';
-    state.sideStatusFilter = state.sideStatusFilter === next && next ? '' : next;
-    try { localStorage.setItem('ach-side-status-filter', state.sideStatusFilter); } catch {}
-    renderSide();
+    setSessionStatusFilter(sfBtn.dataset.sfilt);
     return;
   }
   const rfBtn = e.target.closest('[data-rfilt]');
@@ -1799,28 +2003,7 @@ $('#side')?.addEventListener('click', async (e) => {
       .catch((er) => toast(er.message, 5000, 'danger'));
     return;
   }
-  const quickApproveBtn = e.target.closest('[data-quick-approve]');
-  if (quickApproveBtn) {
-    e.stopPropagation();
-    const tid = quickApproveBtn.dataset.quickApprove;
-    const key = quickApproveBtn.dataset.quickKey;
-    quickApproveBtn.disabled = true;
-    void api('/api/term/send', { method: 'POST', body: { id: tid, keys: [key] } })
-      .then(() => {
-        toast(key === 'enter' ? '승인(Enter) 전송됨' : '거절(Esc) 전송됨');
-        setTimeout(() => void refreshOverview?.(), 400);
-      })
-      .catch((err) => toast(err.message || '전송 실패', 4000, 'danger'))
-      .finally(() => { if (quickApproveBtn.isConnected) quickApproveBtn.disabled = false; });
-    return;
-  }
   const it = e.target.closest('[data-key]');
-  const attentionItem = e.target.closest('[data-side-attention]');
-  if (attentionItem) return openAttentionItem({
-    key: attentionItem.dataset.sideAttention,
-    tab: attentionItem.dataset.attentionTab,
-    target: attentionItem.dataset.attentionTarget,
-  });
   if (!it) return;
   const k = it.dataset.key;
   if (k === 'home') return select({ kind: 'home' });
@@ -1981,6 +2164,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
     if (ghostEl) {
       const x = Math.max(0, Math.min(e.clientX + 14, window.innerWidth - ghostWidth - 4));
       const y = Math.max(0, Math.min(e.clientY + 12, window.innerHeight - ghostHeight - 4));
+      window.hubSakuga?.trail?.(ghostEl,e);
       ghostEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
     }
 
@@ -2079,6 +2263,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       ids.splice(idx, 0, payload.groupId);
       try {
         await mutateSessionGroups({ action: 'reorder-groups', order: ids });
+        window.hubSakuga?.feedback?.(side.querySelector(`.sgrp-block[data-sgrp-id="${CSS.escape(payload.groupId)}"]`),'landing');
       } catch (er) { toast(er.message, 4000, 'danger'); }
       return;
     }
@@ -2112,6 +2297,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       };
       try {
         await mutateSessionGroups(reqBody);
+        window.hubSakuga?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
         if (changedGroup) {
           const grp = getSessionGroupsData().groups.find((g) => g.id === targetBucket);
           toast(grp ? `“${grp.name}” 그룹으로 이동했습니다` : '미분류로 이동했습니다');
@@ -2131,6 +2317,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
           groupId: targetBucket === '_ungrouped' ? '' : targetBucket,
           order,
         });
+        window.hubSakuga?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
         if (changedGroup) {
           const grp = getSessionGroupsData().groups.find((g) => g.id === targetBucket);
           toast(grp ? `“${grp.name}” 그룹으로 이동했습니다` : '미분류로 이동했습니다');

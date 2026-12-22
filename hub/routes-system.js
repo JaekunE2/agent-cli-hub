@@ -22,7 +22,8 @@ function createSystemRoutes(hub) {
   const dotJobs = createDotJobs(hub);
   const resetCredits = createResetCreditsService({ usageDir: hub.USAGE_DIR, exe: () => hub.codexExe() });
 
-  const projectMemory = require('./project-memory')(path.join(os.homedir(), '.agent-cli-hub', 'Project Memory'), token);
+  const projectMemory = require('./memory-store')(path.join(os.homedir(), '.agent-cli-hub', 'Project Memory'), token,()=>hub.loadSessionGroups?.());
+  if(hub.index)hub.withProjectMemory=require('./project-memory-auto')(hub,projectMemory);
 
   async function handleSystemRoutes(p, url, req, res, body, send, authed) {
     if (!authed(req, url)) { send(res, 401, { error: 'bad token' }); return true; }

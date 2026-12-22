@@ -91,7 +91,7 @@
     const relaySecretInp = $('[data-sh-relay-secret]', root);
     const secretHint = $('[data-sh-secret-hint]', root);
 
-    const copyText = (txt, msg) => navigator.clipboard?.writeText(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
+    const copyText = (txt, msg) => window.writeHubClipboard(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
 
     const loadAll = async () => {
       try {

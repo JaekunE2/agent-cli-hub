@@ -38,11 +38,26 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     });
     const input = page.locator('.chat-comp-host textarea');
     const send = page.locator('.chat-comp-host .chat-reply-in button.primary');
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.evaluate(() => { hubVfx.setLevel('vivid'); hubMotion.setMotion('standard'); });
+    await input.evaluate(el => {
+      el.value='파도 🌊👋🏻';
+      ChatFeed.clearSent(el);
+      const wave=document.querySelector('.chat-send-wave');
+      if (!wave.querySelector('svg path') || !wave.querySelector('svg').getAnimations().length)
+        throw Error('Missing animated wave');
+      window.waveLetters=Array.from(wave.querySelectorAll('span'), span=>span.textContent);
+    });
+    assert.deepEqual(await page.evaluate(()=>window.waveLetters), ['파','도','🌊','👋🏻']);
     await input.fill('fixture successful prompt');
     await send.click();
     await page.waitForFunction(() => document.querySelector('.chat-comp-host textarea')?.value === '');
     await input.press('ArrowUp');
     assert.equal(await input.inputValue(), 'fixture successful prompt');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.locator('.chat-send-wave').waitFor({state:'detached'});
+    await input.evaluate(el=>ChatFeed.clearSent(el));
+    assert.equal(await page.locator('.chat-send-wave').count(),0);
     fail = true;
     await input.fill('fixture failed draft');
     await send.click();

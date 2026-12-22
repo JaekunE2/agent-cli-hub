@@ -12,18 +12,20 @@ pub async fn probe(client: &Client, endpoint: &Url, token: Option<String>, port:
     use Readiness::{DifferentService, Ready, Waiting};
     let response = match client.get(endpoint.clone()).send().await {
         Ok(response) => response,
-        Err(error) if error.is_connect() => {
-            return Waiting("Waiting for the hub HTTP server.".into())
-        }
-        Err(_) => return DifferentService,
+        Err(_) => return Waiting("허브의 첫 응답을 기다리고 있습니다.".into()),
     };
-    if response.status() != StatusCode::UNAUTHORIZED
-        || !response
-            .json::<Value>()
-            .await
-            .is_ok_and(|body| body["error"].as_str() == Some("bad token"))
-    {
+    let status = response.status();
+    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+        return Waiting(format!("허브가 준비 중입니다 (HTTP {}).", status.as_u16()));
+    }
+    if status != StatusCode::UNAUTHORIZED {
         return DifferentService;
+    }
+    // Never submit the local token until the anonymous Hub challenge is complete.
+    match response.json::<Value>().await {
+        Ok(body) if body["error"].as_str() == Some("bad token") => {}
+        Ok(_) => return DifferentService,
+        Err(_) => return Waiting("허브의 인증 응답을 다시 확인하고 있습니다.".into()),
     }
 
     let Some(token) = token else {

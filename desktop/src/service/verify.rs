@@ -1,7 +1,7 @@
 use std::{io::ErrorKind, path::Path, time::Duration};
 
 #[cfg(windows)]
-pub fn process(script: &Path, port: u16, expected: u32, allow_relative: bool) -> Result<(), String> {
+pub fn process(script: &Path, port: u16, expected: u32, allow_relative: bool, owned: bool) -> Result<(), String> {
     use std::{os::windows::process::CommandExt, process::Command};
     let system = std::env::var_os("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
     let output =
@@ -16,6 +16,7 @@ pub fn process(script: &Path, port: u16, expected: u32, allow_relative: bool) ->
             .env("CCD_VERIFY_PORT", port.to_string())
             .env("CCD_VERIFY_PID", expected.to_string())
             .env("CCD_VERIFY_ALLOW_RELATIVE", if allow_relative { "1" } else { "0" })
+            .env("CCD_VERIFY_LAUNCHER", if owned { std::process::id() } else { 0 }.to_string())
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .output()
             .map_err(|e| format!("Could not inspect port {port} ({e})."))?;
@@ -33,14 +34,22 @@ pub fn process(script: &Path, port: u16, expected: u32, allow_relative: bool) ->
         "Hub process inspection for port {port}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let hint = if reason.contains("command line is unavailable") {
+        "Windows에서 실행 경로를 읽지 못했습니다. 허브와 같은 권한으로 실행하세요."
+    } else if reason.contains("expected loopback") {
+        "포트 소유 프로세스가 변경되었습니다."
+    } else {
+        "실행 파일과 부모 프로세스를 확인할 수 없습니다."
+    };
     Err(format!(
-        "Could not verify {} on port {port}.",
+        "{} (포트 {port}) 확인 실패. {hint}",
         script.file_name().unwrap_or_default().to_string_lossy()
     ))
 }
 
 #[cfg(not(windows))]
-pub fn process(_: &Path, _: u16, _: u32, _: bool) -> Result<(), String> {
+pub fn process(_: &Path, _: u16, _: u32, _: bool, _: bool) -> Result<(), String> {
     Err("Hub process inspection requires Windows.".into())
 }
 

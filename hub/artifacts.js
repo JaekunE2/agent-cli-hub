@@ -12,6 +12,7 @@ const IMAGE_EXT = 'png|apng|jpe?g|gif|webp|avif|bmp|ico|svg';
 const EXT = `mp4|webm|mov|mkv|avi|m4v|mp3|wav|m4a|pdf|${IMAGE_EXT}|html?|md|txt|log|csv|tsv|json|jsonl|ya?ml|tex|bib|py|ipynb|epub|ods|js|mjs|cjs|ts|tsx|jsx|css|scss|sql|sh|ps1|bat|cmd|c|cpp|h|hpp|cs|csproj|sln|rs|go|java|toml|ini|xml|vue|svelte|ply|glb|gltf|obj|stl|exr|docx|xlsx|pptx|hwpx?|mmd|mermaid|zip|7z|tar|gz|tgz|exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war`;
 const BINARY_DELIVERABLE_EXT = /^(exe|msi|msix|appx|dmg|pkg|appimage|deb|rpm|apk|ipa|aab|whl|jar|war|zip|7z|tar|gz|tgz)$/i;
 const INTERMEDIATE_EXE_RE = /^(?:apphost|singlefilehost|createdump)\.exe$/i;
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|css|[sa]css|sass|less|vue|svelte|py[wi]?|rb|php|java|kt[s]?|swift|go|rs|c|cc|cpp|cxx|h|hh|hpp|cs|csproj|sln|dart|lua|scala|sql|sh|bash|zsh|ps1|bat|cmd|toml|ini|ya?ml)$/i;
 const KIND = [
   [/\.(mp4|webm|mov|mkv|avi|m4v)$/i, 'video'], [/\.(mp3|wav|m4a)$/i, 'audio'], [/\.pdf$/i, 'pdf'],
   [new RegExp(`\\.(${IMAGE_EXT})$`, 'i'), 'image'], [/\.html?$/i, 'html'], [/\.md$/i, 'markdown'],
@@ -390,15 +391,26 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
     const { linkedOutputs, validOutput } = require('./artifact-links');
     if (d?.msgs) {
       d.msgs.forEach((m, i) => {
-        for (const p of messageCandidates(m, effCwd)) {
+        const paths = messageCandidates(m, effCwd);
+        const mentioned = new Set(paths.map(file => file.toLowerCase()));
+        const referenceOnly = paths.length > 0 && (m.role !== 'assistant' ||
+          String(m.text || '').split('\n').every(line => {
+            const value = line.replace(/^\s*(?:[-*]\s+)?(?:`|")?|[`"]?\s*$/g, '').trim();
+            return !value || /^(?:파일|프로그램|실행 파일|트레이)?\s*(?:경로|위치|path\b|location\b)\s*[:：]?/i.test(value)
+              || mentioned.has(path.resolve(effCwd || '.', value).toLowerCase());
+          }));
+        for (const p of paths) {
           const k = p.toLowerCase();
-          if (!seen.has(k)) seen.set(k, { path: p, source: 'auto', msg: i, role: m.role });
+          const prior = seen.get(k);
+          if (!prior || (prior.referenceOnly && !referenceOnly)) {
+            seen.set(k, { path: p, source: 'auto', msg: i, role: m.role, referenceOnly });
+          }
         }
         if (m.role === 'assistant' && typeof m.text === 'string' && m.text.includes('](')) {
           for (const file of linkedOutputs(m.text, effCwd)) {
             const key = file.toLowerCase();
             const entry = seen.get(key);
-            if (entry) entry.linked = true;
+            if (entry) { entry.linked = true; entry.referenceOnly = false; }
             else seen.set(key, { path: file, source: 'auto', msg: i, role: m.role, linked: true, checkLink: true });
           }
         }
@@ -458,10 +470,10 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
       }
       const kind = kindOf(it.path), ext = path.extname(it.path).slice(1).toLowerCase();
       // "main" = human-facing results (media/docs/html/office/3d/deliverables); code/logs/data live under "all files"
-      const main = !!it.linked || it.source === 'pinned' || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
+      const main = !it.referenceOnly && (it.source === 'pinned' || (it.linked === true && !CODE_FILE.test(it.path)) || ['video', 'audio', 'pdf', 'image', 'html'].includes(kind)
         || /^(docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl)$/i.test(ext)
         || BINARY_DELIVERABLE_EXT.test(ext)
-        || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path)));
+        || (kind === 'markdown' && !/^(CLAUDE|JOURNAL|INBOX|DECISIONS|FAILED|QUESTIONS|MEMORY|README|AGENTS|ENVIRONMENT)\.md$/i.test(path.basename(it.path))));
       const previewIssue = previewIssueOf(kind, ext);
       items.push({ ...it, name: path.basename(it.path), ext, kind, main, linkedAt, createdAt: st.birthtimeMs || undefined, size: st.size, mtime: st.mtimeMs, ...(previewIssue ? { previewIssue } : {}) });
     }
@@ -585,3 +597,15 @@ module.exports = function artifacts({ dir, index, terms = null, termSessionId, l
 };
 module.exports.serve = serve;
 module.exports.kindOf = kindOf;
+
+// UI capability only. Never use this to grant a session or disclose the Hub token.
+module.exports.onHostDevice = function onHostDevice(req) {
+  const { headers, socket } = req;
+  if (['forwarded','x-forwarded-for','x-forwarded-host','x-real-ip','cf-connecting-ip',
+       'tailscale-user-login','x-hub-relay-internal'].some(key => key in headers)) return false;
+  const address = value => (value || '').toLowerCase().replace(/^::ffff:/, '');
+  const peer = address(socket.remoteAddress);
+  if (!peer || peer !== address(socket.localAddress)) return false;
+  if (peer === '127.0.0.1' || peer === '::1') return require('./schedule-api-input').localAccess(req);
+  return true;
+};

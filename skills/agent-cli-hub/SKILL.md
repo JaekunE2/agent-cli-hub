@@ -43,6 +43,22 @@ If the server is down, use `ccd up` to start it. Run `ccd --help` for available 
 
 **`<target>`**: `t:<id>` a hub terminal (exact screen, real keys) · `c:<pid>` an existing console window · a session-id prefix, a session name, or part of a window title.
 
+## F_Converter
+
+Use local files directly for conversion. No running Hub, new session or model call is needed. Commands return JSON. Use the same ccd path as above.
+
+1. Run `ccd convert list "input.csv"` for matching tools or `ccd convert list` for all. Check input extensions, max files and output ext.
+2. Run `ccd convert csv-md "input.csv" --out "table.md"`, `ccd convert pdf-extract in.pdf --pages 1,3-5 --out pages.pdf`, or `ccd convert zip a.md b.csv --out bundle.zip`. Inputs retain argument order. Use UTF-8 for text. Choose a fresh output path. Existing files are never overwritten.
+3. For other formats use `ccd convert targets image.png`, then `ccd convert filee image.png --to bmp --out image.bmp` if supported. Use Filee only for trusted inputs on the Hub PC.
+4. Check exit status and returned path before registering a requested result via `ccd artifact add <path> --session t:N`. Do not register intermediate code.
+
+### Filee and Jellykit
+
+- Search installed engines via `ccd convert catalog filee avif` or `ccd convert catalog jelly resize`. Results are paginated by 30. Pass the next offset after the query. For Filee check targets and needsEngines for each input.
+- Inspect a local tool with `ccd convert jelly image/image-resizer image.png`. The JSON lists file inputs, field indices, labels, select options and a screen excerpt. Some tools take no file. Use --input N for the file field. This uses isolated local headless Chromium with external requests blocked.
+- Pass step arrays in UTF-8 via stdin using `--steps -` or as one JSON argument using --steps. Each call starts fresh. Use fill or select with a control index and string value, click with index or exact label, wait with exact text, save with exact label and optional occurrence (zero-based). For downloads end with save and give --out a new path matching the file format.
+- Example for the image resizer after checking indices, with `--steps - --out small.png`, send `[["fill",3,"64"],["fill",4,"64"],["click","Resize images"],["save","Save",0]]`. Check the saved file. Canvas gestures, camera, clipboard, hardware or online-only tools can require manual interaction. Never treat a catalog match alone as successful execution.
+
 ## Workflows
 
 **Hand work to a new session**

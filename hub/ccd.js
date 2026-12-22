@@ -79,6 +79,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
   reload [--modules gpu,research,calendar]  apply updated modules without a restart (terminals stay open)
   artifact add <path> [--title T] [--session ID|t:N]   pin a result file as a session output
   artifact ls [--all] [--session ID|t:N]              show session outputs
+  convert list [files...]          F_Converter tools and CLI usage (JSON)
   files find [name] [--cwd DIR] [--json]   find files in a Hub workspace
   harness status [--json] | sync           inspect or sync Hub-managed resources
   usage [--force]                  AI account usage (Claude 5h/weekly %, Codex, Cursor, ...) from the usage dashboard
@@ -90,6 +91,7 @@ Add --json to ls/read/search/log for machine-readable output.`;
 
 // ---------- args ----------
 const argv = process.argv.slice(2);
+if (argv[0] === 'convert') return require('./ccd-convert')(argv.slice(1));
 const flags = {};
 const pos = [];
 let rest = []; // everything after a bare "--" (the command for `ccd gpu run`)

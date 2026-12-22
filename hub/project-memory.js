@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {randomUUID, createHash} = require('node:crypto');
+const files=require('./memory-files');
+const {randomUUID} = require('node:crypto');
 const {sanitizeShareText} = require('./session-share');
 
 async function stat(file) {
@@ -28,7 +29,7 @@ async function usage(dir, result={bytes:0,notes:0}) {
   return result;
 }
 
-module.exports = function memory(root, token) {
+module.exports = function memory(root, token, groups=()=>({})) {
   const clean = text => sanitizeShareText(text,{maskPaths:false,extraSecrets:[token]});
   return async function run(b) {
     if (!b) return {root,...(await directory(root,false) ? await usage(root) : {bytes:0,notes:0})};
@@ -42,27 +43,44 @@ module.exports = function memory(root, token) {
       return {cwd,text:clean(b.text),task:clean(b.task)};
     }
     const key = process.platform==='win32' ? cwd.toLowerCase() : cwd;
-    const slug = path.basename(key).replace(/[^\p{L}\p{N}_-]/gu,'_').slice(0,48) || 'root';
-    const dir = path.join(root,slug+'-'+createHash('sha256').update(key).digest('hex').slice(0,16));
-    if (!['save','list','read'].includes(b.action)) return {error:'잘못된 작업입니다.'};
+    const dir = path.join(root,files.folder(cwd));
+    if(b.action==='auto'){
+      const home=path.resolve(require('node:os').homedir());
+      if(key===path.parse(key).root||key===(process.platform==='win32'?home.toLowerCase():home)||
+        !(await stat(cwd))?.isDirectory())return {enabled:false,unavailable:true};
+      const flag=path.join(dir,'.auto-on');
+      const create=b.sessionId?['on','off'].includes(b.mode):b.enabled===true;
+      const exists=await directory(root,create)&&await directory(dir,create);
+      if(!exists)return {enabled:false,mode:'inherit',projectEnabled:false};
+      if(b.sessionId)return files.session(dir,b,await files.check(flag));
+      if(create&&!(await stat(flag)))await fs.writeFile(flag,'',{flag:'wx',mode:0o600});
+      if(b.enabled===false&&(await stat(flag))?.isFile())await fs.unlink(flag);
+      return {enabled:!!(await stat(flag))?.isFile()};
+    }
+    if (!['save','list','read','remove'].includes(b.action)) return {error:'잘못된 작업입니다.'};
     const save = b.action==='save';
+    const links=require('./project-memory-links')(groups()||{},path.basename(dir));
     if (save && (typeof b.text!=='string' || !b.text.trim() || b.text.length>12000))
       return {error:'1~12,000자까지 기록할 수 있습니다.'};
     if (!await directory(root,save) || !await directory(dir,save))
-      return save || b.action==='read' ? {error:'기록을 찾을 수 없습니다.'} : {notes:[]};
+      return save || b.action!=='list' ? {error:'기록을 찾을 수 없습니다.'} : {notes:[],groups:links.groups};
+    if(b.action==='remove'){
+      if(!files.note.test(b.id)||!await files.check(path.join(dir,b.id)))return {error:'기록을 찾을 수 없습니다.'};
+      return files.trash(root,dir,b.id);
+    }
     if (save) {
       const now = new Date().toISOString();
       const id = now.replace(/:/g,'-')+'-'+randomUUID()+'.md';
       const source = String(b.source||'Hub').replace(/[^a-zA-Z0-9_:# .-]/g,'').slice(0,120);
-      const note = clean('# '+now+' · '+source+'\n\n'+b.text.trim()+'\n');
+      const note = links.prefix(b)+clean('# '+now+' · '+source+'\n\n'+b.text.trim()+'\n');
       await fs.writeFile(path.join(dir,id),note,{flag:'wx',mode:0o600});
       return {id};
     }
-    return readNotes(dir,b,clean);
+    return readNotes(dir,b,clean,links);
   };
 };
 
-async function readNotes(dir,b,clean) {
+async function readNotes(dir,b,clean,links) {
   const names = (await fs.readdir(dir)).filter(name=>
     /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z-[a-f0-9-]{36}\.md$/.test(name)
   ).sort().reverse();
@@ -73,12 +91,14 @@ async function readNotes(dir,b,clean) {
     const file = path.join(dir,id);
     const s = await stat(file);
     if (!s?.isFile() || s.nlink!==1 || s.size>65536) continue;
-    const text = clean(await fs.readFile(file,'utf8'));
+    const {text,group,session}=links.parse(clean(await fs.readFile(file,'utf8')));
+    if(b.action==='list'&&b.sessionId&&b.sessionId!==session)continue;
+    if(b.action==='list'&&b.group&&b.group!==group)continue;
     if (b.action==='read') return {text};
     if (query && !text.toLowerCase().includes(query)) continue;
     const [title,...body] = text.split('\n');
-    notes.push({id,title:title.replace(/^# /,'').slice(0,120),preview:body.join(' ').trim().slice(0,90)});
+    notes.push({id,group,session,refs:links.refs(text),title:title.replace(/^# /,'').slice(0,120),preview:body.join(' ').trim().slice(0,90)});
     if (notes.length===30) break;
   }
-  return b.action==='read' ? {error:'기록을 찾을 수 없습니다.'} : {notes};
+  return b.action==='read' ? {error:'기록을 찾을 수 없습니다.'} : {notes,groups:links.groups};
 }

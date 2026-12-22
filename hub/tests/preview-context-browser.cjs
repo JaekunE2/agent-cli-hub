@@ -49,6 +49,10 @@ const fs = require('node:fs'), path = require('node:path');
         await menu.getByText('경로 복사').click();
         await menu.waitFor({state:'detached'});
         assert.equal(await page.evaluate(() => window.copied), 'preview.html');
+        await page.evaluate(()=>{window.copied=null});
+        await page.locator('[data-av-more]').click();
+        await page.locator('[data-av-copy]').click();
+        assert.equal(await page.evaluate(()=>window.copied),'preview.html');
         await page.locator('#avClose').click();
       }
     }

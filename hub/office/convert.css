@@ -1,0 +1,25 @@
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg,Canvas);color:var(--text,CanvasText);font:14px/1.55 system-ui,sans-serif}
+main{width:min(100%,620px);margin:auto;padding:clamp(14px,5vw,36px)}
+h1{font-size:1.4rem;margin:0}
+p,small,.drop span{word-break:keep-all;text-wrap:pretty;color:var(--muted,GrayText)}
+small{display:block;margin-top:.6rem}
+button,select,a{font:inherit;font-weight:600;border:1px solid var(--line-strong,GrayText);border-radius:.7rem;color:inherit;background:var(--panel,Canvas);padding:.7rem;cursor:pointer;text-align:center}
+button:disabled{opacity:.55;cursor:default}
+button:enabled:hover,a:hover,:focus-visible{outline:2px solid var(--accent,Highlight);outline-offset:2px}
+.drop{width:100%;padding:1.6rem .5rem;border:dashed 1.5px var(--accent,Highlight);background:color-mix(in srgb,var(--accent,Highlight) 6%,transparent)}
+.drop b{display:block;font-size:1.05rem;margin-bottom:.3rem;color:var(--accent,LinkText)}
+.drop.filled{padding:.55rem}
+.drop.filled b{margin:0;font-size:inherit}
+.drop.filled span,.drop.filled small{display:none}
+ol{padding-inline-start:1.7rem;max-height:23vh;overflow:auto}
+li,output{overflow-wrap:anywhere}
+li{padding:.35rem 0;border-bottom:1px solid var(--line-strong,GrayText)}
+.options,.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+select{display:block;width:100%;margin-top:.35rem;padding:.6rem .25rem}
+.actions:has(>button:only-child){grid-template-columns:1fr}
+select[size]{height:auto;min-width:0;padding:3px;text-align:left}
+select[size] option{padding:8px;white-space:normal}
+.primary,a{background:var(--accent-fill,Highlight);color:var(--on-accent,HighlightText);border-color:transparent}
+output:not(:empty),a:not([hidden]){display:block;margin-top:.8rem}
+@media(max-width:340px){.options{grid-template-columns:1fr}}

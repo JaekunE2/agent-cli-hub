@@ -196,6 +196,7 @@ function calBindWeek(previous) {
 
 function paintCalendar(notice='') {
   if (state.sel.kind !== 'calendar') return;
+  const previous = $('.cal-shell')?.dataset;
   const oldPane = $('.cw-scroll');
   const prevWeek = oldPane && {scrollTop:oldPane.scrollTop, scrollLeft:oldPane.scrollLeft};
   const top = $('.cal-shell .sys-body')?.scrollTop || 0;
@@ -309,6 +310,16 @@ function paintCalendar(notice='') {
       ${overBlock}${!groups.length ? agenda : `<details class="cal-upcoming" data-day="${esc(selected)}"${(upcomingOpen ?? !selectedItems.length) ? ' open' : ''}><summary>다가오는 일정</summary>${agenda}</details>`}</div></div></div></div>`;
   calBindWeek(prevWeek);
   $('.cal-shell .sys-body').scrollTop = top;
+  const shell = $('.cal-shell');
+  shell.dataset.day = selected;
+  shell.dataset.mode = CAL.mode || 'month';
+  if (previous?.day && (previous.day !== selected || previous.mode !== shell.dataset.mode)) {
+    const direction = previous.day === selected ? 0 : previous.day < selected ? 1 : -1;
+    const period = previous.day.slice(0,7) !== selected.slice(0,7);
+    if (period || weekly || previous.mode !== shell.dataset.mode)
+      window.hubSakuga?.reveal?.(shell,'.cgrid,.cw-scroll,.cw-list',direction);
+    window.hubSakuga?.reveal?.($('.cal-selected',shell), ':scope > *',direction);
+  }
   if (target) $(`[data-cal="${target}"]`)?.focus({preventScroll:true});
 }
 

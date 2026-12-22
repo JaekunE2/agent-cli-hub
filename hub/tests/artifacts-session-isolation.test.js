@@ -7,6 +7,20 @@ const os = require('node:os');
 const path = require('node:path');
 const artifacts = require('../artifacts');
 
+test('file actions use the socket peer, not the browser hostname alone', () => {
+  const host = (remoteAddress,localAddress,host,headers={}) => artifacts.onHostDevice({
+    socket:{remoteAddress,localAddress,localPort:7777}, headers:{host,...headers}
+  });
+  assert.equal(host('127.0.0.1','127.0.0.1','localhost:7777'),true);
+  assert.equal(host('::1','::1','[::1]:7777'),true);
+  assert.equal(host('::ffff:192.168.0.7','192.168.0.7','192.168.0.7:7777'),true);
+  assert.equal(host('100.64.1.2','100.64.1.2','100.64.1.2:7777'),true);
+  assert.equal(host('192.168.0.8','192.168.0.7','192.168.0.7:7777'),false);
+  assert.equal(host('192.168.0.8','192.168.0.7','localhost:7777'),false);
+  assert.equal(host('127.0.0.1','127.0.0.1','localhost:7777',{'x-forwarded-for':'192.168.0.8'}),false);
+  assert.equal(host('127.0.0.1','127.0.0.1','remote.example'),false);
+});
+
 test('includes .exe deliverables as main artifacts and isolates workspace scans per session', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-art-iso-'));
   const cwd = path.join(dir, 'proj');
@@ -66,6 +80,22 @@ test('includes .exe deliverables as main artifacts and isolates workspace scans 
     'editing the same message invalidates cached sibling paths');
   sibling.text = `Created ${otherReport}`;
   assert.ok(!(await store.list('sess-a', { fresh: true })).some(x => x.path === otherReport));
+});
+
+test('a bare program path stays available as a reference, not a deliverable', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-reference-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const file = path.join(dir, 'agent-cli-hub.exe');
+  fs.writeFileSync(file,'test');
+  const doc = { cwd:dir, offset:1, msgs:[{role:'assistant',text:'`'+file+'`',ts:new Date().toISOString()}] };
+  const index = new Map([['session',doc]]);
+  index.updateFile = async()=>{};
+  const store = artifacts({dir,index});
+  const get = async () => (await store.list('session')).find(it=>it.name==='agent-cli-hub.exe');
+  assert.equal((await get())?.main,false);
+  doc.msgs.push({role:'assistant',text:'Created '+file,ts:new Date().toISOString()});
+  doc.offset++;
+  assert.equal((await get())?.main,true);
 });
 
 test('a pending artifact stat does not block the event loop or reorder results', async t => {

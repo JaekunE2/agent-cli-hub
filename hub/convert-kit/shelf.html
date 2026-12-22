@@ -1,0 +1,22 @@
+<!doctype html><html lang="ko"><meta charset="utf-8">
+<link rel="stylesheet" href="shelf.css">
+<header>
+  <div class="line">
+    <input type="search" placeholder="검색 · PDF 합치기, 사진 자르기" aria-label="도구 검색">
+    <button id="reset" hidden>초기화</button>
+  </div>
+  <nav aria-label="도구 목록">
+    <button data-view="home">분류</button>
+    <button data-view="favorites" id="favorites">★ 즐겨찾기</button>
+    <button data-view="recent">최근 사용</button>
+    <button data-view="all">전체</button>
+  </nav>
+</header>
+<div class="line"><output aria-live="polite">목록 준비 중…</output>
+<button hidden id="clear">최근 기록 지우기</button></div>
+<main></main>
+<script src="shelf-labels.js"></script>
+<script src="shelf-language.js"></script>
+<script src="shelf.js"></script>
+<script src="shelf-render.js"></script>
+</html>

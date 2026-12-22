@@ -96,6 +96,7 @@ window.HUB_UX = (() => {
       btn.innerHTML = html;
       btn.setAttribute('aria-label', label);
       btn.title = label;
+      if (newReplies) window.hubSakuga?.feedback?.(btn,'unread');
     }
   }
 
@@ -449,6 +450,7 @@ window.HUB_UX = (() => {
         const diff = Math.abs(Number(d.dataset.qIdx) - activeQ);
         if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
       }
+      if (rail.classList.contains('scrubbing')) return;
       rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
     };
     updateActiveDot();
@@ -457,7 +459,7 @@ window.HUB_UX = (() => {
       rail._uxScrubBound = true;
       let tipEl = null;
       let dragging = false;
-      let scrubIdx = -1;
+      let startY = null;
 
       const ensureTip = () => {
         if (!tipEl || !tipEl.isConnected) {
@@ -474,12 +476,15 @@ window.HUB_UX = (() => {
       const pickAtY = (clientY) => {
         const qs = rail._uxQuestions || [];
         if (!qs.length) return -1;
-        const r = rail.getBoundingClientRect();
-        const pad = 8;
-        const span = Math.max(1, r.height - pad * 2);
-        const ratio = Math.max(0, Math.min(1, (clientY - r.top - pad) / span));
-        const idx = Math.round(ratio * (qs.length - 1));
-        scrubIdx = idx;
+        const dots = rail.querySelectorAll('.chat-q-dot');
+        const first = dots[0];
+        const top = rail.getBoundingClientRect().top + rail.clientTop + first.offsetTop + first.offsetHeight/2;
+        const span = Math.max(1, dots[dots.length - 1].offsetTop - first.offsetTop);
+        if (startY !== null && Math.abs(clientY - startY) > 4) startY = null;
+        const ratio = Math.max(0, Math.min(1, ((startY ?? clientY) - top) / span));
+        // Tap the displayed question. Drag continuously through the omitted ones.
+        const idx = dragging && startY === null ? Math.round(ratio * (qs.length - 1))
+          : Number(dots[Math.round(ratio * (dots.length - 1))].dataset.qIdx);
         const q = qs[idx];
         const t = ensureTip();
         const shellR = shell.getBoundingClientRect();
@@ -493,6 +498,11 @@ window.HUB_UX = (() => {
           const diff = Math.abs(Number(d.dataset.qIdx) - idx);
           if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
         }
+        const old = rail.querySelector('.chat-q-dot.on');
+        if (old !== bestDot) {
+          for (const a of rail.getAnimations({subtree:true})) if (a.id === 'sk-question') a.cancel();
+          window.hubSakuga?.traceDot?.(bestDot, old);
+        }
         rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
         return idx;
       };
@@ -505,6 +515,7 @@ window.HUB_UX = (() => {
 
       rail.addEventListener('pointerdown', (e) => {
         dragging = true;
+        startY = e.clientY;
         rail.classList.add('scrubbing');
         try { rail.setPointerCapture(e.pointerId); } catch {}
         pickAtY(e.clientY);
@@ -514,15 +525,17 @@ window.HUB_UX = (() => {
       });
       rail.addEventListener('pointerup', (e) => {
         if (!dragging) return;
+        const idx = pickAtY(e.clientY);
         dragging = false;
+        startY = null;
         rail.classList.remove('scrubbing');
         try { rail.releasePointerCapture(e.pointerId); } catch {}
-        const idx = pickAtY(e.clientY);
         hideTip();
         commitJump(idx);
       });
       rail.addEventListener('pointercancel', () => {
         dragging = false;
+        startY = null;
         rail.classList.remove('scrubbing');
         hideTip();
       });
@@ -774,10 +787,11 @@ window.HUB_UX = (() => {
   function bindMessageSwipe(msgsHost) {
     if (!msgsHost || msgsHost._uxSwipeBound) return;
     msgsHost._uxSwipeBound = true;
+    const trigger = 52;
     let startX = 0, startY = 0, activeMsg = null, locked = null, dx = 0;
 
     msgsHost.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1) { endSwipe(false); return; }
       const msg = e.target.closest('.msg[data-mi]');
       if (!msg || e.target.closest('pre, code, table, button, a, input, textarea')) return;
       startX = e.touches[0].clientX;
@@ -794,32 +808,40 @@ window.HUB_UX = (() => {
       if (locked === null) {
         if (Math.abs(curX) < 10 && Math.abs(curY) < 10) return;
         locked = Math.abs(curX) > Math.abs(curY) * 1.4 ? 'h' : 'v';
+        if (locked === 'h') activeMsg.style.setProperty('--swipe-y', (startY - activeMsg.getBoundingClientRect().top) + 'px');
       }
       if (locked !== 'h') return;
       dx = Math.max(-88, Math.min(88, curX));
       activeMsg.style.transition = 'none';
       activeMsg.style.transform = `translateX(${dx * 0.65}px)`;
-      activeMsg.dataset.swipeDir = dx > 42 ? 'quote' : dx < -42 ? 'copy' : '';
+      const action = dx > trigger ? 'quote' : dx < -trigger ? 'copy' : '';
+      if (action !== (activeMsg.dataset.swipeDir || ''))
+        window.hubSakuga?.swipe?.(activeMsg,dx,e.touches[0].clientY,!!action);
+      activeMsg.dataset.swipeDir = action;
     }, { passive: true });
 
-    const endSwipe = () => {
+    const endSwipe = (commit, touch) => {
       if (!activeMsg) return;
       const msg = activeMsg;
-      const finalDx = dx;
+      const finalDx = commit ? dx : 0;
       activeMsg = null;
       locked = null;
       dx = 0;
-      msg.style.transition = 'transform .18s ease';
+      msg.style.transition = window.hubMotion?.reduced() ? 'none' : 'transform .18s ease';
       msg.style.transform = '';
       delete msg.dataset.swipeDir;
-      if (finalDx > 52) {
+      msg.style.removeProperty('--swipe-y');
+      if (finalDx > trigger) {
         msg.querySelector('[data-quote-mi]')?.click();
-      } else if (finalDx < -52) {
-        msg.querySelector('[data-copy-mi]')?.click();
+      } else if (finalDx < -trigger) {
+        const button = msg.querySelector('[data-copy-mi]');
+        if (!button) return;
+        button._swipePoint = {x:(touch?.clientX ?? startX + finalDx) + scrollX, y:(touch?.clientY ?? startY) + scrollY};
+        try { button.click(); } finally { delete button._swipePoint; }
       }
     };
-    msgsHost.addEventListener('touchend', endSwipe, { passive: true });
-    msgsHost.addEventListener('touchcancel', endSwipe, { passive: true });
+    msgsHost.addEventListener('touchend', e => endSwipe(true, e.changedTouches?.[0]), { passive: true });
+    msgsHost.addEventListener('touchcancel', () => endSwipe(false), { passive: true });
   }
 
   // ---------- #14 Account Quota Chip ----------

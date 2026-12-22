@@ -83,7 +83,10 @@ function mountChatQueue(root) {
       const response = action
         ? await api(endpoint, { requireOk: true, method: 'POST', body: { termId, id: row.dataset.queueId, expectedState: row.dataset.state, action } })
         : await api(`${endpoint}?term=${encodeURIComponent(termId)}`, { requireOk: true });
-      if (current()) render(response);
+      if (current()) {
+        render(response);
+        if (action) window.hubSakuga?.reveal?.(list,'[data-queue-id]');
+      }
       if (action) {
         void refreshOverview();
         if (response.recoveredTerm && current()) {

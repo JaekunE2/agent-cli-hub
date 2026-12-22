@@ -17,15 +17,25 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       await page.goto(fixture.url + '/?open=appearance');
       const search = page.getByLabel('기본 설정 검색');
       assert.equal(await page.locator('.settings-group-body:visible').count(), 0);
-      const aligned=await page.locator('.settings-disclosure').evaluateAll(rows=>rows.every(row=>{
+      const panels = page.locator('.settings-block:visible');
+      const index = page.locator('.settings-index button');
+      assert.equal(await index.count(),5);
+      for (const tab of await index.all()) {
+        await tab.click();
+        assert.equal(await panels.count(),1);
+        assert.equal(await panels.getAttribute('id'),await tab.getAttribute('aria-controls'));
+      }
+      await index.first().click();
+      await page.selectOption('#hubTheme','dark');
+      assert.equal(await page.evaluate(()=>localStorage.getItem('ach-theme')),'dark');
+      await page.selectOption('#hubTheme','system');
+      await page.click('.settings-index [aria-controls="settings-sgDelegation"]');
+      const aligned=await page.locator('.settings-disclosure:visible').evaluateAll(rows=>rows.every(row=>{
         const icon=row.firstElementChild.getBoundingClientRect();
         const label=row.querySelector('.settings-label > span').getBoundingClientRect();
         return icon.width<=18 && icon.left-row.getBoundingClientRect().left<10 && label.left-icon.right<=14;
       }));
       assert.ok(aligned,'settings icons and titles align to the left');
-      await page.selectOption('#hubTheme','dark');
-      assert.equal(await page.evaluate(()=>localStorage.getItem('ach-theme')),'dark');
-      await page.selectOption('#hubTheme','system');
       await page.locator('#sgDelegation button').press('Enter');
       await page.locator('.settings-advanced summary').press('Enter');
       assert.ok(await page.locator('#delegationSettings').evaluate(el=>el.scrollWidth<=el.clientWidth));

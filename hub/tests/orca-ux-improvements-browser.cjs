@@ -223,7 +223,7 @@ const path = require('node:path');
     await page.locator('#side [data-sfilt=""]').click();
     assert.ok((await page.locator('#side .side-history .srow').count()) >= 3);
 
-    // 8. Chat quick-command chips + Hub native <dialog> promptHubInput
+    // 8. Chat composer + Hub native <dialog> promptHubInput
     const promptVal = await page.evaluate(async () => {
       const p = promptHubInput({ title: '테스트 입력', placeholder: '값 입력', action: '적용' });
       const dlg = document.querySelector('dialog.hub-prompt-dialog[open]');
@@ -235,11 +235,11 @@ const path = require('node:path');
     assert.equal(promptVal, '빠른 지시 확인');
 
     await page.evaluate(() => {
-      const d = openDrawer({ title: 'quick-bar', bodyHTML: '<div id="cbHost"></div>' });
+      const d = openDrawer({ title: 'composer', bodyHTML: '<div id="cbHost"></div>' });
       mountChatComposer({ barHost: d.querySelector('#cbHost'), termId: '55', agent: 'codex', cwd: 'D:/repo-main' });
     });
-    await page.locator('[data-chat-quick-bar] [data-quick-text]', { hasText: '테스트·검증' }).click();
-    assert.equal(await page.locator('#cbHost textarea[data-chat-prompt]').inputValue(), '변경 사항을 테스트하고 검증해 주세요.');
+    assert.equal(await page.locator('#cbHost [data-chat-quick-bar], #cbHost [data-quick-add]').count(), 0);
+    assert.equal(await page.locator('#cbHost textarea[data-chat-prompt]').count(), 1);
     assert.match(await page.locator('#cbHost [data-chat-conn]').textContent(), /전송 시 대기열/);
     await page.keyboard.press('Escape');
 

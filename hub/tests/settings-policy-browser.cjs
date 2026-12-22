@@ -29,6 +29,7 @@ const fixture = require('./browser-fixture');
         return r.continue();
       });
       await p.goto(app.url+'/?open=appearance');
+      await p.click('.settings-index [aria-controls="settings-sgDelegation"]');
       await p.click('#sgLocalLlm button');
       assert.match(await p.locator('.local-hosts').innerText(), /b.example.test:8000/);
       await p.click('[data-check-connection=b]');

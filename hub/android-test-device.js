@@ -11,6 +11,7 @@ const serialPattern = /^[\w.:-]{1,150}$/;
 function androidAdb() {
   const binary = process.platform === 'win32' ? 'adb.exe' : 'adb';
   const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
+    process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Android', 'android-sdk'),
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'SDK')];
   return sdk.filter(Boolean).map(dir => path.join(dir, 'platform-tools', binary)).find(file => fs.existsSync(file)) || binary;
 }
@@ -35,6 +36,19 @@ function createAndroidTestDevice(run = async args => (await exec(androidAdb(), a
       return serialPattern.test(id) && ['device', 'offline', 'unauthorized'].includes(state)
         ? [{ id, state, label: model || id }] : [];
     });
+  }
+  async function phones() {
+    const ready = (await devices()).filter(d => d.state === 'device');
+    const checked = await Promise.all(ready.map(async d => {
+      const type = (await command('-s', d.id, 'shell', 'getprop', 'ro.build.characteristics')).toString().trim();
+      return type && !/watch|tv|automotive|tablet|embedded/i.test(type) ? d : null;
+    }));
+    return checked.filter(Boolean);
+  }
+  async function phoneKey(id, key) {
+    if (!Number.isInteger(key) || !(await phones()).some(d => d.id === id))
+      throw invalid('선택한 휴대폰의 연결과 승인을 확인하세요.');
+    await command('-s', id, 'shell', 'input', 'keyevent', String(key));
   }
   async function open(id) {
     if (!(await devices()).some(device => device.id === id && device.state === 'device')) {
@@ -87,7 +101,7 @@ function createAndroidTestDevice(run = async args => (await exec(androidAdb(), a
       return { ok: true };
     } finally { item.busy = false; }
   }
-  return { devices, open, use, close: token => sessions.delete(token) };
+  return { devices, phones, phoneKey, open, use, close: token => sessions.delete(token) };
 }
 
 module.exports = { createAndroidTestDevice };

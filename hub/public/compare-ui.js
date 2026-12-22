@@ -139,7 +139,7 @@
       }
       if (btn.hasAttribute('data-cmp-copy')) {
         const txt = latestReplies.get(btn.dataset.cmpCopy) || '';
-        navigator.clipboard?.writeText(txt).then(() => toast('응답을 복사했습니다.')).catch(() => toast('복사 실패'));
+        window.writeHubClipboard(txt, btn).then(() => toast('응답을 복사했습니다.')).catch(() => toast('복사 실패'));
         return;
       }
       if (btn.hasAttribute('data-cmp-open')) {

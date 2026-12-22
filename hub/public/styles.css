@@ -382,21 +382,21 @@
 :root[data-style="sakuga"] button.primary:not(.chat-send-btn) {
   background: var(--text);
   color: var(--bg);
-  border: 1.5px solid var(--text);
+  border-color:transparent;
   border-radius: 5px;
-  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 32%, transparent);
+  box-shadow:none;
 }
 :root[data-style="sakuga"] button.primary:not(.chat-send-btn):active:not(:disabled) {
-  transform: translate(1.5px, 1.5px);
+  transform: scale(.98);
   box-shadow: 0 0 0 transparent;
 }
 :root[data-style="sakuga"] .chat-reply-in button.primary.chat-send-btn {
   background: var(--text);
   color: var(--bg);
   border-radius: 6px;
-  box-shadow: 2px 2px 0 color-mix(in srgb, var(--text) 32%, transparent);
+  box-shadow:none;
 }
-:root[data-style="sakuga"] :is(.fx-test-btns button, .scroll-bottom-btn, .smart-chip, .att-chip, .badge, .srow-tag) {
+:root[data-style="sakuga"] :is(.scroll-bottom-btn, .smart-chip, .att-chip, .badge, .srow-tag) {
   border-radius: 4px;
   border-color: color-mix(in srgb, var(--text) 40%, var(--line));
 }
@@ -408,10 +408,6 @@
   border: 1.5px solid color-mix(in srgb, var(--text) 36%, var(--line));
   border-radius: 6px;
   box-shadow: 2.5px 2.5px 0 color-mix(in srgb, var(--text) 18%, transparent);
-}
-:root[data-style="sakuga"] .msg.user .msg-bubble {
-  background-image: radial-gradient(color-mix(in srgb, var(--text) 9%, transparent) 1px, transparent 1px);
-  background-size: 7px 7px;
 }
 :root[data-style="sakuga"] .chat-reply-in {
   border-color: color-mix(in srgb, var(--text) 42%, var(--line));
@@ -429,7 +425,7 @@
 }
 :root[data-style="sakuga"] :is(.ubar, .smart-meter) {
   border-radius: 2px;
-  border: 1px solid color-mix(in srgb, var(--text) 35%, transparent);
+  border:0;
 }
 :root[data-style="sakuga"] :is(.ubar i, .smart-meter i) {
   border-radius: 1px;
@@ -438,8 +434,9 @@
 :root[data-style="sakuga"] .session-views .seg .seg-pill {
   border-radius: 4px;
   background: color-mix(in srgb, var(--text) 14%, var(--panel2));
-  border: 1.5px solid color-mix(in srgb, var(--text) 55%, transparent);
-  box-shadow: 1.5px 1.5px 0 color-mix(in srgb, var(--text) 22%, transparent);
+  border:0;
+  box-shadow:none;
+  transition:none;
 }
 .vfx-kana {
   position: fixed;
@@ -454,10 +451,104 @@
   width: max-content;
 }
 :root:not(.sk-live) :is(canvas.sakuga-fx, .sk-samples, .vfx-kana) { display: none; }
+.sk-glide {
+  position: fixed;
+  z-index: 9998;
+  pointer-events: none;
+  color: var(--text);
+  background: linear-gradient(100deg, color-mix(in srgb,currentColor 19%,transparent), color-mix(in srgb,currentColor 6%,transparent));
+  clip-path: polygon(0 4%, 74% 0, 100% 8%, 96% 38%, 100% 30%, 98% 90%, 21% 100%, 0 94%);
+}
+.sk-glide::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 11px;
+  background: currentColor;
+  clip-path: polygon(0 5%, 23% 26%, 40% 0, 44% 54%, 92% 15%, 51% 88%, 22% 100%, 0 80%);
+}
+html:not(.sk-live) .sk-glide { display: none; }
+@keyframes sk-panel-enter {
+  from { opacity:.62; translate:0 var(--sk-enter-y,-4px); }
+  to { opacity:1; translate:0 0; }
+}
 .sk-live canvas.sakuga-fx { filter: grayscale(1); z-index: 9998; }
+canvas.sakuga-fx[popover] { margin:0; padding:0; border:none; background:transparent; pointer-events:none; }
+canvas.sakuga-fx[popover]::backdrop { background:transparent; pointer-events:none; }
 .sk-samples { flex: 1 0 100%; min-width: 0; color: var(--text); }
 .sk-samples summary { cursor: pointer; font-weight: 600; }
-.sk-samples select { margin-block: var(--sp-2); width: 100%; }
+:root[data-style="sakuga"] {
+  & :is(.cmdk-backdrop > [role="dialog"], .ux-code-peek, #hubControlHint, .ptr-pill, dialog:not(.drw-panel)) {
+    border-color:color-mix(in srgb,var(--text) 48%,var(--line));
+    border-radius:var(--radius-sm);
+    box-shadow:3px 3px 0 color-mix(in srgb,var(--text) 23%,transparent);
+  }
+  & :is(input[type="number"], input[autocomplete="one-time-code"], #sideFilter, .cw-block) {
+    border-radius:var(--radius-sm);
+    border-color:color-mix(in srgb,var(--text) 32%,var(--line));
+  }
+  & :is(#bar,.pv-rail,.chat-comp-host,.chat-progress-host,.settings-groups,#side) button.ghost:not(.danger,.busy,[aria-invalid=true]):not(:focus-visible),
+  & :is(.srow-tag.srow-status,.side-status-chips .side-status-chip,.session-actions .badge,.chat-progress-host > button) {
+    border-color:transparent;
+  }
+  & :is(.side-status-chip:not(.on),.settings-index button):hover { background:var(--control-hover); }
+  & :is(.seg,.tabs) { border-color:transparent; }
+  & :is(#bar,.chat-comp-host,.settings-groups,#side) select:not(:focus-visible):not([aria-invalid=true]) {
+    border-color:var(--line); box-shadow:none;
+  }
+  & #bar .session-views .seg button.on { box-shadow:none; }
+  --tab-edge: var(--muted);
+  --tab-stripe: var(--bg);
+  & :is(#bar,.chat-comp-host) button.ghost[aria-expanded=true]:not(.smart-switch) {
+    color:var(--text); background:var(--sel);
+  }
+  & .chat-progress-host > button[aria-expanded=true] strong { color:var(--ink); font-weight:650; }
+  &.sk-live {
+    & :is([data-chat-settings],.chat-progress-host > button) .ico {
+      transition:rotate var(--dur-base) var(--ease-out),transform var(--dur-base) var(--ease-out);
+    }
+    & [data-chat-settings][aria-expanded=true] .ico { rotate:45deg; }
+    & .smart-log:not([hidden]), & [data-chat-me]:not([hidden]) {
+      animation: sk-panel-enter 180ms var(--ease-out);
+    }
+    & [data-chat-me] { --sk-enter-y:4px; }
+  }
+  & :is(#bar,.chat-comp-host,.settings-groups,#side) button:focus-visible {
+    outline:2px solid var(--accent); outline-offset:-2px;
+  }
+  & :is(.cmdk-item.on,.seg button.on,[role="tab"][aria-selected="true"],.more-menu [role="menuitem"]:focus-visible) {
+    box-shadow:inset 0 -2px currentColor;
+  }
+  & :is(input[type="radio"], input[type="range"], progress) { accent-color:var(--text); }
+  & :is(input[type="checkbox"],input[type="radio"],summary,[role="tab"],.cmdk-item):focus-visible {
+    outline:2px solid var(--text);outline-offset:2px;
+  }
+  & :is(.dropping,.srow.is-dragging,.snav-subitem.is-dragging,.sgrp-block.is-dragging) {
+    outline:2px dashed var(--text);outline-offset:-3px;
+    background-image:repeating-linear-gradient(-45deg,transparent 0 6px,color-mix(in srgb,var(--text) 7%,transparent) 6px 8px);
+  }
+  & .msg:is([data-swipe-dir="quote"],[data-swipe-dir="copy"])::before {
+    position:absolute; top:var(--swipe-y,50%); translate:0 -50%; pointer-events:none;
+    color:var(--on-accent); background:var(--accent-fill); font-weight:650; font-size:12px;
+    padding:var(--sp-1); border-radius:var(--radius-sm); white-space:nowrap;
+  }
+  & .msg[data-swipe-dir="quote"]::before { content:"인용"; right:100%; margin-right:var(--sp-1); }
+  & .msg[data-swipe-dir="copy"]::before { content:"복사"; left:100%; margin-left:var(--sp-1); }
+  &.sk-live .msg[data-swipe-dir]::before { animation:sakuga-pop 170ms ease-out; }
+  & :is(.srow,.sgrp-block,.snav-subitem).is-dragging {opacity:.72}
+  & :is(#sideResize,.chat-pv-resizer):is(.dragging,:focus-visible) {
+    background:repeating-linear-gradient(0deg,var(--text) 0 4px,var(--panel2) 4px 6px);
+  }
+  & .toast-item.danger {border-inline-start:4px solid var(--danger)}
+  & .toast-host .toast-item + .toast-item {border-block-start-width:2px}
+  & .ptr-pill.ready {outline:2px solid currentColor;outline-offset:2px}
+  & .sk-samples [data-sk-match] {display:block;margin-bottom:var(--sp-2);overflow-wrap:anywhere}
+}
+.sk-samples #skSearch { width:100%; margin-top:var(--sp-2); }
+.sk-picker { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:var(--sp-2); margin-block:var(--sp-2); }
+.sk-picker select { min-width:0; width:100%; text-overflow:ellipsis; }
+.sk-picker button { min-width:40px; min-height:40px; font-size:1.25rem; }
+.sk-samples summary { text-align:start; }
 .sk-samples iframe { display: block; width: 100%; height: min(410px, 58vh); background: var(--sk-card); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .sk-samples iframe { filter: grayscale(1); }
 :root:is([data-theme="dark"],[data-theme="black"]).sk-live :is(.sk-samples iframe,canvas.sakuga-fx,sakuga-agent-status[compact]) {
@@ -500,6 +591,16 @@
     & :is(.msg.user, .msg.assistant).hub-msg-enter {
       animation: sakuga-message 210ms ease-out;
     }
+    &[data-vfx="vivid"] {
+      & .msg.user.hub-msg-enter { --msg-from: 5px; }
+      & .msg.assistant.hub-msg-enter { --msg-from: -5px; }
+      & .chat-work-verdict.work-feedback-arrived {
+        animation: sakuga-stamp 310ms ease-out;
+      }
+      & .chat-work-failure > strong.work-feedback-arrived {
+        animation: sakuga-caution 240ms ease-out;
+      }
+    }
     & :is(#homeStats, #homeLists > .sheet, .settings-basics > section, .acard, .card,
           dialog[open], .more-menu, .slash-menu, .ts-subagent-list, #dotsFloat .df-panel, #pkFloat .pkf-panel, #topAppFloat .taf-panel) {
       animation: sakuga-unfold 250ms ease-out;
@@ -523,8 +624,17 @@
     58% { translate: 0 -1px; scale: 1 1.01; opacity: 1; }
     to { translate: 0 0; scale: 1; }
   }
+  @keyframes sakuga-stamp {
+    from { scale:1.12; rotate:-3deg; opacity:.55; }
+    55% { scale:.97; rotate:1deg; }
+    to { scale:1; rotate:0deg; opacity:1; }
+  }
+  @keyframes sakuga-caution {
+    from { background:color-mix(in srgb,var(--danger) 18%,transparent); }
+    to { background:transparent; }
+  }
   @keyframes sakuga-message {
-    from { translate: 0 5px; opacity: .55; }
+    from { translate: var(--msg-from,0px) 5px; opacity: .55; }
     to { translate: 0 0; opacity: 1; }
   }
   @keyframes sakuga-pop {
@@ -586,6 +696,25 @@
 }
 
 /* Settings 1-Row Live FX Test Bar */
+.sk-compose-demo { display:none; }
+.sk-live .sk-compose-demo { display:flex; gap:var(--sp-2); width:100%; min-width:0; grid-column:1/-1; align-items:center; }
+.sk-compose-demo textarea { flex:1; min-width:0; resize:none; padding:var(--sp-2); }
+.sk-compose-demo button { flex:none; white-space:nowrap; }
+.codeblk pre[hidden] { display:none; }
+.sk-live .msg-bubble ::selection { background:color-mix(in srgb,var(--accent) 28%,transparent); color:var(--text); }
+@media (prefers-reduced-motion:no-preference) {
+  .sk-live[data-vfx="vivid"] :is(.pg-dl-add,.pg-dl-del):nth-child(-n+10) {
+    background-image:linear-gradient(175deg,transparent 10%,color-mix(in srgb,currentColor 24%,transparent) 55%,transparent 92%);
+    background-repeat:no-repeat;
+    animation:sk-patch-ink 430ms ease-out both;
+  }
+  .sk-live .pg-dl-del { background-position:right; }
+  @keyframes sk-patch-ink {
+    from { background-size:0 100%; }
+    45% { background-size:100% 100%; }
+    to { background-size:100% 0; }
+  }
+}
 .fx-test-bar {
   display: flex;
   align-items: center;
@@ -851,12 +980,109 @@
   opacity: 0;
   transition: transform var(--m-t-ui) var(--m-ease-spring), width var(--m-t-ui) var(--m-ease-spring), height var(--m-t-ui) var(--m-ease-spring), opacity 140ms ease;
 }
-:root[data-style="sakuga"] .session-views .seg .seg-pill {
-  background: color-mix(in srgb, var(--accent) 14%, var(--panel2));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-}
+
 .session-views .seg.has-pill button.on {
   background: transparent;
+}
+:where(:root:not([data-nav-effect=plain])) {
+  /* Keep the hit area and keyboard outline rectangular. Only the painted layers tilt. */
+  :is(.tablist, .tabs, .seg:not(.bar-dock-seg), .win-tabs, .cw-file-tab, .pj-hr-tabs, .pj-flow-bar,
+      .cw-bar .btn-grp, .app-mode, .review-mode, #astTabs) > button:is(.on, [aria-current=page], [aria-selected=true], [aria-pressed=true]),
+  :is(#view, dialog, .drw-panel) :is([data-apptab].primary, .pj-subchat-tab.on, .pv-rail-btn.on, .ast-chip[aria-pressed=true]),
+  :is(#view, dialog, .drw-panel, .review-controls) :is([data-lp-vp], [data-screen-device], .hud-control [data-target])[aria-pressed=true],
+  #bar .session-views .seg button.on.is-focused,
+  #bar .session-views .seg:not(:has(.is-focused.on)) button.on,
+  #bar .session-views:has([data-tab="floorplan"].on, [data-dock-toggle="windows"].is-focused) .session-mobile-views {
+    position: relative;
+    isolation: isolate;
+    border-color: transparent;
+    background: transparent;
+    color: var(--bg);
+    box-shadow: none;
+    border-radius: 0;
+    &::before, &::after {
+      content: "";
+      display: block;
+      position: absolute;
+      inset: 2px 0;
+      width: auto;
+      height: auto;
+      border-radius: 0;
+      transform: none;
+      transition: none;
+      pointer-events: none;
+      z-index: -1;
+    }
+    &::before {
+      background: var(--tab-edge, var(--text));
+      clip-path: polygon(1% 11%, 100% 0, calc(100% - 6px) 88%, 5% 100%);
+      transform: translateY(2px);
+    }
+    &::after {
+      background: linear-gradient(110deg, var(--accent) calc(100% - 10px), var(--tab-stripe, var(--text)) 0 calc(100% - 8.5px), var(--accent) 0);
+      clip-path: polygon(0 5%, 99% 0, calc(100% - 6px) 94%, 3% 100%);
+    }
+    & .ico { color: inherit; rotate: -2deg; }
+    &:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+  }
+  #bar .session-views .seg .seg-pill {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--sel);
+    clip-path: polygon(0 5%, 99% 0, calc(100% - 6px) 94%, 3% 100%);
+  }
+  #bar .session-views .seg button.on:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  :is(#bar, #view, #side, dialog) :is(.seg, .ast-tabs, .cw-bar .btn-grp, .gpu-tabs, .pj-hr-tabs) {
+    background: transparent;
+    border-color: transparent;
+  }
+  #view .cw-bar .btn-grp button { border: 0; }
+  :is(#bar, #view .cal-top) .tablist button { padding-inline-end: var(--sp-3); }
+  #side .side-status-chip.on { border-color: transparent; }
+  #view :is(.settings-index button, .data-pick)[aria-pressed=true] { box-shadow: none; }
+}
+:root:not([data-nav-effect=plain]) :is(.cmdk-item.on, .slash-option[aria-selected=true]) { box-shadow: none; }
+:root:not([data-nav-effect=full]) .session-views .seg .seg-pill,
+:root[data-vfx=off] .session-views .seg .seg-pill { transition: none; }
+/* Move the two painted layers, leaving labels, hit areas and focus in place. */
+@keyframes hub-tab-glide {
+  from { translate: var(--tab-x) 0; scale: var(--tab-w) 1; }
+  42% { scale: calc(.64 + var(--tab-w) * .46) .96; }
+  to { translate: 0 0; scale: 1; }
+}
+@keyframes hub-tab-shade {
+  0%, 36% { opacity: .18; }
+  60% { opacity: 1; }
+}
+@keyframes hub-tab-label {
+  0%, 45% { color: var(--text); }
+  46%, 100% { color: var(--bg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-nav-effect=full][data-motion=standard]:not([data-vfx=off]) {
+    .session-views:has(.tab-travel) .seg-pill { visibility:hidden; }
+    :has(> button.tab-travel), .session-views:has(.tab-travel) { isolation:isolate; }
+    .session-views .seg:has(> .tab-travel) { isolation:auto; }
+    button.tab-travel {
+      isolation:auto !important;
+      overflow:visible;
+      z-index:auto;
+      transition:none;
+      &:not(.settings-index button) { animation:hub-tab-label var(--tab-time) steps(1,end); }
+      &::before, &::after {
+        transform-origin:center;
+        animation:hub-tab-glide var(--tab-time) cubic-bezier(.28,.64,.22,1) both,
+          hub-tab-shade var(--tab-time) linear;
+      }
+    }
+  }
+}
+
+:root[data-nav-effect=plain] {
+  & .ast-tab[aria-current=page] { background: var(--panel); box-shadow: var(--shadow-xs); }
+  & .srow.sel { box-shadow: inset 3px 0 var(--accent); }
+  & #bar .session-views .seg button.on:focus-visible { outline: 2px solid var(--text); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1227,11 +1453,7 @@
     100% { opacity: 1; filter: blur(0); transform: none; }
   }
   :root[data-motion="standard"] .chat-bottom-float .scroll-bottom-btn.state-arrived {
-    animation: hub-float-chip-in var(--m-t-pop) var(--m-ease-pop) both, hub-arrived-nudge 1.8s var(--m-ease-glide) var(--m-t-pop) infinite;
-  }
-  @keyframes hub-arrived-nudge {
-    0%, 100% { transform: translateY(0); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 34%, transparent); }
-    50% { transform: translateY(-2px); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 0%, transparent); }
+    animation: hub-send-light var(--dur-slow) ease-out;
   }
 
   :root[data-motion="standard"] .dot.busy {
@@ -1393,6 +1615,7 @@
 *::-webkit-scrollbar-corner { background: transparent; }
 ::selection { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
 ::placeholder { color: var(--muted); opacity: 1; }
+textarea.chat-waving::placeholder { opacity: 0; }
 :is(input, textarea, [contenteditable="true"]) { caret-color: var(--accent); }
 html, body { height: 100%; margin: 0; overflow-x: clip; }
 body { background: var(--bg); color: var(--text); font: 13.5px/1.55 var(--ui-font); letter-spacing: -0.011em; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; display: flex; }
@@ -1565,6 +1788,37 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; padding: 0; accent-
 .srow:hover { background: var(--control-hover); }
 .srow:active { background: var(--sel); }
 .srow.sel { background: var(--sel); color: var(--text); }
+:where(:root:not([data-nav-effect=plain])) {
+  .srow.sel,
+  #side :is(.snav-item, .snav-subitem).sel,
+  #side .side-status-chip.on,
+  #view :is(.settings-index button, .data-pick, .sch-day-chip, [data-jump])[aria-pressed=true],
+  :is(#view, .drw-body, dialog) :is(.cw-row, .pg-file-btn, .fp-quick-chip, .fm-map-status).on,
+  [data-host-options] button[aria-pressed=true],
+  #artGroupBtn[aria-pressed=true],
+  &:root :is(.mm-item[aria-checked=true], .cmdk-item.on, .slash-option[aria-selected=true], .sch-day-chip.on),
+  .ops-preset-btn[aria-current] {
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+    color: var(--text);
+    &::before, &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+    }
+    &::before {
+      background: var(--accent);
+      clip-path: polygon(4% 89%, 94% 83%, 94% 94%, 4% 100%);
+    }
+    &::after {
+      background: var(--panel2);
+      clip-path: polygon(0 6%, 100% 2%, 94% 88%, 1% 92%);
+    }
+  }
+}
 .srow.sel .ag-ico { box-shadow: none; }
 .srow.just-done { background: color-mix(in srgb, var(--ok) 11%, transparent); border-color: color-mix(in srgb, var(--ok) 36%, transparent); }
 .srow.just-done:hover { background: color-mix(in srgb, var(--ok) 17%, transparent); }

@@ -36,6 +36,31 @@ test('an open artifact supplies context to a short follow-up without looking up 
   assert.deepEqual(await infer('서버 상태 알려줘'), []);
   assert.deepEqual(calls, []);
 });
+test('path answers are references, even for linked, pinned or primary files', async () => {
+  for (const ext of ['exe','zip','csv','md','png','html']) {
+    const name = 'hub.' + ext;
+    const path = 'D:/Downloads/' + name;
+    const items = [{path,name,ext,main:true,linked:true},{path:path.toLowerCase(),name,ext,source:'pinned'}];
+    const {results,infer} = setup({items,output:path});
+    for (const text of [path, '`'+path+'`', '파일 위치 '+path, '['+path+']('+path+')'])
+      assert.deepEqual(results(text,'프로그램 경로'),[]);
+    assert.deepEqual(await infer('이 파일을 분석해줘'),[]);
+    assert.equal(results('[다운로드]('+path+')','').length,1);
+  }
+});
+
+
+test('code edits and source links stay out of chat results unless pinned', async () => {
+  const items = ['app.js','server.mjs','view.tsx','fix.py','style.css','export.js'].map(name=>({
+    name, path:'D:/repo/'+name, kind:'file', linked:true, main:true
+  }));
+  items.at(-1).source='pinned';
+  const {results,infer}=setup({items,output:'결과 app.js 수정'});
+  const links=items.map(it=>'[변경]('+it.path+')').join(' ');
+  assert.deepEqual(results('생성 결과 '+links,'app.js 수정'),['D:/repo/export.js']);
+  assert.deepEqual(results('결과 app.js 수정','app.js 생성'),[]);
+  assert.deepEqual(await infer('이 결과 설명해줘'),[]);
+});
 
 test('chat shows deliverables and leaves source files mentioned in the reply out of previews', async () => {
   const items = [

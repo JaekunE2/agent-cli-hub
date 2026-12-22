@@ -40,7 +40,33 @@ test('Serve disabled surfaces a trusted setup link without changing the port',as
   await access.refresh();
   assert.equal(access.get().setupUrl,admin);
   assert.deepEqual(access.get().urls,[]);
+  assert.deepEqual(access.relayFrameOrigins(),['https://x.ts.net:8443']);
   await assert.rejects(https(8443,8443,7777,()=>assert.fail(),run),/Tailscale Serve/);
+});
+test('relay embedding excludes inactive, occupied and public Serve endpoints',async()=>{
+  const {createTailnetAccess}=require('../tailnet-access');
+  const key='x.ts.net:8443';
+  for(const mode of ['Stopped','occupied','public','private']){
+    const run=async args=>{
+      if(args[0]==='status')return JSON.stringify({BackendState:mode==='Stopped'?mode:'Running',Self:{DNSName:'x.ts.net.'}});
+      const Proxy='http://127.0.0.1:'+(mode==='occupied'?9999:7777);
+      return JSON.stringify({Web:{[key]:{Handlers:{'/':{Proxy}}}},AllowFunnel:{[key]:mode==='public'}});
+    };
+    const access=createTailnetAccess({hubPort:7777,servePort:8443,run});
+    await access.refresh();
+    assert.deepEqual(access.relayFrameOrigins(),mode==='private'?['https://'+key]:[],mode);
+  }
+});
+test('offline relay keeps only explicitly pinned HTTPS origins across a tailnet change',async()=>{
+  const {createTailnetAccess}=require('../tailnet-access');
+  const origin='https://office.example.ts.net:8443';
+  const pinnedOrigins=[origin,origin,'https://*.ts.net','http://a.ts.net',origin+'/bad',
+    'https://x.ts.net.evil','https://x.ts.net:99999',"https://x.ts.net 'none'",null];
+  const run=async()=>JSON.stringify({BackendState:'Stopped'});
+  const access=createTailnetAccess({hubPort:7777,servePort:8443,pinnedOrigins,run});
+  await access.refresh();
+  assert.deepEqual(access.relayFrameOrigins(),[origin]);
+  assert.deepEqual(access.get().urls,[]);
 });
 test('private HTTPS moves independently of the 443 gateway',async()=>{
   const run=fake(),gw={ensure:async()=>true,active:()=>true};

@@ -251,7 +251,7 @@
         }
       };
       $('[data-xr-copy]', d).onclick = () => {
-        navigator.clipboard?.writeText(lastText).then(() => toast('리뷰 결과를 복사했습니다.')).catch(() => toast('복사에 실패했습니다.'));
+        window.writeHubClipboard(lastText, $('[data-xr-copy]', d)).then(() => toast('리뷰 결과를 복사했습니다.')).catch(() => toast('복사에 실패했습니다.'));
       };
     };
 

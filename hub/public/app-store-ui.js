@@ -95,27 +95,25 @@
   }
   const find = (key) => data?.entries.find((e) => e.key === key);
 
-  // ---------- bar: tabs with a sliding ink ----------
+  // ---------- store navigation ----------
   function bar() {
     const tabs = [['home', '둘러보기'], ['mine', '설치 앱'], ['register', '앱 등록']];
     if (!document.getElementById('astTabs')) {
       setBar(`<h2 style="flex:none">${ICO.grid} <span class="ast-bar-title">앱 스토어</span></h2>
-        <nav class="ast-tabs" id="astTabs" aria-label="앱 스토어"><span class="ast-ink" aria-hidden="true"></span>${tabs.map(([p, l]) => `<button type="button" class="ast-tab" data-ast-tab="${p}">${l}</button>`).join('')}</nav>
+        <nav class="ast-tabs" id="astTabs" aria-label="앱 스토어">${tabs.map(([p, l]) => `<button type="button" class="ast-tab" data-ast-tab="${p}">${l}</button>`).join('')}</nav>
         <span class="sp"></span>
         <button type="button" class="btn-sm" id="astSources" title="레지스트리·저장소 소스 관리">소스</button>
         <button type="button" class="btn-sm" id="astBack">앱 목록</button>`);
       document.querySelectorAll('[data-ast-tab]').forEach((b) => { b.onclick = () => go({ page: b.dataset.astTab }); });
       $('#astSources').onclick = () => H().sources();
-      $('#astBack').onclick = () => viewApps();
+      $('#astBack').onclick = () => select({ kind: 'apps' });
     }
     const active = route.page === 'app' ? 'home' : route.page;
-    let cur = null;
     document.querySelectorAll('[data-ast-tab]').forEach((b) => {
       const on = b.dataset.astTab === active;
-      if (on) { b.setAttribute('aria-current', 'page'); cur = b; } else b.removeAttribute('aria-current');
+      if (on) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
     });
-    const ink = document.querySelector('#astTabs .ast-ink');
-    if (ink && cur) requestAnimationFrame(() => { ink.style.transform = `translateX(${cur.offsetLeft - 3}px) scaleX(${cur.offsetWidth / 100})`; ink.style.left = '3px'; });
   }
 
   function go(next, from) {
@@ -123,12 +121,14 @@
     window.viewAppStore(null, true, from);
   }
 
-  /** run an update of the page with a View Transition (shared icon/title) when available, else a light fade */
+  /** run an update of the page with a View Transition (shared icon/title) for card details, otherwise use the hub transition */
   async function transit(update, from) {
-    if (document.startViewTransition && !reduce()) {
-      if (from) { from.icon && (from.icon.style.viewTransitionName = 'ast-icon'); from.title && (from.title.style.viewTransitionName = 'ast-title'); }
+    if (from && document.startViewTransition && !reduce() && hubVfx.level() !== 'off') {
+      if (from.icon) from.icon.style.viewTransitionName = 'ast-icon';
+      if (from.title) from.title.style.viewTransitionName = 'ast-title';
       const vt = document.startViewTransition(async () => {
-        if (from) { from.icon && (from.icon.style.viewTransitionName = ''); from.title && (from.title.style.viewTransitionName = ''); }
+        if (from.icon) from.icon.style.viewTransitionName = '';
+        if (from.title) from.title.style.viewTransitionName = '';
         await update();
       });
       try { await vt.updateCallbackDone; } catch {}
@@ -136,7 +136,7 @@
       return;
     }
     await update();
-    $('#ast')?.classList.add('ast-enter');
+    window.hubMotion.enterView($('#ast'), 1, true);
   }
 
   window.viewAppStore = async function viewAppStore(next, keep, from) {
@@ -166,7 +166,6 @@
     // the transition only waits for the synchronous part of a page (its frame); data inside fills in afterwards
     await transit(() => {
       if (!box.isConnected) return;
-      box.classList.remove('ast-enter');
       box.onclick = null;
       if (route.page === 'app') void renderApp(box, route.key);
       else if (route.page === 'mine') void renderMine(box);
@@ -344,7 +343,7 @@
     };
     btn.onclick = () => {
       const st = btn.dataset.state;
-      if (st === 'open') return viewApps(pkg.installedId || btn.dataset.id);
+      if (st === 'open') return select({ kind: 'apps', id: pkg.installedId || btn.dataset.id });
       if (st !== 'install') return;
       H().install(e, (res) => {
         if (!res) return;
@@ -528,7 +527,7 @@
     }).join('')}</div>` : `<div class="ast-empty">${art('installed')}<p>스토어에서 설치한 앱이 없습니다.</p><p>직접 만든 앱은 앱 목록에서 관리하세요.</p><button type="button" data-m="local">앱 목록</button><button type="button" class="primary" data-m="browse">둘러보기</button></div>`;
     settleImages(box);
     const local = $('[data-m="local"]',box);
-    if (local) local.onclick = e => { e.stopPropagation(); viewApps(); };
+    if (local) local.onclick = e => { e.stopPropagation(); select({ kind: 'apps' }); };
     void refreshMineRuntime(box);
     if (before.size && !reduce()) {
       for (const el of box.querySelectorAll('[data-row]')) {
@@ -561,7 +560,7 @@
         return H().install(e, (res) => { if (!res) return; toast(res.restartRequired ? `${e.name}을(를) 업데이트했습니다. 허브를 다시 시작하면 적용됩니다.` : `${e.name}을(를) 업데이트했습니다`, 5000); renderMine(box); }, { update: true });
       }
       const a = mine.find((x) => x.id === b.dataset.id);
-      if (b.dataset.m === 'open') return viewApps(a.id);
+      if (b.dataset.m === 'open') return select({ kind: 'apps', id: a.id });
       if (b.dataset.m === 'page') {
         const r = b.closest('[data-row]');
         return go({ page: 'app', key: b.dataset.key }, { icon: r.querySelector('.ast-icon'), title: r.querySelector('strong') });

@@ -74,7 +74,7 @@
     const pairBox = $('[data-rl-pair-box]', root);
     let curStatus = null;
 
-    const copyText = (txt, msg) => navigator.clipboard?.writeText(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
+    const copyText = (txt, msg) => window.writeHubClipboard(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
 
     const paint = (st) => {
       curStatus = st;

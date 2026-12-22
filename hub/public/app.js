@@ -62,8 +62,15 @@ function select(sel, tab, persistTab = false) {
   const leaving = state.sel.kind === 'term' && (sel.kind !== 'term' || String(state.sel.id) !== String(sel.id))
     ? state.terms.find(t => String(t.id) === String(state.sel.id) && t.projectTask) : null;
   const pageChanged = booted && (state.sel.kind !== sel.kind || state.sel.id !== sel.id ||
-    state.sel.version !== sel.version || (tab && state.tab !== tab));
+    state.sel.version !== sel.version || (sel.kind === 'apps' && $('#ast')) || (tab && state.tab !== tab));
   if (sel.kind !== state.sel.kind || String(sel.id) !== String(state.sel.id)) closeWorkspacePanel();
+  const sessionView = ['term','recent','structured','gemini','console'].includes(sel.kind);
+  const switching = sel.kind === state.sel.kind && sel.id === state.sel.id;
+  const previousTab = state.tab;
+  const slide = tabGlide.current;
+  stopViewMotion();
+  if (!slide && pageChanged && sessionView && viewMotionEnabled())
+    window.hubSakuga?.depart?.($('#view .chat-scroll'));
   stopView();
   if (leaving) setTimeout(() => {
     if (state.sel.kind === 'term' && String(state.sel.id) === String(leaving.id)) return;
@@ -112,23 +119,178 @@ function select(sel, tab, persistTab = false) {
   const res = runView();
   const isNav = Boolean(select._ready);
   select._ready = true;
-  if (isNav && !window.hubMotion.reduced()) {
-    const view = $('#view');
-    if (view) {
-      const dir = sel.kind === 'home' ? -1 : 1;
-      const sakuga = document.documentElement.dataset.style === 'sakuga';
-      view._enter?.cancel();
-      view._enter = view.animate([
-        { opacity: 0.38, transform: `translateX(${dir * 18}px) scale(0.988)` },
-        { opacity: 1, transform: 'none' },
-      ], {
-        duration: pageChanged ? (sakuga ? 220 : 300) : (sakuga ? 160 : 220),
-        easing: sakuga ? 'cubic-bezier(0.12, 1, 0.24, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)',
-      });
-    }
+  if (isNav && pageChanged) {
+    const gen = viewGen;
+    const order = ['screen','split','chat','dock','files','floorplan'];
+    const back = sel.kind === 'home' || (switching && order.indexOf(state.tab) < order.indexOf(previousTab));
+    const enter = () => {
+      if (viewGen === gen) window.hubMotion.enterView($('#view'), back ? -1 : 1, switching, slide);
+    };
+    if (res?.then) res.then(enter, () => {});
+    else if (window.HubPlugins?.views?.[sel.kind]) queueMicrotask(enter);
+    else enter();
   }
   return res;
 }
+
+
+// Capture the old face before a tab handler replaces its entire toolbar.
+const tabGlide = (() => {
+  const selector = `:is(.tablist,.tabs,.seg,.win-tabs,.cw-file-tab,.pj-hr-tabs,.pj-flow-bar,
+    .cw-bar .btn-grp,.app-mode,.review-mode,#astTabs,.settings-index) > button,
+    [data-apptab],.pj-subchat-tab,[data-lp-vp],[data-screen-device]`;
+  const active = '.on,[aria-current=page],[aria-selected=true],[aria-pressed=true],[data-apptab].primary';
+  const clicks = new WeakMap();
+  let last, current;
+  function start(event) {
+    last = current = null;
+    const tab = event.target.closest?.(selector);
+    if (!tab || tab.disabled || !viewMotionEnabled()) return;
+    const row = tab.closest('.session-views');
+    const buttons = row ? row.querySelectorAll('.seg > button') : tab.parentElement.children;
+    const visible = [...buttons].filter(b => b.matches(selector) && b.offsetWidth);
+    const prev = visible.find(b => b.matches('.is-focused.on')) || visible.find(b => b.matches(active));
+    if (!prev || prev === tab) return;
+    const from = prev.getBoundingClientRect(), to = tab.getBoundingClientRect();
+    if (Math.abs(from.top-to.top) > from.height/2 || from.left === to.left) return;
+    const face = getComputedStyle(prev,'::after');
+    const x = from.left + from.width/2 + (parseFloat(face.translate) || 0);
+    const w = from.width * (parseFloat(face.scale) || 1);
+    const key = tab.getAttributeNames().find(k => k.startsWith('data-'));
+    const find = tab.id ? '#' + CSS.escape(tab.id) : key && `button[${key}="${CSS.escape(tab.getAttribute(key))}"]`;
+    const move = last = current = {dir: Math.sign(to.left-from.left)};
+    setTimeout(() => { if (current === move) current = null; }, 0);
+    clicks.set(event, move);
+    const startTime = performance.now();
+    const duration = hubVfx.level() === 'subtle' ? 170 : 235;
+    requestAnimationFrame(function place() {
+      if (last !== move || !viewMotionEnabled()) return;
+      const el = tab.isConnected ? tab : find && document.querySelector(find);
+      const elapsed = performance.now() - startTime;
+      if (elapsed >= duration) return;
+      if (!el?.offsetWidth || !el.matches(active)) {
+        if (find) requestAnimationFrame(place);
+        return;
+      }
+      const r = el.getBoundingClientRect();
+      const delta = x - r.left - r.width/2;
+      el.style.setProperty('--tab-x', delta+'px');
+      el.style.setProperty('--tab-w', w/r.width);
+      el.style.setProperty('--tab-time', duration+'ms');
+      el.classList.add('tab-travel');
+      const animations = el.getAnimations({subtree:true}).filter(a => a.animationName?.startsWith('hub-tab-'));
+      for (const a of animations) a.currentTime = elapsed;
+      Promise.allSettled(animations.map(a => a.finished)).then(() => {
+        el.classList.remove('tab-travel');
+        el.style.removeProperty('--tab-x');
+        el.style.removeProperty('--tab-w');
+        el.style.removeProperty('--tab-time');
+        // A response can replace the loading header while its indicator is moving.
+        if (!el.isConnected && find) requestAnimationFrame(place);
+      });
+    });
+  }
+  window.addEventListener('click', start, true);
+  return { clicks, get current() { return current; } };
+})();
+
+// Move the reading surface only. The composer and the terminal input stay put.
+let viewMotion;
+function stopViewMotion() {
+  viewMotion?.abort();
+  viewMotion = null;
+}
+function viewMotionEnabled() {
+  return document.documentElement.dataset.navEffect === 'full' &&
+    window.hubVfx?.level() !== 'off' && !window.hubMotion.reduced();
+}
+window.hubMotion.enterView = function (host, dir = 1, switching = false, slide = null) {
+  stopViewMotion();
+  const level = window.hubVfx?.level();
+  if (!host?.isConnected || !viewMotionEnabled()) return;
+  if (slide) {
+    dir = slide.dir;
+    if (host.id === 'view') host = host.querySelector('.sys-body, #termsBody, #appTabContent') || host;
+  }
+  const panes = host.querySelectorAll('.dock-pane:not([hidden]) > .dock-body');
+  const targets = Array.from(panes.length ? panes : [host], body =>
+    body.querySelector('.chat-scroll, .xterm') ||
+    (body.querySelector('.chat-comp-host, .tdock-comp, .chat-shell, #tin, [data-chat-prompt]') ? null : body)
+  ).filter(el => el?.clientWidth && el.clientHeight);
+  if (!targets.length) return;
+  const controller = viewMotion = new AbortController();
+  const { signal } = controller;
+  const soft = level === 'subtle';
+  const distance = dir * (soft ? 10 : 16);
+  const duration = switching ? 280 : 325;
+  const r = targets[0].getBoundingClientRect();
+  const animations = targets.map(el => el.animate([
+    { translate: distance + 'px 0', easing: 'cubic-bezier(.22,.65,.3,1)' },
+    { translate: -distance * .07 + 'px 0', offset: .72 },
+    { translate: '0 0' }
+  ], { id: 'hub-view-enter', duration }));
+
+  const doc = host.ownerDocument;
+  let edge;
+  if (!slide) {
+    const x = r.left;
+    const active = $('#bar .session-views button.on.is-focused') ||
+      $('#bar button.on, #bar [aria-current=page]') || host.querySelector('[role=tab][aria-selected=true]');
+    const a = active?.getBoundingClientRect();
+    const start = a?.width ? Math.max(12, Math.min(r.width-12, a.left+a.width/2-x)) : r.width/2;
+    edge = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    edge.setAttribute('aria-hidden','true');
+    edge.style.cssText = `position:fixed;pointer-events:none;z-index:5;left:${x}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;opacity:${soft ? .35 : .75}`;
+    for (const end of [2,r.width-2]) {
+      const path = document.createElementNS(edge.namespaceURI,'path');
+      path.setAttribute('d',`M${start} 2 H${end < 3 ? 10 : end-8} L${end} 10 V${r.height}`);
+      path.setAttribute('fill','none');
+      path.style.stroke = 'var(--accent)';
+      path.setAttribute('stroke-width','3');
+      path.setAttribute('pathLength','1');
+      path.setAttribute('stroke-dasharray','.23 2');
+      edge.append(path);
+      animations.push(path.animate({strokeDashoffset:[.23,-1],opacity:[1,1,0]}, {duration,easing:'ease-out'}));
+    }
+    (host.closest('dialog[open]') || doc.body).append(edge);
+  }
+  signal.onabort = () => { edge?.remove(); animations.forEach(anim => anim.cancel()); };
+  for (const event of ['pointerdown','beforeinput','keydown']) {
+    doc.addEventListener(event, stopViewMotion, {capture:true, signal});
+  }
+  animations[0].onfinish = animations[0].oncancel = () => { if (!signal.aborted) stopViewMotion(); };
+};
+// Local tabs repaint their panels without calling select(). Skip routed changes.
+document.addEventListener('click', event => {
+  if (!viewMotionEnabled()) return;
+  const tab = event.target.closest(`
+    [role=tablist]:is(.seg, .tablist) > button, .pj-flow-bar button,
+    .cw-bar [data-cal], [data-apptab], [data-hr-tab], [data-sc-tab], [data-cw-switch],
+    [data-pv-side], .win-tabs > button, .seg > button[aria-pressed],
+    [data-gr-lt-filter], [data-dc-scope], [data-pvm], [data-lp-vp], [data-screen-device], .hud-control [data-target], .side-status-chip[data-sfilt],
+    .ast-chip[aria-pressed], .app-mode [aria-pressed], .review-mode [aria-pressed]`);
+  const selected = '.on, [aria-selected=true], [aria-pressed=true], [data-apptab].primary';
+  if (!tab || tab.disabled || tab.matches(selected) || tab.closest('.session-views')) return;
+  const gen = viewGen;
+  const siblings = [...tab.parentElement.children];
+  const dir = siblings.indexOf(tab) < siblings.findIndex(b => b.matches(selected)) ? -1 : 1;
+  const panel = tab.getAttribute('aria-controls');
+  const local = tab.closest('.cw-side, .cw-main, .pv-shell, .drw-body, .dock-body, dialog');
+  const sidebar = tab.closest('#side');
+  requestAnimationFrame(() => {
+    if (gen !== viewGen || (tab.isConnected && !tab.matches(selected))) return;
+    let host = panel && document.getElementById(panel);
+    if (sidebar) host = $('#side .side-history');
+    else if (tab.hasAttribute('data-sc-tab')) host = $('#subChatMsgs');
+    else if (tab.hasAttribute('data-pv-side')) host = $('#view .pv-body');
+    else if (tab.hasAttribute('data-lp-vp')) host = local?.querySelector('iframe');
+    else if (tab.hasAttribute('data-screen-device')) host = tab.parentElement.nextElementSibling;
+    else if (tab.closest('.hud-control')) host = tab.closest('.hud-control').querySelector('[data-actions]');
+    else if (!host && local) host = local.querySelector('.cw-pane:not([hidden]), .pv-body, [data-auto-body]') || local;
+    else if (!host) host = $('#view :is(#appTabContent, #termsBody, .sys-body)') || $('#view');
+    window.hubMotion.enterView(host, dir, true, tabGlide.clicks.get(event));
+  });
+}, true);
 
 function setBar(html) {
   window.ChatProgress?.reset();
@@ -665,8 +827,15 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     }
     if (e.target === workspace || e.target === chip || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Backspace' && !inp.value && fileMode && !fileOnly) { e.preventDefault(); chip.click(); return; }
-    if (e.key === 'ArrowDown') { e.preventDefault(); if (items.length) { idx = (idx + 1) % items.length; render(); } return; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); if (items.length) { idx = (idx - 1 + items.length) % items.length; render(); } return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!items.length) return;
+      const old = window.hubSakuga?.enabled() && listEl.querySelector('.cmdk-item.on')?.getBoundingClientRect();
+      idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      render();
+      if (old) window.hubSakuga.glide?.(listEl.querySelector('.cmdk-item.on'), old);
+      return;
+    }
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runIdx(idx); }
   };
   document.addEventListener('keydown', onKey, true);
@@ -687,6 +856,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     inp.placeholder = fileMode ? '파일 이름 검색…' : placeholder;
     fileError = fileMode ? '파일을 찾는 중…' : '';
     render();
+    if (!fileMode && inp.value) window.hubSakuga?.reveal?.(listEl,'.cmdk-item',0,130);
     if (!fileMode) return;
     const cwd = searchCwd();
     if (!cwd) { fileError = '작업 폴더가 있는 세션을 선택하세요.'; render(); return; }
@@ -704,6 +874,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
         fileError = e.message;
       }
       render();
+      window.hubSakuga?.reveal?.(listEl,'.cmdk-item');
     }, 180);
   };
   if (workspace) workspace.onchange = () => { inp.oninput(); inp.focus(); };
@@ -1583,6 +1754,11 @@ function bindPreferenceGroups(view, focus) {
   const basics = $('.settings-basics', view);
   const info = {
     sgTheme: [null, '화면 밝기 theme light dark'],
+    sgStyle: [null, '스타일 VFX 라이트 다크 블랙'],
+    sgNavEffect: [null, '탭 버튼 모양 사선 윤곽 사이드바 화면 전환 이동 애니메이션'],
+    sgVfx: [null, '시각 특수효과 이펙트 임팩트 스피드라인 파티클 완료 오류'],
+    sgAlertCue: [null, '중요 이벤트 알림음'],
+    sgTopRightApp: [null, '우상단 고정 앱'],
     sgMotion: [null, '모션 애니메이션 효과 motion animation'],
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
@@ -1597,11 +1773,60 @@ function bindPreferenceGroups(view, focus) {
   };
   const groups = [...view.querySelectorAll('.settings-group')];
   const sections = $('.settings-groups', view);
-  for (const key of Object.keys(info)) {
-    const group = $('#'+key, sections)?.closest('.settings-group');
-    if (group && group.parentElement === sections) sections.append(group);
+  const categories = [
+    ['화면과 효과', 'sgTheme', 'sgStyle', 'sgNavEffect', 'sgAppearance', 'sgMotion', 'sgVfx', 'fxTestBar'],
+    ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgAlertCue', 'sgTokenBudget'],
+    ['AI와 자동화', 'sgDelegation', 'sgOperator', 'sgLocalLlm'],
+    ['파일과 기록', 'sgMemory', 'sgEverything'],
+    ['연결과 업데이트', 'sgRemote', 'sgCHBook', 'sgHubUpdate'],
+  ];
+  const layout = document.createElement('div');
+  layout.className = 'settings-layout';
+  const nav = document.createElement('nav');
+  nav.className = 'settings-index';
+  nav.setAttribute('aria-label', '설정 분류');
+  const content = document.createElement('div');
+  content.className = 'settings-content';
+  layout.append(nav,content);
+  sections.append(layout);
+  const panels = [];
+  for (const [title, ...keys] of categories) {
+    const block = document.createElement('div');
+    block.className = 'settings-block';
+    const caption = document.createElement('strong');
+    caption.textContent = title;
+    block.append(caption);
+    const parent = basics.contains($('#'+keys[0],sections)) ? basics : sections;
+    for (const key of keys) {
+      const row = $('#'+key, sections)?.closest('.settings-group,.fx-test-bar');
+      if (row) block.append(row);
+    }
+    parent.append(block);
+    block.id = 'settings-' + keys[0];
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.textContent = title;
+    tab.setAttribute('aria-controls',block.id);
+    nav.append(tab);
+    panels.push({tab,block,keys});
   }
   const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator',chbook:'sgCHBook','hub-update':'sgHubUpdate'}[focus];
+  content.append(basics, ...sections.querySelectorAll(':scope > .settings-block'));
+  const current = panels.find(p => p.keys.includes(initial)) ||
+    panels.find(p => p.block.id === preferenceViewState.category) || panels[0];
+  preferenceViewState.category = current.block.id;
+  for (const {tab,block} of panels) {
+    tab.onclick = () => {
+      const old = nav.querySelector('[aria-pressed=true]');
+      if (old === tab) return;
+      preferenceViewState.category = block.id;
+      input.value = '';
+      input.oninput();
+      sections.closest('.sys-body').scrollTop = 0;
+      const dir = old && old.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_PRECEDING ? -1 : 1;
+      window.hubMotion.enterView(content, dir, true, tabGlide.current);
+    };
+  }
   const expanded = preferenceViewState.expanded;
   if (initial) { expanded.add(initial); preferenceViewState.search = ''; }
   const items = groups.map(group => {
@@ -1624,6 +1849,10 @@ function bindPreferenceGroups(view, focus) {
       button.onclick = () => {
         if (body.hidden) expanded.add(id); else expanded.delete(id);
         toggle(body.hidden);
+        if (!body.hidden && !window.hubMotion.reduced() && hubVfx.level() !== 'off') {
+          body.animate([{opacity:.6,translate:'0 -5px'},{opacity:1,translate:'0 0'}],
+            {duration:180,easing:'ease-out',id:'settings-expand'});
+        }
         if (!body.hidden) requestAnimationFrame(() => {
           if (body.hidden || !body.isConnected) return;
           const first = ({sgEverything:'.fp-input-row', sgLocalLlm:'.local-hosts li', sgDelegation:'#delModeSeg', sgOperator:'.op-policy-grid', sgCHBook:'#chbPing'})[id];
@@ -1648,7 +1877,7 @@ function bindPreferenceGroups(view, focus) {
     link.innerHTML = icon + '<span class="settings-label">' + esc(label) + '</span>' + ICO.chevRight;
     link.onclick = open;
     link.hidden = true;
-    sections.append(link);
+    content.append(link);
     return [{link,keywords:(label+' '+keywords).toLowerCase()}];
   });
   const advanced = $('.settings-advanced',view);
@@ -1673,7 +1902,13 @@ function bindPreferenceGroups(view, focus) {
       link.hidden = !words.length || !words.every(word => keywords.includes(word));
       if (!link.hidden) count++;
     }
-    basics.hidden = !$('.settings-group:not([hidden])',basics);
+    layout.classList.toggle('is-searching', !!words.length);
+    for (const {tab,block} of panels) {
+      const active = block.id === preferenceViewState.category;
+      tab.setAttribute('aria-pressed', String(!words.length && active));
+      block.hidden = words.length ? !$('.settings-group:not([hidden])', block) : !active;
+    }
+    basics.hidden = !$('.settings-block:not([hidden])',basics);
     if (words.length) {
       restoreDetails ??= advanced.open;
       advanced.open = true;
@@ -1684,7 +1919,7 @@ function bindPreferenceGroups(view, focus) {
     markSettingMatches(view, words);
     $('.settings-find [role=status]',view).textContent = !words.length ? '' : count ? `${count}개` : '결과 없음';
   };
-  if (input.value) input.oninput();
+  input.oninput();
   input.onkeydown = e => {
     if (e.key === 'Escape' && input.value && !e.isComposing) {
       e.preventDefault(); e.stopPropagation(); input.value=''; input.oninput();
@@ -1711,7 +1946,7 @@ function mountQuickTunnel(box){
   const link=$('input',box),details=$('[data-address]',box),qr=$('img',box);
   let timer,active=false,revision=0;
   $('[data-copy]',box).onclick=async()=>{
-    try{await navigator.clipboard.writeText(link.value);msg.textContent='주소를 복사했습니다.'}
+    try{await window.writeHubClipboard(link.value,$('[data-copy]',box));msg.textContent='주소를 복사했습니다.'}
     catch{link.select();msg.textContent='선택한 주소를 복사하세요.'}
   };
   async function sync(action){
@@ -1841,12 +2076,13 @@ function mountProjectMemory(view) {
     try {
       const data = await api('/api/project-memory',{requireOk:true});
       size.textContent = formatRefBytes(data.bytes)+' · '+data.notes+'개';
-      path.textContent = data.root+' · '+data.bytes.toLocaleString()+' bytes';
+      path.textContent = data.root?data.root+' · '+data.bytes.toLocaleString()+' bytes':'기본 저장소 연결 해제됨';
     } catch {
       size.textContent = '조회 실패';
       path.textContent = '저장소를 확인할 수 없습니다. 서버 버전과 연결을 확인하세요.';
     } finally { refresh.disabled = false; }
   };
+  if(typeof memoryLocation==='function')memoryLocation(view,undefined,()=>refresh.onclick());
   $('[data-memory-browse]',view).onclick = () => openFolderPickerDialog('',cwd=>openProjectMemory(cwd));
   refresh.onclick();
 }
@@ -1863,36 +2099,45 @@ function viewAppearance({ focusSection = '' } = {}) {
       </div>
 
       <div class="settings-basics">
-        <div class="settings-caption"><strong>자주 쓰는 설정</strong><span class="muted" role="status" data-quick-status>웹 · 모바일 · PWA 자동 동기화</span></div>
+        <div class="settings-caption"><span class="muted" role="status" data-quick-status>웹 · 모바일 · PWA 자동 동기화</span></div>
         <section class="settings-group" aria-labelledby="sgTheme">
           <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 색상 테마</label></h2>
           <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="black">블랙 (OLED)</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgStyle">
-          <div><h2 id="sgStyle"><label for="hubStyle">${ICO.spark} 스타일 · VFX</label></h2>
-            <small class="muted">라이트·다크·블랙 모든 색상 테마와 조합됩니다.</small></div>
+          <div><h2 id="sgStyle"><label for="hubStyle">${ICO.spark} 화면 스타일</label></h2>
+            <small class="muted">모든 색상 테마와 호환</small></div>
           <select id="hubStyle"><option value="default">기본 (앰버 도트)</option><option value="sakuga">Sakuga VFX</option></select>
         </section>
+        <section class="settings-group" aria-labelledby="sgNavEffect">
+          <div><h2 id="sgNavEffect"><label for="hubNavEffect">${ICO.layers} 탭과 화면 전환</label></h2>
+            <small class="muted" id="navEffectHelp" aria-live="polite"></small></div>
+          <select id="hubNavEffect" aria-describedby="navEffectHelp">
+            <option value="full">사선 + 화면 이동</option>
+            <option value="ink">사선만</option>
+            <option value="plain">기본 모양 · 이동 없음</option>
+          </select>
+        </section>
         <section class="settings-group" aria-labelledby="sgVfx">
-          <div><h2 id="sgVfx"><label for="hubVfx">${ICO.bolt || ICO.spark} 시각 특수효과 (VFX)</label></h2>
-            <small class="muted">클릭·전송·완료·오류 시 임팩트·스피드라인·파티클과 모바일 진동을 제공합니다.</small></div>
+          <div><h2 id="sgVfx"><label for="hubVfx">${ICO.bolt || ICO.spark} 효과 강도 (VFX)</label></h2>
+            <small class="muted">클릭·전송 효과와 모바일 진동</small></div>
           <select id="hubVfx"><option value="vivid">뚜렷하게</option><option value="subtle">은은하게</option><option value="off">끄기</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgMotion">
           <div><h2 id="sgMotion"><label for="motionMode">${ICO.spark} 모션 효과</label></h2>
-            <small class="muted" id="motionHelp">시스템의 모션 감소 설정을 우선합니다.</small></div>
+            <small class="muted" id="motionHelp">시스템 모션 감소 설정 우선</small></div>
           <select id="motionMode" aria-describedby="motionHelp">
             <option value="standard">표준</option><option value="soft">약하게</option><option value="off">끄기</option>
           </select>
         </section>
         <section class="settings-group" aria-labelledby="sgAlertCue">
-          <div><h2 id="sgAlertCue"><label for="hubAlertCue">${ICO.bell || ICO.spark} 중요 이벤트 알림음 · 진동</label></h2>
-            <small class="muted">승인 대기·작업 완료·전송 실패·연결 복구 시에만 울립니다 (일상 클릭 무음).</small></div>
+          <div><h2 id="sgAlertCue"><label for="hubAlertCue">${ICO.bell || ICO.spark} 알림음과 진동</label></h2>
+            <small class="muted">승인 대기·작업 완료·전송 실패·연결 복구 시</small></div>
           <select id="hubAlertCue"><option value="off">끄기 (기본)</option><option value="important">중요할 때만</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgTopRightApp">
-          <div><h2 id="sgTopRightApp"><label for="hubTopRightApp">${ICO.apps || ICO.spark} 우상단 고정 앱</label></h2>
-            <small class="muted">상단에 고정해 팝업으로 빠르게 여는 앱을 선택합니다 (웹·모바일 동기화).</small></div>
+          <div><h2 id="sgTopRightApp"><label for="hubTopRightApp">${ICO.apps || ICO.spark} 오른쪽 상단 고정 앱</label></h2>
+            <small class="muted">팝업으로 열기 · 웹과 모바일 동기화</small></div>
           <select id="hubTopRightApp"><option value="chbook">CHBook (기본)</option><option value="none">표시 안 함</option></select>
         </section>
         <div class="fx-test-bar" id="fxTestBar" aria-label="FX 실시간 미리보기">
@@ -1904,9 +2149,16 @@ function viewAppearance({ focusSection = '' } = {}) {
             <button type="button" class="ghost" data-fx-test="done">완료</button>
             <button type="button" class="ghost" data-fx-test="error">실패</button>
           </div>
+          <button type="button" class="fx-pad">누르거나 좌우로 그어 보세요</button>
           <details class="sk-samples">
-            <summary>원본 Sakuga VFX · 31개 예제</summary>
-            <select aria-label="Sakuga 예제 선택"></select>
+            <summary>이펙트 51개 · 컴포넌트 31개</summary>
+            <input type="search" id="skSearch" placeholder="효과나 적용 위치 검색 · 예: 연기, 첨부" aria-label="효과나 적용 위치 검색" autocomplete="off">
+            <div class="sk-picker">
+              <button type="button" class="ghost" data-step="-1" aria-label="이전 예제">‹</button>
+              <select aria-label="Sakuga 예제 선택" aria-describedby="skMatch"></select>
+              <button type="button" class="ghost" data-step="1" aria-label="다음 예제">›</button>
+            </div>
+            <small id="skMatch" data-sk-match aria-live="polite"></small>
             <div data-sk-stage></div>
           </details>
         </div>
@@ -2052,8 +2304,9 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-hd"><h2 id="sgMemory">프로젝트 기억 저장소</h2><span class="badge" data-memory-size>확인 중…</span></div>
         <div class="settings-group-body">
           <p class="muted" data-memory-path style="overflow-wrap:anywhere" role="status"></p>
-          <p>첫 저장 후 이 폴더를 Obsidian에서 보관함으로 열 수 있습니다. 용량은 설정과 휴지통을 제외한 파일 합계입니다.</p>
+          <p>첫 저장 후 이 폴더를 Obsidian 보관함으로 열 수 있습니다. 자동 기록은 기본 OFF입니다. 프로젝트 기록에서 폴더별로 켜고 세션 그룹별 목록과 그래프를 확인하세요.</p>
           <div class="row" style="flex-wrap:wrap"><button data-memory-refresh>용량 새로고침</button><button data-memory-browse>프로젝트 기록 열기</button></div>
+          <div data-vault></div>
         </div>
       </section>
       <section class="settings-group" id="settingsLocalLlm" aria-labelledby="sgLocalLlm">
@@ -2081,10 +2334,19 @@ function viewAppearance({ focusSection = '' } = {}) {
     style.value = document.documentElement.dataset.style || 'default';
     style.onchange = () => applyStyle(style.value, { user: true, el: style });
   }
+  const navEffect = $('#hubNavEffect', view);
+  navEffect.value = document.documentElement.dataset.navEffect || 'full';
+  updateNavEffectHelp();
+  navEffect.onchange = () => applyNavEffect(navEffect.value, true);
   const vfx = $('#hubVfx', view);
   if (vfx) {
     vfx.value = window.hubVfx?.level() || 'vivid';
-    vfx.onchange = () => applyVfx(vfx.value, { user: true, el: vfx });
+    vfx.onchange = () => {
+      const pad = $('.fx-pad', view);
+      const r = pad.getBoundingClientRect();
+      const visible = r.height && r.top >= 0 && r.bottom <= innerHeight;
+      applyVfx(vfx.value, { user: true, el: visible ? pad : vfx });
+    };
   }
   const motion = $('#motionMode', view);
   motion.value = document.documentElement.dataset.motion;
@@ -2131,6 +2393,51 @@ function viewAppearance({ focusSection = '' } = {}) {
   }
   const fxBar = $('#fxTestBar', view);
   if (fxBar) {
+    const demo = document.createElement('div');
+    demo.className = 'sk-compose-demo';
+    demo.innerHTML = '<textarea rows="1" aria-label="입력 효과 시험" placeholder="여기에 입력해 보세요 · 실제로 전송되지 않아요"></textarea><button class="ghost" type="button">전송 연습</button>';
+    fxBar.querySelector('.fx-pad').after(demo);
+    const sample = demo.firstChild;
+    demo.lastChild.onclick = () => {
+      if (!sample.value.trim()) sample.value = '안녕하세요!';
+      ChatFeed.clearSent(sample);
+      sample.focus({preventScroll:true});
+    };
+    sample.onkeydown = e => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        demo.lastChild.click();
+      }
+    };
+    const pad = $('.fx-pad', fxBar);
+    let last = null, drew = false;
+    pad.onpointerdown = e => {
+      if (e.button !== 0 || !e.isPrimary || !window.hubSakuga?.enabled()) return;
+      drew = false;
+      pad.setPointerCapture(e.pointerId);
+      last = e;
+    };
+    pad.onpointermove = e => {
+      if (!last || !pad.hasPointerCapture(e.pointerId) || !window.hubSakuga?.enabled()) return;
+      const rect = pad.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+        pad.releasePointerCapture(e.pointerId);
+        return;
+      }
+      const dx = e.clientX - last.clientX, dy = e.clientY - last.clientY;
+      if (Math.hypot(dx,dy) < 10 || e.timeStamp-last.timeStamp < 48) return;
+      drew = true;
+      const soft = hubVfx.level() === 'subtle';
+      SakugaFX.windRibbon(last.pageX,last.pageY,{
+        ang:Math.atan2(dy,dx),len:soft ? 24 : 44,thick:soft ? 2 : 4,curl:.32,life:.28
+      });
+      last = e;
+    };
+    pad.onlostpointercapture = () => { last = null; };
+    pad.onclick = e => {
+      if (drew && e.detail) return;
+      if (window.hubSakuga?.enabled()) hubVfx.burstEl(pad,'send',e);
+    };
     const samples = $('.sk-samples', fxBar);
     const picker = $('select', samples);
     const stage = $('[data-sk-stage]', samples);
@@ -2144,9 +2451,154 @@ function viewAppearance({ focusSection = '' } = {}) {
       'hold-button':'길게 누르기', stepper:'숫자 증감', dial:'다이얼', otp:'인증 번호 예제',
       rating:'평점', 'star-rating':'별점',
     };
-    for (const [value, title] of Object.entries(names)) picker.add(new Option(title, value));
+    const effects = {"fx-blast":"폭발 연기","fx-blastInk":"잉크 폭발과 파편","fx-blastCloud":"뭉게구름과 연기 고리","fx-groundSlamSmoke":"지면 폭발","fx-smokePlume":"연기 기둥","fx-smokeRingWisp":"연기 고리","fx-puff":"뭉게 연기","fx-brakeDust":"제동 먼지","fx-mechaExhaust":"기계 배기","fx-dialBackfire":"역화","fx-burst":"충격파","fx-inkBurst":"잉크 폭발","fx-impactFlash":"섬광","fx-impactRays":"충격 광선","fx-shards":"파편","fx-yutaponCubes":"입체 조각","fx-pebble":"돌 튀기","fx-starNova":"별 폭발","fx-ignitionFlare":"점화","fx-animeBolt":"애니 번개","fx-kutsunaBolt":"갈래 번개","fx-auraSwirl":"회전 오라","fx-beamJet":"빔 분사","fx-kira":"반짝임","fx-ring":"타원 고리","fx-donut":"도넛 고리","fx-liquidBurst":"물기둥","fx-splash":"물방울","fx-splashCrown":"왕관 물보라","fx-windRibbon":"바람 리본","fx-windSpear":"바람 창","fx-capeVortex":"회오리","fx-afterimageDash":"질주 잔상","fx-afterimageRoll":"숫자 잔상","fx-smearTrail":"번진 궤적","fx-itanoContrail":"비행 궤적","fx-zipTail":"상승 꼬리","fx-dialogZipDismiss":"닫기 궤적","fx-wob":"흔들림","fx-scrollUnfurl":"두루마리 펼침","fx-scrollRollShut":"두루마리 접기","fx-slash":"사선 베기","fx-slashWrap":"감싸는 베기","fx-seamSlash":"수평 베기","fx-zSlash":"Z자 베기","fx-dryBrushFangs":"거친 붓질","fx-lines":"속도선","fx-ticks":"강조선","fx-focusLines":"집중선","fx-suctionLines":"흡입선","fx-sfx":"만화 효과음"};
+    for (const [label, options] of [['이펙트',effects],['컴포넌트',names]]) {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const [value,title] of Object.entries(options)) group.append(new Option(title,value));
+      picker.append(group);
+    }
+    Object.assign(names,effects);
+    const destinations = {
+      'fx-groundSlamSmoke': '새 터미널 버튼',
+      'fx-smokeRingWisp': '토스트·더보기·슬래시 메뉴',
+      'fx-puff': '텍스트 입력·SMART 진행',
+      'fx-mechaExhaust': '예제 전용 · 대형 장치 가동 후보',
+      'fx-dialBackfire': '예제 전용 · 다이얼 조작 후보',
+      'fx-burst': '기본 작업 버튼',
+      'fx-shards': '체크박스 선택',
+      'fx-yutaponCubes': '파일 드롭',
+      'fx-kutsunaBolt': '오류 알림',
+      'fx-auraSwirl': '승인·입력 대기',
+      'fx-kira': '작업 완료·파일 첨부',
+      'fx-ring': '단일 항목 선택',
+      'fx-liquidBurst': '모바일 새로고침',
+      'fx-afterimageRoll': '호출 설정 숫자 변경',
+      'fx-slash': '전송 버튼·체크박스',
+      'fx-seamSlash': '선택 상자',
+      'fx-ticks': '일반 클릭·약한 효과',
+      'fx-focusLines': '명령 팔레트 열기',
+      'fx-sfx': '만화 효과음 글자',
+      'fx-blast': '새 터미널 열기',
+      'fx-ignitionFlare': '실패한 전송·첨부·검토 재시도',
+      'fx-brakeDust': '실행 중단',
+      'fx-animeBolt': '메시지에서 대화 분기',
+      'fx-impactFlash': '메시지·코드·터미널 복사',
+      'fx-smearTrail': '메시지 인용',
+      'fx-dryBrushFangs': '메시지 편집 시작',
+      'fx-zSlash': '파일 변경 내역 열기',
+      'fx-scrollUnfurl': '이전 메시지 더 보기',
+      'fx-suctionLines': '인용·명령 칩 해제',
+      'fx-blastCloud': '첨부 해제',
+      'fx-slashWrap': '작업 파일·산출물 열기',
+      'fx-capeVortex': '파일·미리보기·기억 새로고침',
+      'fx-donut': '음성 입력 전환',
+      'fx-zipTail': '최신 답변으로 이동',
+      'fx-itanoContrail': '고정 메시지·부모 세션 이동',
+      'fx-dialogZipDismiss': '서랍·분기 대화상자 닫기',
+      'fx-starNova': '즐겨찾기 전환',
+      'fx-windSpear': '캘린더 이전·다음 구간',
+      'fx-impactRays': '오늘 날짜로 이동',
+      'fx-blastInk': '캘린더 일정 추가 열기',
+      'fx-inkBurst': '할 일 추가 열기',
+      'fx-pebble': '일정·날짜 선택',
+      'fx-scrollRollShut': '사이드바 접기',
+      'fx-windRibbon': '목록 펼치기 · 메시지 되돌리기',
+      'fx-splashCrown': '통합 이벤트 인박스',
+      'fx-beamJet': '멀티 세션 관제',
+      'fx-afterimageDash': '세션 전환',
+      'fx-lines': '추천 칩·슬래시 명령',
+      'fx-wob': '홈 통계 카드',
+      'fx-smokePlume': '터미널 출력 표시 전환',
+      'fx-splash': '표시 옵션·캘린더 연동 메뉴',
+      'toggle': 'SMART 스위치',
+      'button': '기본 작업 버튼',
+      'secondary': '취소·보조 버튼',
+      'agent-status': 'AI 응답 상태',
+      'composer': '대화 입력 영역',
+      'input': '검색·텍스트 입력',
+      'checkbox': '설정 체크박스',
+      'radio': '단일 선택 버튼',
+      'select': '설정과 모델 선택',
+      'slider': '패널 폭 조절',
+      'segmented': '세션 보기 선택',
+      'tabs': '화면 전환 탭',
+      'progress': 'SMART 진행률',
+      'command': '빠른 이동 및 검색',
+      'copy': '메시지·코드 복사',
+      'dropzone': '파일을 끌어 놓는 영역',
+      'pull-refresh': '모바일 당겨서 새로고침',
+      'swipe-deck': '모바일 메시지 밀기',
+      'accordion': '접이식 정보',
+      'dialog': '대화상자와 서랍',
+      'popover': '추가 작업·슬래시 메뉴',
+      'toast': '단일 상태 알림',
+      'notify-stack': '알림 여러 개',
+      'tooltip': '세션 도움말·코드 미리보기',
+      'sortable': '사이드바 세션·그룹 정렬',
+      'hold-button': '파일 링크 길게 누르기',
+      'stepper': 'AI 호출 한도 증감',
+      'dial': '예제 전용 · 회전 다이얼',
+      'otp': 'Delta Hub 인증번호',
+      'rating': '예제 전용 · 다단계 평가',
+      'star-rating': '세션 즐겨찾기',
+    };
+    const search = $('#skSearch', samples);
+    const steps = [...samples.querySelectorAll('[data-step]')];
+    const groups = [...picker.children];
+    let timer;
+    function move(delta) {
+      if (timer) return filterSamples();
+      if (!picker.length) return;
+      picker.selectedIndex = (picker.selectedIndex + delta + picker.length) % picker.length;
+      picker.onchange();
+    }
+    for (const button of steps) button.onclick = () => move(Number(button.dataset.step));
+    function filterSamples() {
+      clearTimeout(timer);
+      timer = null;
+      const query = search.value.trim().replace(/\s+/g,'').toLowerCase();
+      const before = picker.value;
+      const filtered = groups.map(group => {
+        const copy = group.cloneNode(false);
+        for (const opt of group.children) {
+          const label = [group.label, opt.text, opt.value, destinations[opt.value]].join(' ');
+          if (label.replace(/\s+/g,'').toLowerCase().includes(query)) copy.append(opt.cloneNode(true));
+        }
+        return copy;
+      }).filter(group => group.children.length);
+      picker.replaceChildren(...filtered);
+      if ([...picker.options].some(o=>o.value===before)) picker.value=before;
+      picker.disabled = !picker.length;
+      for (const button of steps) button.disabled = picker.length < 2;
+      picker.onchange();
+    }
+    search.oninput = () => {
+      clearTimeout(timer);
+      timer = setTimeout(filterSamples, 150);
+    };
+    search.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape' && search.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        search.value = '';
+        filterSamples();
+      } else if (['Enter','ArrowUp','ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Enter') filterSamples();
+        else move(event.key === 'ArrowDown' ? 1 : -1);
+      }
+    };
     samples.ontoggle = picker.onchange = () => {
       stage.replaceChildren();
+      if (!picker.length) {
+        $('#skMatch',samples).textContent = '검색 결과가 없습니다. 다른 단어를 입력하세요.';
+        return;
+      }
+      const match = destinations[picker.value] || '';
+      $('#skMatch',samples).textContent = match.startsWith('예제 전용') ? match : '적용 위치 · ' + match;
       if (!samples.open || !Object.hasOwn(names, picker.value) || !window.hubSakuga?.enabled()) return;
       // The demos own their keyboard shortcuts and local state, never the Hub document.
       const frame = document.createElement('iframe');
@@ -2766,6 +3218,10 @@ const hubVfx = (() => {
     const y = (pointY ?? (top < 24 ? bottom + 8 : top - 6)) + scrollY;
     x += scrollX;
     const small = subtle ? .65 : 1;
+    if (target && (kind === 'click' || kind === 'tab')) {
+      const word = window.hubSakuga.accent?.(target,x,y,subtle);
+      if (word) return word;
+    }
     if (target?.matches('.smart-switch') && target.ownerDocument === document) {
       window.hubSakuga.toggle(target, true);
       if (pointY != null) fx.ticks(x,y,{n:3,r:4,len:8*small,dir:-Math.PI/2,life:.26});
@@ -2779,7 +3235,10 @@ const hubVfx = (() => {
       }
     } else if (target?.matches('input[type="radio"]')) {
       fx.ring(x,y,{rx:19,ry:10,w:3,life:.3});
-    } else if (kind === 'tab' || kind === 'reconnect' || target?.matches('summary')) {
+    } else if (kind === 'reconnect') {
+      fx.suctionLines(x,y,27*small,12*small,{n:9,len:22*small,life:.31});
+      if (!subtle) fx.ring(x,y,{rx:14,ry:6,w:2,life:.36});
+    } else if (kind === 'tab' || target?.matches('summary')) {
       fx.windRibbon(x,y,{len:76*small,thick:4,curl:.38,ang:direction < 0 ? Math.PI : 0,life:.4});
     } else if (kind === 'send') {
       fx.slash(x,y,{len:72*small,ang:-.3,thick:7,life:.4});
@@ -2823,15 +3282,15 @@ const hubVfx = (() => {
       tabs.forEach((tab, i) => {
         const d = Math.abs(index - i);
         if (d && d <= (subtle ? 1 : 2)) hit(tab, [
-          { translate: '0 0' }, { translate: subtle || d === 2 ? '0 -2px' : '0 -4px' },
-          { translate: '0 1px' }, { translate: '0 0' },
+          { translate: '0 0' }, { translate: subtle || d === 2 ? '0 -1px' : '0 -2px' },
+          { translate: '0 -.4px' }, { translate: '0 0' },
         ], 230, 45 * d);
       });
     }
     if (kind === 'switch' && target.matches('[role="switch"], .smart-switch')) {
       const track = target.querySelector('i') || target;
       const on = target.getAttribute('aria-checked') === 'true';
-      hit(track, [{ scale: '1 1' }, { scale: '1.09 .85' }, { scale: '.96 1.08' }, { scale: '1 1' }], on ? 290 : 190);
+      hit(track, [{ scale: '1 1' }, { scale: '1.04 .94' }, { scale: '.99 1.02' }, { scale: '1 1' }], on ? 290 : 190);
       return on ? 1 : -1;
     }
     // Large surfaces and text fields keep a stable baseline.
@@ -2839,14 +3298,14 @@ const hubVfx = (() => {
     const accent = kind === 'send' || kind === 'switch';
     if (window.SakugaFX) {
       // Sample the library spring into WAAPI so native controls need no persistent frame loop.
-      const spring = new window.SakugaFX.Spring(subtle ? .92 : accent ? .76 : .84, 520, 17);
+      const spring = new window.SakugaFX.Spring(subtle ? .98 : accent ? .92 : .96, 440, 30);
       spring.to = 1;
       const frames = Array.from({ length: 24 }, (_, i) => {
         const sy = i === 0 ? spring.x : spring.step(1 / 60);
-        return { scale: `${1 + (1 - sy) * .42} ${sy}` };
+        return { scale: `${1 + (1 - sy) * .18} ${sy}` };
       });
       frames.push({scale:'1 1'});
-      hit(target, frames, 360);
+      hit(target, frames, 300);
     } else hit(target, [{scale:'.98 .9'}, {scale:'1 1'}], 180);
     return direction;
   }
@@ -2855,21 +3314,25 @@ const hubVfx = (() => {
     const fx = window.SakugaFX;
     if (!fx || !accent) return;
     const strong = ['send','done','approval','error'].includes(kind);
+    if (subtle && !strong) return;
     const ink = getComputedStyle(document.body);
-    const paint = fx.paint(pickKana(kind), { col: ink.color, edge: ink.getPropertyValue('--bg').trim() || fx.P.fill });
+    const word = Object.hasOwn(fx.words, accent) ? accent : pickKana(kind);
+    const paint = fx.paint(word, { col: ink.color, edge: ink.getPropertyValue('--bg').trim() || fx.P.fill });
+    if (!paint) return;
     const el = document.createElement('span');
+    el.dataset.word = word;
     el.className = 'vfx-kana';
     el.setAttribute('aria-hidden','true');
-    const scale = Math.min((strong ? 84 : 60) / paint.width, (strong ? 38 : 28) / paint.height) * (subtle ? .82 : 1);
+    const scale = Math.min((strong ? 72 : 48) / paint.width, (strong ? 32 : 22) / paint.height) * (subtle ? .82 : 1);
     paint.style.width = Math.round(paint.width * scale) + 'px';
     paint.style.height = Math.round(paint.height * scale) + 'px';
     document.querySelector('.vfx-kana')?.remove();
     el.append(paint);
     document.body.append(el);
-    const totalDur = strong ? 670 : 510;
+    const totalDur = strong ? 580 : 420;
     paint.animate([
-      {transform:'scale(.35,1.15) rotate(-9deg)',opacity:0},
-      {transform:'scale(1.1,.93) rotate(-6deg)',opacity:1,offset:.19},
+      {transform:'translateY(3px) scale(.84) rotate(-5deg)',opacity:0},
+      {transform:'scale(1.025) rotate(-4deg)',opacity:1,offset:.19},
       {transform:'scale(1) rotate(-3deg)',opacity:1,offset:.42},
       {transform:'translateY(-2px) rotate(-4deg)',opacity:1,offset:.75},
       {transform:'translateY(-8px) rotate(-6deg)',opacity:0}
@@ -3057,6 +3520,9 @@ function applyRemoteUiPrefs(prefs) {
   if (ts && ts < _uiPrefsSyncAt) return;
   if (ts) _uiPrefsSyncAt = ts;
   if (prefs.style && Object.hasOwn(HUB_STYLES, prefs.style)) applyStyle(prefs.style, { remote: true });
+  if (['plain', 'ink', 'full'].includes(prefs.navEffect) && prefs.navEffect !== document.documentElement.dataset.navEffect) {
+    applyNavEffect(prefs.navEffect);
+  }
   if (prefs.theme && Object.hasOwn(HUB_THEMES, prefs.theme)) applyTheme(prefs.theme, { remote: true });
   if (prefs.vfx && ['vivid', 'subtle', 'off'].includes(prefs.vfx)) applyVfx(prefs.vfx, { remote: true });
   if (prefs.alertCue && ['important', 'off'].includes(prefs.alertCue)) applyAlertCue(prefs.alertCue, { remote: true });
@@ -3189,6 +3655,7 @@ function applyTopRightApp(appId, opts = {}) {
       else select({ kind: 'apps', id: currentId });
       return;
     }
+    if (currentId==='signal-hud' && !panel.querySelector('.hud-control')) mountHudControls(frame);
     titleEl.textContent = labelFor(currentId);
     if (frame.dataset.loadedUrl !== url) {
       frame.src = url;
@@ -3219,6 +3686,8 @@ function applyTopRightApp(appId, opts = {}) {
     currentId = id || 'chbook';
     if (changed) {
       setOpen(false);
+      panel.querySelector('.hud-control')?.remove();
+      frame.hidden=false;
       delete frame.dataset.loadedUrl;
       frame.removeAttribute('src');
     }
@@ -3254,6 +3723,8 @@ function syncOneFrameVisuals(frame) {
       if (theme === 'system') delete doc.documentElement.dataset.theme;
       else doc.documentElement.dataset.theme = theme;
       doc.documentElement.dataset.motion = motion;
+      doc.documentElement.dataset.navEffect = document.documentElement.dataset.navEffect || 'full';
+      doc.documentElement.dataset.vfx = vfx;
 
       // Sync Sakuga monochrome ink elements into same-origin embedded apps (Dots, AI Relay, proxied apps)
       let st = doc.getElementById('hubSyncedSakuga');
@@ -3282,7 +3753,6 @@ function syncOneFrameVisuals(frame) {
             }
             @keyframes hub-sakuga-enter{from{opacity:.6;translate:0 4px}to{opacity:1;translate:0 0}}
           }`;
-        doc.documentElement.dataset.vfx = vfx;
       } else if (st) {
         st.remove();
         doc.getElementById('hubSelectTheme')?.remove();
@@ -3302,7 +3772,17 @@ function syncOneFrameVisuals(frame) {
   } catch {}
 }
 
+function updateNavEffectHelp() {
+  const help = $('#navEffectHelp');
+  if (!help) return;
+  if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림`;
+  else if (document.documentElement.dataset.navEffect !== 'full') help.textContent = '화면 이동 없음';
+  else help.textContent = window.hubMotion.reduced() ? '모션 설정으로 이동 꺼짐' : 'VFX 꺼짐';
+}
+
 function broadcastHubVisualsToFrames() {
+  if (!viewMotionEnabled()) stopViewMotion();
+  updateNavEffectHelp();
   document.querySelectorAll('#view iframe, #dotsFloat iframe, #topAppFloat iframe').forEach(syncOneFrameVisuals);
 }
 window.__hubBroadcastVisuals = broadcastHubVisualsToFrames;
@@ -3353,6 +3833,18 @@ function loadSakuga() {
     });
   }
   return sakugaLoading;
+}
+
+function applyNavEffect(mode, user = false) {
+  const value = ['plain', 'ink', 'full'].includes(mode) ? mode : 'full';
+  const root = document.documentElement;
+  root.dataset.navEffect = value;
+  const select = $('#hubNavEffect');
+  if (select) select.value = value;
+  try { localStorage.setItem('ach-nav-effect', value); }
+  catch { if (user) toast('탭 설정을 저장하지 못해 현재 화면에만 적용합니다.'); }
+  broadcastHubVisualsToFrames();
+  if (user) pushUiPrefs({ navEffect: value });
 }
 
 function applyStyle(mode, opts = {}) {
@@ -3427,6 +3919,7 @@ function cycleTheme() {
     if (rawCue) savedAlertCue = rawCue;
   } catch {}
   applyStyle(savedStyle);
+  try { applyNavEffect(localStorage.getItem('ach-nav-effect')); } catch { applyNavEffect(); }
   applyTheme(savedTheme);
   applyVfx(savedVfx);
   applyAlertCue(savedAlertCue);
@@ -3434,17 +3927,17 @@ function cycleTheme() {
 
 // Capture before menus remove their items. Switches need the updated state after click.
 function handleVisualClick(e) {
-  if (hubVfx.level() === 'off') return;
+  if (tabGlide.clicks.has(e) || hubVfx.level() === 'off') return;
   const sakuga = document.documentElement.dataset.style === 'sakuga';
   const embedded = e.currentTarget !== document;
   const selector = sakuga
     ? 'button, a[href], summary, [role="button"], [role="menuitem"], [role="switch"], [role="tab"], input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"]), .srow-open, .snav-item, .nav-item, .tab, .h-stat, .smart-chip, .att-chip, .slash-option, .ts-sub-item'
     : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
   const t = e.target?.closest?.(selector);
-  if (!t || t.closest('.sk-samples') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
+  if (!t || t.closest('.sk-samples,.settings-index,.fx-pad,.settings-disclosure') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
   const toggle = t.matches('.smart-switch, [role="switch"], input[type="checkbox"]');
   if ((e.eventPhase === Event.CAPTURING_PHASE) !== (sakuga && !toggle)) return;
-  if (t.disabled && !toggle) return;
+  if (t.disabled || t.matches(':disabled')) return;
   let kind = 'click';
   if (t.matches('.chat-send-btn, #btnSend, #tsend, #send, #pkSend')) kind = 'send';
   else if (toggle || t.matches('input[type="radio"]')) kind = 'switch';
@@ -3455,7 +3948,44 @@ function handleVisualClick(e) {
   if (embedded || kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
 }
 
+// Navigation may rebuild the pressed control before the next paint.
+function wobbleButton(event) {
+  if (tabGlide.clicks.has(event) || !viewMotionEnabled()) return;
+  const button = event.target.closest?.('button, [role=tab]');
+  if (!button || button.matches(':disabled, [aria-disabled=true], [role=switch], .smart-switch') ||
+      button.closest('.chat-comp-host, .chat-reply-in, .tdock-comp, .chat-send-btn, #tsend, #btnSend, #send, #pkSend')) return;
+  const doc = button.ownerDocument;
+  const row = button.matches('.srow-open') && button.closest('.srow');
+  const pressed = row || button;
+  requestAnimationFrame(() => {
+    if (!viewMotionEnabled()) return;
+    let target = pressed;
+    if (!target.isConnected) {
+      const key = pressed.getAttributeNames().find(k => /^data-(key|dock-toggle|tab|systab|pjtab|dot-id|apptab|vtab|gtab|terms-tab|cal)$/.test(k));
+      target = pressed.id ? doc.getElementById(pressed.id) :
+        key && doc.querySelector(`[${key}="${CSS.escape(pressed.getAttribute(key))}"]`);
+    }
+    if (!target?.offsetWidth || target.offsetHeight > 64) return;
+    const amount = hubVfx.level() === 'subtle' ? .55 : 1;
+    const angle = Math.min(2.2, 165 / target.offsetWidth) * amount;
+    target.getAnimations().find(a => a.id === 'hub-button-wobble')?.cancel();
+    target.animate([0, -1, .65, -.25, 0].map(k => ({
+      rotate: k * angle + 'deg', translate: k * amount + 'px 0', easing: 'ease-in-out'
+    })), {id: 'hub-button-wobble', duration: 220});
+  });
+}
+
 function bindVisualControls(doc) {
+  if (doc === document || doc.location.pathname === '/api/dots/app') {
+    doc.addEventListener('click', wobbleButton, {capture: true, passive: true});
+  }
+  if (doc !== document && doc.location.pathname === '/api/dots/app') {
+    doc.addEventListener('click', event => {
+      if (event.target.closest('#dotStrip [data-dot-id]:not(.active)')) {
+        window.hubMotion.enterView(doc.getElementById('chatFeed'), 1, true);
+      }
+    }, true);
+  }
   doc.addEventListener('click', handleVisualClick, { capture: true, passive: true });
   doc.addEventListener('click', handleVisualClick, { passive: true });
   doc.addEventListener('focusin', ({ target }) => {
@@ -3464,11 +3994,17 @@ function bindVisualControls(doc) {
     const field = target.closest('.chat-reply-in') || target;
     field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
-  let lastInput = -Infinity;
-  function inputPuff({target, isComposing}) {
-    if (!window.hubSakuga?.enabled() || isComposing || performance.now() - lastInput < 100) return;
+  const lastInput = new WeakMap();
+  function inputPuff({target, isComposing, inputType = ''}) {
+    if (!window.hubSakuga?.enabled() || isComposing) return;
+    if (target.closest?.('.sk-samples') || target.matches?.('[autocomplete="one-time-code"],[type="password"]')) return;
+    if (hubVfx.level() === 'subtle' && target.type !== 'range') return;
     if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
-    lastInput = performance.now();
+    const chat = target.matches('[data-chat-prompt],.chat-reply-in textarea,.sk-compose-demo textarea');
+    const special = chat && ['insertLineBreak','insertParagraph','insertFromPaste'].includes(inputType);
+    const now = performance.now();
+    if (now - (lastInput.get(target) ?? -Infinity) < (special ? 32 : chat ? 125 : 165)) return;
+    lastInput.set(target,now);
     requestAnimationFrame(() => {
       if (!target.isConnected || !window.hubSakuga.enabled()) return;
       const range = target.type === 'range';
@@ -3490,6 +4026,11 @@ function bindVisualControls(doc) {
         pos.x += frame.left;
         pos.y += frame.top;
       }
+      if (chat) {
+        if (hubVfx.level() === 'vivid' && !target.classList.contains('chat-waving'))
+          window.hubSakuga.typing(target,inputType,pos);
+        return;
+      }
       window.SakugaFX.puff(pos.x, pos.y, range ? {size:5,n:2,life:.26,vy:-14}
         : {size:2.5,n:2,spread:.65,life:.21,vy:-12});
     });
@@ -3498,7 +4039,7 @@ function bindVisualControls(doc) {
   doc.addEventListener('compositionend', inputPuff);
   doc.addEventListener('change', ({ target }) => {
     if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('select,input[type="range"]')) return;
-    if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
+    if (!target.matches('#hubStyle,#hubNavEffect,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
   });
 }
 bindVisualControls(document);
@@ -3639,7 +4180,7 @@ playHubSplash(false);
 (() => {
   function syncSegPill(seg) {
     if (!seg || !seg.isConnected) return;
-    const active = seg.querySelector('button.on');
+    const active = seg.querySelector('button.on.is-focused') || seg.querySelector('button.on');
     let pill = seg.querySelector(':scope > .seg-pill');
     if (!active) {
       if (pill) pill.style.opacity = '0';
@@ -3658,12 +4199,14 @@ playHubSplash(false);
     const height = Math.max(20, active.offsetHeight - 4);
     if (!width || !height) return;
     const prev = pill._pos;
-    if (prev && (prev.left !== left || prev.width !== width) && prev.top === top && pill.animate && !window.hubMotion?.reduced?.()) {
+    const sakuga = document.documentElement.dataset.style === 'sakuga';
+    const animate = viewMotionEnabled() && (!sakuga || window.hubSakuga?.enabled());
+    if (prev && (prev.left !== left || prev.width !== width) && prev.top === top && pill.animate && animate) {
       const minL = Math.min(prev.left, left);
       const maxR = Math.max(prev.left + prev.width, left + width);
       const stretchW = Math.min(maxR - minL, Math.max(prev.width, width) * 1.65);
       const midL = prev.left < left ? prev.left + (left - prev.left) * 0.25 : left;
-      const sakuga = document.documentElement.dataset.style === 'sakuga';
+
       pill._anim?.cancel();
       pill._anim = pill.animate([
         { transform: `translateX(${prev.left}px) scaleY(1)`, width: `${prev.width}px` },
@@ -3792,7 +4335,7 @@ playHubSplash(false);
 
   document.addEventListener('click', (e) => {
     const t = e.target?.closest?.('button, [data-fav], .srow-open, .h-stat, .snav-item');
-    if (!t || t.disabled) return;
+    if (tabGlide.clicks.has(e) || !t || t.disabled) return;
     if (document.documentElement.dataset.style === 'sakuga') {
       const seg = t.closest('.session-views .seg');
       if (seg) requestAnimationFrame(() => syncSegPill(seg));
@@ -3877,8 +4420,13 @@ if (sideFilterIn) {
   }
   sideFilterIn.addEventListener('input', filterFeedback);
   sideFilterIn.addEventListener('compositionstart', () => { sideComposing = true; });
-  sideFilterIn.addEventListener('compositionend', () => { sideComposing = false; state.sideFilter = sideFilterIn.value; renderSide(); });
-  sideFilterIn.addEventListener('input', (e) => { if (sideComposing || e.isComposing) return; state.sideFilter = sideFilterIn.value; renderSide(); });
+  const updateResults = () => {
+    state.sideFilter = sideFilterIn.value;
+    renderSide();
+    window.hubSakuga?.reveal?.($('#side'), '.srow[data-key]:not([hidden])', 0, 140);
+  };
+  sideFilterIn.addEventListener('compositionend', () => { sideComposing = false; updateResults(); });
+  sideFilterIn.addEventListener('input', (e) => { if (!sideComposing && !e.isComposing) updateResults(); });
   sideFilterIn.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { sideFilterIn.value = ''; filterFeedback(); state.sideFilter = ''; renderSide(); }
   });

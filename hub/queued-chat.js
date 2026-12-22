@@ -211,7 +211,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
   };
   async function submit(term, queue, index, immediate = false) {
     const item = queue[index];
-    const prompt = item.prompt ?? item.text;
+    let prompt = item.prompt ?? item.text;
     const update = (entry) => queue.map((value, i) => i === index ? entry : value);
     let reserved = false;
     term._queuedChatSubmitting = true;
@@ -245,6 +245,8 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
       try {
         await changes.begin(term, item, prompt);
         const startedAt = Date.now();
+        if(!item.projectFollowup&&!immediate&&!item.retry&&hub.withProjectMemory)
+          prompt=await hub.withProjectMemory(term,'codex',prompt);
         if (!item.projectFollowup) smart = hub.chatProgress?.prepare(term,prompt,'codex',{source:item.id});
         await dispatchTerminalPrompt(hub, term, smart?.text || prompt, { cli: item.projectFollowup?.agent || 'codex',
           immediate: immediate && (!item.projectFollowup || item.projectFollowup.cardReply),

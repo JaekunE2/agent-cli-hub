@@ -53,7 +53,12 @@ function serveSetup(error) {
   return url || 'https://login.tailscale.com/admin/dns';
 }
 
-function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
+function createTailnetAccess({ hubPort, servePort, run = runTailscale, pinnedOrigins = [] }) {
+  // Only the Hub operator's local list can retain a previous PWA origin.
+  const pinned = Array.isArray(pinnedOrigins) ? pinnedOrigins.filter(value => {
+    if (typeof value !== 'string' || !/^https:\/\/(?:[a-z0-9-]+\.)+ts\.net(?::\d+)?$/.test(value)) return false;
+    try { return new URL(value).origin === value; } catch { return false; }
+  }) : [];
   let current = inspectTailnet(null, null);
   let pending, lastCheck = 0, failedAt = 0, failedDns, setupUrl;
   const read = async args => JSON.parse(await run(args) || '{}');
@@ -82,6 +87,14 @@ function createTailnetAccess({ hubPort, servePort, run = runTailscale }) {
   }
   return {
     get: () => current,
+    relayFrameOrigins() {
+      const origins = new Set(current.urls.map(url => new URL(url).origin));
+      if (current.dns && current.canCreate) {
+        origins.add(new URL('https://' + current.dns + ':' + servePort).origin);
+      }
+      for (const origin of pinned) origins.add(origin);
+      return [...origins];
+    },
     refresh() {
       if (!pending && Date.now() - lastCheck >= 3500) {
         pending = sync().catch(() => { current = inspectTailnet(null, null); }).finally(() => {

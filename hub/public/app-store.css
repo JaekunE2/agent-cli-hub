@@ -9,18 +9,15 @@
   position: relative; padding: var(--sp-5) var(--page-pad) var(--sp-12); max-width: var(--page-max); margin: 0 auto;
 }
 .ast h1, .ast h2, .ast h3 { letter-spacing: -.01em; }
-.ast-enter { animation: ast-page-in var(--ast-mid) var(--ast-ease) both; }
 @keyframes ast-page-in { from { opacity: 0; transform: translateY(8px); } }
 .ast-stagger > * { animation: ast-rise var(--ast-mid) var(--ast-ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
 @keyframes ast-rise { from { opacity: 0; transform: translateY(10px); } }
 
-/* ---- tabs in the bar, with a sliding ink bar ---- */
+/* ---- tabs in the bar ---- */
 .ast-tabs { position: relative; display: flex; gap: 2px; padding: 3px; border-radius: var(--radius-full); background: var(--panel2); }
 .ast-tab { position: relative; z-index: 1; height: 28px; padding: 0 14px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; transition: color var(--ast-fast) ease; }
 .ast-tab[aria-current="page"] { color: var(--text); font-weight: 600; }
 .ast-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.ast-ink { position: absolute; z-index: 0; top: 3px; left: 0; height: 28px; width: 100px; border-radius: var(--radius-full); background: var(--panel);
-  box-shadow: var(--shadow-xs); transform-origin: 0 0; transition: transform var(--ast-mid) var(--ast-ease); will-change: transform; }
 
 /* ---- search, chips, category banner ---- */
 .ast-search { display: grid; gap: var(--sp-3); margin-bottom: var(--sp-5); }
@@ -240,7 +237,6 @@
   #bar:has(.ast-tabs) > .sp { flex: 1; margin: 0; }
   .ast-tabs { order: 1; flex: 1 0 100%; }
   .ast-tab { flex: 1; }
-  .ast-ink { display: none; }
   .ast-tab[aria-current="page"] { background: var(--panel); box-shadow: var(--shadow-xs); }
   #astSources, #astBack { padding: 0 8px; }
   .ast-search input[type=search] { font-size: 16px; }

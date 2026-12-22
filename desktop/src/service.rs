@@ -47,8 +47,12 @@ pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p > 0)
         .ok_or("Invalid PTY port.")?;
-    check(&dir.join("ptyhost.js"), pty_port, pty_pid, false).await?;
-    check(&dir.join("server.js"), port, server_pid, restart).await?;
+    check(&dir.join("ptyhost.js"), pty_port, pty_pid, false, false).await?;
+    // Only backend::start creates this handle, for this launcher's server.js.
+    let owned = server.as_mut().is_some_and(|child| {
+        child.id() == server_pid && matches!(child.try_wait(), Ok(None))
+    });
+    check(&dir.join("server.js"), port, server_pid, restart, owned).await?;
     let result = request(
         client
             .post(base.join("api/desktop/shutdown").unwrap())
@@ -90,9 +94,9 @@ fn pid(value: &Value) -> Result<u32, String> {
         .ok_or_else(|| "The Hub process or PTY host is unavailable.".into())
 }
 
-async fn check(script: &Path, port: u16, expected: u32, allow_relative: bool) -> Result<(), String> {
+async fn check(script: &Path, port: u16, expected: u32, allow_relative: bool, owned: bool) -> Result<(), String> {
     let script = script.to_owned();
-    tauri::async_runtime::spawn_blocking(move || verify::process(&script, port, expected, allow_relative))
+    tauri::async_runtime::spawn_blocking(move || verify::process(&script, port, expected, allow_relative, owned))
         .await
         .map_err(|e| format!("Could not run Windows process inspection ({e})."))?
 }

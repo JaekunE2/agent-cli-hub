@@ -68,12 +68,19 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
       const rmLbl = it.isDir ? '첨부 폴더 제거' : '첨부 파일 제거';
       const check = ready ? `<span class="att-chip-ready" role="img" aria-label="첨부 완료" title="첨부 완료">${ICO.check}</span>` : '';
       const label = reference && it.name.toLowerCase() === reference.toLowerCase() ? '세션 참조' : it.name;
-      const name = ready && !it.isDir && /\.md$/i.test(it.path)
-        ? `<a href="#" class="att-chip-name artlink" data-apath="${esc(it.path)}"${reference ? ` data-session-ref="${reference}"` : ''}>${esc(label)}</a>`
-        : `<span class="att-chip-name">${esc(label)}</span>`;
-      return `<span class="att-chip${it.failed ? ' att-failed' : ''}${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${visual}${name}${meta}${check}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">${window.UI_ICO.close}</button></span>`;
+      const name = `<span class="att-chip-name"${reference ? ` data-session-ref="${reference}"` : ''}>${esc(label)}</span>`;
+      const contents = visual + name + meta + check;
+      const preview = ready && !it.isDir
+        ? `<a href="#" class="att-preview artlink" data-apath="${esc(it.path)}" data-link-cwd="${esc(cwd || '')}" title="미리보기 · ${esc(label)}">${contents}</a>`
+        : contents;
+      return `<span class="att-chip${it.failed ? ' att-failed' : ''}${it.isDir ? ' is-dir' : ''}${ready && !readyIds.has(it.id) ? ' attachment-arrived' : ''}" ${ready ? `data-att-ready="${it.id}"` : ''} title="${esc(reference ? label : it.path || it.name)}">${preview}<button type="button" class="att-chip-rm" data-att-rm="${it.id}" aria-label="${rmLbl}" title="${rmLbl}">${window.UI_ICO.close}</button></span>`;
     }).join('');
     hydrateSessionReferenceLinks(stripEl);
+    const arrived = stripEl.querySelector('.attachment-arrived');
+    if (arrived) {
+      arrived.dataset.bytes = items.find(it => String(it.id) === arrived.dataset.attReady)?.size || 0;
+      window.hubSakuga?.feedback?.(arrived, 'attachment');
+    }
     stripEl.querySelectorAll('[data-att-progress]').forEach(meter => {
       const entry = items.find(item => item.id === Number(meter.dataset.attProgress));
       if (entry?.percent != null) updateMeter(meter, entry.percent);
@@ -521,7 +528,7 @@ const rRawUrl = (slug, rel) => hubAuthUrl(`/api/research/raw?slug=${encodeURICom
 const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 // wrap Windows / git-bash paths with a viewable extension (already HTML-escaped text) as compact clickable file chips
 function linkPaths(html) {
-  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx|xlsx|pptx|hwpx?|mmd|mermaid';
+  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx?|xlsx?|pptx?|hwpx?|mmd|mermaid|mp3|wav|m4a|ogg|gltf|stl|tsv|jsonl|xml|ipynb|sqlite3?|db|zip|epub|ods';
   const mkChip = (raw) => {
     const clean = String(raw || '').replace(/&quot;/g, '');
     const file = clean.split(/[\\/]/).pop() || clean;
@@ -533,7 +540,7 @@ function linkPaths(html) {
     return `<a href="#" class="artlink art-chip" data-apath="${clean}" ${reference ? `data-session-ref="${reference}"` : `draggable="true" title="${clean}"`}>${icon}<span class="art-chip-name">${reference ? '세션 참조' : file}</span>${reference ? '' : `<span class="art-chip-ext">${ext}</span>`}</a>`;
   };
   return String(html || '')
-    .replace(new RegExp(`&quot;((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^&"\`<>|*?]+?\\.(?:${extPattern}))&quot;`, 'gi'), (_, p) => mkChip(p))
+    .replace(new RegExp(`&quot;((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)(?:&amp;|&#39;|[^&"<>|*?])+?\\.(?:${extPattern}))&quot;`, 'gi'), (_, p) => mkChip(p))
     .replace(new RegExp(`(^|[\\s(>])((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^\\s"'\`<>|*?()\\[\\]{}]+?\\.(?:${extPattern}))(?=[\\s.,;:)<]|$|&)`, 'gi'), (_, pre, p) => `${pre}${mkChip(p)}`);
 }
 // file types that open in the preview (everything else with a code viewer opens there)
@@ -580,8 +587,20 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   if (a.dataset.openReferenceSession) return select({ kind: 'recent', id: a.dataset.openReferenceSession }, 'chat');
   const path = a.dataset.fileUrl ? decodeFileLink(a.dataset.apath) : a.dataset.apath;
-  return openLinkedFile(path, Number(a.dataset.aline || 0), { cwd: a.closest('[data-link-cwd]')?.dataset.linkCwd });
+  const image = a.closest('.att-preview, .gemini-chat-image')?.querySelector('img');
+  if (image) return previewChatImage(image.src, image.alt || base(path));
+  const attachment = !!a.closest('.att-preview, .msg.user .art-chip');
+  return openLinkedFile(path, Number(a.dataset.aline || 0), { cwd: a.closest('[data-link-cwd]')?.dataset.linkCwd, attachment });
 }, true);
+
+function previewChatImage(url, name) {
+  const drawer = openDrawer({ title: name, width: 820, focus: true,
+    bodyHTML: '<img data-chat-preview style="display:block;max-width:100%;max-height:75vh;margin:auto;object-fit:contain">' });
+  const image = $('[data-chat-preview]', drawer);
+  image.alt = name;
+  image.onerror = () => image.replaceWith('첨부 이미지를 불러오지 못했습니다.');
+  image.src = url;
+}
 
 function decodeFileLink(path) {
   try { return decodeURIComponent(path); } catch { return path; }
@@ -639,7 +658,7 @@ async function openMarkdownLink(file, { cwd, sid, termId }) {
 }
 
 const pathKey = value => value.replace(/\//g, '\\').toLowerCase();
-async function openLinkedFile(path, lineNum = 0, { cwd } = {}) {
+async function openLinkedFile(path, lineNum = 0, { cwd, attachment = false } = {}) {
   const sid = currentSessionId();
   const termId = state.sel.kind === 'term' ? state.sel.id : '';
   const gen = viewGen;
@@ -648,7 +667,7 @@ async function openLinkedFile(path, lineNum = 0, { cwd } = {}) {
     const sourceId = sid || (['structured', 'gemini'].includes(state.sel.kind) ? state.sel.id : '');
     return openMarkdownLink(rawPath, { cwd, sid: sourceId, termId });
   }
-  if (!sid && !termId) return toast('세션을 알 수 없습니다');
+  if (!sid && !termId && !attachment) return toast('세션을 알 수 없습니다');
   if (lineNum > 0 && window.HUB_CODE) {
     return window.HUB_CODE.open({ path: rawPath, line: lineNum });
   }
@@ -659,7 +678,7 @@ async function openLinkedFile(path, lineNum = 0, { cwd } = {}) {
     if (gen !== viewGen) return true;
     const it = items.find(x => pathKey(x.path) === want || (!isAbsolute && pathKey(x.path).endsWith(`\\${want}`)));
     if (!it) return false;
-    if (sid && window.ACH_PREVIEW?.hasActive() && ['html', 'markdown', 'image', 'pdf', 'text', 'video', 'audio'].includes(it.kind)) {
+    if (!attachment && sid && window.ACH_PREVIEW?.hasActive() && ['html', 'markdown', 'image', 'pdf', 'text', 'video', 'audio'].includes(it.kind)) {
       window.ACH_PREVIEW.openArtifact(sid, it);
     } else {
       await openArtifact(sid, it, artUrl(sid, it.path, termId), artifactChatTarget());
@@ -667,7 +686,18 @@ async function openLinkedFile(path, lineNum = 0, { cwd } = {}) {
     return true;
   };
   try {
-    if (await previewListed(rawPath)) return;
+    if ((sid || termId) && await previewListed(rawPath)) return;
+    if (attachment) {
+      if (IMAGE_EXT_RE.test(rawPath) && /[\\/]uploads[\\/]/i.test(rawPath)) {
+        return previewChatImage(geminiImageUrl(rawPath), base(rawPath));
+      }
+      const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.();
+      if (!root) throw new Error('첨부한 파일을 현재 세션에서 찾을 수 없습니다.');
+      const qs = new URLSearchParams({ cwd: root, path: rawPath });
+      const item = await api('/api/code/preview?' + qs, { requireOk: true });
+      if (gen === viewGen) await openArtifact(null, item, hubAuthUrl('/api/code/preview?' + qs + '&raw=1'));
+      return;
+    }
     // a file named in the chat but not auto-detected (e.g. written outside the session folder):
     // register it as this session's output so it previews like any other result
     if (sid && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
@@ -726,7 +756,7 @@ async function inferChatArtifacts(text, { chatHost, sid, termId } = {}) {
   if (!output) return [];
 
   const items = await loadChatArtifactItems(sid, termId);
-  return matchChatArtifacts(output, items).filter(item => !isChatImplementationPath(item.path)).map(item => item.path);
+  return chatResultArtifacts(output, '', items).map(item => item.path);
 }
 
 async function loadChatArtifactItems(sid, termId) {
@@ -757,19 +787,30 @@ function matchChatArtifacts(output, items) {
     || (names.get(normalize(item.name)) === 1 && mentions(item.name, true))));
 }
 
+const chatCodeFile = /\.(?:[cm]?[jt]sx?|css|[sa]css|sass|less|vue|svelte|py[wi]?|rb|php|java|kt[s]?|swift|go|rs|c|cc|cpp|cxx|h|hh|hpp|cs|csproj|sln|dart|lua|scala|sql|sh|bash|zsh|ps1|bat|cmd|toml|ini|ya?ml)$/i;
+
 function isChatImplementationPath(file) {
   const path = String(file || '').replace(/\\/g, '/');
-  return /(?:^|\/)(?:src|public|i18n|locales|tests?|fixtures|node_modules|\.github)\//i.test(path)
+  return chatCodeFile.test(path) || /(?:^|\/)(?:src|public|i18n|locales|tests?|fixtures|node_modules|\.github)\//i.test(path)
     || /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig(?:\.[^/]+)?\.json|composer\.json|(?:pnpm-lock|yarn)\.(?:yaml|lock))$/i.test(path);
 }
 
 function chatResultArtifacts(output, request, items) {
   // Match links against session files only. A link label is not a file type.
+  const unique = new Map();
+  for (const item of items) {
+    if (!item.path) continue;
+    const key = pathKey(item.path);
+    if (!unique.has(key) || item.source === 'pinned') unique.set(key,item);
+  }
+  items = [...unique.values()];
   const links = [];
-  for (const m of output.matchAll(/\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
-    let dest = m[1].replace(/^file:\/\/\//i, '').replace(/[?#].*$/, '');
+  for (const m of output.matchAll(/\[([^\]\r\n]*)\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
+    const label = m[1].trim().replace(/^`|`$/g,'');
+    let dest = m[2].replace(/^file:\/\/\//i, '').replace(/[?#].*$/, '');
     if (/^[a-z]+:\/\//i.test(dest)) continue;
     try { dest = decodeURIComponent(dest); } catch {}
+    if (pathKey(label) === pathKey(dest) || /^(?:경로|위치|참고|path|location)$/i.test(label)) continue;
     links.push(dest.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase());
   }
   const linked = new Set();
@@ -779,19 +820,20 @@ function chatResultArtifacts(output, request, items) {
       const file = it.path?.replace(/\\/g, '/').toLowerCase();
       return file === dest || file?.endsWith('/' + dest);
     });
-    if (files.length === 1) linked.add(files[0]);
+    if (files.length === 1 && (files[0].source === 'pinned' || !chatCodeFile.test(files[0].path))) linked.add(files[0]);
   }
+  // A session file can be an input or an old build. Require delivery evidence in this answer.
+  const delivery = /(?:산출물|결과물|내보낸|내보냈|다운로드|만들었|만들어\s*두|생성(?:했|된|한|\s*결과|\s*완료)|저장(?:했|된|한|\s*완료)|작성(?:했|된|한|\s*완료)|첨부했|\b(?:deliverable|artifact|exported|download|saved|created|generated|attached)\b)/i;
+  const lines = String(output).split('\n').filter(line => {
+    const prose = line.replace(/`[^`]*`|(?:[a-z]:|file:)\S+|\S+\.\w+\b/gi, ' ');
+    return delivery.test(prose) && !/(?:경로만|생성하지|저장하지|실패|not (?:created|saved))/i.test(prose);
+  });
   const results = matchChatArtifacts(output, items).filter(item => {
-    if (item.source === 'pinned') return true;
-    if (isChatImplementationPath(item.path)) return false;
-    if (item.main || item.linked || /^(csv|tsv)$/i.test(item.ext)) return true;
-    if (item.main == null && item.kind !== 'text') return true;
-    if (item.source !== 'workspace' && /[\\/](?:downloads|outputs?|exports?|deliverables)[\\/]/i.test(item.path)) return true;
-    if (matchChatArtifacts(request, [item]).length
-      && /(?:만들|작성|생성|내보내|저장|렌더링|다운로드|\b(?:create|generate|export|save|render|download)\b)/i.test(request)) return true;
-    return String(output).split('\n').some(line =>
-      /(?:산출물|결과|내보낸|다운로드|생성|저장|작성|\b(?:deliverable|artifact|output|exported|download|saved|created)\b)/i.test(line)
-      && matchChatArtifacts(line, [item]).length);
+    if (item.source !== 'pinned' && isChatImplementationPath(item.path)) return false;
+    if (lines.some(line => matchChatArtifacts(line, [item]).length)) return true;
+    return /(?:완료했습니다|완성했습니다|\bcompleted\b)/i.test(output)
+      && /(?:만들|작성|생성|내보내|저장|렌더링|\b(?:create|generate|export|save|render)\b)/i.test(request)
+      && matchChatArtifacts(request, [item]).length > 0;
   });
   return [...new Set([...linked, ...results])];
 }
@@ -808,12 +850,14 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
       row.bubble._chatArtifactPaths = cardState.paths;
     } else row.previous = null;
   }
+  const current = Symbol();
+  for (const row of rows) if (row.bubble) row.bubble._previewRequest = current;
   const items = await loadChatArtifactItems(sid, termId).catch(() => null);
   if (!items) return;
   const stick = scroller?.isConnected && ChatFeed.atEnd(scroller) && !scroller._editingPrompt?.();
   let layoutChanged = false;
   for (const { bubble, output, observation, outcome, latest, request, verification, previous } of rows) {
-    if (!bubble?.isConnected) continue;
+    if (!bubble?.isConnected || bubble._previewRequest !== current) continue;
     const matches = chatResultArtifacts(output, request, items);
     if (observation && !matches.some(item => item.path === observation.item.path)) matches.unshift(observation.item);
     bubble._chatArtifactPaths = [...new Set(matches.map(item => item.path))];
@@ -838,7 +882,7 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
         ? (actual, version) => void saveVerification({ sid, at: verification.at, stamp: verification.stamp, kind: 'data',
           path: item.path, version, criteria: { expected: count }, evidence: { actual } }).catch(error => toast(error.message))
         : null;
-      group.append(createChatArtifactCard(sid, item, url, { autoOpen, count, publish }));
+      group.append(createChatArtifactCard(sid, item, url, { termId, autoOpen, count, publish }));
     }
     const anchor = outcome || bubble;
     const scrollerTop = scroller?.isConnected ? scroller.getBoundingClientRect().top : 0;
@@ -856,24 +900,50 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
   if (layoutChanged && stick) scroller.scrollTop = scroller.scrollHeight;
 }
 
-function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null, publish = null } = {}) {
+function onHubFileHost() {
+  if (window.QUICK_TUNNEL || window.HUB_RELAY) return false;
+  return window.HUB_FILE_HOST ?? ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+}
+
+function artifactDeviceActions(item, sid, termId, url) {
+  if (!onHubFileHost()) return url ? [
+    {label:'다운로드', href:url+'&dl=1', download:item.name || 'file'}
+  ] : [];
+  const path = item.abs || item.path;
+  if (!path) return [];
+  const folder = {id:'avOpenDir',label:'폴더 열기',icon:ICO.folder,onClick:()=>openArtifactFolder(path)};
+  // Reveal executables, scripts and unrecognised formats without launching them.
+  if (!(sid || termId) || !/\.(?:pdf|txt|md|csv|tsv|json|html?|png|jpe?g|gif|webp|svg|bmp|mp[34]|wav|mov|webm|m4a|zip|docx|xlsx|pptx|hwpx?)$/i.test(path))
+    return [folder];
+  return [{id:'avOpenNative',label:'파일 열기',icon:ICO.external,
+    onClick:()=>openArtifactNative(sid,termId,path)},folder];
+}
+
+function createChatArtifactCard(sid, item, url, { termId = '', autoOpen = false, count = null, publish = null } = {}) {
   const card = document.createElement('details');
   card.className = 'chat-result-card';
   const image = item.kind === 'image';
   const target = artifactChatTarget();
+  const [primary, folder] = artifactDeviceActions(item, sid, termId, url);
   card.innerHTML = `<summary class="chat-result-preview" title="${esc(item.path)}">
     ${image ? `<span class="chat-result-image-icon" aria-hidden="true">${ART_ICON.image}</span><img loading="lazy" src="${esc(url)}" alt="">` : (ART_ICON[item.kind] || ART_ICON.file)}
     <span><b>${esc(item.title || item.name)}</b><small>${esc((item.ext || 'FILE').toUpperCase())} · ${fmtSize(item.size)}</small></span>
-    <a class="chat-result-download" href="${esc(url)}&amp;dl=1" download="${esc(item.name)}" aria-label="${esc(item.name)} 다운로드">다운로드</a>
+    ${primary?.href ? `<a class="chat-result-download" href="${esc(primary.href)}" download="${esc(primary.download)}" aria-label="${esc(item.name)} 다운로드">다운로드</a>`
+      : primary ? `<button type="button" class="btn-sm chat-result-open" aria-label="${esc(item.name)} ${primary.label}">${primary.label}</button>` : ''}
   </summary><div class="chat-result-body">
     <div class="chat-result-content"></div>
     <div class="chat-result-actions">
+      ${folder ? '<button type="button" class="ghost btn-sm" data-result-folder>폴더 열기</button>' : ''}
+      ${window.hubConvert?.accepts(item) ? '<button type="button" class="ghost btn-sm" data-result-convert>F_Converter</button>' : ''}
       ${target ? '<button type="button" class="ghost btn-sm" data-result-ask>이 결과에 질문</button>' : ''}
       <button type="button" class="ghost icon-btn btn-sm chat-result-expand" aria-label="확대해서 열기" title="확대해서 열기">
         <span aria-hidden="true"></span>
       </button>
     </div>
   </div>`;
+  if (primary?.onClick) card.querySelector('.chat-result-open').onclick = primary.onClick;
+  if (folder) card.querySelector('[data-result-folder]').onclick = folder.onClick;
+  card.querySelector('[data-result-convert]')?.addEventListener('click', () => window.hubConvert.open(item, url));
   const thumbnail = card.querySelector('summary img');
   thumbnail?.addEventListener('error', () => {
     thumbnail.remove();
@@ -889,7 +959,7 @@ function createChatArtifactCard(sid, item, url, { autoOpen = false, count = null
     if (e.target.closest('input, textarea, select')) return;
     e.preventDefault();
     openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(item, {
-      sid,
+      sid, termId,
       itemUrl: url,
       target,
       onPreview: () => openArtifact(sid, item, url, target),
@@ -1203,15 +1273,26 @@ function openArtifactContextMenu(x, y, entries, host = document.body) {
   };
   menu.querySelector('.art-ctx-item')?.focus();
 }
-function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, dialog = null, onPreview = null, onHide = null } = {}) {
+function canLeaveArtifact(dialog) {
+  return !dialog?.querySelector('iframe[data-office][data-unsaved]') ||
+    confirm('아직 저장되지 않은 변경사항이 있습니다. 저장하지 않고 닫을까요?');
+}
+function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, dialog = null, onPreview = null, onHide = null, refresh = null } = {}) {
   const filePath = item.abs || item.path || '';
   const url = itemUrl || (sid || termId ? artUrl(sid, item.path, termId) : '');
-  const canNative = !!(sid || termId) && !!filePath;
+  const deviceActions = artifactDeviceActions(item, sid, termId, url);
   return [
     ...(onPreview ? [{ label: '미리보기 열기', icon: ICO.eye || '', action: onPreview }] : []),
-    ...(canNative ? [{ label: '기본 앱으로 열기 (원본)', icon: ICO.external || '', action: () => openArtifactNative(sid, termId, filePath) }] : []),
-    ...(filePath ? [{ label: '폴더에서 열기', icon: ICO.folder || '', action: () => openArtifactFolder(filePath) }] : []),
-    ...(url ? [{ label: '다운로드', icon: ICO.download || '', action: () => {
+    ...deviceActions.filter(a => a.onClick).map(a => ({label:a.label, icon:a.icon, action:a.onClick})),
+    ...(url ? (window.HubPlugins?.artifactActions?.(item) || []).map(app => ({
+      label: app.label, icon: '⇆', action: async () => {
+        if (!canLeaveArtifact(dialog)) return;
+        dialog?.close();
+        try { await app.open(item, url, refresh); }
+        catch { toast('연결된 앱을 열 수 없습니다.', 4000, 'danger'); }
+      }
+    })) : []),
+    ...(!onHubFileHost() && url ? [{ label: '다운로드', icon: ICO.download || '', action: () => {
       const a = document.createElement('a');
       a.href = `${url}&dl=1`;
       a.download = item.name || '';
@@ -1245,11 +1326,10 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
   const filterKey = `art-view:${sid || 'term:' + termId}`;
   let {query = '', showCards = false, artShowAll = false, pinnedOnly = false} = ChatFeed.position(filterKey) || {};
   let optionsOpen = false, snapshot = null, paintId = 0;
-  let autoExpanded = artShowAll;
   let selecting = false;
   const selected = new Set();
   const target = artifactChatTarget();
-  const paint = async (fresh = false) => {
+  const paint = async (fresh = false, transition = false) => {
     const seq = ++paintId;
     const url = `/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}&details=1`;
     const r = snapshot && !fresh ? snapshot : await api(url + (fresh ? '&fresh=1' : ''),{requireOk:true}).catch((e) => ({ error: e.message }));
@@ -1267,10 +1347,6 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
     const available = new Set(all.map(item => item.path));
     for (const file of selected) if (!available.has(file)) selected.delete(file);
     const mainCount = all.filter((x) => x.main).length;
-    if (!autoExpanded && !artShowAll && mainCount === 0 && all.length > 0) {
-      autoExpanded = true;
-      artShowAll = true;
-    }
     const items = artShowAll ? all : all.filter((x) => x.main);
     const card = ([it, i]) => {
       const location = String(it.path || '').split(/[\\/]/).slice(0, -1).filter(Boolean).slice(-2).join('/');
@@ -1332,7 +1408,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
     const origin = source ? `<p class="console-art"><b>대화 산출물 · ${esc(source.name)}</b> · ${esc(source.cwd || '기준 폴더 미확인')}</p>` : '';
     host.innerHTML = `${origin}${toolbar}${lost}
       <div class="rwrap session-artifacts${showCards ? '' : ' artifact-list'}">
-      ${items.length ? (artGroup === 'folder' ? artFolderGroups : artTimeline)(items.map((it, i) => [it, i]), card) : `<div class="h-empty-card" style="margin-top:8px"><b>아직 등록된 산출물이 없습니다</b><span class="ums" style="margin:0;max-width:460px">대화에 나온 파일 경로가 자동으로 모이며, 직접 파일을 지정하거나 코드 구조 탭에서 보고서(FLOORPLAN.md)를 저장할 수 있습니다.</span><button type="button" class="primary btn-sm" id="artEmptyAdd" style="margin-top:6px">${ICO.plus} 산출물 지정</button></div>`}</div>`;
+      ${items.length ? (artGroup === 'folder' ? artFolderGroups : artTimeline)(items.map((it, i) => [it, i]), card) : `<div class="h-empty-card" style="margin-top:8px"><b>아직 등록된 산출물이 없습니다</b><span class="ums" style="margin:0;max-width:460px">코드와 설정 파일은 전체 파일에서 확인하세요. 결과로 표시할 파일은 직접 지정할 수 있습니다.</span><button type="button" class="primary btn-sm" id="artEmptyAdd" style="margin-top:6px">${ICO.plus} 산출물 지정</button></div>`}</div>`;
     bindArtOrder(paint);
     const selectResults = $('[data-art-select]', host);
     const askSelected = $('[data-art-ask]', host);
@@ -1355,7 +1431,10 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
     };
     if (selectResults) {
       const cancel = $('[data-art-cancel]',host);
-      selectResults.onclick = () => { selecting = true; syncSelection(); cancel.focus(); };
+      selectResults.onclick = () => {
+        selecting = true; syncSelection(); cancel.focus();
+        window.hubSakuga?.reveal?.($('[data-select-bar]',host),':scope > *');
+      };
       cancel.onclick = () => { selecting = false; selected.clear(); syncSelection(); selectResults.focus(); };
       askSelected.onclick = () => {
         if (askArtifactQuestion(all.filter(item => selected.has(item.path)), target)) {
@@ -1367,6 +1446,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
       selectAll.onclick = () => {
         host.querySelectorAll('[data-ai]:not([hidden])').forEach(row => selected.add(items[Number(row.dataset.ai)].path));
         syncSelection();
+        window.hubSakuga?.feedback?.($('[data-art-count]',host),'count');
       };
       host.querySelectorAll('[data-art-choose]').forEach((box) => {
         box.onchange = () => {
@@ -1374,6 +1454,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
           if (box.checked) selected.add(file);
           else selected.delete(file);
           syncSelection();
+          window.hubSakuga?.feedback?.($('[data-art-count]',host),'count');
         };
       });
       syncSelection();
@@ -1397,26 +1478,30 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
       $('#artNoMatch', host).hidden = !rows.length || rows.some((row) => !row.hidden);
     };
     $('.session-artifacts', host).insertAdjacentHTML('beforeend', '<p id="artNoMatch" class="empty" hidden>일치하는 파일이 없습니다</p>');
-    $('#artSearch', host).oninput = (e) => { query = e.target.value; filterRows(); };
+    $('#artSearch', host).oninput = (e) => { query = e.target.value; filterRows();
+      if (!e.isComposing) window.hubSakuga?.reveal?.($('.session-artifacts',host),'[data-ai]:not([hidden])',0,140); };
     $('#artGroupBtn', host).onclick = (e) => {
       artGroup = artGroup === 'folder' ? 'time' : 'folder';
       try { localStorage.setItem('ccd.artGroup', artGroup); } catch {}
       e.currentTarget.setAttribute('aria-pressed', String(artGroup === 'folder'));
-      paint();
+      paint(false,true);
     };
-    $('#artLayout', host).onclick = () => { showCards = !showCards; paint(); };
+    $('#artLayout', host).onclick = () => { showCards = !showCards; paint(false,true); };
     $('#artOptions', host).onclick = (e) => {
       optionsOpen = !optionsOpen;
       e.currentTarget.setAttribute('aria-expanded',String(optionsOpen));
       $('#artOptionsBar', host).hidden = !optionsOpen;
+      if (optionsOpen) window.hubSakuga?.reveal?.($('#artOptionsBar',host),':scope > *');
     };
-    $('#artPinned', host).onchange = e => { pinnedOnly = e.target.checked; paint(); };
+    $('#artPinned', host).onchange = e => { pinnedOnly = e.target.checked; paint(false,true); };
     $('[data-art-refresh]',host).onclick = () => paint(true);
     filterRows();
-    $('.session-artifacts',host).scrollTop = top;
+    const results = $('.session-artifacts',host);
+    results.scrollTop = top;
+    if (fresh || transition) window.hubSakuga?.reveal?.(results,'[data-ai]:not([hidden])',showCards ? 1 : -1);
     if (active?.id) document.getElementById(active.id)?.focus({preventScroll:true});
     if (active?.dataset.artScope) $('[data-art-scope][aria-selected=true]',host)?.focus();
-    host.querySelectorAll('[data-art-scope]').forEach((b) => (b.onclick = () => { artShowAll = b.dataset.artScope === 'all'; paint(); }));
+    host.querySelectorAll('[data-art-scope]').forEach((b) => (b.onclick = () => { artShowAll = b.dataset.artScope === 'all'; paint(false,true); }));
     const add = item => addArtifactDialog(sid, () => paint(true), '', {termId, find:item?.name,replacePin:item?.pinId});
     host.querySelectorAll('#artAdd,#artEmptyAdd').forEach(b => b.onclick = () => add());
     host.querySelectorAll('[data-art-find]').forEach(b => b.onclick = () => add(missing[Number(b.dataset.artFind)]));
@@ -1449,6 +1534,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
           target,
           onPreview: () => openArtifact(sid, item, itemUrl, target),
           onHide: () => hideArtifactItem(item),
+          refresh: () => paint(true),
         }));
       };
     });
@@ -1512,7 +1598,7 @@ async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {
         const copyBtn = $('#gdCopyUrlBtn', d);
         if (copyBtn && authUrl) copyBtn.onclick = async () => {
           try {
-            await navigator.clipboard.writeText(authUrl);
+            await window.writeHubClipboard(authUrl, copyBtn);
             toast('로그인 주소를 클립보드에 복사했습니다.');
           } catch {
             toast('주소 복사에 실패했습니다.', 4000, 'danger');
@@ -1664,6 +1750,7 @@ function renderArtifactUnavailable(body, { badgeClass = 'warn', badgeText, title
     <span class="ums" style="margin:0;max-width:520px">${esc(detail)}</span>
     <div class="row art-unavail-actions" style="gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px"></div>
   </div>`;
+  if (!actions.length) { $('.art-unavail-actions', body).remove(); return; }
   const row = $('.art-unavail-actions', body);
   for (const act of actions) {
     if (act.href) {
@@ -1686,13 +1773,13 @@ function renderArtifactUnavailable(body, { badgeClass = 'warn', badgeText, title
 }
 
 const AV_DRAG_HINT = '끌어서 바탕화면·다른 프로그램·다른 채팅에 놓을 수 있습니다';
-async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? artifactChatTarget() : null) {
+async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? artifactChatTarget() : null, edit = false) {
   const reviewable = canReviewArtifactArea(it);
   const diagramId = it.kind === 'html' && /[\\/]floorplan-diagrams[\\/]([0-9a-f-]{36})[\\/]architecture\.html$/i.exec(it.path)?.[1];
   const filePath = it.abs || it.path || '';
   let termId = '';
   try { termId = new URL(url, location.origin).searchParams.get('term') || ''; } catch {}
-  const canOpenNative = !!(sid || termId) && !!filePath;
+  const deviceActions = artifactDeviceActions(it, sid, termId, url);
   const d = document.createElement('dialog');
   d.className = 'dlg artifact-preview';
   if (diagramId) d.classList.add('floorplan-diagram-preview');
@@ -1702,17 +1789,19 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       ${reviewable ? '<span class="ums" data-av-status aria-live="polite">불러오는 중…</span>' : ''}
       <button type="button" class="ghost icon-btn btn-sm" id="avClose" autofocus aria-label="닫기">${ICO.close}</button></div>
     <div class="art-line av-primary">
-      ${target ? '<button type="button" class="btn-sm" data-av-ask>이 결과에 질문</button>' : ''}
+        ${deviceActions.map(a => a.href
+          ? `<a class="btnlike btn-sm" href="${esc(a.href)}" download="${esc(a.download)}">${a.label}</a>`
+          : `<button type="button" class="btn-sm" id="${a.id}">${a.label}</button>`).join('')}
+      ${target ? '<button type="button" class="btn-sm" data-av-ask aria-label="이 결과에 질문"><span>이 결과에 </span>질문</button>' : ''}
       ${reviewable ? '<button type="button" class="btn-sm" data-av-review>영역 코멘트</button>' : ''}
       <button type="button" class="btn-sm" data-av-more aria-controls="avExtra" aria-expanded="false">더보기</button>
     </div>
     <div id="avExtra" hidden>
-      <div class="art-line"><strong>열기</strong>
-        <a class="btnlike btn-sm" href="${esc(url)}" target="_blank" rel="noopener">${ICO.external} 새 탭</a>
-        <a class="btnlike btn-sm" href="${esc(url)}&amp;dl=1" download="${esc(it.name)}">다운로드</a>
-        ${canOpenNative ? '<button type="button" class="btn-sm" id="avOpenNative" title="PC 기본 앱으로 원본 열기">기본 앱</button>' : ''}
-        ${filePath ? '<button type="button" class="btn-sm" id="avOpenDir" title="파일이 있는 폴더 열기">폴더 열기</button>' : ''}
-        ${diagramId ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
+      <div class="art-line"><strong>파일</strong>
+        ${filePath ? '<button type="button" class="btn-sm" data-av-copy>경로 복사</button>' : ''}
+        ${it.kind && it.kind !== 'file' ? `<a class="btnlike btn-sm" href="${esc(url)}" target="_blank" rel="noopener">${ICO.external} 새 탭</a>` : ''}
+        ${window.hubConvert?.accepts(it) ? '<button type="button" class="btn-sm" id="avConvert">F_Converter</button>' : ''}
+        ${diagramId && !onHubFileHost() ? `<a class="btnlike btn-sm" href="${esc(floorplanDiagramUrl(diagramId, 'svg'))}&amp;dl=1" download="architecture.svg">SVG 다운로드</a>` : ''}
         ${reviewable ? '<button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
       </div>
       <div class="art-line"><strong>전달</strong>
@@ -1734,10 +1823,12 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   const more = $('[data-av-more]',d), extra = $('#avExtra',d);
   more.onclick = () => {
     extra.hidden = !extra.hidden;
+    if (!extra.hidden) window.hubSakuga?.reveal?.(extra,':scope > *');
     more.setAttribute('aria-expanded',String(!extra.hidden));
   };
   d.addEventListener('cancel', e => {
     if (!extra.hidden && !box.inert) { e.preventDefault(); more.click(); more.focus(); }
+    else if (!box.inert && !canLeaveArtifact(d)) e.preventDefault();
   });
   const body = $('#avBody', d);
   const end = $('[data-av-edge=end]', d);
@@ -1760,7 +1851,10 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target, dialog: d }), d);
   };
   d.onclick = (e) => {
+    if ((e.target === d || e.target.closest('#avClose,#avConvert,[data-av-ask]')) && !canLeaveArtifact(d)) return;
+    if (e.target.closest('[data-av-copy]')) copyText(filePath, e.target.closest('[data-av-copy]'));
     if (e.target === d || e.target.closest('#avClose')) d.close();
+    if (e.target.closest('#avConvert')) { d.close(); window.hubConvert.open(it, url); }
     if (e.target.closest('#avOpenNative')) openArtifactNative(sid, termId, filePath);
     if (e.target.closest('#avOpenDir')) openArtifactFolder(filePath);
     if (e.target.closest('[data-av-ask]')) {
@@ -1786,6 +1880,8 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     }
   };
   d.showModal();
+  window.hubSakuga?.reveal?.(box,'.avhead,.av-primary,#avBody',1);
+  if (edit && it.ext === 'pdf' && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (/^(csv|tsv|xlsx|docx|pptx|hwpx?|mmd|mermaid|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i.test(it.ext) && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (it.kind === 'video') body.innerHTML = `<video controls autoplay playsinline src="${url}" style="max-width:100%;max-height:72vh;background:#000"></video>`;
   else if (it.kind === 'audio') body.innerHTML = `<audio controls autoplay src="${url}" style="width:100%"></audio>`;
@@ -1813,14 +1909,11 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
           badgeClass: 'warn',
           badgeText: 'LibreOffice 필요',
           title: '현재 LibreOffice가 설치되어 있지 않아 미리보기를 만들 수 없습니다',
-          detail: `${(it.ext || 'Office').toUpperCase()} 파일을 Hub에서 바로 보려면 LibreOffice를 설치해 주세요. 설치 후 [다시 시도]를 누르거나, PC 기본 앱으로 원본을 열 수 있습니다.`,
+          detail: `${(it.ext || 'Office').toUpperCase()} 파일을 Hub에서 바로 보려면 LibreOffice를 설치해 주세요. 설치 후 [다시 시도]를 눌러 주세요.`,
           actions: [
             { label: '설치 명령 복사', primary: true, onClick: () => copy(LIBREOFFICE_INSTALL_CMD) },
             { label: '설치 페이지 열기', href: LIBREOFFICE_DOWNLOAD_URL },
             { label: '다시 시도', onClick: loadOfficePreview },
-            ...(canOpenNative ? [{ label: '기본 앱으로 열기', onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
-            ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
-            { label: '다운로드', href: `${url}&dl=1`, download: it.name || 'file' },
           ],
         });
       } else {
@@ -1829,12 +1922,9 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
           badgeClass: 'lim',
           badgeText: '변환 실패',
           title: 'Office 문서를 PDF 미리보기로 변환하지 못했습니다',
-          detail: '파일이 잠겨 있거나 변환 중 오류가 발생했습니다. 다시 시도하거나 PC 기본 앱으로 원본을 열어 주세요.',
+          detail: '파일이 잠겨 있거나 변환 중 오류가 발생했습니다. 다시 시도하거나 상단에서 원본을 확인하세요.',
           actions: [
             { label: '다시 시도', primary: true, onClick: loadOfficePreview },
-            ...(canOpenNative ? [{ label: '기본 앱으로 열기', onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
-            ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
-            { label: '다운로드', href: `${url}&dl=1`, download: it.name || 'file' },
           ],
         });
       }
@@ -1842,7 +1932,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     await loadOfficePreview();
   }
   else if (it.kind === 'markdown' || it.kind === 'text') {
-    if (it.size > 3e6) { body.innerHTML = '<div class="empty">파일이 커서 미리보기를 생략합니다 — 새 탭이나 다운로드로 여세요.</div>'; return; }
+    if (it.size > 3e6) { renderArtifactUnavailable(body, { title: '파일이 커서 미리보기를 생략합니다.', detail: onHubFileHost() ? '허브 PC에서 원본을 확인하세요.' : '다운로드한 뒤 확인하세요.' }); return; }
     let txt;
     try {
       const response = await fetch(url);
@@ -1867,12 +1957,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       badgeClass: 'dormant',
       badgeText: '미리보기 미지원',
       title: `현재 ${extLabel} 형식은 브라우저에서 바로 미리볼 수 없습니다`,
-      detail: 'Hub 내장 뷰어가 지원하지 않는 파일 형식입니다. PC 기본 앱으로 원본을 열거나 다운로드해 확인해 주세요.',
-      actions: [
-        ...(canOpenNative ? [{ label: '기본 앱으로 열기', primary: true, onClick: () => openArtifactNative(sid, termId, filePath) }] : []),
-        ...(filePath ? [{ label: '폴더에서 열기', onClick: () => openArtifactFolder(filePath) }] : []),
-        { label: '다운로드', primary: !canOpenNative, href: `${url}&dl=1`, download: it.name || 'file' },
-      ],
+      detail: onHubFileHost() ? '허브 PC에서 원본을 확인하세요.' : '다운로드한 뒤 기기에서 확인하세요.',
     });
   }
   if (reviewable) bindArtifactReview(d, body, url, it);
@@ -2159,7 +2244,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
         if (!isActive()) return;
         region.sent = true;
         tools.status.textContent = '이 영역의 코멘트를 보냈습니다.';
-        if (!window.hubMotion.reduced()) {
+        if (window.hubMotion?.reduced?.() === false && region.mark.animate && region.button.animate) {
           await Promise.all([region.mark, region.button].map(el =>
             el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: 'ease-in', fill: 'forwards' }).finished.catch(() => {})));
         }

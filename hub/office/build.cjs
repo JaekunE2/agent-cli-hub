@@ -38,7 +38,7 @@ module.exports=function build(kind){
   const sheet=kind==='sheet',hangul=kind==='hwp';
   const pkg='@'+kind+'-editor.dev/';
   const task=fs.promises.readFile(diskFile).catch(()=>require('esbuild').build({
-    absWorkingDir:__dirname,entryPoints:[sheet?'editor.js':'document.js'],
+    absWorkingDir:__dirname,entryPoints:[sheet?'editor.js':kind==='convert'?'convert.js':'document.js'],
     write:false,bundle:true,minify:true,outdir:'dist',legalComments:'inline',
     format:sheet?'iife':'esm',
     plugins:kind==='pptx'?[{name:'local-pptx-assets',setup(build){

@@ -859,6 +859,8 @@ const STATIC = {
   '/artifact-review-history.js': 'public/artifact-review-history.js',
   '/slash-commands.js': 'public/slash-commands.js', '/slash-actions.js': 'public/slash-actions.js',
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
+  '/memory-controls.js': 'public/memory-controls.js',
+  '/memory-graph.js': 'public/memory-graph.js',
   '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
   '/project-verification-ui.js': 'public/project-verification-ui.js',
   '/project-candidates-ui.js': 'public/project-candidates-ui.js',
@@ -898,6 +900,10 @@ const STATIC = {
   '/sakuga-controls.js': 'public/sakuga-controls.js',
   '/sakuga-preview.js': 'public/sakuga-preview.js',
   '/sakuga-hub.js': 'public/sakuga-hub.js',
+  '/converter-suite.js': 'public/converter-suite.js',
+  '/filee-panel.js': 'public/filee-panel.js',
+  '/convert-dialog.js': 'public/convert-dialog.js',
+  '/file-converter.js': 'public/file-converter.js',
   '/plugin-host.js': 'public/plugin-host.js',
   '/icon-claude.png': 'public/icon-claude.png', '/icon-openai.png': 'public/icon-openai.png',
 };
@@ -1225,7 +1231,9 @@ async function handleRequest(req, res) {
     const compressible = isCompressibleMime(mime);
     const useGzip = compressible && acceptsGzip(req);
     if (p === '/') {
-      const bundled = rewriteIndexWithBundles(text, url.searchParams.get('v'));
+      const hostDevice = !isGuest(req) && !isRelayReq(req) && require('./artifacts').onHostDevice(req);
+      const bundled = rewriteIndexWithBundles(text, url.searchParams.get('v'))
+        .replace('<head>', `<head><script>window.HUB_FILE_HOST=${hostDevice}</script>`);
       const html = isRelayReq(req)
         ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.HUB_RELAY=true;window.LOCAL_TOKEN="relay-session"</script>')
         : isGuest(req)
@@ -1348,6 +1356,24 @@ async function handleRequest(req, res) {
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (p.startsWith('/api/triggers/webhook/') && await getAutomationRoutes().handleWebhook(p, req, res)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (p === '/api/hud-control') {
+    if (req.method !== 'POST' || isGuest(req) || req.headers['sec-fetch-site'] === 'cross-site' ||
+        !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return send(res,403,{error:'허브 전체 권한이 필요합니다.'});
+    try {
+      const input = await require('./verification-runs').readVerificationBody(req,52*1024);
+      const device = require('./android-test-device').createAndroidTestDevice();
+      return send(res,200,await require('./hud-actions')(input,device));
+    } catch (error) {
+      return send(res,400,{error:error.status === 409 ? error.message : '실행 대상과 기기 연결을 확인하세요.'});
+    }
+  }
+  if (p === '/api/artifacts/open-native' &&
+      (isGuest(req) || isRelayReq(req) || !require('./artifacts').onHostDevice(req)))
+    return send(res, 403, { error: '허브 PC에서만 파일을 직접 열 수 있습니다.' });
+  if (p === '/api/converter-kit') {
+    if (isGuest(req) || req.headers['sec-fetch-site'] === 'cross-site') return send(res,403,{});
+    return require('./convert-kit')(req,res,url,send,isRelayReq(req));
+  }
   if (p === '/api/auth/cookie' && req.method === 'GET') {
     if (!isGuest(req) && (url.searchParams.get('t') === TOKEN || req.headers['x-token'] === TOKEN)) {
       res.setHeader('Set-Cookie', buildSessionCookieHeader(req));
@@ -1602,9 +1628,14 @@ function saveRemote(patch){
   prefs=next;
 }
 const vpn=require('./vpn-listeners').listeners(server,{vpn:prefs.vpn,port:prefs.port},saveRemote);
-const makeTailnet=()=>require('./tailnet-access').createTailnetAccess({hubPort:PORT,servePort:prefs.https});
+function makeTailnet(){
+  let pinnedOrigins=[];
+  try { pinnedOrigins=JSON.parse(fs.readFileSync(path.join(__dirname,'data','relay-frame-origins.json'),'utf8')); }
+  catch(error){ if(error.code!=='ENOENT')logServerError('relay-frame-origins',error); }
+  return require('./tailnet-access').createTailnetAccess({hubPort:PORT,servePort:prefs.https,pinnedOrigins});
+}
 let tailnet=makeTailnet(),changingHttps=false;
-hub.relayFrameOrigins = () => tailnet.get().urls.map(url => new URL(url).origin);
+hub.relayFrameOrigins = () => tailnet.relayFrameOrigins();
 hub.accessSettings=async patch=>{
   if(patch){
     if(CONFIG.remote==='off'||PORT!==DEFAULT_PORT)throw Error('이 인스턴스에서는 원격 접속 변경이 제한됩니다.');

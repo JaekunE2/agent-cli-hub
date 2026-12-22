@@ -5,7 +5,7 @@ const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:
 (async()=>{
   const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'memory-ui-'));
   const term={id:'2',sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000002',title:'Demo',agent:'codex',status:'idle',exited:null,cwd};
-  const memory=require('../project-memory')(path.join(cwd,'Vault'));
+  const memory=require('../memory-store')(path.join(cwd,'Vault'),null,()=>({groups:[{id:'grp_1',name:'개발'}],assignments:{['sid:'+term.sessionId]:'grp_1'}}));
   const sent=[], errors=[];
   const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(url,req,res)=>{
     const json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return true;};
@@ -20,7 +20,7 @@ const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:
     sent.push(body);
     return json({id:'91',startedAt:42,ok:true});
   });
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--disable-gpu']});
   try {
     for(const [i,kind] of ['codex','claude','agy'].entries()){
       const page=await browser.newPage({viewport:{width:[1280,390,320][i],height:780}});
@@ -31,12 +31,32 @@ const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:
       await page.click('[data-memory-mi]');
       const box=page.locator('.drw-panel').last();
       assert.equal(await box.locator('textarea').inputValue(),'일정 테스트 완료');
+      const auto=box.locator('[data-auto-memory]');
+      await auto.waitFor();
+      assert.equal(await auto.isChecked(),i!==0);
+      await auto.check();
+      await box.getByText(/관련 기록 한 건/).waitFor();
+      await auto.uncheck();
+      await box.getByText(/수동 기록만/).waitFor();
+      assert.equal((await memory({cwd,action:'auto'})).enabled,false);
+      await auto.check();
+      await box.getByText(/관련 기록 한 건/).waitFor();
+      const mode=box.locator('[data-mode]');
+      await mode.selectOption('off');
+      await box.getByText(/선택 세션 OFF/).waitFor();
+      await mode.selectOption('inherit');
+      await box.getByText(/선택 세션 ON/).waitFor();
       await box.locator('[data-save]').click();
       await box.locator('textarea').evaluate(el=>{el.value='';});
-      await box.locator('.crow').first().click();
+      await box.locator('[data-groups]').selectOption('grp_1');
+      await box.locator('.crow').first().waitFor();
+      await box.locator('[data-graph]').click();
+      await box.locator('[data-notes] svg').waitFor();
+      assert(await box.locator('[data-notes]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await box.locator('[data-notes] button').first().click();
       await page.waitForFunction(()=>document.querySelector('.drw-panel textarea').value==='일정 테스트 완료');
       assert(await box.evaluate(el=>el.scrollWidth<=el.clientWidth));
-      await box.locator('select').selectOption(kind);
+      await box.locator('[data-agent]').selectOption(kind);
       await box.locator('[data-next]').fill('검토만');
       await box.locator('[data-start]').click();
       await page.waitForSelector('[data-start]',{state:'detached'});
@@ -48,8 +68,28 @@ const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:
       assert.match(message.text,/검토만/);
       await page.evaluate(()=>select({kind:'appearance'}));
       await page.waitForFunction(()=>document.querySelector('[data-memory-path]')?.textContent.includes('bytes'));
+      await page.click('.settings-index [aria-controls="settings-sgMemory"]');
       await page.click('#sgMemory button');
       assert.match(await page.textContent('[data-memory-size]'),new RegExp((i+1)+'개'));
+      if(i===2){
+        page.on('dialog',dialog=>dialog.accept());
+        const panel=page.locator('section[aria-labelledby="sgMemory"] [data-vault]');
+        await panel.locator('summary').click();
+        await panel.locator('[data-disconnect]').click();
+        await panel.locator('[data-root]').getByText('연결 해제됨').waitFor();
+        await panel.locator('[data-reset]').click();
+        await panel.locator('[data-root]').getByText(/Vault/).waitFor();
+        await page.evaluate(folder=>{window.openFolderPickerDialog=(_,pick)=>pick(folder)},cwd);
+        await panel.locator('[data-change]').click();
+        await panel.getByText(/이전 완료/).waitFor();
+        assert.equal((await memory()).notes,3);
+        await page.evaluate(folder=>{openProjectMemory(folder)},cwd);
+        const drawer=page.locator('.drw-panel').last();
+        await drawer.locator('.crow').first().click();
+        await drawer.locator('[data-remove]').click();
+        await drawer.getByText('휴지통으로 이동했습니다.').waitFor();
+        assert.equal((await memory()).notes,2);
+      }
       assert.deepEqual(errors,[]);
       console.log('PASS',kind);
       await page.close();

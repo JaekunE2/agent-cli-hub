@@ -746,6 +746,7 @@ function mountStructuredChat(view, gen, chat) {
       `#${quoted.index + 1} ${chat.messages[quoted.index]?.role === 'user' ? '나' : chat.messages[quoted.index]?.model || label} 참조 · ${quoted.truncated ? '2,400자까지 전송 · ' : ''}“${quoted.text.replace(/\s+/g, ' ').slice(0, 160)}”` : '';
     quotePreview.title = quoted?.text || '';
     syncQuote();
+    if (quoted) window.hubSakuga?.feedback?.(quoteBar, 'quote');
     input.focus({ preventScroll: true });
   };
   quotePreview.onclick = () => { if (quoted) jumpToQuote(quoted); };
@@ -909,6 +910,7 @@ function mountStructuredChat(view, gen, chat) {
         : message && delivery?await delivery.send(body,{draft,attachments,reference}):await structuredPost(body,cursor());
       if (message || action==='receipt') inputHistory?.sent(draft, { preserveNewerDraft: true });
       if (gen !== viewGen) return;
+      if (action === 'stop') window.hubSakuga?.feedback?.(stop,'stop');
       applyUpdate(next);
       if (message || action==='receipt') {
         if (input.value.trim() === draft) ChatFeed.clearSent(input, host);
@@ -946,6 +948,7 @@ function mountStructuredChat(view, gen, chat) {
     renderControls();
   }
   function renderMessages() {
+    const newAnswer = rendered > 0 && chat.messages.length > rendered && chat.messages.at(-1)?.role === 'assistant';
     if (dirtyFrom < rendered || rendered !== chat.messages.length) {
       replies = chat.messages.filter(m => m.role === 'assistant').length;
     }
@@ -973,7 +976,8 @@ function mountStructuredChat(view, gen, chat) {
         parts.length = rendered - firstRow;
         parts.push(...chat.messages.slice(rendered).map((message, offset) => {
           const index = rendered + offset;
-          const images = (message.imagePaths || []).map(path => `<span class="badge">${esc(path.split(/[\\/]/).pop())}</span>`).join(' ');
+          const images = (message.imagePaths || []).map(path =>
+            `<a href="#" class="badge artlink art-chip" data-apath="${esc(path)}">${esc(base(path))}</a>`).join(' ');
           const reply = message.text || '';
           const invalidReply = chat.agent === 'local' && message.role === 'assistant' &&
             (/^\s*<\|start\|>assistant<\|channel\|>(?:analysis|commentary)\b/.test(reply) ||
@@ -1017,6 +1021,7 @@ function mountStructuredChat(view, gen, chat) {
         if (chat.partial !== shownPartial) {
           if (chat.partial.startsWith(shownPartial)) body.append(document.createTextNode(chat.partial.slice(shownPartial.length)));
           else body.textContent = chat.partial;
+          if (chat.partial) window.hubSakuga?.reply?.(body);
         }
       }
       shownPartial = chat.partial;
@@ -1065,6 +1070,7 @@ function mountStructuredChat(view, gen, chat) {
       }
     }
     finish();
+    if (newAnswer) window.hubSakuga?.reply?.(host.querySelector(`[data-structured-row="${chat.messages.length-1}"] .msg-bubble`),true,chat.agent);
   }
   function renderControls() {
     const showLive = working();

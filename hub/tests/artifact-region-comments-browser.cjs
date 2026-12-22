@@ -78,6 +78,7 @@ async function dragArea(page, overlay, fraction) {
     await page.addScriptTag({content: fs.readFileSync(path.join(root, 'artifact-review-history.js'), 'utf8')});
 
     for (const [kind, ext] of [['image', 'svg'], ['html', 'html']]) {
+      if (kind === 'html') await page.evaluate(() => { window.hubMotion = { reduced: () => false }; });
       await page.evaluate(([kind, ext]) => openArtifact('', {kind, ext, path: 'fixture.' + ext, name: 'fixture.' + ext},
         '/fixture.' + ext), [kind, ext]);
       const dialog = page.locator('dialog:modal');

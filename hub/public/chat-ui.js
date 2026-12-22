@@ -2,13 +2,24 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   const d = openDrawer({title:'프로젝트 기억',width:540,bodyHTML:`
     <div style="display:grid;gap:var(--sp-3);min-width:0;grid-template-columns:minmax(0,1fr)">
       <div style="overflow-wrap:anywhere">${esc(cwd)} <button class="btn-sm" data-pick>폴더 변경</button></div>
+      <div data-vault></div>
       <form class="row"><input type="search" aria-label="기록 검색" placeholder="기록 검색" style="flex:1;min-width:0"><button>검색</button></form>
-      <div data-notes style="max-height:22vh;overflow:auto"></div>
+      <label data-auto-wrap hidden><input type="checkbox" data-auto-memory> 프로젝트 기본값 · 완료 답변 요약 저장 · 관련 기록 자동 참조</label>
+      <div class="row" style="flex-wrap:wrap">
+        <select data-session aria-label="기록 조회 세션" style="flex:1;min-width:0"><option value="">전체 세션</option></select>
+        <select data-mode aria-label="세션 자동 기록" hidden><option value="inherit">프로젝트 설정 따르기</option><option value="on">세션 ON</option><option value="off">세션 OFF</option></select>
+      </div>
+      <small class="muted" data-auto-info>자동 기록 설정 확인 중…</small>
+      <div class="row" style="flex-wrap:wrap">
+        <select data-groups aria-label="세션 그룹" style="flex:1;min-width:0"><option value="">전체 그룹</option></select>
+        <button data-graph aria-pressed="false">그래프</button><button data-reload>새로고침</button>
+      </div>
+      <div data-notes style="max-height:33vh;overflow:auto"></div>
       <label>저장하거나 전달할 내용<textarea rows="8" maxlength="12000" style="width:100%" placeholder="완료된 일, 결정한 이유, 다음 작업을 적으세요."></textarea></label>
       <div class="muted">저장하면 같은 폴더의 Hub 사용자가 볼 수 있습니다. 민감한 정보는 지워 주세요.</div>
-      <button data-save>새 기록으로 저장</button>
+      <div class="row" style="flex-wrap:wrap"><button data-save>새 기록으로 저장</button><button data-remove hidden>선택 기록 제거</button></div>
       <div role="status" style="overflow-wrap:anywhere"></div>
-      <label>이어받을 AI <select><option value="codex">Codex</option><option value="claude">Claude</option>
+      <label>이어받을 AI <select data-agent><option value="codex">Codex</option><option value="claude">Claude</option>
       ${state.features?.agy===false?'':'<option value="agy">AGY</option>'}</select></label>
       <label>다음 작업 (선택)<input style="width:100%" maxlength="800" data-next placeholder="비워 두면 기록을 검토하고 대기합니다."></label>
     </div>`,footerHTML:'<button data-drw-close>닫기</button><button class="primary" data-start>새 세션에 전달</button>'});
@@ -17,6 +28,50 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   field.value=String(draft);
   if (field.value.length>12000) status.textContent='12,000자 이내로 줄여 주세요.';
   const request=(action,extra={})=>api('/api/project-memory',{method:'POST',requireOk:true,body:{action,cwd,...extra}});
+  const toggle=$('[data-auto-memory]',d),info=$('[data-auto-info]',d);
+  const sessions=$('[data-session]',d),mode=$('[data-mode]',d),remove=$('[data-remove]',d);
+  const initial=/^(?:codex|claude|agy) ([\w-]{4,120}) #/i.exec(source)?.[1];
+  function addSession(id,name){
+    if(!id||[...sessions.options].some(o=>o.value===id))return;
+    sessions.add(new Option((name||'세션')+' · '+id.slice(-8),id));
+  }
+  addSession(initial,'현재 세션');
+  for(const t of [...state.terms,...state.recent])if(t.cwd===cwd)addSession(t.sessionId,t.title||t.agent);
+  sessions.value=initial||'';
+  async function auto(extra){
+    const result=await request('auto',extra);
+    mode.hidden=true;
+    $('[data-auto-wrap]',d).hidden=true;
+    if(result.disconnected){info.textContent='저장소 연결 해제됨';return}
+    if(result.unavailable){
+      info.textContent='홈·루트 폴더는 자동 저장하지 않습니다. 프로젝트 폴더를 선택하세요.';
+      return;
+    }
+    if(typeof result.enabled!=='boolean')throw Error('자동 설정을 읽을 수 없습니다.');
+    toggle.checked=result.enabled;
+    $('[data-auto-wrap]',d).hidden=false;
+    info.textContent=result.enabled?'ON · 같은 작업 폴더의 Codex · Claude · AGY에 관련 기록 한 건을 전달합니다.':'OFF · 이 폴더는 수동 기록만 사용합니다. 기존 기록은 유지됩니다.';
+    if(sessions.value){
+      const active=await request('auto',{sessionId:sessions.value});
+      if(active.mode){
+        mode.value=active.mode;
+        mode.hidden=false;
+        info.textContent='선택 세션 '+(active.enabled?'ON · 관련 기록 한 건 참조 및 요약 저장':'OFF · 수동 기록만 사용');
+      }
+    }
+  }
+  sessions.onchange=()=>run(async()=>{await auto();await list()});
+  mode.onchange=()=>run(async()=>{
+    try{await request('auto',{sessionId:sessions.value,mode:mode.value})}
+    finally{await auto()}
+    status.textContent='세션 설정을 저장했습니다.';
+  });
+  auto().catch(()=>info.textContent='자동 기록을 사용하려면 허브 서버 업데이트가 필요합니다.');
+  toggle.onchange=()=>run(async()=>{
+    try{await auto({enabled:toggle.checked})}
+    catch(e){toggle.checked=!toggle.checked;throw e}
+    status.textContent='자동 기록 설정을 저장했습니다.';
+  });
   let dirty=false;
   field.oninput=()=>{dirty=true; status.textContent='';};
   async function run(fn) {
@@ -27,21 +82,51 @@ function openProjectMemory(cwd, draft='', source='Hub') {
     catch(e) { status.textContent=e.message; }
     finally { controls.forEach(el=>el.disabled=false); }
   }
+  const groups=$('[data-groups]',d), graph=$('[data-graph]',d);
+  groups.onchange=()=>run(list);
+  $('[data-reload]',d).onclick=()=>run(list);
+  graph.onclick=()=>{
+    const show=graph.getAttribute('aria-pressed')!=='true';
+    graph.setAttribute('aria-pressed',String(show));
+    graph.textContent=show?'목록':'그래프';
+    run(list);
+  };
   async function list() {
-    const data=await request('list',{query:search.value});
+    const group=groups.value;
+    remove.hidden=true;
+    const data=await request('list',{query:search.value,group,sessionId:sessions.value});
+    for(const item of data.notes)addSession(item.session);
+    const names=new Map((data.groups||[]).map(g=>[g.id,g.name]));
+    names.set('_ungrouped','미분류');
+    const label=id=>names.get(id)||'미분류';
+    groups.replaceChildren(new Option('전체 그룹',''),...[...names].map(([id,name])=>new Option(name,id)));
+    groups.value=names.has(group)?group:'';
     notes.replaceChildren();
     notes.textContent=data.notes.length?'최근 일치 기록 '+data.notes.length+'개 (최대 30개)':'기록이 없습니다.';
-    for(const item of data.notes) {
-      const btn=document.createElement('button');
-      btn.className='crow';
-      btn.innerHTML='<span class="ct">'+esc(item.title)+'<br>'+esc(item.preview)+'</span>';
-      btn.onclick=()=>run(async()=>{
+    const open=item=>run(async()=>{
         status.textContent='';
         if(dirty && !confirm('편집 중인 내용을 선택한 기록으로 바꿀까요?')) return;
         const {text}=await request('read',{id:item.id});
         field.value=text.replace(/^# \d{4}-\d\d-\d\dT[^\n]+ · [^\n]*\r?\n\r?\n/,'').trim();
         dirty=false; source='Hub';
+        remove.hidden=false;
+        remove.onclick=()=>run(async()=>{
+          if(!confirm('이 기록을 저장소 휴지통(.trash)으로 이동할까요?'))return;
+          await request('remove',{id:item.id});
+          if(!dirty)field.value='';
+          await list();
+          $('[data-memory-refresh]')?.click();
+          status.textContent='휴지통으로 이동했습니다.';
+        });
       });
+    if(data.notes.length&&graph.getAttribute('aria-pressed')==='true'){
+      notes.replaceChildren();
+      memoryGraph(notes,data.notes,label,open);
+    }else for(const item of data.notes){
+      const btn=document.createElement('button');
+      btn.className='crow';
+      btn.innerHTML='<span class="ct">'+esc(label(item.group))+' · '+esc(item.title)+'<br>'+esc(item.preview)+'</span>';
+      btn.onclick=()=>open(item);
       notes.append(btn);
     }
     status.textContent=field.value.length>12000?'12,000자 이내로 줄여 주세요.':'';
@@ -50,7 +135,7 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   $('[data-pick]',d).onclick=()=>openFolderPickerDialog(cwd,path=>{
     const text=field.value, task=next.value;
     d.close();
-    const drawer=openProjectMemory(path,text,source);
+    const drawer=openProjectMemory(path,text,'Hub');
     $('[data-next]',drawer).value=task;
   });
   const valid=()=>{
@@ -59,7 +144,7 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   };
   $('[data-save]',d).onclick=()=>run(async()=>{
     if(!valid()) return;
-    await request('save',{text:field.value,source});
+    await request('save',{text:field.value,source:sessions.value===initial?source:'Hub',group:groups.value,sessionId:sessions.value});
     dirty=false; search.value='';
     $('[data-memory-refresh]')?.click();
     await list();
@@ -67,7 +152,7 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   });
   $('[data-start]',d).onclick=()=>run(async()=>{
     if(!valid()) return;
-    const kind=$('select',d).value;
+    const kind=$('[data-agent]',d).value;
     const checked=await request('prepare',{text:field.value,task:next.value});
     if (checked.text!==field.value || checked.task!==next.value) {
       field.value=checked.text; next.value=checked.task;
@@ -92,6 +177,7 @@ function openProjectMemory(cwd, draft='', source='Hub') {
     await refreshOverview();
     select({kind:'term',id:t.id});
   });
+  if(typeof memoryLocation==='function')memoryLocation(d,cwd,()=>run(async()=>{await auto();await list()}));
   run(list);
   return d;
 }
@@ -212,6 +298,7 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
         },
       });
       if (res.error) throw new Error(res.error);
+      window.hubSakuga?.split?.(btn);
       d.close();
       await refreshOverview();
       const targetAg = String(fd.get('targetAgent') || sourceAg);
@@ -227,6 +314,7 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
     }
   };
   d.showModal();
+  window.hubSakuga?.feedback?.(d, 'branch');
 }
 
 function chatSendCursor(container) {
@@ -378,8 +466,129 @@ globalThis.ChatFeed = (() => {
     return !!host.querySelector('.msg-edit-box') ||
       (!!sel?.rangeCount && !sel.isCollapsed && sel.getRangeAt(0).intersectsNode(host));
   }
+  // Keep the real composer free for the next draft. Animate only the visible text.
+  function chatSendWave(input) {
+    const fx = window.hubVfx?.level();
+    const text = input.value;
+    if (!fx || fx === 'off' || window.hubMotion?.reduced() ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        !input.isConnected || !text.trim() || text.length > 6000 || !Intl.Segmenter || !input.animate) return;
+    const box = input.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const css = getComputedStyle(input);
+    const wave = document.createElement('div');
+    wave.className = 'chat-send-wave';
+    wave.setAttribute('aria-hidden','true');
+    wave.style.cssText = 'position:fixed;pointer-events:none;overflow:hidden;user-select:none;z-index:1000;box-sizing:border-box';
+    for (const key of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textAlign',
+      'direction','tabSize','padding','wordBreak','overflowWrap','whiteSpace','color']) wave.style[key] = css[key];
+    Object.assign(wave.style, {
+      left:box.left+input.clientLeft+'px', top:box.top+input.clientTop+'px',
+      width:input.clientWidth+'px', height:input.clientHeight+'px'
+    });
+    const node = document.createTextNode(text);
+    wave.append(node);
+    document.body.append(wave);
+    wave.scrollTop = input.scrollTop;
+    wave.scrollLeft = input.scrollLeft;
+    const range = document.createRange();
+    const glyphs = [];
+    for (const {segment,index} of new Intl.Segmenter().segment(text)) {
+      if (!segment.trim()) continue;
+      range.setStart(node,index);
+      range.setEnd(node,index+segment.length);
+      const r = range.getBoundingClientRect();
+      if (r.top >= box.bottom) break;
+      if (r.bottom <= box.top || !r.width) continue;
+      glyphs.push([segment,r]);
+      if (glyphs.length >= 360) break;
+    }
+    wave.replaceChildren();
+    if (!glyphs.length) return wave.remove();
+    input.classList.add('chat-waving');
+    wave.style.padding = '0';
+    wave.style.textIndent = '0';
+    const spray = fx === 'vivid' && window.hubSakuga?.enabled();
+    const strength = spray ? Math.min(1,glyphs.length / 48) : 1;
+    const lift = fx === 'subtle' ? 3 : 5 + strength*2;
+    const bounds = wave.getBoundingClientRect();
+    const height = Math.min(bounds.height, 58);
+    const width = Math.min(bounds.width * .85, height * 6);
+    const travel = bounds.width + width;
+    const duration = fx === 'subtle' ? 490 : 540 + 140*strength;
+    const surf = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    surf.setAttribute('viewBox','0 0 200 36');
+    surf.setAttribute('preserveAspectRatio','none');
+    surf.style.cssText = `position:absolute;bottom:0;left:0;width:${width}px;height:${height}px;fill:currentColor`;
+    surf.innerHTML = `
+      <path opacity=".23" d="M0 34 Q34 33 53 26 T92 23 Q112 27 130 13 Q155 -6 176 17 Q151 9 158 23 Q165 32 200 34Z"/>
+      <path d="M5 33 C48 33 55 14 83 21 S116 21 134 9 Q159 -6 178 18 C151 9 151 33 200 33 Q157 37 151 23 Q147 10 168 13 Q151 2 134 16 C113 33 101 28 82 24 S46 35 5 33Z"/>
+      <path d="M43 35 Q62 25 79 28 T119 29 Q103 35 79 30 T43 35 M107 35 Q130 30 144 17 Q135 32 107 35"/>
+      <g><circle cx="178" cy="8" r="2.3"/><circle cx="186" cy="15" r="1.6"/>
+      <circle cx="169" cy="3" r="1.3"/><circle cx="132" cy="5" r="1.6"/>
+      <path d="M166 23 Q180 17 187 25 Q176 21 166 23"/></g>`;
+    wave.append(surf);
+    surf.animate([
+      {transform:`translateX(-${width}px) scaleY(.4)`,opacity:0},
+      {opacity:fx === 'subtle' ? .5 : .94,offset:.16},
+      {transform:`translateX(${travel*.5-width}px) scaleY(1)`,offset:.5},
+      {opacity:fx === 'subtle' ? .45 : .85,offset:.78},
+      {transform:`translateX(${bounds.width}px) scaleY(.6)`,opacity:0}
+    ],{duration,fill:'both'});
+    if (spray) {
+      for (const fraction of [.28,.62]) {
+        const wake = document.createElement('i');
+        wake.style.cssText = 'position:absolute;bottom:2px;height:5px;border-bottom:2px solid currentColor;border-radius:50%;left:'+fraction*100+'%;width:13%';
+        wave.append(wake);
+        wake.animate([{scale:'.25 1',opacity:0},{opacity:.64,offset:.23},{scale:'1.5 .4',opacity:0}],
+          {delay:duration*(width*.3+bounds.width*fraction)/travel,duration:duration*.32,fill:'both'});
+      }
+      surf.querySelectorAll('circle').forEach((drop,i) => {
+        const dx = (i%2 ? 1 : -1)*(6 + 5*strength);
+        const rise = 3 + strength*4 + Math.random()*2;
+        drop.animate([
+          {translate:'0 6px',opacity:0},
+          {translate:`${dx*.45}px ${-rise}px`,opacity:1,offset:.42},
+          {translate:`${dx}px 12px`,opacity:0}
+        ],{duration:duration*.48,delay:duration*(.12+i*.08),fill:'both'});
+      });
+    }
+    surf.lastElementChild.animate([{transform:'translate(-6px,5px)'},{transform:'translate(5px,-2px)'}],
+      {duration:duration/4,iterations:4,direction:'alternate',easing:'ease-in-out'});
+    glyphs.forEach(([letter,r]) => {
+      const span = document.createElement('span');
+      span.textContent = letter;
+      span.style.cssText = `position:absolute;left:${r.left-bounds.left}px;top:${r.top-bounds.top}px;line-height:${r.height}px`;
+      wave.append(span);
+      span.animate([
+        {transform:'translate(0,0)',opacity:1},
+        {transform:`translate(4px,-${lift}px)`,opacity:.94,offset:.38},
+        {transform:`translate(13px,${lift*.4}px)`,opacity:.38,offset:.77},
+        {transform:'translate(21px,0)',opacity:0}
+      ],{duration:duration*.27,delay:duration*Math.min(.73,Math.max(0,(r.left-bounds.left+width*.14)/travel-.055)),fill:'both',easing:'ease-in-out'});
+    });
+    const end = performance.now()+duration+20;
+    function check() {
+      if (input.value || !input.isConnected || performance.now() >= end) {
+        input.classList.remove('chat-waving');
+        wave.remove();
+      }
+      else {
+        // A multiline composer can shrink as soon as its draft clears.
+        const now = input.getBoundingClientRect();
+        const inset = Math.max(0, bounds.height - input.clientHeight);
+        wave.style.left = now.left + input.clientLeft + 'px';
+        wave.style.top = now.top + input.clientTop - inset + 'px';
+        wave.style.clipPath = `inset(${inset}px 0 0)`;
+        surf.style.height = Math.min(height, input.clientHeight) + 'px';
+        requestAnimationFrame(check);
+      }
+    }
+    requestAnimationFrame(check);
+  }
   function clearSent(input, host) {
     // Chromium clears a document selection when the active textarea value changes.
+    try { chatSendWave(input); } catch { /* Effects must never block sending. */ }
     if (document.activeElement === input && host && locked(host)) input.blur();
     input.value = '';
   }
@@ -498,6 +707,9 @@ globalThis.ChatFeed.follow = function (scroll, input, buttonHost) {
     const row = replies && replies[Math.max(0, replies.length - unread)];
     unread = 0;
     if (row) {
+      // Measure the destination after its entrance transform settles.
+      row.getAnimations().find(a => ['hub-msg-ai-in','sakuga-message'].includes(a.animationName))?.finish();
+      window.hubSakuga?.chatInk?.(scroll,1);
       scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
       row.tabIndex = -1;
       row.focus({ preventScroll: true });
@@ -1096,7 +1308,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         toggle.textContent = paused ? '새 출력 보기 ↓' : '터미널 출력 숨기기';
       }
       if (!paused) {
-        if (pre.textContent !== lastPreviewText) pre.textContent = lastPreviewText;
+        if (pre.textContent !== lastPreviewText) {
+          pre.textContent = lastPreviewText;
+          window.hubSakuga?.reply?.(pre);
+        }
         pre.scrollTop = pre.scrollHeight;
       }
     };
@@ -1256,6 +1471,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
           const baseBody = target.lt ? { id: target.lt.id } : { pid: target.conPid };
           await sendTerminalAction(endpoint, { ...baseBody, expectedStartedAt: target.lt?.startedAt, keys: ['esc'] });
+          window.hubSakuga?.feedback?.(stopBtnEl,'stop');
           toast('작업 중단(Esc)을 요청했습니다');
           container._triggerPoll?.();
         } catch (er) {
@@ -1371,7 +1587,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
         const item = window.HUB_DIRECT_CLI?.listCalls(key).find(c => c.id === (directCopy || directApply || directQuote));
         if (!item?.reply) return;
-        if (directCopy) return window.copyText?.(item.reply);
+        if (directCopy) return window.copyText?.(item.reply, button);
         const promptText = window.HUB_DIRECT_CLI?.buildDirectApplyPrompt
           ? window.HUB_DIRECT_CLI.buildDirectApplyPrompt(item)
           : `[${providerName(item.agent || 'claude')} 의견]\n${item.reply.trim()}`;
@@ -1822,15 +2038,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           const cur = getPins();
           const next = cur.includes(pGi) ? cur.filter((x) => x !== pGi) : [...cur, pGi];
           savePins(next);
+          const pinned = getPins().includes(pGi);
+          pb.setAttribute('aria-pressed',String(pinned));
+          pb.title = pinned ? '핀 해제' : '메시지 핀 고정';
+          pb.setAttribute('aria-label',pb.title);
+          if (pinned !== cur.includes(pGi)) window.hubSakuga?.feedback?.(pb,pinned ? 'pin' : 'unpin');
           container._triggerPoll?.();
         };
       }
       for (const jb of msgsHost.querySelectorAll('[data-pin-jump]')) {
-        jb.onclick = () => {
-          const el = msgsHost.querySelector(`[data-gi="${jb.dataset.pinJump}"]`);
-          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          else toast('해당 메시지는 현재 페이지 범위에 없습니다.');
-        };
+        jb.onclick = () => container._jumpToIndex(Number(jb.dataset.pinJump));
       }
       const pinClear = $('[data-pin-clear]', msgsHost);
       if (pinClear) pinClear.onclick = () => { savePins([]); container._triggerPoll?.(); };
@@ -1905,6 +2122,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const reply = b + latestReply;
         if (reply !== previousResultReply) shownResultFeedback.clear();
         const latest = $(`.msg.assistant[data-mi="${latestReply}"]`, msgsHost);
+        if (previousResultReply !== null && reply > previousResultReply && stickyBottom)
+          window.hubSakuga?.reply?.(latest?.querySelector('.msg-bubble'),true,ag);
         const feedback = latest?.querySelectorAll('.chat-work-verdict, .chat-work-tested > strong, .chat-work-failure > strong, .chat-work-observations > .badge') || [];
         for (const badge of feedback) {
           const key = badge.textContent.trim();
@@ -1983,6 +2202,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
               author: m.role === 'user' ? '사용자' : (who || 'Assistant'),
               text: selected || String(m.text || ''),
             });
+            window.hubSakuga?.feedback?.(compHost?.querySelector('[data-chat-quote]'), 'quote');
           }
       };
       msgsHost.onclick = (e) => {
@@ -2035,6 +2255,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           </div>`;
           const ta = $('textarea', msgEl);
           ta.focus();
+          window.hubSakuga?.feedback?.(ta, 'edit');
           ta.setSelectionRange(ta.value.length, ta.value.length);
           ta.addEventListener('keydown', (ke) => {
             if (ke.isComposing || ke.keyCode === 229) return;
@@ -2056,6 +2277,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
                 finishEdit();
                 await refreshOverview();
                 await tick(true);
+                window.hubSakuga?.rewrite?.(msgsHost.querySelector(`.msg[data-mi="${k}"] .msg-bubble`));
                 toast('대화 내용을 수정했습니다');
                 return;
               }
@@ -2096,15 +2318,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const first = !box.dataset.painted;
       box.dataset.painted = '1';
       const jumpTarget = pendingJumpGi != null ? msgsHost.querySelector(`[data-gi="${pendingJumpGi}"]`) : null;
-      const t = first && jump && $('.msg.target', msgsHost);
+      const t = jump && $('.msg.target', msgsHost);
       if (jumpTarget) {
         pendingJumpGi = null;
-        jumpTarget.scrollIntoView({ behavior: 'instant', block: 'start' });
-        jumpTarget.classList.remove('msg-jump-flash');
-        void jumpTarget.offsetWidth;
-        jumpTarget.classList.add('msg-jump-flash');
-        setTimeout(() => jumpTarget.classList.remove('msg-jump-flash'), 1400);
-      } else if (t) t.scrollIntoView({ block: 'center' });
+        focusMsg(jumpTarget, true);
+      } else if (t && !box.dataset.jumpShown) {
+        box.dataset.jumpShown = '1';
+        focusMsg(t, true);
+      }
       else if (atBottom) {
         stickyBottom = true;
         snapToBottom();
@@ -2282,18 +2503,44 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     box.style.minHeight = '';
     if (deferredRender && stickyBottom && !editing()) void tick(true);
   };
+  let jumpSeq = 0;
+  function focusMsg(el, loaded = false) {
+    const seq = jumpSeq;
+    const delta = () => el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    const instant = loaded || window.hubMotion.reduced() || Math.abs(delta()) > container.clientHeight * 2;
+    stickyBottom = false;
+    window.hubSakuga?.chatInk?.(container, loaded || delta() < 0 ? -1 : 1);
+    container.scrollBy({ top: delta(), behavior: instant ? 'instant' : 'smooth' });
+    const cancel = new AbortController();
+    for (const event of ['wheel','touchstart','pointerdown','keydown'])
+      container.addEventListener(event, () => cancel.abort(), { signal: cancel.signal, passive: true });
+    const end = performance.now() + (instant ? 260 : 750);
+    let frames = 0;
+    function settle() {
+      if (cancel.signal.aborted || seq !== jumpSeq || gen !== viewGen || !el.isConnected) return cancel.abort();
+      const diff = delta();
+      // Rows using content-visibility replace estimated heights after scrolling.
+      if (instant && Math.abs(diff) > 1 && !stickyBottom) container.scrollTop += diff;
+      if (++frames < 5 || (!instant && Math.abs(diff) > 2 && performance.now() < end))
+        return requestAnimationFrame(settle);
+      cancel.abort();
+      if (Math.abs(delta()) > container.clientHeight) return;
+      msgsHost.querySelector('.msg-jump-flash')?.classList.remove('msg-jump-flash');
+      el.classList.add('msg-jump-flash');
+      window.hubSakuga?.arrive?.(el, container);
+      setTimeout(() => { if (seq === jumpSeq) el.classList.remove('msg-jump-flash'); }, 1400);
+    }
+    requestAnimationFrame(settle);
+    return true;
+  }
   container._jumpToIndex = async (targetGi, totalHint = 0) => {
     const gi = Number(targetGi);
-    if (!Number.isFinite(gi) || gi < 0) return false;
-    const focusMsg = (el) => {
-      if (!el) return false;
-      el.scrollIntoView({ behavior: window.hubMotion.reduced() ? 'instant' : 'smooth', block: 'start' });
-      el.classList.remove('msg-jump-flash');
-      void el.offsetWidth;
-      el.classList.add('msg-jump-flash');
-      setTimeout(() => el.classList.remove('msg-jump-flash'), 1400);
-      return true;
-    };
+    if (!Number.isSafeInteger(gi) || gi < 0 || !container.isConnected || gen !== viewGen) return false;
+    // Stop resize and live-output callbacks from undoing an explicit jump.
+    stickyBottom = false;
+    const seq = ++jumpSeq;
+    msgsHost.querySelector('.msg-jump-flash')?.classList.remove('msg-jump-flash');
+    pendingJumpGi = null;
     const existing = msgsHost.querySelector(`[data-gi="${gi}"]`);
     if (existing) return focusMsg(existing);
     const totalEst = Math.max(totalHint || 0, container._chatMsgTotal || 0);
@@ -2303,6 +2550,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       msgLimit = Math.max(msgLimit, Math.min(2000, needed));
       lastSig = '';
       await tick(true);
+      if (gen !== viewGen || seq !== jumpSeq || !container.isConnected) return false;
       if (pendingJumpGi === null) return true;
       const loaded = msgsHost.querySelector(`[data-gi="${gi}"]`);
       pendingJumpGi = null;
@@ -2334,8 +2582,8 @@ function codexBrowserCompletionHTML(text) {
 
 // Tiny markdown renderer (escapes everything first; preserves inline code spans; supports Mermaid, tables, lists, and file:// artifact chips).
 const mdCache = new Map();
-function md(src) {
-  const key = typeof src === 'string' && src.length < 32000 ? src : null;
+function md(src, linkFiles = false) {
+  const key = linkFiles !== true && typeof src === 'string' && src.length < 32000 ? src : null;
   if (key !== null && mdCache.has(key)) return mdCache.get(key);
   const lines = String(src || '').replace(/\r/g, '').split('\n');
   const inline = (t) => {
@@ -2389,7 +2637,7 @@ function md(src) {
       .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
       .replace(/~~([^~]+)~~/g, '<s>$1</s>')
       .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
-    return (/(?:[a-z]:[\\/]|\/[a-z]\/)[^\n]*\.md\b/i.test(withMdLinks) ? linkPaths(withMdLinks) : withMdLinks)
+    return (linkFiles === true || /(?:[a-z]:[\\/]|\/[a-z]\/)[^\n]*\.md\b/i.test(withMdLinks) ? linkPaths(withMdLinks) : withMdLinks)
       .replace(/\u0000L(\d+)\u0000/g, (_, idx) => linkTokens[Number(idx)] || '')
       .replace(/\u0000C(\d+)\u0000/g, (_, idx) => spans[Number(idx)] || '');
   };
@@ -2416,8 +2664,9 @@ function md(src) {
       } else {
         const canPv = ['html', 'htm', 'svg', 'markdown', 'md'].includes(langL);
         const pvBtn = canPv ? `<button type="button" data-preview-code="${esc(langL)}">${window.UI_ICO.play} 미리보기</button>` : '';
+        const fold = rawCode.split('\n').length >= 10 ? '<button type="button" data-fold-code aria-expanded="true">접기</button>' : '';
         const patch = ['diff','patch'].includes(langL) ? diffMarkup(rawCode) : null;
-        out.push(`<div class="codeblk"><div class="codeblk-hd"><span>${patch?.counts || esc(langL || langRaw || 'code')}</span><span class="row" style="gap:4px">${pvBtn}<button type="button" data-copy-code="1" aria-label="코드 복사" title="코드 복사">${ICO.copy} 복사</button></span></div><pre class="mdpre">${patch?.html ?? esc(rawCode)}</pre></div>`);
+        out.push(`<div class="codeblk"><div class="codeblk-hd"><span>${patch?.counts || esc(langL || langRaw || 'code')}</span><span class="row" style="gap:4px">${fold}${pvBtn}<button type="button" data-copy-code="1" aria-label="코드 복사" title="코드 복사">${ICO.copy} 복사</button></span></div><pre class="mdpre">${patch?.html ?? esc(rawCode)}</pre></div>`);
       }
       if (i < lines.length && /^\s*```\s*$/.test(lines[i])) i++;
       continue;

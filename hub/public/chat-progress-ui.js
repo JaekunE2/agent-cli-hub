@@ -71,8 +71,10 @@ window.ChatProgress = (() => {
     setUsable(false);
     const scroll=$('.chat-scroll',shell);
     const content=scroll || $('#termwrap',shell);
-    content.before(host);
-    const view=window.createProgressView(host);
+    // Files and code views keep the session switch without a chat progress panel.
+    const anchor=content ? host : toggle;
+    content?.before(host);
+    const view=content ? window.createProgressView(host) : null;
     const reviews=document.createElement('div');
     reviews.className='ums smart-reviews';
     reviews.hidden=true;
@@ -115,31 +117,31 @@ window.ChatProgress = (() => {
       host.classList.toggle('tight',available<285);
     };
     const size=new ResizeObserver(adjust);
-    for (const el of [shell,...shell.children]) if(el!==content && el!==host) size.observe(el);
+    if (view) for (const el of [shell,...shell.children]) if(el!==content && el!==host) size.observe(el);
     let hint;
     const paint=()=>{
       setUsable(!!data.available);
       toggle.setAttribute('aria-checked',String(data.enabled));
       window.hubSakuga?.toggle(toggle);
       toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
-      if (data.enabled) adjust();
+      if (view && data.enabled) adjust();
       const stick=scroll && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);
-      view.paint(data,offline);
+      view?.paint(data,offline);
       hint?.(data,offline);
       if (stick) scroll.scrollTop=scroll.scrollHeight;
     };
     async function refresh(event) {
-      if (!host.isConnected || target.draft || !matches(target,data.key,event)) return;
+      if (!anchor.isConnected || target.draft || !matches(target,data.key,event)) return;
       if (saving) { refreshPending=true; return; }
       const at=++seq;
       try {
         const next=await read(target,lifetime.signal);
-        if (at!==seq || !host.isConnected || next.available===undefined) return;
+        if (at!==seq || !anchor.isConnected || next.available===undefined) return;
         if (!offline && next.key===data.key && data.updatedAt===next.updatedAt) return;
         data=next;
         offline=false;
       } catch {
-        if (at!==seq || !host.isConnected) return;
+        if (at!==seq || !anchor.isConnected) return;
         offline=true;
       }
       paint();
@@ -180,15 +182,15 @@ window.ChatProgress = (() => {
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('pageshow',resume);
     const clock=setInterval(()=>{
-      if (!host.isConnected) return clearInterval(clock);
+      if (!anchor.isConnected) return clearInterval(clock);
       if (document.hidden) return;
       if (offline && !data.enabled && ++ticks%5===0) void refresh();
       if (!data.enabled) return;
-      view.tick();
+      view?.tick();
       if (++ticks%5===0 && (offline || !state.chatEventsOnline?.() || ticks%30===0)) void refresh();
     },1000);
     active={refresh,place,showReviews,attach(other,listener){
-      if (target.draft || !host.isConnected) return false;
+      if (target.draft || !anchor.isConnected) return false;
       if (other.termId) {
         if (String(target.termId)!==other.termId || target.startedAt!==other.startedAt) return false;
         if (other.sessionId && target.sessionId && other.sessionId!==target.sessionId) return false;

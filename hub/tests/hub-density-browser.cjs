@@ -42,7 +42,58 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     });
     assert.equal(dots,20);
     assert.equal(reads,1);
+    await checkQuestionJumps(browser,f,errors);
     assert.deepEqual(errors,[]);
     console.log('PASS 42 cards, saved expansion, 464 questions, 22 updates with one read');
   }finally{await browser.close();await f.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+async function checkQuestionJumps(browser,f,errors) {
+   const p = await browser.newPage();
+   p.setDefaultTimeout(6000);
+   p.on('pageerror',e=>errors.push(e.message));
+   await p.addInitScript(()=>localStorage.setItem('ach-style','sakuga'));
+   await p.goto(f.url+'/#home');
+   await p.waitForFunction(()=>window.hubSakuga?.enabled() && booted && state.terms.length);
+   await p.locator('#side [data-key="calendar"]').click();
+   await p.waitForFunction(()=>document.querySelector('#side .sel[data-key="calendar"]')?.getAnimations().some(a=>a.id==='sk-selected'));
+   const messages = Array.from({length:928},(_,i)=>({role:i%2?'assistant':'user',text:'Msg '+i}));
+   await p.route('**/api/transcript**',r=>{
+     const u = new URL(r.request().url());
+     const base = Math.max(0,928-Number(u.searchParams.get('limit')||928));
+     return r.fulfill({json:u.pathname.endsWith('/questions')
+       ? {ok:true,total:928,questions:messages.flatMap((m,gi)=>gi%2?[]:[{gi,text:m.text}])}
+       : {base,total:928,size:928,messages:messages.slice(base)}});
+   });
+   await p.evaluate(()=>{
+     const t = state.terms[0];
+     t.sessionId = 'aaaaaaaa-bbbb-cccc-dddd-000000000001';
+     select({kind:'term',id:t.id},'chat');
+     const animate = Element.prototype.animate;
+     window.arrivals = [];
+     window.ink = [];
+     Element.prototype.animate = function(k,o){
+       if(this.matches('.sk-ink-scroll,.sk-ink-hit') && this.closest('.chat-shell') &&
+          this.querySelector('svg path') && this.offsetHeight && getComputedStyle(this).pointerEvents==='none')
+         ink.push(this.className);
+       if(o.id==='sk-arrive') arrivals.push(Number(this.closest('.msg').dataset.gi));
+       return animate.call(this,k,o);
+     };
+   });
+   await p.waitForSelector('.chat-q-dot',{state:'attached'});
+   for(const n of [4,0,17]){
+     await p.locator('.chat-q-rail').evaluate(e=>e.classList.add('visible'));
+     const d = p.locator('.chat-q-dot').nth(n);
+     const gi = 2*Number(await d.getAttribute('data-q-idx'));
+     const r = await d.boundingBox();
+     await p.mouse.click(r.x+r.width/2,r.y+r.height/2);
+     await p.waitForFunction(i=>arrivals.at(-1)===i,gi);
+     assert.deepEqual(await p.evaluate(()=>ink.splice(0)),['sk-ink-scroll','sk-ink-hit']);
+     await p.locator('.sk-ink-scroll,.sk-ink-hit').first().waitFor({state:'detached'});
+     const offset = await p.evaluate(i=>{
+       const el = document.querySelector('.msg[data-gi="'+i+'"]');
+       return el.getBoundingClientRect().top-el.closest('.chat-shell').getBoundingClientRect().top;
+     },gi);
+     assert.ok(Math.abs(offset)<3);
+   }
+}

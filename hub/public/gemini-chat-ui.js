@@ -86,10 +86,10 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     const finish = follow('gemini:' + session, chat.messages.filter(m => m.role === 'assistant').length);
     const turns = draft ? [...chat.messages, draft] : chat.messages;
     const rows = turns.slice(firstRow).map((message, index) => `<div data-feed-row="${firstRow + index}"${message.role === 'assistant' ? ' data-feed-reply' : ''} class="msg ${message.origin ? 'assistant' : message.role}${message === draft ? ' msg-pending' : ''}">
-      <div class="msg-bubble"><div class="msg-body">${message.origin ? '<strong>' + (message.origin === 'dot' ? 'Dot 작업' : '스케줄 작업') + '</strong>' : ''}${md(message.text)}
+      <div class="msg-bubble"><div class="msg-body">${message.origin ? '<strong>' + (message.origin === 'dot' ? 'Dot 작업' : '스케줄 작업') + '</strong>' : ''}${md(message.text, message.role === 'user')}
         ${(message.attachments || []).map(item => {
           const url = esc(geminiImageUrl(item.path, chat.id));
-          return `<a class="gemini-chat-image" href="${url}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${url}" alt="${esc(item.name)}"></a>`;
+          return `<a class="gemini-chat-image artlink" data-apath="${esc(item.path)}" href="${url}" target="_blank" rel="noopener noreferrer"><img loading="lazy" src="${url}" alt="${esc(item.name)}"></a>`;
         }).join('')}
       </div></div></div>`);
     if (firstRow) rows.unshift('<button type="button" class="ghost btn-sm" data-gemini-older>이전 메시지 더 보기</button>');

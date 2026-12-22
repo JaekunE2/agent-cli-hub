@@ -477,6 +477,11 @@ class SearchIndex {
       const stream = fs.createReadStream(file, { start: doc.offset, end: end - 1 });
       let rest = Buffer.alloc(0), consumed = doc.offset;
       const smart = progressTranscript(doc,this.onChatProgress);
+      const remember=answer=>{
+        if(this.onProjectResult&&answer?.text)
+          this.onProjectResult(doc,answer)
+            .catch(()=>console.warn('[project-memory] save failed'));
+      };
       const pushMsg = (msg) => {
         if (msg.role === 'user') {
           doc.msgs.push({ ...msg, ...userRecord(expandChatPrompt(String(msg.text || ''))) });
@@ -515,6 +520,7 @@ class SearchIndex {
         }
         if (e.type === 'event_msg' && p.type === 'task_complete' && p.turn_id && p.turn_id === doc._codexTurn && doc._codexAnswer != null) {
           doc.msgs[doc._codexAnswer].codexTurnId = p.turn_id;
+          remember(doc.msgs[doc._codexAnswer]);
           const result = finishWork(doc._work, consumed);
           if (result) doc.msgs[doc._codexAnswer].workResult = result;
           doc._codexAnswer = null;
@@ -595,6 +601,7 @@ class SearchIndex {
             doc.msgs[doc._agyWorkAnswer].workResult = result;
           }
           doc._work = null;
+          remember(doc.msgs[doc._agyWorkAnswer]||{text:doc._agyWorkReason});
           doc._agyWorkReason = '';
           doc._agyWorkAnswer = null;
         }
@@ -695,7 +702,10 @@ class SearchIndex {
         if (e.type === 'user' && !e.isCompactSummary) doc._work = workState();
         pushMsg({ role: e.type, text, ts: e.timestamp });
         if (e.type === 'assistant' && e.message?.stop_reason === 'end_turn' && !e.isApiErrorMessage) {
-          if(!e.error && !e.apiErrorStatus && text.trim())doc.completedReply=String(consumed);
+          if(!e.error && !e.apiErrorStatus && text.trim()){
+            doc.completedReply=String(consumed);
+            remember(doc.msgs.at(-1));
+          }
           const result = finishWork(doc._work, consumed);
           if (result) doc.msgs.at(-1).workResult = result;
           doc._work = null;

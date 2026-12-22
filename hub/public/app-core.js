@@ -507,6 +507,9 @@ window.hubLocalProxyUrl = function hubLocalProxyUrl(rawUrl) {
   const rawRest = m[2] || '/';
   const rest = rawRest.startsWith('/') ? rawRest : `/${rawRest}`;
   const basePrefix = hubRelayPrefix;
+  if (basePrefix && (port === 17841 || [17836,17837,17838,17842,17843].includes(port))) {
+    return location.origin + hubWebAppBase('hud-studio') + (port === 17841 ? '/rig' : '') + rest;
+  }
   if (port === 7777) return `${location.origin}${basePrefix}${rest}`;
   const proxyTok = (window.HUB_RELAY || basePrefix)
     ? 'relay-session'
@@ -609,6 +612,8 @@ function fireTermDoneNotice(t, nextState) {
   state.justDoneTerms.add(id);
 
   if (viewing) {
+    if (nextState !== 'exited' && t?.lastInputAt && t.turnEndedAt - t.lastInputAt >= 60000)
+      window.hubSakuga?.feedback?.($('#bar [data-session-tokens]') || $('#bar .badge'),'milestone');
     const wrap = $('#termwrap');
     if (wrap) {
       wrap.classList.remove('term-done-flash');
@@ -1184,9 +1189,10 @@ function termStatusMeta(t, now = Date.now()) {
   if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
   if (t.startupHandling || t.startupBlock === 'hooks-running') return { state: 'busy', dormant: false, label: terminalStartupLabel(t), shortLabel: '준비 중', badgeClass: 'warn', dot: 'busy', title: terminalStartupLabel(t) };
-  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput || t.responseKind === 'selection';
+  const prompt = t.responseKind === 'approval' ? '승인 필요' : t.responseKind === 'selection' ? '선택 필요' : '';
+  const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput || !!prompt;
   if (st === 'busy' && !needsWait) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
-  if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: '입력 대기', shortLabel: '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
+  if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: prompt || '입력 대기', shortLabel: prompt || '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
   const outcome = interruptedTerm(t);
   if (outcome) {
     const failed = outcome === 'failed';

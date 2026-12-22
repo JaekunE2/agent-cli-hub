@@ -572,13 +572,22 @@
 
     const togglePanel = (id, forceState = null) => {
       if (!paneEls.has(id)) return false;
+      const wasOpen = openSet.has(id);
+      const previous = focused || [...openSet][0];
+      const show = () => {
+        panelsMeta[id]?.onShow?.();
+        if (!wasOpen && hostEl.id === 'view') {
+          const dir = order.indexOf(id) < order.indexOf(previous) ? -1 : 1;
+          window.hubMotion?.enterView?.(bodyEls.get(id), dir, true);
+        }
+      };
       if (isCompactMobile()) {
         if (forceState === false) return false;
         if (openSet.size === 1 && openSet.has(id)) return true;
         openSet.clear();
         openSet.add(id);
         rebuildLayout();
-        panelsMeta[id]?.onShow?.();
+        show();
         return true;
       }
       const next = forceState === null ? !openSet.has(id) : !!forceState;
@@ -589,7 +598,7 @@
       if (next) openSet.add(id);
       else openSet.delete(id);
       rebuildLayout();
-      if (next) panelsMeta[id]?.onShow?.();
+      if (next) show();
       return true;
     };
 

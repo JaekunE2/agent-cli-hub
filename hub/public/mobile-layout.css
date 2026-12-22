@@ -34,7 +34,8 @@
   .chat-reply-in button.primary:disabled { opacity: .55; }
   .chat, .drw-body, .side { overscroll-behavior-y: contain; }
   .side { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); max-height: var(--mobile-vh, 100dvh); box-sizing: border-box; }
-  #side { gap: 12px; padding: 8px 10px 14px; }
+  #side { gap: var(--sp-2); padding: 8px 10px 14px; }
+  .side .ssec-hd { padding-block: 0; }
   .side .snav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
   .side .snav-search-row,
   .side .snav-apps-row,
@@ -45,7 +46,7 @@
   .side .snav-sub-grip { display: none; }
   .side button.snav-item { min-height: 36px; height: 36px; padding: 0 9px; gap: 6px; font-size: 12.5px; }
   .side .snav-kbd { display: none; }
-  .side .srow { min-height: 40px; padding: 5px 9px; }
+  .side .srow { min-height: 40px; padding: 2px 9px; }
   .side .srow-open { min-height: 36px; display: flex; align-items: center; }
   .side .srow-star, .side .ssec-fold, .side .ssec-btn, .side-hd button { min-width: 38px; min-height: 38px; }
   .side .snav-search-row button { min-height: 38px; }

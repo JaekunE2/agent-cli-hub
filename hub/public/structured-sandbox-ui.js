@@ -265,12 +265,14 @@ function mountSandboxSetup(dialog, info) {
     const command = $('textarea', setup);
     try {
       if (!navigator.clipboard) throw new Error();
-      await navigator.clipboard.writeText(command.value);
+      await window.writeHubClipboard(command.value, $('[data-sandbox-copy]', setup));
       toast('설치 명령을 복사했습니다.');
     } catch {
       command.focus();
       command.select();
-      toast(document.execCommand('copy') ? '설치 명령을 복사했습니다.' : '선택된 명령을 직접 복사하세요.');
+      const ok = document.execCommand('copy');
+      if (ok) window.hubSakuga?.copied?.(window.hubSakuga.copyPoint($('[data-sandbox-copy]', setup)));
+      toast(ok ? '설치 명령을 복사했습니다.' : '선택된 명령을 직접 복사하세요.');
     }
   };
 }

@@ -143,6 +143,21 @@
     #dotDetails summary { cursor:pointer; padding:5px 0; font-weight:600 }
     #curDotTitle { margin:0; font:inherit; font-weight:bold; overflow-wrap:anywhere }
     .dot-card.active { font-weight:700; color:var(--text) }
+    :root:is([data-nav-effect=ink],[data-nav-effect=full]) .dot-card.active {
+      position: relative;
+      isolation: isolate;
+      background: transparent;
+      border-color: transparent;
+      border-radius: 0;
+    }
+    :root:is([data-nav-effect=ink],[data-nav-effect=full]) .dot-card.active::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: linear-gradient(178deg, var(--surface-2) 88%, var(--accent) 88%);
+      clip-path: polygon(0 6%,100% 2%,94% 94%,3% 100%);
+    }
     @media(max-width:660px){
       .topbar > .row { width:100%; min-width:0; flex-basis:100% !important }
       .topbar > .row:last-child { justify-content:flex-end }

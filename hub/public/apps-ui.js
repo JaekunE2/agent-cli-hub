@@ -529,7 +529,7 @@
       btnCopyPath?.addEventListener('click', () => {
         if (!activeJob?.outputPath) return;
         if (typeof copyText === 'function') copyText(activeJob.outputPath);
-        else navigator.clipboard?.writeText(activeJob.outputPath).then(() => toast('경로를 복사했습니다')).catch(() => {});
+        else window.writeHubClipboard(activeJob.outputPath).then(() => toast('경로를 복사했습니다')).catch(() => {});
       });
 
       btnStart.addEventListener('click', async () => {
@@ -787,7 +787,7 @@
   function proxiedAppUrl(app) {
     const rawUrl = app.viewUrl || app.entryUrl || '';
     const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
-    return isLocalUrl && (state.webApps || hubRelayPrefix) ? hubWebAppBase(app.id) + '/' : '';
+    return isLocalUrl && (state.webApps || hubRelayPrefix || app.id === 'signal-hud') ? hubWebAppBase(app.id) + '/' : '';
   }
 
   window.hubAppFrameUrl = (app) => {
@@ -829,10 +829,45 @@
     }
   }
 
+  async function checkRelayFrame(frame, src) {
+    if (frame.contentDocument || !frame.isConnected || frame.previousElementSibling) return;
+    const note = document.createElement('div');
+    note.className = 'empty';
+    note.setAttribute('role', 'alert');
+    const outer = location.ancestorOrigins?.[0];
+    let message = '앱 화면을 열지 못했습니다.';
+    try {
+      const res = await fetch(src, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000) });
+      const policy = res.headers.get('content-security-policy') || '';
+      const allowed = policy.match(/(?:^|;)\s*frame-ancestors\s+([^;]+)/i)?.[1].trim().split(/\s+/);
+      if (res.status === 401) message = '이 창에 CHBook 인증이 전달되지 않았습니다. 기존에 등록한 Hub 바로가기를 열어 주세요.';
+      else if (!res.ok) message = 'Signal HUD가 응답하지 않습니다. HTTP ' + res.status;
+      else if (outer && outer !== location.origin && allowed && !allowed.includes(outer) && /^https:\/\/[a-z0-9.-]+\.ts\.net(:\d+)?$/i.test(outer)) {
+        message = 'Hub 바로가기 주소가 앱의 허용 목록과 다릅니다. 기기를 다시 등록할 필요는 없습니다. 현재 주소 ' + outer;
+      }
+    } catch {}
+    if (!frame.isConnected || frame.contentDocument || frame.previousElementSibling) return;
+    const retry = document.createElement('button');
+    retry.className = 'btn-sm';
+    retry.textContent = '다시 열기';
+    retry.onclick = () => { note.remove(); frame.src = src; };
+    note.append(message, ' ', retry);
+    frame.before(note);
+  }
+
   async function renderViewTab(app, box) {
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       const src = hubAppFrameUrl(app);
-      box.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      const holder = app.id === 'signal-hud' ? document.createElement('div') : box;
+      holder.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      if (app.id === 'signal-hud') {
+        box.replaceChildren(holder);
+        mountHudControls(holder);
+      }
+      if (app.id === 'signal-hud' && hubRelayPrefix && src === hubWebAppBase(app.id) + '/') {
+        const frame = box.querySelector('iframe');
+        frame.addEventListener('load', () => checkRelayFrame(frame, src));
+      }
       return;
     }
     const files = await loadAppTab(app, box, 'files');
@@ -1031,7 +1066,10 @@
   }
 
   function renderAppCards(apps, body) {
-    window.HubSidebarApps?.setInstalledApps?.(apps);
+    const converter = window.hubConvert?.app;
+    const installed = converter ? apps.filter(a => a !== converter) : apps;
+    window.HubSidebarApps?.setInstalledApps?.(installed);
+    apps = converter ? [...installed, converter] : installed;
     if (!apps.length) return renderAppBody(null);
     body.innerHTML = `<div class="apps-grid">${apps.map((app, index) => {
       const pinKey = window.HubSidebarApps ? window.HubSidebarApps.keyForApp(app) : `apps:${app.id}`;
@@ -1064,7 +1102,7 @@
         if (pinKey && !pinKey.startsWith('apps:') && window.HubPlugins?.views?.[pinKey]) {
           select({ kind: pinKey });
         } else {
-          viewApps(app.id);
+          select({ kind: 'apps', id: app.id });
         }
       };
     });
@@ -1396,7 +1434,7 @@
     const body = $('#appsBody');
     $('#btnNewApp')?.addEventListener('click',() => showAppFormModal());
     $('#btnAppStore').onclick = () => (window.viewAppStore ? window.viewAppStore() : showAppStore());
-    $('#btnAppList')?.addEventListener('click', () => viewApps());
+    $('#btnAppList')?.addEventListener('click', () => select({ kind: 'apps' }));
 
 
     try { await fetchApps(); }

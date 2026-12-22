@@ -42,19 +42,56 @@
 .smart-value { color:var(--text); margin-right:auto; font-weight:650; }
 .smart-meter { height:2px; border-radius:var(--radius-full); overflow:hidden; background:var(--line); }
 .chat-progress-host .smart-meter {
-  height:4px;
-  background:color-mix(in srgb,var(--ink) 18%,var(--panel));
+  height:6px;
+  background:color-mix(in srgb,var(--ink) 23%,var(--panel));
 }
 .chat-progress-host .smart-meter[aria-valuenow] {
-  mask:radial-gradient(circle,black 1.5px,transparent 2px) left center / 6px 4px;
+  mask:radial-gradient(circle,black 2.25px,transparent 2.9px) left center / 8px 6px;
 }
 .smart-meter i { display:block; height:100%; background:var(--ink); }
-.smart-meter:not([aria-valuenow]) i {
-  opacity:.45; background:repeating-linear-gradient(110deg,currentColor 0 3px, transparent 3px 7px);
+.chat-progress-host .smart-meter:not([aria-valuenow]) i {
+  opacity:.72; background:repeating-linear-gradient(110deg,var(--ink) 0 4px, transparent 4px 8px);
 }
 .smart-count, .chat-progress-host > button time { color:var(--muted); font-size:11px; font-weight:400; }
-.chat-progress-host[data-status=running] .smart-value { color:var(--ink); }
-.chat-progress-host:is([data-status=approval],[data-status=waiting],[data-status=failed],[data-status=unverified]) strong { color:var(--ink); }
+.chat-progress-host[data-status=running] .smart-value:not(:empty) {
+  flex:none; color:var(--on-accent); background:var(--accent-fill);
+  padding-inline:var(--sp-2); border-radius:var(--radius-xs);
+  font-size:12px; font-weight:750; line-height:1.75;
+}
+@keyframes smart-shimmer {
+  from { transform:translateX(-100%); }
+  76%, to { transform:translateX(400%); }
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-motion=standard]:is([data-vfx=vivid],[data-vfx=subtle]) {
+    & .chat-progress-host[data-status=running] .smart-meter i {
+      position:relative; overflow:hidden;
+      &::after {
+        content:""; position:absolute; inset:0 auto 0 0; width:26%;
+        background:linear-gradient(105deg, transparent, var(--panel) 50%, transparent);
+        opacity:.86; animation:smart-shimmer 2.2s ease-in-out infinite;
+      }
+    }
+    &[data-vfx=subtle] .chat-progress-host .smart-meter i::after {
+      opacity:.52; animation-duration:3.2s;
+    }
+  }
+}
+.chat-progress-host:is([data-status=approval],[data-status=waiting],[data-status=failed],[data-status=unverified]) {
+  box-shadow:inset 3px 0 var(--ink);
+  background:color-mix(in srgb,var(--ink) 6%,var(--panel));
+  & strong {
+    flex:none; background:var(--text);
+    color:var(--bg); font-weight:750; padding-inline:var(--sp-2);
+    border-radius:var(--radius-xs); line-height:1.7;
+  }
+  & strong::before { content:"!"; font-weight:900; font-style:italic; margin-inline-end:var(--sp-1); }
+  & > button { container-type:inline-size; }
+  @container (max-width:330px) {
+    & .smart-count { display:none; }
+  }
+  & > button[aria-expanded=true] strong { color:var(--bg); }
+}
 .smart-note { margin-block:var(--sp-1) var(--sp-2); overflow:hidden; line-height:1.5; overflow-wrap:anywhere; }
 .chat-progress-host[data-status=done] > [aria-expanded=false] ~ .smart-note,
 .chat-progress-host:not([data-status=unverified]) > [aria-expanded=true] ~ .smart-note { display:none; }

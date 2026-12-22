@@ -461,6 +461,7 @@ async function sendTerminalAction(endpoint, body) {
 async function copyText(text, button) {
   if (!text) return toast('복사할 내용이 없습니다');
   try {
+    const origin = window.hubSakuga?.copyPoint?.(button);
     let copied = false;
     if (window.isSecureContext && navigator.clipboard?.writeText) {
       try { await navigator.clipboard.writeText(text); copied = true; } catch {}
@@ -483,6 +484,7 @@ async function copyText(text, button) {
       clearTimeout(button._copyTimer);
       button._copyTimer = setTimeout(() => button.classList.remove('copy-success'), 1400);
     }
+    window.hubSakuga?.copied?.(origin);
     toast(`복사됨 (${text.length.toLocaleString()}자)`);
   } catch (e) { toast('복사 실패: ' + e.message); }
 }

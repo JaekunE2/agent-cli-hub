@@ -88,6 +88,7 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
       if (typeof patch.style === 'string' && ['default', 'sakuga'].includes(patch.style)) {
         cur.style = patch.style;
       }
+      if (['plain', 'ink', 'full'].includes(patch.navEffect)) cur.navEffect = patch.navEffect;
       if (typeof patch.vfx === 'string' && ['vivid', 'subtle', 'off'].includes(patch.vfx)) {
         cur.vfx = patch.vfx;
       }

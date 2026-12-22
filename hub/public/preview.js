@@ -66,10 +66,13 @@
       else if (act === 'out') applyZoom(currentRatio() / 1.25);
     });
 
-    img.addEventListener('click', () => {
+    img.addEventListener('click', (event) => {
       if (dragged) { dragged = false; return; }
       if (stage.closest('.pv-body')?.querySelector('.review-stage')) return;
-      if (scale == null) applyZoom(Math.max(1.5, currentRatio() * 1.5));
+      if (scale == null) {
+        applyZoom(Math.max(1.5, currentRatio() * 1.5));
+        window.hubSakuga?.imageZoom?.(img,event);
+      }
       else applyZoom(null);
     });
 
@@ -298,7 +301,7 @@
       const pv = `${url}&preview=pdf`;
       const r = await fetch(pv, { method: 'HEAD' }).catch(() => null);
       if (!current()) return;
-      if (!r || !r.ok) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">미리보기를 만들지 못했습니다 — 새 탭이나 다운로드로 여세요.</div>'; return; }
+      if (!r || !r.ok) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">미리보기를 만들지 못했습니다. 파일 메뉴에서 원본을 확인하세요.</div>'; return; }
       bodyEl.innerHTML = `<div class="pv-pdf-surface"><iframe class="pv-frame" title="${esc(it.name || base(it.path))}" src="${pv}"></iframe><button type="button" class="btn-sm pv-pdf-menu-btn" data-pv-pdf-menu aria-haspopup="menu" title="미리보기 옵션 (우클릭 메뉴)">미리보기 옵션 ▾</button></div>`;
     } else if (it.kind === 'markdown' || it.kind === 'text' || (it.kind === 'html' && mode === 'source')) {
       if (it.size > 3e6) { bodyEl.innerHTML = '<div class="empty" style="padding:18px">파일이 커서 미리보기를 생략합니다 — 새 탭으로 여세요.</div>'; return; }
@@ -702,7 +705,8 @@
       modesEl.querySelectorAll('[data-pv-mode]').forEach((b) => tab(b,b.dataset.pvMode === viewMode));
 
       raw.hidden = viewMode !== 'source';
-      external.hidden = copy.hidden = !cur;
+      copy.hidden = !cur;
+      external.hidden = !cur || (cur.source === 'artifact' && (!cur.kind || cur.kind === 'file'));
       $('[data-pv-copy-label]',copy).hidden = raw.hidden;
       copy.classList.toggle('icon-btn',raw.hidden);
       const fileText = cur?.source === 'artifact' && (['markdown','text'].includes(cur.kind) || viewMode === 'source');
@@ -750,7 +754,7 @@
         const r = await window.api(`/api/artifacts?session=${encodeURIComponent(sid)}`);
         const raw = r?.items || [];
         artItems = raw
-          .filter((it) => it.main || ['html', 'markdown', 'image', 'pdf'].includes(it.kind))
+          .filter((it) => !it.referenceOnly && (it.main || ['html', 'markdown', 'image', 'pdf'].includes(it.kind)))
           .slice(0, 30)
           .map((it) => ({
             id: `art:${it.path}`,

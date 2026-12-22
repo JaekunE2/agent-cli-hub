@@ -49,6 +49,12 @@ const HubPlugins = (() => {
       try { renderSide(); } catch {}
     },
     views,
+    // Trusted UI plugins may declare artifactActions: [{label, extensions, open(item, url, refresh)}].
+    artifactActions(item) {
+      const ext = String(item.ext || item.name?.split('.').pop() || '').toLowerCase();
+      return plugins.flatMap(p => Array.isArray(p.artifactActions) ? p.artifactActions : [])
+        .filter(a => a?.label && typeof a.open === 'function' && Array.isArray(a.extensions) && (a.extensions.includes(ext) || a.extensions.includes('*')));
+    },
     nav() {
       const out = [];
       for (const p of plugins) for (const n of (typeof p.nav === 'function' ? p.nav() : p.nav) || []) {
@@ -226,6 +232,7 @@ function isBottomFixedNav(it) {
 window.HubSidebarApps = {
   keyForApp(app) {
     if (!app) return '';
+    if (app === window.hubConvert?.app) return 'convert';
     if (app.id === 'chatgpt-dots') return 'dots';
     if (app.aiRelay || app.id === 'ai-relay') return 'ai-relay';
     if (app.id === 'gemini-notebook') return 'notebook';
@@ -558,6 +565,17 @@ $('#side')?.addEventListener('click', (e) => {
 }, true);
 
 // Register built-in dedicated plugin views AFTER sidebar state is initialized (prevents TDZ)
+if (window.openOfficeSheet) HubPlugins.register({
+  id: 'artifact-editor',
+  artifactActions: [{
+    label: '편집기로 열기',
+    extensions: ['csv','tsv','xlsx','json','jsonl','yaml','yml','xml','pdf','docx','pptx','mmd','mermaid'],
+    open(item,url) {
+      const sid = new URL(url,location.href).searchParams.get('session') || '';
+      return openArtifact(sid,item,url,undefined,true);
+    }
+  }]
+});
 HubPlugins.register({
   id: 'ai-relay',
   nav: [{ key: 'ai-relay', icon: '⇄', label: 'AI Relay' }],

@@ -16,7 +16,7 @@ function etagMatches(header,etag){
 }
 module.exports = async function officeBundle(req,res) {
   const type=new URL(req.url||'/', 'http://localhost').searchParams.get('format');
-  const kind=['docx','pptx','hwp','mmd','pdf','data','database','archive'].includes(type)?type:'sheet';
+  const kind=['docx','pptx','hwp','mmd','pdf','data','database','archive','convert'].includes(type)?type:'sheet';
   try {
     const js=await require('./office/build.cjs')(kind);
     const etag=etagOf(js);

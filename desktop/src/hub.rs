@@ -40,8 +40,8 @@ pub async fn connect(server: &mut Option<Child>, pty_port: Option<u16>) -> Resul
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let endpoint = page.join("api/overview").expect("valid overview URL");
     let client = client()?;
-    let collision = format!("Port {port} is in use but did not respond as Agent CLI Hub.");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let collision = format!("포트 {port}에서 허브와 다른 응답을 받았습니다. 연결을 중단했습니다.");
+    let deadline = Instant::now() + Duration::from_secs(if pty_port.is_some() { 45 } else { 20 });
     let mut pending = "The hub HTTP server did not become ready.".to_owned();
     let mut spawned_here = false;
 

@@ -20,7 +20,11 @@ const fixture=require('./browser-fixture')
       await p.evaluate(()=>{
         paintSessionTokens({short:'110K',total:110000,input:20000,output:10000,cacheRead:80000,cacheHitPct:80})
         window.dots=[]
-        SakugaFX.puff=(x,y,opts)=>{if(opts.size===2.5)dots.push({x,y})}
+        const typing=hubSakuga.typing
+        hubSakuga.typing=(el,type,pos)=>{
+          dots.push({...pos})
+          return typing(el,type,pos)
+        }
       })
       const token=p.locator('#bar [data-session-tokens]')
       await token.waitFor()
@@ -33,13 +37,13 @@ const fixture=require('./browser-fixture')
       await input.focus()
       await p.keyboard.insertText('가')
       await p.waitForFunction(()=>dots.length===1)
-      await p.waitForTimeout(130)
+      await p.waitForTimeout(155)
       await p.keyboard.insertText('나다라')
       await p.waitForFunction(()=>dots.length===2)
       const [a,b]=await p.evaluate(()=>dots)
 
       assert(a.x>box.x && a.x<box.x+50 && b.x>a.x+20)
-      await p.waitForTimeout(130)
+      await p.waitForTimeout(155)
       await input.evaluate(el=>{
         el.value='테스트 문장 '.repeat(45)+'\n가나다'
         el.setSelectionRange(el.value.length-2,el.value.length-2)
@@ -49,6 +53,28 @@ const fixture=require('./browser-fixture')
       await p.waitForFunction(()=>dots.length===3)
       const c=await p.evaluate(()=>dots[2]), r=await input.boundingBox()
       assert(Math.abs(c.x-a.x)<4 && c.y>=r.y && c.y<r.y+r.height)
+      if(width===390){
+        const effects=await input.evaluate(async el=>{
+          const seen=[]
+          for(const name of ['smokePlume','suctionLines','ring','puff','donut','windRibbon']){
+            const original=SakugaFX[name]
+            SakugaFX[name]=(...args)=>{seen.push(name);return original(...args)}
+          }
+          const fire=async inputType=>{
+            await new Promise(r=>setTimeout(r,150))
+            el.dispatchEvent(new InputEvent('input',{inputType,bubbles:true}))
+            await new Promise(requestAnimationFrame)
+          }
+          await fire('insertLineBreak')
+          await fire('deleteContentBackward')
+          await fire('insertFromPaste')
+          hubVfx.setLevel('subtle')
+          await fire('insertText')
+          hubVfx.setLevel('vivid')
+          return seen
+        })
+        assert.deepEqual(effects,['smokePlume','suctionLines','ring'])
+      }
       await token.click()
       await p.getByText('110,000',{exact:true}).first().waitFor()
       await p.close()

@@ -207,6 +207,8 @@ window.createProgressView = host => {
     try { localStorage.setItem(key,log.hidden?'0':'1'); } catch {}
   };
   return { tick, paint(next,offline) {
+    const before = host.hidden ? null : row;
+    const prior = host.dataset.status;
     data=next;
     host.hidden=!data.enabled;
     if (host.hidden) { row=null; return; }
@@ -219,7 +221,18 @@ window.createProgressView = host => {
     get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';
     get('time').hidden=!row;
     meter.hidden=!row || status==='no-report' || status==='answered';
-    if (number != null && meter.getAttribute('aria-valuenow') !== String(number)) window.hubSakuga?.meter(meter,number);
+    if (row && before?.requestId === row.requestId && window.hubSakuga?.enabled()) {
+      const changed = prior !== status;
+      const moved = number != null && meter.getAttribute('aria-valuenow') !== String(number);
+      if (changed || moved) {
+        const target = get(changed ? 'strong' : '.smart-value');
+        target.getAnimations().find(a => a.id === 'smart-update')?.cancel();
+        target.animate([{opacity:.52,translate:'0 2px'}, {opacity:1,translate:'0 0'}],
+          {duration:220,easing:'ease-out',id:'smart-update'});
+      }
+      if (moved && !meter.hidden && (status === 'running' || status === 'done'))
+        window.hubSakuga.meter(meter,number);
+    }
     if (number==null) meter.removeAttribute('aria-valuenow');
     else meter.setAttribute('aria-valuenow',number);
     meter.firstChild.style.width=number==null?'':number+'%';

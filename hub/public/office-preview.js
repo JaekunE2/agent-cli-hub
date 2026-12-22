@@ -32,8 +32,12 @@ window.addEventListener('beforeunload',e=>{
 function officeActions(host,frame,it,key,sid,port,history,url){
   const path=it.abs||it.path;
   const tools=document.createElement('div'),note=document.createElement('output');
+  tools.className='office-actions';
+  note.setAttribute('role','status');
   tools.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-block:6px';
   host.insertBefore(tools,frame);
+  const original=host.querySelector(':scope > [data-office-original]');
+  if(original)tools.append(original);
   function action(label,fn){
     const button=document.createElement('button');
     button.className='btn-sm';
@@ -76,9 +80,13 @@ function officeActions(host,frame,it,key,sid,port,history,url){
   });
   observer.observe(document.body,{childList:true,subtree:true});
   let comparison;
-  function compare(){
+  function compare(event){
+    const toggle=event.currentTarget;
+    toggle.textContent=comparison?'원본 비교':'비교 종료';
+    toggle.setAttribute('aria-pressed', String(!comparison));
     if(comparison){comparison.remove();comparison=null;frame.style.width='100%';return}
     comparison=document.createElement('div');
+    comparison.className='office-comparison';
     const split=host.clientWidth>=720&&getComputedStyle(host).flexDirection!=='column';
     comparison.style.cssText='display:inline-block;vertical-align:top;min-width:0;width:'+(split?'50%':'100%');
     frame.style.width=split?'50%':'100%';
@@ -319,6 +327,7 @@ window.openOfficeSheet = async function(host,url,it,options={}) {
       const ask=document.createElement('button');
       ask.type='button';
       ask.className='btn-sm';
+      ask.dataset.officeOriginal='';
       ask.textContent=kind==='hwp'?'한글고수로 원본 점검':'원본으로 AI 작업';
       const message=kind==='hwp'
         ?'한글고수(hangeul-gosu) 스킬로 다음 원본의 표, 수치, 맞춤법과 누락을 점검하고 수정 제안을 알려줘. 원본은 유지해줘.'

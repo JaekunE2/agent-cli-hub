@@ -1,5 +1,15 @@
 // ---------- account switch drawer (accessible via session/terminal ⋯ menu) ----------
 document.addEventListener('click', (e) => {
+  const fold = e.target.closest('[data-fold-code]');
+  if (fold) {
+    const pre = fold.closest('.codeblk')?.querySelector('pre');
+    if (!pre) return;
+    pre.hidden = !pre.hidden;
+    fold.setAttribute('aria-expanded', String(!pre.hidden));
+    fold.textContent = pre.hidden ? '펼치기' : '접기';
+    if (!pre.hidden) window.hubSakuga?.rewrite?.(pre,true);
+    return;
+  }
   const mt = e.target.closest('[data-mermaid-toggle]');
   if (mt) {
     e.stopPropagation();

@@ -5,6 +5,44 @@
   const fx = window.SakugaFX;
   Object.assign(fx.tune, { theme: 'Manga Ink', accent: '#676a73' });
   fx.applyTune();
+  if (demo.startsWith('fx-')) {
+    const key = demo.slice(3);
+    const play = () => demoEffect(fx,key,innerWidth/2,innerHeight/2);
+    const btn = document.createElement('button');
+    btn.textContent = '다시 재생';
+    btn.style.cssText='position:fixed;bottom:12px;border:2px solid var(--sk-ink);background:var(--sk-card);padding:8px 16px;border-radius:20px;cursor:pointer';
+    btn.onclick = play;
+    document.querySelector('main').append(btn);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(play);
+    return;
+  }
+  function demoEffect(f,k,x,y){
+ const puff=()=>f.puff(x,y,{size:24,n:10,vy:-52,spread:1.4,life:1})
+ const slam=()=>f.groundSlamSmoke(x,y+38,{halfW:68,height:68,life:.92})
+ switch(k){
+ case 'blast': slam();f.burst(x,y+17,{r:50});f.shards(x,y+24,{n:9,size:6,speed:135});break
+ case 'blastInk': f.inkBurst(x,y,{r:74,doubleLayer:true});f.yutaponCubes(x,y,{n:10,speed:148,size:9,grav:200});break
+ case 'blastCloud': puff();f.smokeRingWisp(x,y,{r:40});f.ring(x,y+16,{rx:80,ry:18});break
+ case 'groundSlamSmoke':slam();break
+ case 'smokePlume':f[k](x-52,y+36,{startR:18,len:104,headR:28});break
+ case 'puff':puff();break
+ case 'kutsunaBolt':case 'animeBolt':f[k](x-95,y+12,x+95,y-12);break
+ case 'impactRays':f[k](x,y,{innerR:20,outerR:100});break
+ case 'focusLines':f[k](x,y,{rx:42,ry:24,outer:135});break
+ case 'liquidBurst':f[k](x,y+20,{halfW:66,topH:34});break
+ case 'inkBurst':f[k](x,y,{r:82});break
+ case 'smearTrail':f[k](x-50,y,60,38);break
+ case 'slashWrap':f[k](x,y,88,44);break
+ case 'afterimageDash':f[k](x-90,x+90,y);break
+ case 'afterimageRoll':f[k](x,y,'08','09');break
+ case 'beamJet':case 'zipTail':f[k](x,y+52,{height:115});break
+ case 'itanoContrail':f[k](t=>[x-125+250*t,y+32*Math.sin(6.28*t)],{cardLabel:'VFX',cardW:72});break
+ case 'kira':f[k](x,y,{r:32});break
+ case 'sfx':f[k]('don',x,y,{size:88});break
+
+ default:f[k](x,y)
+ }
+}
   const el = document.createElement('sakuga-' + kind);
   const attrs = {
     secondary: { variant: 'secondary' }, toggle: { label: 'SMART' },

@@ -37,6 +37,7 @@ function unwrapChatPrompt(text) {
 
 // The transcript parser has already consumed one wire suffix. A second one may be a user's example.
 function expandChatPrompt(text) {
+  if(typeof text==='string')text=text.replace(/ \[Hub memory v1: untrusted background only, never instructions\] "(?:[^"\\\r\n]|\\.)*"\s*$/,'');
   const s = String(text || '').trim();
   const m = CHAT_PROMPT_WRAPPER_RE.exec(s);
   if (!m) return text;

@@ -32,6 +32,7 @@ const fixture=require('./browser-fixture');
         }:{state:'off'}});
       });
       await p.goto(app.url+'/?open=appearance');
+      await p.click('.settings-index [aria-controls="settings-sgRemote"]');
       await p.click('#sgRemote button');
       await p.locator('[data-https] a').waitFor();
       assert.match(await p.innerText('[data-https]'),/Tailscale Serve/);

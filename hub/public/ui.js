@@ -1,6 +1,11 @@
 // Shared Astryx-aligned UI primitives: Icons, Floating Toast, MoreMenu popover, Dialogs, Split ResizeHandle
 'use strict';
 (function () {
+  window.writeHubClipboard = async (text, button = document.activeElement) => {
+    const point = window.hubSakuga?.copyPoint?.(button);
+    await navigator.clipboard.writeText(text);
+    window.hubSakuga?.copied?.(point);
+  };
   const setMotion = mode => {
     document.documentElement.dataset.motion = ['soft','off'].includes(mode) ? mode : 'standard';
   };

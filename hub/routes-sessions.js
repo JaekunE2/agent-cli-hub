@@ -1647,9 +1647,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       } else if (promptToSend) {
         (async () => {
           await waitForTerminalInput(hub, term, 45000);
-          const smart = resumeId === id && hub.chatProgress?.prepare(term,promptToSend,agent);
+          const prepared=hub.withProjectMemory?await hub.withProjectMemory(term,agent,promptToSend):promptToSend;
+          const smart = resumeId === id && hub.chatProgress?.prepare(term,prepared,agent);
           try {
-            await dispatchTerminalPrompt(hub, term, smart?.text || promptToSend, { cli: agent });
+            await dispatchTerminalPrompt(hub, term, smart?.text || prepared, { cli: agent });
             smart?.state?.('running');
           } catch (error) { smart?.state?.('failed'); throw error; }
         })().catch((error) => console.error('[transcript] follow-up:', error.message));
@@ -3714,6 +3715,8 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const delivery = b.text !== originalText ? { submittedText: b.text } : {};
       if (originalText?.length >= 24000) delivery.promptDigest = fingerprint(originalText);
       if (agent && b.submit && !nativeSlash && !b.interactiveReply && !b.keys?.length && typeof b.text === 'string' && b.text.trim()) {
+        if(hub.withProjectMemory&&!b.immediate&&!b.resendIfMissing)
+          b.text=await hub.withProjectMemory(t,agent,b.text);
         smart = hub.chatProgress?.prepare(t,b.text,agent,{source:b.deliveryId,resend:b.resendIfMissing});
       }
       if (b.immediate && !inHistorySearch && agent && !nativeSlash) {
