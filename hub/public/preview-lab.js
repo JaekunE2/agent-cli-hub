@@ -271,7 +271,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
     start.elements.install.parentElement.hidden = !dynamic;
     describe();
   };
-  start.onsubmit = event => {
+  start.onsubmit = async event => {
     event.preventDefault();
     const dynamic = start.elements.mode?.value === 'node';
     const entry = start.elements.entry;
@@ -282,7 +282,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
       return;
     }
     const install = dynamic && start.elements.install.checked;
-    if (dynamic && !confirm(install
+    if (dynamic && !await confirmHubMessage(install
       ? '공개 npm 레지스트리에서 잠금 파일의 패키지를 준비한 뒤 Node 코드를 현재 PC 권한으로 실행할까요? 설치 스크립트는 실행하지 않습니다.'
       : '신뢰하는 작업 폴더의 Node 코드를 현재 PC 권한으로 실행할까요?')) return;
     send('open', { dynamic, install, keep:!!start.elements.keep?.checked, entry: start.elements.entry.value.trim(), record: !!start.elements.record?.checked });

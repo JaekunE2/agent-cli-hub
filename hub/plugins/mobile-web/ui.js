@@ -134,7 +134,7 @@ async function openShareDrawer(key){
       b.disabled=false;out.textContent='이 대화에 넣을 수 없습니다. 다른 세션을 선택하거나 내용을 복사하세요.';return;
     }
     if(sh==='drop'){
-      if(!confirm('이 기기에서 받은 공유를 버릴까요? Hub PC에 저장한 파일은 유지됩니다.'))return;
+      if(!await confirmHubMessage('이 기기에서 받은 공유를 버릴까요? Hub PC에 저장한 파일은 유지됩니다.'))return;
       for(const f of files)await cache.delete(f.key);
       await cache.delete(active);
       d.close();

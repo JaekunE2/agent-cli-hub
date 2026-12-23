@@ -30,6 +30,8 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT || 'playwright');
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         return ['.msg[data-gi="1"]','[data-chat-prompt]'].map(sel=>document.querySelector(sel).getBoundingClientRect().top);
       });
+      // Measure after the initial message entrance transform has settled.
+      await page.locator('.msg[data-gi="1"].hub-msg-enter').waitFor({state:'detached'});
       const before=await position();
       for(const key of '한글입력계속합니다'){
         await page.keyboard.insertText(key);

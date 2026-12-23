@@ -36,6 +36,13 @@ function workFailureRequest(check, name) {
   ].join('\n');
 }
 
+function hubLineCounts(file) {
+  if (file.binary) return '<small class="muted">바이너리</small>';
+  if (!Number.isSafeInteger(file.added) || !Number.isSafeInteger(file.removed)) return '';
+  const label='추가 '+file.added+'줄, 삭제 '+file.removed+'줄';
+  return `<span class="diff-counts" title="${label}" aria-label="${label}"><b>+${file.added}</b> <b>−${file.removed}</b></span>`;
+}
+
 function chatWorkCardHTML(result, open) {
   if (!result) return '';
   const { files, checks } = result;
@@ -44,12 +51,9 @@ function chatWorkCardHTML(result, open) {
   const testCount = checks.length === 1 ? checks[0].count : null;
   const status = failed ? '' : testCount ? `테스트 ${testCount}개 통과`
     : completed === 1 ? '검증 명령 완료' : completed ? `검증 완료 ${completed}건` : '';
-  const counts=rows=>{
-    if (!rows.length || rows.some(f=>!Number.isInteger(f.added) || !Number.isInteger(f.removed))) return '';
-    const plus=rows.reduce((n,f)=>n+f.added,0);
-    const minus=rows.reduce((n,f)=>n+f.removed,0);
-    return `<span class="diff-counts" title="기록된 편집 기준" aria-label="${'추가'} ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>−${minus}</b></span>`;
-  };
+  const known=files.filter(f=>Number.isSafeInteger(f.added)&&Number.isSafeInteger(f.removed));
+  const partial=result.moreFiles || known.length!==files.length;
+  const totals=known.reduce((sum,f)=>({added:sum.added+f.added,removed:sum.removed+f.removed}),{added:0,removed:0});
   const fileRows=files.map(file=>{
     const name=esc(file.path.split(/[\\/]/).pop());
     const path=esc(file.path);
@@ -57,13 +61,14 @@ function chatWorkCardHTML(result, open) {
     const attrs=file.hasDiff?`type="button" data-work-file="${path}" aria-label="${path} ${'변경 내용 보기'}"`:'';
     return `<${tag} class="chat-work-file${file.hasDiff?' ghost btn-sm':''}" ${attrs} title="${path}">
       <span><bdi>${name}</bdi><small>${path}</small></span>
-      ${counts([file])}${file.hasDiff?'':'<small>비교 기록 없음</small>'}
+      ${hubLineCounts(file) || (file.hasDiff?'<small>줄 수 미확인</small>':'<small>비교 기록 없음</small>')}
     </${tag}>`;
   }).join('');
   return `<details class="chat-work-card" data-work-result="${esc(result.id)}"${open ? ' open' : ''}>
     <summary${files.length?' data-turn-open-diff':''}><span class="chat-work-summary">
-      <b>${files.length ? '파일 '+files.length+'개'+(result.moreFiles?' 이상':'')+' 변경' : '검증 내역'}</b>
-      ${result.moreFiles ? '' : counts(files)}
+      <b>${files.length ? '이번 답변 · 파일 '+files.length+'개'+(result.moreFiles?' 이상':'')+' 변경' : '검증 내역'}</b>
+      ${known.length ? hubLineCounts(totals) : ''}
+      ${partial ? '<small class="muted">'+(known.length?known.length+'개 기준':'줄 수 미확인')+'</small>' : ''}
       ${!files.length && status ? `<strong class="badge ok chat-work-verdict">${status}</strong>` : ''}
     </span></summary>
     <div class="chat-work-body">

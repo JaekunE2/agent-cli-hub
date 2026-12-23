@@ -33,28 +33,35 @@ function edits(hub, term, sessionId, doc) {
   return files;
 }
 
-async function editOverlaps(hub, agents, cwd, root = cwd) {
-  if (agents.length < 2) return [];
+async function editOverlaps(hub, agents, cwd, root = cwd, sessions) {
+  if (!sessions && agents.length < 2) return [];
   const base = await local(cwd);
   const top = root === cwd ? base : await local(root);
   if (!base || !top || !within(top, base)) return [];
   const dirs = await Promise.all(agents.map(t => local(t.cwd)));
-  const peers = agents.filter((t, i) => dirs[i] === base);
-  if (peers.length < 2) return [];
+  const peers = agents.filter((t, i) => dirs[i] === base || (sessions && dirs[i] && within(top,dirs[i])));
+  if (!sessions && peers.length < 2) return [];
 
   const writers = new Map();
   for (const [i, term] of peers.entries()) {
     const live = term.pid && peers.find(s => s.sessionId && s.pid === term.pid);
-    const sessionId = live?.sessionId || (term.id && hub.termSessionId(term));
-    if (!sessionId) continue;
-    const doc = hub.index.get(sessionId);
-    if (doc?.cwd && doc.cwd !== term.cwd && await local(doc.cwd) !== base) continue;
+    const sessionId = term.sessionId || live?.sessionId || (term.id && hub.termSessionId(term));
+    if (!sessionId && !sessions) continue;
+    const doc = sessionId && hub.index.get(sessionId);
+    if (doc?.cwd && doc.cwd !== term.cwd && await local(doc.cwd) !== await local(term.cwd)) continue;
     const label = term.id ? `${hub.agentOf(term)} t:${term.id}` : `claude #${i + 1}`;
+    const session={label,id:term.id,files:[]};
+    if (sessions) {
+      if (sessions.has(sessionId || term)) continue;
+      sessions.set(sessionId || term,session);
+      if (!sessionId) continue;
+    }
     for (const file of new Set(edits(hub, term, sessionId, doc))) {
       if (!file || typeof file !== 'string') continue;
       const target = await local(path.resolve(term.cwd, file));
       if (!target || target === top || !within(top, target)) continue;
       const name = path.relative(top, target).split(path.sep).join('/');
+      if (sessions) session.files.push(name);
       if (!writers.has(name)) writers.set(name, new Map());
       const owners = writers.get(name);
       if (!owners.has(sessionId)) owners.set(sessionId, label);

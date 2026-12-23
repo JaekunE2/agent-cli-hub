@@ -38,9 +38,9 @@ function mountPreviewActions(host, send) {
     send('style', { key:select.value, value:color.hidden ? length.value : color.value });
   };
   $('[data-clear-selection]', host).onclick = () => send('clearSelection');
-  $('[data-save]', host).onclick = () => {
+  $('[data-save]', host).onclick = async () => {
     const sheet=$('[data-sheet]',host).value;
-    if (confirm(sheet ? sheet+' 파일에 미리 적용한 스타일을 추가할까요?' :
+    if (await confirmHubMessage(sheet ? sheet+' 파일에 미리 적용한 스타일을 추가할까요?' :
       '선택 해제한 요소를 포함해 미리 적용한 모든 스타일을 시작 HTML의 head에 추가할까요?')) send('apply',{sheet});
   };
 }

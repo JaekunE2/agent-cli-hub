@@ -9,7 +9,7 @@
   function toggle(button, play = false) {
     const track = button.querySelector('i');
     if (!track || !enabled()) return;
-    const checked = button.getAttribute('aria-checked') === 'true';
+    const checked = button.matches('[aria-checked=true],[aria-pressed=true],.on:not([aria-checked],[aria-pressed])');
     let sprite = track.querySelector('sakuga-toggle');
     if (!sprite) {
       sprite = document.createElement('sakuga-toggle');
@@ -40,9 +40,9 @@
   function sync() {
     const on = enabled();
     document.documentElement.classList.toggle('sk-live', on);
-    if (on) document.querySelectorAll('.smart-switch, .nav-effects .sw').forEach(button => toggle(button));
+    if (on) document.querySelectorAll('.smart-switch, .sw').forEach(button => toggle(button));
     else {
-      document.querySelectorAll('.smart-switch sakuga-toggle, .nav-effects sakuga-toggle, sakuga-agent-status[compact], .vfx-kana, .sk-ink-hit, .sk-ink-scroll').forEach(el => el.remove());
+      document.querySelectorAll('.smart-switch sakuga-toggle, .sw sakuga-toggle, sakuga-agent-status[compact], .vfx-kana, .sk-ink-hit, .sk-ink-scroll').forEach(el => el.remove());
       document.querySelectorAll('.sk-samples').forEach(el => { el.open = false; });
     }
   }
@@ -119,6 +119,23 @@
     chatInk(e.target, Math.sign(dy), null, Math.min(1,Math.abs(dy)/Math.max(90,dt*5)));
   },true);
   // Measure the caret after the composer has resized and scrolled.
+  const caretMirrors = new WeakMap();
+  function caretMirror(doc) {
+    if (caretMirrors.has(doc)) return caretMirrors.get(doc);
+    // Isolate layout. Adding/removing a body child per keystroke invalidates Hub styles.
+    const host = doc.createElement('div');
+    host.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;contain:strict;width:0;height:0';
+    host.setAttribute('aria-hidden','true');
+    const mirror = doc.createElement('div'), tail = doc.createElement('span');
+    const head = doc.createTextNode('');
+    mirror.style.boxSizing = 'border-box';
+    mirror.append(head,tail);
+    host.attachShadow({mode:'closed'}).append(mirror);
+    doc.body.append(host);
+    const parts = {mirror,head,tail};
+    caretMirrors.set(doc,parts);
+    return parts;
+  }
   function caret(el) {
     const doc = el.ownerDocument, box = el.getBoundingClientRect();
     let x, y;
@@ -132,19 +149,16 @@
     } else {
       const i = el.selectionEnd;
       if (i == null || el.value.length > 50000) return;
-      const mirror = doc.createElement('div'), tail = doc.createElement('span');
+      const {mirror,head,tail} = caretMirror(doc);
       const css = doc.defaultView.getComputedStyle(el);
-      mirror.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;box-sizing:border-box;margin:0;border:0;height:auto';
       for (const key of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textAlign','textTransform',
         'direction','tabSize','padding','wordBreak','overflowWrap','whiteSpace']) mirror.style[key] = css[key];
       mirror.style.width = el.clientWidth + 'px';
       if (el.tagName === 'INPUT') mirror.style.whiteSpace = 'pre';
-      mirror.textContent = el.value.slice(0, i);
+      head.data = el.value.slice(0, i);
       tail.textContent = el.value.slice(i) || '\u200b';
-      mirror.append(tail);
-      doc.body.append(mirror);
       const rect = tail.getClientRects()[0];
-      mirror.remove();
+      head.data = tail.textContent = '';
       if (!rect) return;
       x = box.left + el.clientLeft + rect.left - el.scrollLeft;
       y = el.tagName === 'INPUT' ? box.top + (box.height - rect.height)/2
@@ -430,7 +444,19 @@
   }
   // Per-composer rhythm, never retain draft text.
   const rhythm = new WeakMap();
+  // Keep the original particles, but repaint only a small area around the caret.
+  let typingLayer;
   function typing(el, type, {x,y}) {
+    if (!typingLayer) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'sakuga-typing';
+      canvas.setAttribute('aria-hidden','true');
+      document.body.append(canvas);
+      typingLayer = fx.backLayer(canvas);
+    }
+    const layer = typingLayer;
+    layer.c.style.left = Math.round(x - scrollX) + 'px';
+    layer.c.style.top = Math.round(y - scrollY) + 'px';
     const now = performance.now();
     const prev = rhythm.get(el);
     const speed = prev ? Math.max(0, Math.min(1,(410-now+prev.at)/270)) : 0;
@@ -439,28 +465,28 @@
     rhythm.set(el,{at:now,step});
     const dir = x - scrollX < 40 ? 1 : x - scrollX > innerWidth-40 ? -1 : step%2 ? 1 : -1;
     if (type === 'insertLineBreak' || type === 'insertParagraph') {
-      fx.smokePlume(x,y,{ang:-Math.PI/2+dir*.35,startR:1,len:12,headR:4,life:.34});
+      fx.smokePlume(x,y,{layer,ang:-Math.PI/2+dir*.35,startR:1,len:12,headR:4,life:.34});
       return;
     }
     if (type === 'insertFromPaste') {
-      fx.ring(x,y-3,{rx:10,ry:4,w:1.5,life:.26});
+      fx.ring(x,y-3,{layer,rx:10,ry:4,w:1.5,life:.26});
       return;
     }
     if (!fast && step === 2) {
-      fx.donut(x,y-2,{r:6,vx:dir*14,vy:-38,tilt:dir*.35,life:.34});
+      fx.donut(x,y-2,{layer,r:6,vx:dir*14,vy:-38,tilt:dir*.35,life:.34});
       return;
     }
     if (!fast && step === 3) {
-      fx.smokePlume(x,y,{ang:-Math.PI/2+dir*.64,startR:1,len:10,headR:3.4,life:.31});
+      fx.smokePlume(x,y,{layer,ang:-Math.PI/2+dir*.64,startR:1,len:10,headR:3.4,life:.31});
       return;
     }
     const drift = fast ? -22 : dir*(10+step*2);
-    fx.puff(x,y,{size:2.1+speed*1.6,n:fast ? 2 : 4,spread:fast ? .6 : .95,
+    fx.puff(x,y,{layer,size:2.1+speed*1.6,n:fast ? 2 : 4,spread:fast ? .6 : .95,
       vx:drift,vy:fast ? -19 : -27,life:fast ? .22 : .31});
     if (fast && step%2) {
-      fx.windRibbon(x-6,y-5,{ang:-2.8+Math.random()*.55,len:11+speed*9,thick:1.7,curl:.13,life:.19});
+      fx.windRibbon(x-6,y-5,{layer,ang:-2.8+Math.random()*.55,len:11+speed*9,thick:1.7,curl:.13,life:.19});
     } else if (!fast && step === 4) {
-      fx.puff(x+dir*4,y-3,{size:1.5,n:2,vx:dir*23,vy:-38,life:.32});
+      fx.puff(x+dir*4,y-3,{layer,size:1.5,n:2,vx:dir*23,vy:-38,life:.32});
     }
   }
   // Run only for user-initiated changes. Leave the layout and pointer targets in place.

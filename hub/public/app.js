@@ -1,6 +1,8 @@
 // ---------- Routing, Search, Command Palette & Boot ----------
 // ---------- views ----------
 function stopView() {
+  homeObserver?.disconnect();
+  for (const host of document.querySelectorAll('#view .chat-comp-host')) host._disposeComposerUI?.();
   for (const feed of document.querySelectorAll('#view, #view .chat-scroll')) feed._saveChatPosition?.();
   $('#searchBody')?._abortSearch?.();
   stopSchedulesView();
@@ -108,7 +110,8 @@ function select(sel, tab, persistTab = false) {
       if (location.hash !== h) history.replaceState(null, '', h);
     } catch {}
   }
-  renderSide();
+  pendingSidePaint = document.hidden || !hubSidebarVisible();
+  if (!pendingSidePaint) renderSide();
   window.ACH_PREVIEW?.setActiveController(null);
   const runView = () => {
     if (sel.kind === 'schedules') return viewSchedules();
@@ -118,6 +121,7 @@ function select(sel, tab, persistTab = false) {
     return ({ home: viewHome, terms: viewTerms, projects: window.viewProjects || (() => { setBar('<h2>Project</h2>'); $('#view').textContent = 'Project 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }), console: viewConsole, recent: viewTranscript, term: viewTerm, search: viewSearch, usage: viewUsage, research: viewResearch, gpu: viewGpu, operator: window.viewOperator || (() => { setBar('<h2>관제 세션</h2>'); }), 'trusted-folders': viewUsage, calendar: viewCalendar, apps: () => (window.viewApps ? window.viewApps(sel.id || '') : setBar('<h2>Apps</h2>')), vault: window.viewVault || (() => { setBar('<h2>공통 자원</h2>'); $('#view').textContent = '공통 자원 기능을 반영하려면 허브 서버를 재시작해야 합니다.'; }) })[sel.kind]?.();
   };
   const res = runView();
+  resumeVisibleFeeds();
   const isNav = Boolean(select._ready);
   select._ready = true;
   if (isNav && pageChanged) {
@@ -1091,11 +1095,42 @@ document.addEventListener('keydown', async e => {
 
 // polling only while the page is visible (another tab / phone app in the background → no load)
 function whenShown(fn) { return () => { if (!document.hidden) fn(); }; }
+// A hidden surface needs one snapshot on return, regardless of event count.
+const pendingFeeds = new Set();
+function feedVisible(name) {
+  if (hubSidebarVisible()) return true;
+  const kind = state.sel.kind;
+  if (name === 'research') return kind === 'research';
+  if (name === 'recent') {
+    // Without transcript events the current conversation follows recent mtime.
+    return ['home','terms','projects','search'].includes(kind) || (!state.chatEventsOnline?.() && currentSessionId());
+  }
+  return ['home','gpu','projects','research'].includes(kind)
+    || (!hubNarrow.matches && $('#bar .session-actions'))
+    || $('[data-systab="gpu"],[data-gpu-device],[data-gpu-job-metrics]');
+}
+function refreshVisibleFeed(name) {
+  if (document.hidden || !feedVisible(name)) {
+    pendingFeeds.add(name);
+    return;
+  }
+  pendingFeeds.delete(name);
+  if (name === 'research') return refreshResearch();
+  if (name === 'recent') return refreshRecent();
+  return refreshGpu().then(() => window.HUB_UX?.syncGpuChip?.());
+}
+function resumeVisibleFeeds() {
+  if (document.hidden) return;
+  if (pendingSidePaint && hubSidebarVisible() && !hubFrame) {
+    pendingSidePaint = false;
+    renderSide(false);
+  }
+  for (const name of pendingFeeds) void refreshVisibleFeed(name);
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   refreshOverview();
-  refreshGpu();
-  refreshResearch();
+  for (const name of ['gpu','recent','research']) void refreshVisibleFeed(name);
   $('.chat-scroll')?._triggerPoll?.();
 });
 
@@ -1161,10 +1196,10 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       </div>
       ${showStructured ? `<div id="nStructuredRow" hidden>
         <input type="checkbox" id="nStructured" hidden>
-        <div class="seg" role="group" aria-label="실행 화면" aria-describedby="nStructuredHint">
+        <sakuga-segmented hub role="group" aria-label="실행 화면" aria-describedby="nStructuredHint">
           <button type="button" data-nt-mode="term">터미널</button>
           <button type="button" data-nt-mode="chat">채팅</button>
-        </div>
+        </sakuga-segmented>
         <span class="ums" id="nStructuredHint"></span>
       </div>` : ''}
     </div>
@@ -1695,6 +1730,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
 // ---------- Sidebar & Global controls ----------
 function setSideCollapsed(on) {
   document.body.classList.toggle('side-collapsed', !!on);
+  if (!on) resumeVisibleFeeds();
   try { localStorage.setItem('ach-side-collapsed', on ? '1' : ''); } catch {}
   setTimeout(() => window.dispatchEvent(new Event('resize')), 200);
 }
@@ -1702,7 +1738,7 @@ try { if (localStorage.getItem('ach-side-collapsed') === '1') document.body.clas
 
 async function toggleLang() {
   const next = (window.__ACH_LANG || (await api('/api/lang').catch(() => ({}))).lang) === 'en' ? 'ko' : 'en';
-  if (!confirm(next === 'en' ? 'Switch to English? The hub restarts (terminals stay open).' : '한국어로 바꿀까요? 허브가 다시 시작됩니다 (터미널은 그대로).')) return;
+  if (!await confirmHubMessage(next === 'en' ? 'Switch to English? The hub restarts (terminals stay open).' : '한국어로 바꿀까요? 허브가 다시 시작됩니다 (터미널은 그대로).')) return;
   await api('/api/lang', { method: 'POST', body: { lang: next } }).catch(() => {});
   toast(next === 'en' ? 'Restarting in English…' : '한국어로 다시 시작하는 중…', 8000);
   setTimeout(() => location.reload(), 4000);
@@ -1794,7 +1830,7 @@ function bindPreferenceGroups(view, focus) {
   const info = {
     sgTheme: [null, '화면 밝기 theme light dark'],
     sgStyle: [null, '스타일 VFX 라이트 다크 블랙'],
-    sgNavEffect: [null, '탭 버튼 모양 만화적 표현 사선 윤곽 사이드바 화면 전환 이동 애니메이션'],
+    sgNavEffect: [null, '탭 버튼 모양 만화적 표현 사선 윤곽 사이드바 채팅 전송 파도 화면 전환 이동 애니메이션'],
     sgVfx: [null, '시각 특수효과 이펙트 임팩트 스피드라인 파티클 완료 오류'],
     sgAlertCue: [null, '중요 이벤트 알림음'],
     sgTopRightApp: [null, '우상단 고정 앱'],
@@ -1947,6 +1983,11 @@ function bindPreferenceGroups(view, focus) {
       tab.setAttribute('aria-pressed', String(!words.length && active));
       block.hidden = words.length ? !$('.settings-group:not([hidden])', block) : !active;
     }
+    if(!words.length && matchMedia('(max-width:760px)').matches) {
+      const tab=nav.querySelector('[aria-pressed=true]');
+      if(tab && (tab.offsetLeft<nav.scrollLeft || tab.offsetLeft+tab.offsetWidth>nav.scrollLeft+nav.clientWidth))
+        nav.scrollLeft=tab.offsetLeft-(nav.clientWidth-tab.offsetWidth)/2;
+    }
     basics.hidden = !$('.settings-block:not([hidden])',basics);
     if (words.length) {
       restoreDetails ??= advanced.open;
@@ -2055,7 +2096,7 @@ function mountRemoteAccess(box){
   async function run(form){
     const kind=form?.dataset.kind;
     const body=form&&{kind,port:kind==='https'&&!enabled.checked?0:+form.elements.port.value,vpn:select.value};
-    if(form&&!confirm('접속 주소를 변경하면 기존 주소로 다시 연결할 수 없습니다. 적용할까요?'))return;
+    if(form&&!await confirmHubMessage('접속 주소를 변경하면 기존 주소로 다시 연결할 수 없습니다. 적용할까요?'))return;
     lock(true);
     msg.textContent=form?'적용 중…':'불러오는 중…';
     try{
@@ -2301,20 +2342,21 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-hd"><h2 id="sgDelegation">AI 간 호출</h2><span id="delModeBadge" class="badge">불러오는 중…</span></div>
         <form class="settings-group-body" id="delegationSettings">
           <p class="ums" style="margin:0">AI가 다른 AI에 일을 요청할 때의 권한입니다. 요청을 받은 AI는 다시 다른 AI를 호출할 수 없습니다.</p>
-          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-            <span class="ums" style="margin:0;min-width:68px">권한 모드</span>
-            <div class="seg" role="radiogroup" aria-label="AI 간 호출 권한 모드" id="delModeSeg">
-              <button type="button" data-del-mode="off">끄기 (수동 @만)</button>
+          <p class="ums" style="margin:0">AI Relay의 토의와 작성·검수는 AI Relay 참여 설정에서 관리하며 아래 호출 횟수에 포함되지 않습니다.</p>
+          <div class="policy-choice">
+            <span class="ums">권한 모드</span>
+            <sakuga-segmented hub role="radiogroup" aria-label="AI 간 호출 권한 모드" id="delModeSeg">
+              <button type="button" data-del-mode="off" title="끄기 (수동 @만)">끄기</button>
               <button type="button" data-del-mode="confirm">승인 후 실행</button>
               <button type="button" data-del-mode="auto">자동 허용</button>
-            </div>
+            </sakuga-segmented>
           </div>
-          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-            <span class="ums" style="margin:0;min-width:68px">사용할 AI</span>
-            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="claude">Claude</label>
-            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="codex">Codex</label>
-            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="agy">Antigravity</label>
-            <label class="row" style="gap:4px"><input type="checkbox" name="delAgent" value="gflow">Google Flow</label>
+          <div class="policy-choice">
+            <span class="ums">사용할 AI</span>
+            <sakuga-checkbox hub><label class="row"><input type="checkbox" name="delAgent" value="claude">Claude</label></sakuga-checkbox>
+            <sakuga-checkbox hub><label class="row"><input type="checkbox" name="delAgent" value="codex">Codex</label></sakuga-checkbox>
+            <sakuga-checkbox hub><label class="row"><input type="checkbox" name="delAgent" value="agy">Antigravity</label></sakuga-checkbox>
+            <sakuga-checkbox hub><label class="row"><input type="checkbox" name="delAgent" value="gflow">Google Flow</label></sakuga-checkbox>
           </div>
           <p class="ums" style="margin:-4px 0 0">체크한 AI CLI들이 <code>/before</code> · <code>/after</code> · <code>/compare</code> 실행 시 모두 함께 동작합니다. (명령어에 <code>@codex</code>처럼 직접 지정하면 해당 AI만 실행)</p>
           <details class="settings-advanced">
@@ -2337,7 +2379,7 @@ function viewAppearance({ focusSection = '' } = {}) {
           </details>
           <div role="status" class="settings-summary" id="delPreview"></div>
           <div class="row" style="gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap">
-            <button type="submit" class="btn-sm primary" id="delSaveBtn">정책 저장</button>
+            <sakuga-button hub><button type="submit" class="btn-sm primary" id="delSaveBtn">정책 저장</button></sakuga-button>
             <span class="ums" id="delStatus" role="status" style="margin:0"></span>
           </div>
         </form>
@@ -2347,7 +2389,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-body">
           <p class="muted" data-memory-path style="overflow-wrap:anywhere" role="status"></p>
           <p>첫 저장 후 이 폴더를 Obsidian 보관함으로 열 수 있습니다. 자동 기록은 기본 OFF입니다. 프로젝트 기록에서 폴더별로 켜고 세션 그룹별 목록과 그래프를 확인하세요.</p>
-          <div class="row" style="flex-wrap:wrap"><button data-memory-refresh>용량 새로고침</button><button data-memory-browse>프로젝트 기록 열기</button></div>
+          <div class="row" style="flex-wrap:wrap"><sakuga-button hub variant="secondary"><button data-memory-refresh>용량 새로고침</button></sakuga-button><sakuga-button hub><button data-memory-browse>프로젝트 기록 열기</button></sakuga-button></div>
           <div data-vault></div>
         </div>
       </section>
@@ -2566,16 +2608,16 @@ function viewAppearance({ focusSection = '' } = {}) {
       'fx-smokePlume': '터미널 출력 표시 전환',
       'fx-splash': '표시 옵션·캘린더 연동 메뉴',
       'toggle': 'SMART · 만화적 표현 · 화면 이동 스위치',
-      'button': '기본 작업 버튼',
-      'secondary': '취소·보조 버튼',
+      'button': 'AI 간 호출 · 정책 저장',
+      'secondary': '프로젝트 기억 · 용량 새로고침',
       'agent-status': 'AI 응답 상태',
       'composer': '대화 입력 영역',
       'input': '검색·텍스트 입력',
-      'checkbox': '설정 체크박스',
+      'checkbox': 'AI 간 호출 · 사용할 AI',
       'radio': '단일 선택 버튼',
       'select': '알림음과 진동 드롭다운',
       'slider': '패널 폭 조절',
-      'segmented': '세션 보기 선택',
+      'segmented': 'AI 간 호출 권한 · 세션 실행 화면',
       'tabs': '화면 전환 탭',
       'progress': '프로젝트 카드 완료율',
       'command': '빠른 이동 및 검색',
@@ -2597,7 +2639,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       'rating': '스킬 평가 품질 점수',
       'star-rating': '프로젝트 코드 건강도 점수',
     };
-    const live = new Set(['toggle','agent-status','select','progress','dropzone','stepper','dial','rating','star-rating']);
+    const live = new Set(['toggle','button','secondary','checkbox','segmented','agent-status','select','progress','dropzone','stepper','dial','rating','star-rating']);
     const usage = key => key.startsWith('fx-') ? destinations[key]
       : (live.has(key) ? '실제 컴포넌트' : '허브 기본 UI') + ' · ' + destinations[key];
     const search = $('#skSearch', samples);
@@ -2903,6 +2945,7 @@ function viewAppearance({ focusSection = '' } = {}) {
             }
           }
           paintDelMode(res.config.mode);
+          save.closest('sakuga-button')?.done?.();
         }
         if (stEl) stEl.textContent = '저장했습니다.';
         toast('AI 간 호출 정책을 저장했습니다');
@@ -3280,17 +3323,13 @@ const hubVfx = (() => {
       const word = window.hubSakuga.accent?.(target,x,y,subtle);
       if (word) return word;
     }
-    if (target?.matches('.smart-switch') && target.ownerDocument === document) {
+    if (target?.matches('.smart-switch,.sw') && target.ownerDocument === document) {
       window.hubSakuga.toggle(target, true);
       if (pointY != null) fx.ticks(x,y,{n:3,r:4,len:8*small,dir:-Math.PI/2,life:.26});
       return 'toggle';
     }
     if (target?.matches('input[type="checkbox"]')) {
-      if (!target.checked) fx.puff(x,y,{n:2,size:5,life:.32});
-      else {
-        fx.slash(x,y,{len:58*small,thick:5,life:.32});
-        if (!subtle) fx.shards(x,y,{n:4,size:4,speed:75,life:.38,grav:240});
-      }
+      customElements.get('sakuga-checkbox')?.mark?.(x,y,target.checked);
     } else if (target?.matches('input[type="radio"]')) {
       fx.ring(x,y,{rx:19,ry:10,w:3,life:.3});
     } else if (kind === 'reconnect') {
@@ -3315,8 +3354,11 @@ const hubVfx = (() => {
     } else if (target?.matches('.cmdk-item')) {
       fx.slashWrap(x,y,48,18,{life:.32});
     } else if (target?.matches('button.primary')) {
+      customElements.get('sakuga-button')?.press?.(x,y,true);
       fx.burst(x,y,{r:18*small,spikes:9,life:.25});
       if (!subtle) fx.scatter(x,y,18,()=>window.hubSakuga?.enabled() && hubVfx.level()==='vivid');
+    } else if (target?.matches('button,input[type=button],input[type=submit],[role=button]')) {
+      customElements.get('sakuga-button')?.press?.(x,y,false);
     } else if (direction) {
       fx.splash(x,y,{w:24*small,h:14,life:.38});
     } else {
@@ -3802,9 +3844,7 @@ function syncOneFrameVisuals(frame) {
         const ink = dark ? '#f5f5f5' : '#111111';
         const inv = dark ? '#09090b' : '#ffffff';
         st.textContent = `:root[data-style="sakuga"]{--sk-fg:${ink};--sk-bg:${inv};--accent:${ink}!important;--accent-fill:${ink}!important;--on-accent:${inv}!important}`
-          + `:root[data-style="sakuga"] :is(button.primary,#send,#btnSend,#pkSend){background:${ink}!important;color:${inv}!important;border:1.5px solid ${ink}!important;border-radius:5px!important;box-shadow:2px 2px 0 color-mix(in srgb,${ink} 30%,transparent)!important}`
           + `:root[data-style="sakuga"] :is(.card,.chat-box,section,details,.bubble,article>span){border-radius:6px!important}`
-          + `:root[data-style="sakuga"] input[type="checkbox"]{accent-color:${ink}}`
           + `@media (prefers-reduced-motion:no-preference){
             :root[data-motion="standard"]:not([data-vfx="off"]) :is(.card,.bubble:last-child,.toast-item,dialog[open],[role="menu"],details[open]){
               animation:hub-sakuga-enter 190ms ease-out
@@ -3842,10 +3882,10 @@ function updateNavEffectHelp() {
     window.hubSakuga?.toggle(button);
   }
   $('#hubNavMove').disabled = mode === 'plain';
-  if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림`;
-  else if (mode === 'plain') help.textContent = '만화적 표현을 켜면 화면 이동을 설정할 수 있습니다.';
-  else if (mode === 'ink') help.textContent = '탭과 버튼에만 만화적 표현 적용';
-  else help.textContent = window.hubMotion.reduced() ? '모션 설정으로 이동 꺼짐' : 'VFX 꺼짐';
+  if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림 · 전송 파도`;
+  else if (mode === 'plain') help.textContent = '전송 파도와 화면 이동이 꺼져 있습니다.';
+  else if (mode === 'ink' && !window.hubMotion.reduced() && hubVfx.level() !== 'off') help.textContent = '탭과 버튼 강조 · 전송 파도';
+  else help.textContent = window.hubMotion.reduced() ? '모션 설정으로 화면 이동과 전송 파도 꺼짐' : 'VFX 꺼짐';
 }
 
 function broadcastHubVisualsToFrames() {
@@ -4007,7 +4047,16 @@ function handleVisualClick(e) {
     : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
   const t = e.target?.closest?.(selector);
   if (!t || t.closest('.sk-samples,.settings-index,.fx-pad,.settings-disclosure') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
-  const toggle = t.matches('.smart-switch, [role="switch"], input[type="checkbox"]');
+  if (sakuga && t.closest('sakuga-segmented[hub],sakuga-checkbox[hub],sakuga-button[hub]')) return;
+  if (sakuga && !embedded && t.matches('.seg:not([role=tablist]) > button') &&
+      !t.closest('.session-views,.session-filters,#bar') && window.hubSakuga?.enabled()) {
+    const prev = t.parentElement.querySelector('button:is(.on,[aria-pressed=true],[aria-selected=true])');
+    if (prev && prev !== t && e.eventPhase === Event.CAPTURING_PHASE) {
+      customElements.get('sakuga-segmented')?.dash?.(prev, t);
+      return;
+    }
+  }
+  const toggle = t.matches('.sw, .smart-switch, [role="switch"], input[type="checkbox"]');
   if ((e.eventPhase === Event.CAPTURING_PHASE) !== (sakuga && !toggle)) return;
   if (t.disabled || t.matches(':disabled')) return;
   let kind = 'click';
@@ -4074,13 +4123,17 @@ function bindVisualControls(doc) {
     const chat = target.matches('[data-chat-prompt],.chat-reply-in textarea,.sk-compose-demo textarea');
     const erase = chat && /^delete.*Backward$/.test(inputType);
     if (!erase && (inputType.startsWith('delete') || (hubVfx.level() === 'subtle' && target.type !== 'range'))) return;
+    if (chat && !erase && (hubVfx.level() !== 'vivid' || target.classList.contains('chat-waving'))) return;
     const special = chat && ['insertLineBreak','insertParagraph','insertFromPaste'].includes(inputType);
     const now = performance.now();
     // A keystroke immediately before Backspace must not suppress its flash.
     const recent = erase ? lastErase : lastInput;
     if (now - (recent.get(target) ?? -Infinity) < (erase ? 65 : special ? 32 : chat ? 125 : 165)) return;
     recent.set(target,now);
-    requestAnimationFrame(() => {
+    // Allow the native text to paint first. Never queue old particles behind a slow frame.
+    const schedule = chat && !erase ? fn => requestAnimationFrame(() => requestAnimationFrame(fn)) : requestAnimationFrame;
+    schedule(() => {
+      if (recent.get(target) !== now || (chat && !erase && (doc.hidden || lastErase.get(target) > now))) return;
       if (!target.isConnected || !window.hubSakuga.enabled()) return;
       const range = target.type === 'range';
       let pos;
@@ -4466,14 +4519,21 @@ function setSidebarOpen(open) {
   }
   document.body.classList.toggle('drawer', open);
   button.setAttribute('aria-expanded', String(open));
-  if (open) $('#brandHome').focus();
+  if (open) {
+    resumeVisibleFeeds();
+    $('#brandHome').focus();
+  }
 }
 $('#btnMenu').onclick = () => setSidebarOpen(!document.body.classList.contains('drawer'));
 $('#backdrop').onclick = () => setSidebarOpen(false);
 $('.side').addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.defaultPrevented && document.body.classList.contains('drawer')) setSidebarOpen(false);
 });
-matchMedia('(max-width: 760px)').addEventListener('change', () => setSidebarOpen(false));
+hubNarrow.addEventListener('change', () => {
+  setSidebarOpen(false);
+  resumeVisibleFeeds();
+  if (!hubNarrow.matches) window.HUB_UX?.syncGpuChip?.();
+});
 $('#btnTheme').onclick = () => cycleTheme();
 $('#btnLang').onclick = () => toggleLang();
 $('#btnPhone').onclick = () => openPhoneDrawer();
@@ -4750,7 +4810,7 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   }), 5000);
   api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
   window.HUB_OPS?.syncDelegationApprovals?.();
-  setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshResearch(); }), 10000);
+  setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshVisibleFeed('research'); }), 10000);
   setInterval(whenShown(() => { if (['home', 'usage'].includes(state.sel.kind)) void refreshUsage(); }), 120000);
   if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
   else if (/^c:\d+$/.test(open)) select({ kind: 'console', id: open.slice(2) }, qs.get('tab') || undefined);
@@ -4817,17 +4877,13 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       state.transcriptEvents = !!event?.transcript;
       if (document.hidden) return;
       void refreshOverview();
-      void refreshGpu();
-      void refreshRecent();
+      void refreshVisibleFeed('gpu');
+      void refreshVisibleFeed('recent');
       $('.chat-scroll')?._triggerPoll?.();
     },
     overview: () => { if (!document.hidden || (desktopInvoke && state.notifyEnabled)) return refreshOverview(); },
-    gpu: async () => {
-      if (document.hidden) return;
-      await refreshGpu();
-      window.HUB_UX?.syncGpuChip?.();
-    },
-    recent: () => { if (!document.hidden) return refreshRecent(); },
+    gpu: () => refreshVisibleFeed('gpu'),
+    recent: () => refreshVisibleFeed('recent'),
     transcript: event => {
       if (!document.hidden && event.sessionId && event.sessionId === currentSessionId()) {
         $('.chat-scroll')?._notifyOutput?.();
@@ -4861,6 +4917,6 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     }
   };
   setTimeout(pollOverview, state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
-  setInterval(whenShown(() => { if (!eventsOnline()) void refreshRecent(); }), 10000);
+  setInterval(whenShown(() => { if (!eventsOnline()) void refreshVisibleFeed('recent'); }), 10000);
   setInterval(whenShown(() => { if (!eventsOnline() && ['home', 'gpu'].includes(state.sel.kind)) void refreshGpu(); }), 5000);
 })();

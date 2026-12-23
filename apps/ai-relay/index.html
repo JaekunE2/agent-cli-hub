@@ -132,6 +132,15 @@
 <button type="button" id="flowWrite" aria-pressed="true">작성 · 검수</button>
 <button type="button" id="flowTalk" aria-pressed="false">기능 토의</button>
 </div>
+<details id="flowAccess" hidden>
+<summary>AI Relay 참여 설정</summary>
+<label>CLI 참여 방식<select id="flowMode">
+<option value="off">사용 안 함</option><option value="confirm">승인 후 실행</option><option value="auto">자동 허용</option>
+</select></label>
+<div id="flowAllowed"></div>
+<small>이 릴레이의 토의와 작성·검수에만 적용됩니다. 다른 세션의 호출 설정은 유지됩니다.</small>
+<footer><button type="button" id="flowApply">설정 저장</button><span id="flowSaved" role="status"></span></footer>
+</details>
 <label data-write>통합 팀<select name="preset"></select></label>
 <label><span id="flowGoalLabel">작업 목표</span><textarea name="goal" required rows="4" maxlength="680" placeholder="예: 연말정산 공제 3가지를 소개할 릴스 대본과 자막을 작성해 줘."></textarea></label>
 <button type="button" id="flowExample" hidden>전체 기능 토의 예시 넣기</button>
@@ -140,16 +149,8 @@
 <div id="flowPeople" role="group" aria-label="토의 참여 AI 2~4명"></div>
 <details id="flowCustom"><summary>조합으로 한 번에 선택</summary>
 <div id="flowQuick"></div></details>
-<label>토의 횟수<select name="rounds">
-<option value="auto">자동 · 주제에 맞춰 1~6회</option>
-<option value="1">1회 · 의견 교환</option>
-<option value="2">2회 · 반론까지 검토</option>
-<option value="3">3회 · 대안까지 비교</option>
-<option value="4">4회 · 위험 검토</option>
-<option value="5">5회 · 실행 계획</option>
-<option value="6">6회 · 최종 검증</option>
-</select></label>
-<p id="flowEstimate" aria-live="polite"></p>
+<label class="flow-adaptive"><input type="checkbox" name="adaptive" checked>새 쟁점이 남으면 자동으로 이어서 토의</label>
+<small id="flowEstimate">새 쟁점이 없거나 반복되면 정리합니다. 답변이 이어지는 동안 사용량이 늘어날 수 있습니다.</small>
 </div>
 <div data-write class="flow-pair"><label>대상 · 형식<input name="target" maxlength="100" placeholder="직장인 · 60초 영상"></label>
 <label>마감 참고<input name="due" type="datetime-local"></label></div>

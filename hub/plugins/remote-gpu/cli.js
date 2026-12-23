@@ -21,7 +21,7 @@ module.exports = function cli(ctx) {
     let ssh;
     try {
       if (rinfo.error || rinfo.canLaunch === false) throw new Error(rinfo.error || 'Reload the Hub GPU module to enable password SSH.');
-      ssh = connect(rinfo);
+      ssh = await connect(rinfo);
     } catch (error) {
       const reason = error.message;
       await api('/api/gpu/release', { id: g.id, exitCode: 1, reason }).catch(() => {});
@@ -422,7 +422,7 @@ module.exports = function cli(ctx) {
           try {
             const server = await api(`/api/gpu/remote?host=${encodeURIComponent(r.host)}&key=${encodeURIComponent(r.gpu)}`);
             if (server.error) throw new Error(server.error);
-            error = await transfer.fetchResults(connect(server), server.slurm, r.transfer);
+            error = await transfer.fetchResults(await connect(server), server.slurm, r.transfer);
           } catch (e) { error = e.message; }
           await api('/api/gpu/fetch', { id, retryKey: r.retryKey, error });
           if (error) die(error, 74);
@@ -461,7 +461,7 @@ module.exports = function cli(ctx) {
         if (target.error) die(`[gpu] ${target.error}`);
         if (target.canLaunch === false) die('[gpu] Reload the Hub GPU module to enable password SSH.');
         let ssh;
-        try { ssh = connect(target); } catch (error) { die(`[gpu] ${error.message}`); }
+        try { ssh = await connect(target); } catch (error) { die(`[gpu] ${error.message}`); }
         const reachable = await new Promise((resolve) => {
           const child = ssh('true', ['ignore', 'ignore', 'inherit'], 16000);
           child.on('error', () => resolve(false));

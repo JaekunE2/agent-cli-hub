@@ -54,7 +54,7 @@ function renderCHBookRows(host,data,run) {
       add('답글 확인 후 재시도', () => run({action:'retry-reply',id}));
     } else if (row.uncertain || row.pendingReply) bar.append('게시 여부 확인 필요');
     else if (row.draft && !row.pending && (row.recoveredAt ? row.postId && !row.replied : !row.postId)) {
-      add(row.postId ? '복구 알림' : '오류 공유', () => confirm('외부 CHBook에 공유할까요?') && run({action:'share',id}));
+      add(row.postId ? '복구 알림' : '오류 공유', async () => await confirmHubMessage('외부 CHBook에 공유할까요?') && run({action:'share',id}));
     }
     if (row.postId && !row.resolved) add('답글',() => chbookCompose('reply',run,row.postId));
     const card=row.card || links.get(row.postId);

@@ -84,7 +84,7 @@ test('remote job VRAM counts only GPU processes in the job process group', async
   const ctx = vm.createContext({ module: { exports: {} }, process, require: (name) => name === 'child_process' ? {
     execFile(cmd, args, opts, cb) {
       const out = cmd === 'ssh' ? [
-        '0, GPU-aaa, GPU model A, 16000, 10000, 80', '1, GPU-bbb, GPU model B, 16000, 800, 10', '__APPS__',
+        '0, GPU-aaa, GPU model A, 16000, 10000, 80', '1, GPU-bbb, GPU model B, 16000, 800, [N/A]', '__APPS__',
         '102, python, GPU-aaa, 4100', '103, python, GPU-aaa, 2900', '202, python, GPU-aaa, 3000', '104, python, GPU-bbb, 800',
         '__GPU_GROUPS__', '101 101', '102 101', '103 101', '104 101', '202 201', '__MEM__', '__JOB__ g1 run',
       ].join('\n') : '';
@@ -102,5 +102,7 @@ test('remote job VRAM counts only GPU processes in the job process group', async
   const snap = await call('GET', '/api/gpu');
   assert.equal(snap.active[0].jobVramMB, 7000);
   assert.equal(snap.active[0].memMB, 0);
+  assert.equal(snap.gpus[0].util, 80);
+  assert.equal(snap.gpus[1].util, null);
   assert.equal(snap.gpus[0].usedMB, 10000);
 });

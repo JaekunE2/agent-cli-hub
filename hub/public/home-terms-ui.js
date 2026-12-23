@@ -277,7 +277,7 @@ function homeListsHTML() {
   }).join('') || `<div class="empty">${state.homeSchedulesError ? '스케줄을 불러오지 못했습니다.' : state.homeSchedules ? '등록된 스케줄이 없습니다.' : '불러오는 중…'}</div>`;
 
   const scheduleCard = `
-    <section class="sheet">
+    <section class="sheet${state.homeSchedules && !state.homeSchedulesError && !schedList.length ? ' schedule-empty' : ''}">
       <div class="sheet-hd"><h2><span class="sheet-ico ok">${ICO.clock}</span>스케줄</h2><button class="ghost btn-sm" data-hnav="schedules">전체 보기 →</button></div>
       <div>${schedRows}</div>
     </section>`;
@@ -319,12 +319,11 @@ function loadHomeGroupMetrics(force = false) {
       state.groupMetricsTotalRam = Number(r.totalRamBytes || 0);
       state.groupMetricsSummary = r.summary || null;
       state.groupMetricsAt = r.at || Date.now();
-      if (state.sel.kind === 'home') updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
+      if (state.sel.kind === 'home') refreshHomeWidget('homeGroupResources', false);
     }
   }).catch(() => {});
 }
 function loadHomeExtras() {
-  loadHomeGroupMetrics(false);
   const now = Date.now();
   if (now - homeExtrasAt < 10_000) return;
   homeExtrasAt = now;
@@ -332,10 +331,7 @@ function loadHomeExtras() {
     api('/api/apps', { requireOk: true }).then((r) => { state.homeApps = r?.apps || []; state.homeAppsError = false; }).catch(() => { state.homeAppsError = true; }),
     api('/api/schedules', { requireOk: true }).then((r) => { state.homeSchedules = r?.items || []; state.homeSchedulesError = false; }).catch(() => { state.homeSchedulesError = true; }),
   ]).then(() => {
-    if (state.sel.kind === 'home') {
-      updateHomeWidget('homeLists', homeListsHTML());
-      updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
-    }
+    if (state.sel.kind === 'home') refreshHomeWidget('homeLists', false);
   });
 }
 
@@ -660,13 +656,44 @@ function openGroupResourceDrawer(groupId) {
   }
 }
 
+const homeWidgets = {
+  homeAttention: homeAttentionHTML, homeStats: homeStatsHTML,
+  homeLists: homeListsHTML, homeGroupResources: homeGroupResourcesHTML,
+};
+let homeObserver;
+function refreshHomeWidget(id, load = true) {
+  const host = document.getElementById(id);
+  if (!host || document.hidden || host._offscreen) return;
+  updateHomeWidget(id, homeWidgets[id]());
+  if (!load) return;
+  if (id === 'homeLists') loadHomeExtras();
+  if (id === 'homeGroupResources') loadHomeGroupMetrics();
+}
+function refreshHomeGpuWidgets() {
+  refreshHomeWidget('homeStats');
+  refreshHomeWidget('homeGroupResources');
+}
 function refreshHomeWidgets() {
   if (state.sel.kind !== 'home') return;
-  updateHomeWidget('homeAttention', homeAttentionHTML());
-  updateHomeWidget('homeStats', homeStatsHTML());
-  updateHomeWidget('homeLists', homeListsHTML());
-  updateHomeWidget('homeGroupResources', homeGroupResourcesHTML());
-  loadHomeExtras();
+  for (const id in homeWidgets) refreshHomeWidget(id);
+}
+function observeHomeWidgets() {
+  if (!window.IntersectionObserver) return refreshHomeWidgets();
+  homeObserver?.disconnect();
+  homeObserver = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!target.isConnected) continue;
+      target._offscreen = !isIntersecting;
+      if (isIntersecting) refreshHomeWidget(target.id);
+    }
+  }, { rootMargin: '100px 0px' });
+  for (const id in homeWidgets) {
+    const host = document.getElementById(id);
+    // Keep initial geometry stable, then defer recurring work below the fold.
+    updateHomeWidget(id, homeWidgets[id]());
+    host._offscreen = true;
+    homeObserver.observe(host);
+  }
 }
 
 function miniOutputButton(label) {
@@ -790,7 +817,7 @@ function viewHome() {
     <div class="h-two" id="homeLists"></div>
     <div id="homeGroupResources"></div>
   </div>`;
-  refreshHomeWidgets();
+  observeHomeWidgets();
   void loadCalendar();
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hfolder]')) return openFolderPickerDialog('', folder => openNewTermDrawer(folder));
@@ -913,17 +940,21 @@ function paintTermsBody() {
     const pendingChats = apiChats.filter(chat => chat.status === 'waiting');
     const finishedLabels = { done: '완료', failed: '실패', stopped: '중단' };
     const runningChats = apiChats.filter(chat => ['working', 'stopping'].includes(chat.status));
-    const finishedChats = apiChats.filter(chat => Object.hasOwn(finishedLabels, chat.status));
-    const shownChats = tf === 'input' ? pendingChats : tf === 'busy' ? runningChats : tf === 'exited' ? finishedChats : tf ? [] : apiChats;
-    const counts = { all: terms.length + cons.length + apiChats.length, busy: runningChats.length, idle: 0, exited: finishedChats.length };
+    const completedChats = apiChats.filter(chat => chat.status==='done');
+    const finishedChats = apiChats.filter(chat => ['failed','stopped'].includes(chat.status));
+    const shownChats = tf === 'input' ? pendingChats : tf === 'busy' ? runningChats : tf === 'done' ? completedChats : tf === 'exited' ? finishedChats : tf ? [] : apiChats;
+    const counts = { all: terms.length + cons.length + apiChats.length, busy: runningChats.length, idle: 0, input: pendingChats.length, done: completedChats.length, exited: finishedChats.length };
     if (!counts.all) {
       host.innerHTML = '<div class="h-empty-card" data-tfirst><b>열려 있는 터미널이 없습니다</b><button class="primary" data-hopen-new="1">첫 터미널 열기</button></div>';
       return;
     }
-    for (const t of terms) counts[termStateOf(t)]++;
+    const workState=new Map(terms.map(t=>{
+      const meta=termStatusMeta(t);
+      return [t,meta.state==='exited'?'exited':sideAttentionReason(t)||meta.needsInput||meta.outcome?'input':meta.completed?'done':meta.state];
+    }));
+    for (const key of workState.values()) counts[key]++;
     for (const c of cons) counts[consoleStateOf(c)]++;
-    const needingInput = terms.filter(sideAttentionReason);
-    const shownTerms = tf === 'input' ? needingInput : tf ? terms.filter((t) => termStateOf(t) === tf) : terms;
+    const shownTerms = tf ? terms.filter(t=>workState.get(t)===tf) : terms;
     const shownCons = tf === 'exited' || tf === 'input' ? [] : tf ? cons.filter((c) => consoleStateOf(c) === tf) : cons;
     const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
     const mergedActive = [
@@ -932,15 +963,17 @@ function paintTermsBody() {
     ].sort((a, b) => compareUnifiedEntries(a, b, recentMap));
     const segBtn = (val, label, cnt) => `<button data-tview-filt="${val}" data-empty="${!cnt}" aria-pressed="${tf === val}" class="${tf === val ? 'on' : ''}">${label} <span class="seg-cnt">${cnt}</span></button>`;
     const controls = `<div class="row terms-controls" style="justify-content:space-between;gap:10px">
+      <select class="terms-mobile-filter" aria-label="터미널 상태 필터"></select>
       <div class="seg terms-status" role="group" aria-label="터미널 상태 필터">
         ${segBtn('', '전체', counts.all)}
-        ${segBtn('input', '입력 필요', needingInput.length + pendingChats.length)}
+        ${segBtn('input', '확인 필요', counts.input)}
         ${segBtn('busy', '실행 중', counts.busy)}
         ${segBtn('idle', '대기', counts.idle)}
+        ${segBtn('done', '완료', counts.done)}
         ${segBtn('exited', '종료됨', counts.exited)}
       </div>
       <div class="row" style="gap:8px">
-        ${terms.some(t => termStateOf(t) === 'exited' || canOfferDormantCleanup(t)) ? `<button class="ghost btn-sm" id="btnCleanExited">${ICO.trash} 터미널 정리</button>` : ''}
+        ${terms.some(t => termStateOf(t) === 'exited' || canOfferDormantCleanup(t)) ? `<button class="ghost btn-sm" id="btnCleanExited" aria-label="터미널 정리" title="터미널 정리">${ICO.trash} 터미널 정리</button>` : ''}
         <div class="seg" role="group" aria-label="보기 방식">
           <button data-tview-mode="list" aria-pressed="${state.termsView === 'list'}" class="${state.termsView === 'list' ? 'on' : ''}">목록</button>
           <button data-tview-mode="cards" aria-pressed="${state.termsView !== 'list'}" class="${state.termsView !== 'list' ? 'on' : ''}">미리보기</button>
@@ -994,6 +1027,16 @@ function paintTermsBody() {
       ${Object.hasOwn(finishedLabels, chat.status) ? `<span class="srow-tag${chat.status === 'done' ? ' done' : ''}">` + finishedLabels[chat.status] + '</span>' : sideLiveStateTag(chat.status === 'waiting' ? 'approval' : 'busy')}</button>`).join('');
     host.innerHTML = `${controls}${apiRows ? `<div class="sheet">${apiRows}</div>` : ''}${body}`;
     const statusGroup = $('.terms-status', host);
+    const compactFilter = $('.terms-mobile-filter', host);
+    for(const btn of statusGroup.querySelectorAll('[data-tview-filt]')) {
+      const attention = btn.dataset.tviewFilt==='' && counts.input ? ' · 확인 '+counts.input : '';
+      compactFilter.add(new Option(btn.textContent.trim()+attention,btn.dataset.tviewFilt,false,btn.dataset.tviewFilt===tf));
+    }
+    compactFilter.onchange=()=>{
+      state.termFilter=compactFilter.value;
+      paintTermsBody();
+      $('.terms-mobile-filter',host)?.focus({preventScroll:true});
+    };
     const chosen = $('.on', statusGroup);
     if (chosen) statusGroup.scrollLeft = chosen.offsetLeft - statusGroup.offsetLeft - (statusGroup.clientWidth - chosen.offsetWidth) / 2;
     const count = $('[data-terms-tab="active"] .seg-cnt');

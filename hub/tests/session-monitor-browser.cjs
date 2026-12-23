@@ -63,7 +63,7 @@ async function setup() {
   };
   const env = await fixture({ list: () => [], hidden: () => new Set() }, handle);
   env.ws.on('connection', (client, req) => {
-    if (!req.url.startsWith('/ws/hooks?')) return;
+    if (req.url.split('?')[0] !== '/ws/hooks') return;
     if (state.rejectHooks) return client.close();
     socket = client;
     signals.emit('socket', client);

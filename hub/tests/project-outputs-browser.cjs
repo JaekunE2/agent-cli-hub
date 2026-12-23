@@ -19,6 +19,7 @@ async function checkHarness(page, fixture) {
   const submit = async (id, status) => {
     const response = page.waitForResponse(r => r.url().endsWith('/api/projects/harness') && r.request().method() === 'POST');
     await page.locator(id).click();
+    if (id === '#hrResetBtn') await page.click('.hub-confirm [value=ok]');
     const res = await response;
     assert.equal(res.status(), status);
     return res.json();
@@ -40,7 +41,6 @@ async function checkHarness(page, fixture) {
   await roleTab.click();
   const before = stored();
   const success = page.getByText(/Role · 에이전트 하네스를 (저장했습니다|기본값으로 복원했습니다)/);
-  page.on('dialog', dialog => dialog.accept());
   fs.mkdirSync(harnessPath + '.tmp');
   try {
     for (const id of ['#hrSaveBtn', '#hrResetBtn']) {

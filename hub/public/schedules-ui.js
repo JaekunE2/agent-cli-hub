@@ -165,7 +165,7 @@ function viewSchedules() {
       return history.load();
     }
     if (action === 'delete') {
-      if (!confirm(`"${item.name}" 스케줄을 삭제(보관)할까요?`)) return;
+      if (!await confirmHubMessage(`"${item.name}" 스케줄을 삭제(보관)할까요?`)) return;
       if (busy) return;
       busy = item.id;
       create.disabled = true;

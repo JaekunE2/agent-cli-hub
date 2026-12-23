@@ -43,10 +43,10 @@ function mountForgeReview(drawer,query) {
         area.innerHTML=`<form class="schedule-form"><label>대상 브랜치<input name="target" required></label>
           <label>제목<input name="title" required maxlength="200"></label>
           <button class="btn-sm">${data.lab?'MR':'PR'} 초안 생성</button></form>`;
-        $('form',area).onsubmit=e=>{
+        $('form',area).onsubmit=async e=>{
           e.preventDefault();
           const fields=Object.fromEntries(new FormData(e.target));
-          if(confirm(base+'에 '+branch+' → '+fields.target+' 초안을 게시할까요?')) run({...context,...fields,action:'create'});
+          if(await confirmHubMessage(base+'에 '+branch+' → '+fields.target+' 초안을 게시할까요?')) run({...context,...fields,action:'create'});
         };
       }
       if(data.watching || data.watching===false && !data.reviewError && ref && commit && commit===ref.commit) {
@@ -54,9 +54,9 @@ function mountForgeReview(drawer,query) {
         button.className='btn-sm';
         button.textContent=data.watching?'리뷰 자동 등록 끄기':'이 커밋의 새 리뷰 자동 등록';
         if(data.watchStale && !data.reviewError) status.textContent='브랜치 또는 커밋이 달라 리뷰 자동 등록이 보류되었습니다.';
-        button.onclick=()=>{
+        button.onclick=async()=>{
           if(data.watching) return run({action:'unwatch'});
-          if(confirm('5분마다 새 리뷰를 확인해 검토 대기 카드로 등록할까요? 자동 실행하지 않습니다.'))
+          if(await confirmHubMessage('5분마다 새 리뷰를 확인해 검토 대기 카드로 등록할까요? 자동 실행하지 않습니다.'))
             run({...context,number:ref.number,action:'watch'});
         };
         area.prepend(button);

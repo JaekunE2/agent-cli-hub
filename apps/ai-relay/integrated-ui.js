@@ -9,7 +9,7 @@ export function mount(key){
       if(value.op)alert.textContent='상태 확인 중입니다. 잠시 후 다시 눌러 주세요.'
       return
     }
-    if(value.op==='follow'){
+    if(value.op==='follow'&&!value.members){
       const team=selectedTeam(value.question)
       if(!team)return
       value={...value,...team}
@@ -35,13 +35,11 @@ export function mount(key){
       if(job.running)timer=setTimeout(()=>{if(!$('integratedPanel').hidden)request()},1800)
     }
   }
-  const selectedTeam=setup(request,(roles,parallel,talk,rounds)=>{
+  const selectedTeam=setup(request,(roles,parallel,talk)=>{
     const [research,writer,review,final]=roles
     const pairs=[['자료 조사',research],['초안 작성',writer],['G1 중간 검수',review],['최종본 작성',writer],['G2 최종 검수',final]]
     if(parallel)pairs.splice(1,0,['독립 분석',review])
-    preview=talk?[...Array.from({length:rounds},(_,n)=>roles.map((by,i)=>({
-      by,title:(rounds>1?(n+1)+'차 · ':'')+(['','반론 검토','대안 비교','위험 검토','실행 계획','최종 검증'][n]||(i?'의견 교환':'첫 의견'))
-    }))).flat(),{title:'토의 정리',by:roles[0]}]
+    preview=talk?[...roles.map((by,i)=>({by,title:i?'의견 교환':'첫 의견'})),{title:'토의 정리',by:roles[0]}]
       :pairs.map(([title,by])=>({title,by}))
     if(!job.id)paint({preview,goal:talk?'토의할 주제를 적고 시작하세요.':''},request)
   })

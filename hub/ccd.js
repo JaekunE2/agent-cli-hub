@@ -1001,13 +1001,22 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     const submit = !flags['no-enter'];
     // --clear-draft: wipe any leftover unsubmitted text in the composer first (so a stuck draft doesn't block us)
     // --resend: keep confirming the Enter if the first one didn't register (text landed but the turn never started)
+    const target = r.kind === 'term' && o.terms.find(t => t.id === r.id);
+    const managed = target && (target.agent || target.codex || target.claude || target.agy);
+    const wait = managed && submit && text.trim() && !flags.immediate && !flags.force;
+    const queue = wait && (target.codex || target.agent === 'codex')
+      && !flags['clear-draft'] && !flags.resend && !text.trimStart().startsWith('/');
     const extra = r.kind === 'term'
-      ? { clearDraft: !!flags['clear-draft'], resendIfMissing: !!flags.resend, ...(flags.immediate ? { immediate: true } : {}) }
+      ? { ...(text && submit && { deliveryId: require('node:crypto').randomUUID() }),
+          ...(target?.startedAt && { expectedStartedAt: target.startedAt }),
+          ...(wait && { waitForReady: true }), ...(queue && { queueIfBusy: true }),
+          clearDraft: !!flags['clear-draft'], resendIfMissing: !!flags.resend, ...(flags.immediate ? { immediate: true } : {}) }
       : {};
     const d = r.kind === 'term'
       ? await api('/api/term/send', text ? { id: r.id, text, submit, ...extra } : { id: r.id, keys: ['enter'] })
       : await api('/api/console/send', text ? { pid: r.pid, text, submit } : { pid: r.pid, keys: ['enter'] });
     if (!d.ok) die(`send failed: ${d.error}`);
+    if (d.queued) return console.log(`queued for ${r.label} (${d.queueState || 'queued'}; not yet submitted)`);
     console.log(`sent to ${r.label}${submit ? ' (+Enter)' : ''}`);
   },
 
@@ -1027,19 +1036,23 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
     const t0 = Date.now();
     let o = await overview();
     let r = resolve(o, pos[1]);
-    // a Codex terminal reports busy/idle itself (from its screen); a Claude session through its session file
-    const codexTerm = () => (r.kind === 'term' ? o.terms.find((t) => String(t.id) === String(r.id) && t.codex) : null);
-    const status = () => (codexTerm() ? codexTerm().status : r.session ? o.live.find((s) => s.sessionId === r.session.sessionId)?.status : null);
-    // a Claude session may take a moment to register (fresh terminal) or to turn busy
+    const cliTerm = () => r.kind === 'term' && o.terms.find(t => String(t.id) === String(r.id) && (t.agent || t.codex || t.claude || t.agy));
+    const status = () => {
+      const t = cliTerm();
+      return t?.queuedChatState || t?.status || (r.session && o.live.find(s => s.sessionId === r.session.sessionId)?.status);
+    };
     let sawBusy = false;
     for (;;) {
       o = await overview();
       try { r = resolve(o, pos[1]); } catch {}
       const st = status();
+      if (st === 'not-sent' || st === 'uncertain') die(`${r.label} delivery ${st}; check the queue before resending`);
+      const waiting = st === 'queued' || st === 'submitting';
+      if (waiting && (cliTerm().needsInput || cliTerm().startupBlock)) die(`${r.label} is waiting for input; check the terminal before resending`);
       if (st === 'busy') sawBusy = true;
       const elapsed = Date.now() - t0;
-      const agent = r.session || codexTerm();
-      if (agent && st !== 'busy' && (sawBusy || elapsed > 8000)) break;
+      const agent = r.session || cliTerm();
+      if (agent && !waiting && st !== 'busy' && (sawBusy || elapsed > 8000)) break;
       if (!agent && elapsed > 20000) die(`${r.label} is not a Claude or Codex session (nothing to wait for)`);
       if (elapsed > timeout) { console.log(`timeout after ${timeout / 1000}s (still ${st})`); break; }
       await new Promise((res) => setTimeout(res, 1500));

@@ -125,7 +125,7 @@ function mountDiffComments(pre, { lines, file, staged, version, untracked, scope
       b.onclick = async () => {
         const shared=pre.closest('.pg-wrap')?.querySelector('[data-gr-share]');
         if (shared && !shared.checked) return toast('공유 작업 폴더를 먼저 확인하세요.');
-        if (action === 'revert' && !confirm(where + ' 선택 범위를 백업한 뒤 되돌릴까요?')) return;
+        if (action === 'revert' && !await confirmHubMessage(where + ' 선택 범위를 백업한 뒤 되돌릴까요?')) return;
         b.disabled = true;
         try {
           await api('/api/git/range', { method:'POST', requireOk:true, body:{ ...scope, sharedConfirmed:!!pre.closest('.pg-wrap')?.querySelector('[data-gr-share]')?.checked, file, version, start, end, action } });

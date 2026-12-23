@@ -80,7 +80,13 @@ function addCheck(state, command, failed, output) {
   const vitest = /^\s*Tests\s+(\d+) passed(?:\s*\([^\n]*\))?\s*$/im.exec(text);
   const pytest = /^=+\s*(\d+) passed\b[^\n]*=+\s*$/im.exec(text);
   const count = failed ? null : Number((node || vitest || pytest)?.[1]) || null;
-  if (state.checks.length < 12) state.checks.push({ command, failed, count, ...namedCheckEvidence(text, failed) });
+  const failure = /^\s*(?:#|ℹ)\s+fail\s+(\d+)\s*$/im.exec(text);
+  const duration = /^\s*(?:#|ℹ)\s+duration_ms\s+([\d.]+)\s*$/im.exec(text);
+  const metrics = {
+    ...(failed && node && failure && { passedCount:Number(node[1]), failedCount:Number(failure[1]) }),
+    ...(duration && Number.isFinite(+duration[1]) && { durationMs:Math.round(+duration[1]) }),
+  };
+  if (state.checks.length < 12) state.checks.push({ command, failed, count, ...metrics, ...namedCheckEvidence(text, failed) });
 }
 
 function remember(state, id, action) {
@@ -96,6 +102,19 @@ function take(state, id) {
 
 function codexEvidence(state, row, ref) {
   const p = row.payload || {};
+  if (p.type === 'token_count') {
+    const used = p.info?.last_token_usage?.total_tokens;
+    const limit = p.info?.model_context_window;
+    if (Number.isFinite(used) && used >= 0 && Number.isFinite(limit) && limit > 0)
+      state.contextPct = Math.min(100,Math.round(used * 100 / limit));
+  }
+  if (p.type === 'function_call' && /(?:^|__)update_plan$/.test(p.name || '')) {
+    try {
+      const {plan} = JSON.parse(p.arguments);
+      if (Array.isArray(plan) && plan.length && plan.every(x=>['completed','in_progress','pending'].includes(x?.status)))
+        state.plan = {total:plan.length,done:plan.filter(x=>x.status==='completed').length};
+    } catch {}
+  }
   const item = p.type === 'item_completed' ? p.item : null;
   if (row.type==='event_msg' && item?.type==='McpToolCall') {
     const change=gemPatch(item);
@@ -206,7 +225,7 @@ function agyEvidence(state, row, ref) {
 function finishWork(state, id) {
   if (!state?.files.length && !state?.checks.length) return null;
   return { id: String(id), files: state.files.map(file => ({ ...file, refs: file.refs.slice() })),
-    checks: state.checks.slice(), moreFiles: !!state.moreFiles };
+    ...(state.plan && {plan:state.plan}), checks: state.checks.slice(), moreFiles: !!state.moreFiles };
 }
 
 module.exports = { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork };

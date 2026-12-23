@@ -71,11 +71,11 @@ window.HubPlugins = HubPlugins;
 (function guardSide() {
   if (typeof renderSide !== 'function') return;
   const inner = renderSide;
-  renderSide = function renderSideGuarded() {
+  renderSide = function renderSideGuarded(refreshLists) {
     try {
       const side = $('#side');
       const top = side?.scrollTop;
-      inner();
+      inner(refreshLists);
       // Restore only after app entries return: the incomplete list can clamp scrollTop.
       try { addPluginNav(); } catch (e) { uiErr('사이드바 연동 메뉴', e); }
       if (side && top != null && side.scrollTop !== top) side.scrollTop = top;
@@ -608,11 +608,11 @@ window.hubPickleFunnel = async action=>{
   const state=await api(path,{requireOk:true});
   if(action==='link'){
     if(!state.active||!state.ready||state.blocked)throw Error('443 게이트웨이 상태를 확인하세요.');
-    if(!confirm('피클 공개 주소를 이 PC의 Tailscale HTTPS 443 /pickle 경로로 변경할까요?'))return state;
+    if(!await confirmHubMessage('피클 공개 주소를 이 PC의 Tailscale HTTPS 443 /pickle 경로로 변경할까요?'))return state;
     await api('/api/plugins/pickle/config',{method:'POST',body:{publicUrl:state.url},requireOk:true});
     return state;
   }
-  if(!confirm(action==='on'?'피클 /pickle 경로를 인터넷에 공개합니다. 주소와 인증 정보를 보호하세요. 계속할까요?':'443 게이트웨이를 끄면 해당 경로의 연결이 끊깁니다. 계속할까요?'))return state;
+  if(!await confirmHubMessage(action==='on'?'피클 /pickle 경로를 인터넷에 공개합니다. 주소와 인증 정보를 보호하세요. 계속할까요?':'443 게이트웨이를 끄면 해당 경로의 연결이 끊깁니다. 계속할까요?'))return state;
   return api(path,{method:'POST',body:{action},requireOk:true});
 };
 window.hubPickleStatus = async () => {

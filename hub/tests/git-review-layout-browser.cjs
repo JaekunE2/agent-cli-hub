@@ -16,11 +16,12 @@ const fixture=require('./browser-fixture');
      worktreeDetails:[{path:'D:/demo',branch:'dev',name:'demo',isMain:true,head:'123abcd'}],
      checkpoints:[{id:'manual',source:'manual',label:'manual'},{id:'turn',source:'turn',sessionId:'s',msgIndex:0,label:'chat'}],
      branch:'dev',pushTarget:'mirror/side',diff:'+'+'line'.repeat(141),
-     staged:[{status:'M',path:'file-1'}],unstaged:[{status:'M',path:'file-2'}],untracked:[{status:'?',path:'new-3'}]}});
+     staged:[{status:'M',path:'file-1',added:17,removed:4}],unstaged:[{status:'M',path:'file-2'}],untracked:[{status:'?',path:'new-3'}]}});
    });
    await p.goto(app.url);
    await p.evaluate(()=>mountGitReviewPanel(document.querySelector('#view'),{cwd:'demo',compact:true}));
    await p.fill('[data-gr-commit-msg]','keep me');
+   assert.match(await p.locator('[data-gr-file="file-1"] .diff-counts').innerText(),/\+17\s*−4/);
    await p.click('[data-gr-file="file-1"]');
    await p.locator('[data-gr-revert]:enabled').waitFor();
    await p.click('[data-gr-step="1"]');

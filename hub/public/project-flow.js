@@ -787,7 +787,7 @@ function bindProjectFlow(p, gen) {
     const msg = ids.length === 1
       ? '선택한 작업(하위 서브태스크 포함)을 삭제할까요?'
       : `선택한 작업 ${ids.length}개(하위 서브태스크 포함)를 모두 삭제할까요?`;
-    if (!confirm(msg)) return;
+    if (!await confirmHubMessage(msg)) return;
     let nextTasks = [...p.tasks];
     for (const id of ids) {
       if (!nextTasks.some((t) => t.id === id)) continue;

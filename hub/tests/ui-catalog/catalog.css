@@ -1,0 +1,23 @@
+*{box-sizing:border-box}body{margin:0;color:#171719;background:#f6f6f4;font:14px/1.55 system-ui,"Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+header,#line,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:12px 5vw;background:#131315;color:#aaa;font:bold 12px monospace;letter-spacing:1px}
+header strong{color:white}i{display:inline-block;width:22px;height:13px;vertical-align:text-top;background:repeating-linear-gradient(115deg,#ff374c 0 4px,transparent 4px 7px)}
+main{width:min(90%,1320px);margin:auto;padding-bottom:64px}
+h1{font-size:clamp(30px,4vw,46px);letter-spacing:-.06em;margin:30px 0 0}
+#total{font:600 13px monospace;color:#626266;letter-spacing:0}
+p{color:#515157;margin:5px 0 20px}
+button,select,input{font:inherit;color:inherit;border:1px solid #c9c9cb;background:white;padding:8px 12px;border-radius:7px;cursor:pointer;min-width:0;min-height:38px}input{cursor:text}
+button:hover{border-color:#18181a}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #bd263d;outline-offset:2px}
+header button{background:transparent;color:white;border-color:#555;font:13px system-ui}
+nav{display:flex;border-bottom:2px solid #161619}
+nav button{font-weight:650;border:none;border-radius:0;background:none;padding:12px 18px}
+nav [aria-pressed=true]{background:#141416;color:white;box-shadow:inset 0 -4px #ef2342}
+#filters{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+input{flex:1 1 270px}select{flex:1 1 125px;max-width:100%}
+#line{margin:12px 0}#clear{background:none;border:0;font-size:13px;text-decoration:underline}
+#results,.deck{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr))}
+#results.list{display:block}
+section.set{margin-bottom:20px;border-block-start:1px solid #ccc;padding-top:12px}
+h3{font-size:15px;margin:0 0 10px}small,code{font-size:12px;color:#585860}
+#more{display:block;margin:24px auto} [hidden]{display:none!important}
+@media(max-width:630px){nav button{flex:1;font-size:13px;padding:10px 2px}header{letter-spacing:0}#total{display:block}main{width:94%}#filters select{font-size:13px}input{flex-basis:100%}}

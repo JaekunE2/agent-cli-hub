@@ -68,9 +68,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
     chat.status='idle';
     assert.match(git('show','HEAD:web/index.html'),/original/);
     await page.keyboard.press('Escape');
-    page.on('dialog',d=>d.accept());
     const sent=page.waitForResponse(r=>r.url().includes('/api/structured-chat')&&r.request().method()==='POST');
     await menu('독립 브랜치에서 새 작업');
+    await page.click('.hub-confirm [value=ok]');
     await sent;
     assert.equal(calls[0].serverId,chat.serverId);
     assert.equal(calls[0].account,chat.account);

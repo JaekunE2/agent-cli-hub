@@ -11,6 +11,27 @@ function setup(t) {
   const p=createChatProgress(hub), a={sessionId:'a'}, ref={termId:'1'};
   return {p,term,a,ref,hub};
 }
+test('SMART binds plan, context and measured tests to this request only',t=>{
+  const {p,ref,term,hub}=setup(t);
+  const {workState,codexEvidence}=require('../chat-work-result');
+  p.view(ref,true);
+  const attempt=p.prepare(term,'진행 상태','codex');
+  attempt.state('running');
+  const work=workState(), doc={_work:work,_smart:{id:attempt.id,turn:'a'},_codexTurn:'a'};
+  hub.index.get=()=>doc;
+  const record=payload=>codexEvidence(work,{payload});
+  record({type:'token_count',info:{last_token_usage:{total_tokens:450},model_context_window:1000}});
+  record({type:'function_call',name:'update_plan',arguments:JSON.stringify({plan:[{status:'completed'},{status:'in_progress'}]})});
+  record({type:'function_call',name:'exec_command',arguments:'{"cmd":"node --test"}',call_id:'t'});
+  const activity=()=>p.view(ref).recent[0].activity;
+  assert.deepEqual(activity(),{contextPct:45,plan:{done:1,total:2},testing:1,checks:[]});
+  record({type:'function_call_output',call_id:'t',output:'Process exited with code 1\n# pass 21\n# fail 2\n# duration_ms 805.1'});
+  assert.equal(activity().testing,0);
+  assert.deepEqual(activity().checks,[{count:null,failed:true,passedCount:21,failedCount:2,durationMs:805}]);
+  doc._smart.id='other';
+  assert.equal(activity(),undefined);
+});
+
 test('group only failed attempts of one delivery, including saved records',t=>{
   const {p,ref,term,hub}=setup(t);
   p.view(ref,true);

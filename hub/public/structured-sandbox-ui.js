@@ -172,7 +172,7 @@ function mountSandboxProfiles(dialog, info, endpoint) {
     show();
   };
   const readyMessage=()=>data.hostBusy&&!data.runningWindow?'Sandbox 상태가 변경 중입니다. 잠시 후 새로고침하세요.':'';
-  const discard=()=>!dirty()||confirm('저장하지 않은 Sandbox 설정을 버릴까요?');
+  const discard=async()=>!dirty()||await confirmHubMessage('저장하지 않은 Sandbox 설정을 버릴까요?');
   name.oninput=memory.oninput=controls;
   get('folder-pick').onclick = () => openFolderPickerDialog(folder.value || info.workspace || '', value => {
     if (!dialog.open) return;
@@ -180,10 +180,10 @@ function mountSandboxProfiles(dialog, info, endpoint) {
     controls();
   });
   get('folder-clear').onclick = () => { folder.value = ''; controls(); };
-  select.onchange=()=>{
+  select.onchange=async()=>{
     const next=select.value;
     select.value=previous;
-    if(!discard())return;
+    if(!await discard())return;
     select.value=next;
     show();
   };
@@ -195,14 +195,14 @@ function mountSandboxProfiles(dialog, info, endpoint) {
     const action=button.dataset.sandboxAction;
     if(pending||button.disabled||button.hidden)return;
     const profile=['stop','probe'].includes(action)?data.profiles.find(p=>p.status==='running'):current();
-    if(['refresh','stop'].includes(action)&&!discard())return;
+    if(['refresh','stop'].includes(action)&&!await discard())return;
     if (action === 'desktop') { openSandboxDesktop(button); return; }
     if (action === 'save' && (!name.value.trim() || !memory.reportValidity())) {
       result.textContent = '이름과 메모리 용량을 확인하세요.';
       return;
     }
-    if(action==='stop'&&!window.confirm(`${profile.name} · 이 Sandbox를 끄면 내부 작업이 사라집니다. 끌까요?`))return;
-    if (action === 'delete' && !window.confirm('저장된 Sandbox 설정을 삭제할까요?')) return;
+    if(action==='stop'&&!await confirmHubMessage(`${profile.name} · 이 Sandbox를 끄면 내부 작업이 사라집니다. 끌까요?`))return;
+    if (action === 'delete' && !await confirmHubMessage('저장된 Sandbox 설정을 삭제할까요?')) return;
     pending = true;
     controls();
     result.textContent = '처리 중…';

@@ -50,7 +50,7 @@ function watch(port,pid){
     const lostAt=Date.now();
     const times=recent(process.env.CCD_RESTART_TIMES,lostAt);
     if(times.length>=3)return note('restart-limit');
-    const seconds=[5,15,45][times.length];
+    const seconds=[1,15,45][times.length];
     note('lost retry-in='+seconds+'s');
     await delay(seconds*1000);
     if(!await vacant(port))return note('port-busy');

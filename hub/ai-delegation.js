@@ -70,6 +70,9 @@ function normalizeConfig(raw) {
   return {
     mode,
     allowedAgents,
+    ...(MODES.includes(raw.relay?.mode) && Array.isArray(raw.relay.allowedAgents) && {
+      relay: { mode: raw.relay.mode, allowedAgents: [...new Set(raw.relay.allowedAgents.filter(a=>['codex','claude','agy'].includes(a)))] }
+    }),
     maxCallsPerSession: clamp(raw.maxCallsPerSession, 1, 20, base.maxCallsPerSession),
     maxCallsPerDay: clamp(raw.maxCallsPerDay, 1, 500, base.maxCallsPerDay),
     maxDepth: MAX_DEPTH_HARD, // always hard-capped to prevent infinite recursion
@@ -144,8 +147,9 @@ function createAiDelegation({ baseDir, publishEvent = () => {} } = {}) {
     }
   };
 
-  const evaluatePolicy = ({ caller = 'user', agent = '', sessionKey = '', depth = 0 } = {}) => {
-    const cfg = loadConfig();
+  const evaluatePolicy = ({ caller = 'user', agent = '', sessionKey = '', depth = 0, relay = false } = {}) => {
+    const base = loadConfig();
+    const cfg = relay && base.relay ? { ...base, ...base.relay } : base;
     resetDayIfNeeded();
     const ag = String(agent || '').toLowerCase();
     if (!ALL_AGENTS.includes(ag)) {
@@ -156,17 +160,17 @@ function createAiDelegation({ baseDir, publishEvent = () => {} } = {}) {
     }
     if (caller === 'ai') {
       if (cfg.mode === 'off') {
-        return { ok: false, code: 'delegation-disabled', error: 'Hub 설정에서 AI의 타 에이전트 호출이 꺼져 있습니다. (설정 → AI 간 호출에서 허용할 수 있습니다)' };
+        return { ok: false, code: 'delegation-disabled', error: relay ? 'AI Relay의 참여 설정에서 CLI 호출을 허용하세요.' : 'Hub 설정에서 AI의 타 에이전트 호출이 꺼져 있습니다. (설정 → AI 간 호출에서 허용할 수 있습니다)' };
       }
       if (!cfg.allowedAgents.includes(ag)) {
         return { ok: false, code: 'agent-not-allowed', error: `설정된 허용 목록에 없는 AI입니다: ${ag}` };
       }
       const sKey = String(sessionKey || 'default');
       const sCount = sessionCounts.get(sKey) || 0;
-      if (sCount >= cfg.maxCallsPerSession) {
+      if (!relay && sCount >= cfg.maxCallsPerSession) {
         return { ok: false, code: 'session-limit-reached', error: `세션당 최대 호출 횟수(${cfg.maxCallsPerSession}회)에 도달했습니다.` };
       }
-      if (dailyCount >= cfg.maxCallsPerDay) {
+      if (!relay && dailyCount >= cfg.maxCallsPerDay) {
         return { ok: false, code: 'daily-limit-reached', error: `일일 최대 호출 횟수(${cfg.maxCallsPerDay}회)에 도달했습니다.` };
       }
     }

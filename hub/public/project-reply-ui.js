@@ -283,7 +283,7 @@ function mountProjectReply(d, projectId, taskId, prepared) {
     const mode = event.submitter?.value || 'now';
     const text = input.value.trim();
     if (posting || !text || !(mode === 'after' ? view?.canDefer : view?.canSend)) return;
-    if (lastAttempt && !confirm('이전 답장 접수 여부를 확인할 수 없습니다. 중복 전달될 수 있습니다. 계속할까요?')) return;
+    if (lastAttempt && !await confirmHubMessage('이전 답장 접수 여부를 확인할 수 없습니다. 중복 전달될 수 있습니다. 계속할까요?')) return;
     const requestId = lastAttempt?.text === text ? lastAttempt.requestId : newTaskId();
     lastAttempt = { requestId, text };
     remember();

@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { sshProcess } = require('./ssh-process');
+const { keySshProcess } = require('./ssh-process');
 
 const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 const EX = new Set(['.git', '__pycache__', '.venv', 'venv', 'node_modules', '.ipynb_checkpoints', '.pytest_cache', '.mypy_cache', 'wandb', '.cache']);
@@ -22,7 +22,7 @@ function stagedPath(srv, local) {
 function nodeSpawn(srv, node, cmd, stdio, timeout) {
   const sl = srv.slurm || {};
   const part = (sl.nodePartition && sl.nodePartition[node]) || sl.partition || 'gpu';
-  const ssh = srv.remoteSpawn || sshProcess(srv, {});
+  const ssh = srv.remoteSpawn || keySshProcess(srv);
   return ssh(`srun -p ${q(part)} -w ${q(node)} -c 1 --mem=1000 -t 240 --quiet -J ccd-stage bash -c ${q(cmd)}`, stdio, timeout);
 }
 function nodeRun(srv, node, cmd) {

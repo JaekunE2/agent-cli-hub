@@ -604,7 +604,7 @@ function mountHudControls(pcView) {
             portrait=canvas.toDataURL('image/webp',0.85).split(',')[1];
           }catch{}
         }
-        if(!confirm((portrait?'시동어와 캐릭터 이미지':'시동어만')+'를 전체 권한 기기에서 받을 수 있도록 허브에 공유할까요?'))return;
+        if(!await confirmHubMessage((portrait?'시동어와 캐릭터 이미지':'시동어만')+'를 전체 권한 기기에서 받을 수 있도록 허브에 공유할까요?'))return;
         lock(true);
         try{
           await request({target:'pc',action:'sync',word,portrait});

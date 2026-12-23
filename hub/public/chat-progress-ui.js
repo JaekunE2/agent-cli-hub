@@ -70,7 +70,10 @@ window.ChatProgress = (() => {
     // Files and code views keep the session switch without a chat progress panel.
     const anchor=content ? host : toggle;
     content?.before(host);
-    const view=content ? window.createProgressView(host) : null;
+    const readTerminal=()=>target.termId && state.terms?.find(t=>
+      t.exited==null && String(t.id)===String(target.termId) && (!target.startedAt || target.startedAt===t.startedAt) &&
+      (!target.sessionId || !t.sessionId || t.sessionId===target.sessionId));
+    const view=content ? window.createProgressView(host,readTerminal) : null;
     const reviews=document.createElement('div');
     reviews.className='ums smart-reviews';
     reviews.hidden=true;
@@ -83,7 +86,10 @@ window.ChatProgress = (() => {
       reviews.hidden=!last;
       if(!last)return;
       const group=last.compareId?items.filter(c=>c.compareId===last.compareId):[last];
-      reviews.textContent='최근 협업 · '+group.map(c=>c.agent+' '+(c.cancelled?'취소':c.status==='running'?'검토 중':c.status==='done'?'완료':'확인 필요')).join(' · ');
+      reviews.title='최근 협업 · '+group.map(c=>c.agent+' '+(c.cancelled?'취소':c.status==='running'?'검토 중':c.status==='done'?'완료':'확인 필요')).join(' · ');
+      const busy=group.filter(c=>!c.cancelled && c.status==='running').length;
+      const failed=group.filter(c=>!c.cancelled && c.status==='error').length;
+      reviews.textContent=group.length===1?reviews.title:'최근 협업 '+group.length+'건 · 진행 중 '+busy+'건'+(failed?' · 실패 '+failed+'건':'');
     };
     const initialKey=target.sessionId||'term:'+target.termId;
     showReviews(initialKey,window.HUB_DIRECT_CLI?.listCalls?.(initialKey)||[]);
@@ -126,14 +132,39 @@ window.ChatProgress = (() => {
       hint?.(data,offline);
       if (stick) scroll.scrollTop=scroll.scrollHeight;
     };
-    async function refresh(event) {
+    let refreshTimer, missed=false;
+    function scheduleRefresh(event) {
       if (!anchor.isConnected || target.draft || !matches(target,data.key,event)) return;
+      if (document.hidden) { missed=true; return; }
+      if (!refreshTimer) refreshTimer=setTimeout(()=>{
+        refreshTimer=null;
+        if (document.hidden) missed=true;
+        else void refresh();
+      },80);
+    }
+    async function refresh() {
+      if (!anchor.isConnected || target.draft) return;
+      clearTimeout(refreshTimer);
+      refreshTimer=null;
+      missed=false;
       if (saving) { refreshPending=true; return; }
       const at=++seq;
       try {
         const next=await read(target,lifetime.signal);
         if (at!==seq || !anchor.isConnected || next.available===undefined) return;
-        if (!offline && next.key===data.key && data.updatedAt===next.updatedAt) return;
+        // Usage and tool activity can change independently of the saved progress log.
+        if (!offline && next.key===data.key && next.enabled===data.enabled &&
+            next.available===data.available && next.currentId===data.currentId &&
+            next.updatedAt!=null && data.updatedAt===next.updatedAt) {
+          const current=data.recent?.find(r=>r.requestId===data.currentId);
+          const latest=next.recent?.find(r=>r.requestId===next.currentId);
+          if (current && latest) {
+            current.activity=latest.activity;
+            current.usage=latest.usage;
+            if (!current.endedAt) view?.tick();
+          }
+          return;
+        }
         data=next;
         offline=false;
       } catch {
@@ -173,7 +204,7 @@ window.ChatProgress = (() => {
     let ticks=0;
     // A suspended PWA can miss a progress event while the SSE stream still looks open.
     const resume=()=>{
-      if (data.enabled && !document.hidden && !target.draft) void refresh();
+      if (!document.hidden && (missed || data.enabled)) scheduleRefresh();
     };
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('pageshow',resume);
@@ -182,10 +213,13 @@ window.ChatProgress = (() => {
       if (document.hidden) return;
       if (offline && !data.enabled && ++ticks%5===0) void refresh();
       if (!data.enabled) return;
-      view?.tick();
+      if (view && data.recent?.some(r=>r.requestId===data.currentId && !r.endedAt)) view.tick();
       if (++ticks%5===0 && (offline || !state.chatEventsOnline?.() || ticks%30===0)) void refresh();
     },1000);
-    active={refresh,place,showReviews,attach(other,listener){
+    active={refresh(event){
+      if (event || document.hidden) return scheduleRefresh(event);
+      return refresh();
+    },place,showReviews,attach(other,listener){
       if (target.draft || !anchor.isConnected) return false;
       if (other.termId) {
         if (String(target.termId)!==other.termId || target.startedAt!==other.startedAt) return false;
@@ -197,6 +231,7 @@ window.ChatProgress = (() => {
     },stop(){
       document.removeEventListener('visibilitychange',resume);
       window.removeEventListener('pageshow',resume);
+      clearTimeout(refreshTimer);
       lifetime.abort();
       hint?.({},false);
       size.disconnect(); narrow.removeEventListener('change',place); seq++; clearInterval(clock); host.remove(); toggle.remove();
@@ -206,6 +241,6 @@ window.ChatProgress = (() => {
     return active;
   }
   return {mount,reset,watch,filterChanged,reviews:(key,entries)=>active?.showReviews(key,entries),ready:()=>active?.ready(),
-    refresh(e){void preview?.refresh(e);return active?.refresh(e);},
+    refresh(e){if(!document.hidden) void preview?.refresh(e);return active?.refresh(e);},
     disconnect(){preview?.disconnect();active?.disconnected();}};
 })();

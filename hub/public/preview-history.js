@@ -21,7 +21,7 @@ function previewHistory(host,scope,videos,resume) {
     if(!box.isConnected || (!box.open && op!=='history')) return;
     try {
       if (op==='replay') {
-        if(row.dynamic && !confirm('현재 작업 폴더의 Node 코드를 이 PC 권한으로 다시 실행할까요?'))return;
+        if(row.dynamic && !await confirmHubMessage('현재 작업 폴더의 Node 코드를 이 PC 권한으로 다시 실행할까요?'))return;
         status.textContent='현재 코드에서 PC와 모바일을 다시 검증하는 중…';
       }
       if (command.action || op==='replay') {
@@ -82,8 +82,8 @@ function previewHistory(host,scope,videos,resume) {
         status.textContent='';
         views.replaceChildren(...data.results.map(r=>previewFigure({...r,label:r.device==='mobile'?'모바일':'PC'})));
         if(!row.videoOnly && !row.passed)previewFailure(views,{...data,steps:[],report:row},scope,row.entry);
-        views.append(button('이 기록 삭제',()=>{
-          if(confirm('선택한 검증 기록을 삭제할까요? 다른 기록과 공유하지 않는 영상도 함께 삭제됩니다.'))return load('remove-report',row);
+        views.append(button('이 기록 삭제',async()=>{
+          if(await confirmHubMessage('선택한 검증 기록을 삭제할까요? 다른 기록과 공유하지 않는 영상도 함께 삭제됩니다.'))return load('remove-report',row);
         }));
         if(row.video) await downloadPreview(host,row.videoId || row.id,videos);
       }

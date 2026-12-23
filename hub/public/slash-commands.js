@@ -38,6 +38,30 @@ const nativeSlashCommands = {
   codex: 'compact clear plan review diff status permissions goal',
   agy: 'plan goal compact browser grill-me teamwork learn boost clear help agents permissions context',
 };
+const nativeDescriptions = {
+  clear: ['새 대화 시작', 'Start a fresh conversation'],
+  compact: ['대화 내용 요약', 'Compact the conversation'],
+  context: ['컨텍스트 사용량', 'Context usage'],
+  cost: ['세션 비용 확인', 'Session cost'],
+  plan: ['계획 모드', 'Plan mode'],
+  review: ['코드 검토', 'Review code'],
+  memory: ['메모리 관리', 'Manage memory'],
+  permissions: ['권한 설정', 'Manage permissions'],
+  status: ['세션 상태', 'Session status'],
+  help: ['도움말', 'Help'],
+  diff: ['변경 내용 비교', 'View changes'],
+  goal: ['작업 목표 설정', 'Set a goal'],
+  browser: ['브라우저 작업', 'Browser task'],
+  'grill-me': ['질문으로 요구사항 구체화', 'Clarify requirements'],
+  teamwork: ['협업 요청', 'Team task'],
+  learn: ['학습 모드', 'Learning mode'],
+  boost: ['부스트 모드', 'Boost mode'],
+  agents: ['에이전트 관리', 'Manage agents'],
+};
+function nativeDescription(name) {
+  const en = typeof document !== 'undefined' && document.documentElement.lang === 'en';
+  return nativeDescriptions[name]?.[en ? 1 : 0] || '';
+}
 const terminalMenuCommands = new Set('memory permissions status help agents diff'.split(' '));
 const composableHubCommands = new Set(['before', 'after']);
 const composableNativeCommands = new Set(['plan', 'goal', 'boost', 'grill-me', 'teamwork', 'browser']);
@@ -73,7 +97,8 @@ function hubSlashEntry(token) {
 
 function slashCatalog(agent, discovered = []) {
   const names = (nativeSlashCommands[agent] || '').split(' ').filter(Boolean);
-  const builtins = names.map(name => ({ command: '/' + name, tui: terminalMenuCommands.has(name), takesArgs: name === 'goal' }));
+  const builtins = names.map(name => ({ command: '/' + name, description: nativeDescription(name),
+    clearsChat: name === 'clear', tui: terminalMenuCommands.has(name), takesArgs: name === 'goal' }));
   const unique = new Map();
   for (const entry of [...builtins, ...discovered]) {
     const { command } = entry;
@@ -88,6 +113,9 @@ function nativeSlashEntry(value, catalog) {
   if (!parsed || hubSlashEntry(parsed.key)) return null;
   const entry = catalog.find(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key);
   if (!entry) return null;
+  if (entry.clearsChat && !/[\r\n\t]/.test(value)) {
+    return { ...entry, text: parsed.args ? entry.command + ' ' + parsed.args : entry.command };
+  }
   if (entry.command === '/goal') {
     const args = parsed.args.replace(/\s*[\r\n\t]\s*/g, ' ');
     return { ...entry, text: args ? `${entry.command} ${args}` : entry.command };

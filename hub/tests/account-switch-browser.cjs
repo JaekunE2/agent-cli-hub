@@ -46,8 +46,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.equal(calls[0].cont, true);
     assert.equal(calls[0].account, 'auto');
     response = { ok: false, busy: true };
-    page.once('dialog', d => d.dismiss());
     await recommend();
+    await page.click('.hub-confirm [value=cancel]');
     await page.waitForFunction(() => !document.querySelector('#btnTermMore').disabled);
     assert.equal(calls.length, 2); // cancellation must not send interrupt=true
     response = { ok: false, error: 'test' };

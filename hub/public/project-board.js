@@ -31,12 +31,12 @@ function openProjectTaskMenu(p, task, anchor, onMove) {
       label: '작업 삭제',
       icon: ico.trash || '',
       tone: 'danger',
-      onClick: () => {
+      onClick: async () => {
         const subCnt = typeof taskDescendants === 'function' ? taskDescendants(p.tasks, task.id).size - 1 : 0;
         const msg = subCnt > 0
           ? `이 작업과 하위 서브 작업 ${subCnt}개를 함께 삭제할까요?`
           : '이 작업을 삭제하고 다른 카드에 연결된 선행 작업에서도 제거할까요?';
-        if (!confirm(msg)) return;
+        if (!await confirmHubMessage(msg)) return;
         const tasks = typeof removeTaskCascade === 'function'
           ? removeTaskCascade(p, task.id)
           : p.tasks.filter((t) => t.id !== task.id).map((t) => ({ ...t, after: t.after.filter((id) => id !== task.id) }));

@@ -1,3 +1,4 @@
+import {advance} from './discussion.mjs'
 import {verdict} from './improve.mjs'
 import {instruction,clean} from './integrated-plan.mjs'
 
@@ -46,6 +47,7 @@ export async function run(job,ask,save){
       if(job.stop)break
       if(results.some(r=>r.status==='rejected'))throw Error()
       if(group.some(r=>r.failed)){job.status='확인 필요';return}
+      advance(job)
     }
   }catch{
     job.status='기록 저장 실패'

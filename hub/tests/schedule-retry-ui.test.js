@@ -13,7 +13,7 @@ test('retry requires confirmation, submits once and preserves its key after a lo
   const ctx = vm.createContext({
     document:{ addEventListener() {} }, location:{ hostname:'localhost' },
     URLSearchParams, clearTimeout, esc:String, crypto:{ randomUUID:() => 'key-' + posts.length },
-    confirm:() => accept, openDrawer:() => ({ isConnected:true }),
+    confirmHubMessage:async () => accept, openDrawer:() => ({ isConnected:true }),
     $:selector => selector === '.schedule-runs' ? list : selector === '[data-retry-step]' ? button : {},
     schedulePath:id => '/' + id,
     async scheduleRequest(path, options) {

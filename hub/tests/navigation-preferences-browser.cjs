@@ -39,6 +39,16 @@ const { createWorkspacePrefs } = require('../routes-workspace-prefs');
         assert.equal(await comic.getAttribute('aria-checked'), String(mode !== 'plain'));
         assert.equal(await move.getAttribute('aria-checked'), String(mode === 'full'));
         assert.equal(await move.isDisabled(), mode === 'plain');
+        const wave = await page.evaluate(() => {
+          const input = document.createElement('textarea');
+          document.body.append(input);
+          input.value = '전송 확인';
+          ChatFeed.clearSent(input);
+          const result = [input.value, input.classList.contains('chat-waving')];
+          input.remove();
+          return result;
+        });
+        assert.deepEqual(wave, ['', mode !== 'plain']);
         const result = await page.evaluate(() => {
           const shaped = selector => getComputedStyle(document.querySelector(selector), '::after')
             .clipPath.startsWith('polygon(');

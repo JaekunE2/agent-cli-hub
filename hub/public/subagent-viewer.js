@@ -17,7 +17,7 @@ function openSubagentViewerModal(query, item) {
   const calls = new Map();
   const write = (selector, value) => { dialog.querySelector(selector).textContent = value || '—'; };
   async function refresh(afterHook = false) {
-    if (!dialog.open || request.signal.aborted) return;
+    if (document.hidden || !dialog.open || request.signal.aborted) return;
     if (pending) {
       refreshQueued ||= afterHook;
       return;

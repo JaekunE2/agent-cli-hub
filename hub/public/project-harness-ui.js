@@ -174,8 +174,8 @@ async function openProjectHarnessDrawer() {
     }
   };
 
-  resetBtn.onclick = () => {
-    if (!confirm('모든 프로젝트의 역할 6개와 CLI 규칙 3개를 기본값으로 되돌릴까요? 저장하지 않은 수정도 사라집니다.')) return;
+  resetBtn.onclick = async () => {
+    if (!await confirmHubMessage('모든 프로젝트의 역할 6개와 CLI 규칙 3개를 기본값으로 되돌릴까요? 저장하지 않은 수정도 사라집니다.')) return;
     return persist({ action: 'reset' }, resetBtn, 'Role · 에이전트 하네스를 기본값으로 복원했습니다.');
   };
 

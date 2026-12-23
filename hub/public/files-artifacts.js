@@ -1054,7 +1054,7 @@ function sendPathDialog(abs, { message = '', attachment = '', onSent, sendReview
   $('#spM', d).value = message;
   let uncertain = false;
   $('#spOk', d).onclick = async () => {
-    if (uncertain && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+    if (uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
     const button = $('#spOk', d);
     button.disabled = true;
     const msg = $('#spM', d).value.trim();
@@ -1273,9 +1273,9 @@ function openArtifactContextMenu(x, y, entries, host = document.body) {
   };
   menu.querySelector('.art-ctx-item')?.focus();
 }
-function canLeaveArtifact(dialog) {
+async function canLeaveArtifact(dialog) {
   return !dialog?.querySelector('iframe[data-office][data-unsaved]') ||
-    confirm('아직 저장되지 않은 변경사항이 있습니다. 저장하지 않고 닫을까요?');
+    await confirmHubMessage('아직 저장되지 않은 변경사항이 있습니다. 저장하지 않고 닫을까요?');
 }
 function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = '', target = null, dialog = null, onPreview = null, onHide = null, refresh = null } = {}) {
   const filePath = item.abs || item.path || '';
@@ -1286,7 +1286,7 @@ function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = ''
     ...deviceActions.filter(a => a.onClick).map(a => ({label:a.label, icon:a.icon, action:a.onClick})),
     ...(url ? (window.HubPlugins?.artifactActions?.(item) || []).map(app => ({
       label: app.label, icon: '⇆', action: async () => {
-        if (!canLeaveArtifact(dialog)) return;
+        if (!await canLeaveArtifact(dialog)) return;
         dialog?.close();
         try { await app.open(item, url, refresh); }
         catch { toast('연결된 앱을 열 수 없습니다.', 4000, 'danger'); }
@@ -1828,7 +1828,10 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   };
   d.addEventListener('cancel', e => {
     if (!extra.hidden && !box.inert) { e.preventDefault(); more.click(); more.focus(); }
-    else if (!box.inert && !canLeaveArtifact(d)) e.preventDefault();
+    else if (!box.inert && d.querySelector('iframe[data-office][data-unsaved]')) {
+      e.preventDefault();
+      canLeaveArtifact(d).then(ok=>{if(ok && d.open)d.close();});
+    }
   });
   const body = $('#avBody', d);
   const end = $('[data-av-edge=end]', d);
@@ -1850,8 +1853,8 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     e.preventDefault();
     openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target, dialog: d }), d);
   };
-  d.onclick = (e) => {
-    if ((e.target === d || e.target.closest('#avClose,#avConvert,[data-av-ask]')) && !canLeaveArtifact(d)) return;
+  d.onclick = async (e) => {
+    if ((e.target === d || e.target.closest('#avClose,#avConvert,[data-av-ask]')) && !await canLeaveArtifact(d)) return;
     if (e.target.closest('[data-av-copy]')) copyText(filePath, e.target.closest('[data-av-copy]'));
     if (e.target === d || e.target.closest('#avClose')) d.close();
     if (e.target.closest('#avConvert')) { d.close(); window.hubConvert.open(it, url); }
@@ -2236,7 +2239,7 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
     const number = selected;
     const region = regions.get(number);
     if (!isActive() || !region || region.sent) return;
-    if (region.uncertain && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+    if (region.uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
     const context = [region.context, region.element].filter(Boolean).join('\n');
     const message = `아래 산출물의 선택 영역을 코멘트에 따라 수정하고 같은 파일을 업데이트해 주세요.\n#${number}\n${context}\n코멘트: ${comment}`;
     try {
@@ -2452,7 +2455,7 @@ function bindArtifactReview(dialog, body, url, item) {
   const sendReview = async (message, attachment, onSent, regions, comment, hasOtherRegions = false) => {
     const term = currentReviewTerminal();
     if (term?.agent) {
-      if (uncertain && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+      if (uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
       const text = [message, file, attachment ? quotePath(attachment) : ''].filter(Boolean).join('\n');
       try {
         const target = { kind: 'term', id: term.id };

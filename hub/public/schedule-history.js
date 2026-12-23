@@ -84,7 +84,8 @@ function openScheduleHistory(item, onClose, schedules = []) {
   $('.schedule-runs',drawer).addEventListener('click',async event=>{
     const retry = event.target.closest('[data-retry-step]');
     if (retry) {
-      if (retrying || retry.disabled || !confirm('현재 입력 자료로 이 단계만 다시 실행할까요? 외부 전송이 이미 처리됐는지 먼저 확인하세요. 후속 스케줄은 실행하지 않습니다.')) return;
+      if (retrying || retry.disabled || !await confirmHubMessage('현재 입력 자료로 이 단계만 다시 실행할까요? 외부 전송이 이미 처리됐는지 먼저 확인하세요. 후속 스케줄은 실행하지 않습니다.')) return;
+      if (retrying || retry.disabled) return;
       const retryRunId = retry.dataset.retryStep;
       retrying = retryRunId;
       retry.disabled = true;
@@ -106,7 +107,8 @@ function openScheduleHistory(item, onClose, schedules = []) {
       return;
     }
     const button=event.target.closest('[data-confirm-ended]');
-    if(!button || button.disabled || !confirm('실행이 끝난 것을 직접 확인했나요? 기존 작업을 종료하거나 재전송하지 않고 대기 중인 다음 스케줄을 시작합니다.'))return;
+    if(!button || button.disabled || !await confirmHubMessage('실행이 끝난 것을 직접 확인했나요? 기존 작업을 종료하거나 재전송하지 않고 대기 중인 다음 스케줄을 시작합니다.'))return;
+    if(button.disabled)return;
     button.disabled=true;
     try{
       await scheduleRequest(schedulePath(item.id)+'/confirm-ended',{method:'POST',body:{

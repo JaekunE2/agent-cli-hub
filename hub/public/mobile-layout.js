@@ -3,23 +3,55 @@
 (() => {
   const mobile = matchMedia('(max-width: 760px)');
   const root = document.documentElement;
-  let frame = 0;
+  let frame = 0, lastHeight = 0, lastWidth = 0;
   function update() {
     frame = 0;
     const viewport = window.visualViewport;
-    if (!mobile.matches) { root.style.removeProperty('--mobile-vh'); return; }
+    if (!mobile.matches) { lastHeight = 0; root.style.removeProperty('--mobile-vh'); root.removeAttribute('data-short-viewport'); return; }
     if (viewport && Math.abs(viewport.scale - 1) > 0.01) return;
-    root.style.setProperty('--mobile-vh', `${Math.round(viewport?.height || innerHeight)}px`);
+    const height = Math.round(viewport?.height || innerHeight);
+    // Fractional mobile browser chrome changes can oscillate by a couple of CSS pixels.
+    if (!height || (innerWidth === lastWidth && Math.abs(height - lastHeight) <= 2)) return;
+    lastHeight = height;
+    lastWidth = innerWidth;
+    root.toggleAttribute('data-short-viewport', height <= 540 || innerHeight - height > 120);
+    root.style.setProperty('--mobile-vh', height + 'px');
   }
   function schedule() { if (!frame) frame = requestAnimationFrame(update); }
   window.addEventListener('resize', schedule, { passive: true });
   window.visualViewport?.addEventListener('resize', schedule, { passive: true });
+  window.visualViewport?.addEventListener('scroll', schedule, { passive: true });
+  window.addEventListener('orientationchange', () => setTimeout(schedule, 120), { passive: true });
   mobile.addEventListener('change', schedule);
   update();
 
+  function placeChatTools(host) {
+    const tools = host.querySelector('[data-chat-tools]');
+    const next = host.querySelector(mobile.matches ? '.chat-reply-in .filebtn' : '[data-chat-settings]');
+    if (tools && next && tools.nextElementSibling !== next) next.before(tools);
+  }
+  window.placeChatTools = placeChatTools;
+  mobile.addEventListener('change', () => document.querySelectorAll('.chat-reply-bar').forEach(placeChatTools));
+
+  // The shaded surface owns the entire tap, including the final click.
+  const shade=document.createElement('div');
+  shade.className='hub-menu-shade';
+  shade.setAttribute('aria-hidden','true');
+  document.body.append(shade);
+  shade.addEventListener('pointerdown',event=>event.preventDefault());
+  window.addEventListener('click',event=>{
+    if(event.target!==shade)return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const server=document.getElementById('srvStatusPop');
+    if(server) return server.closePopover();
+    if(document.querySelector('.more-menu:not([hidden])')) return closeMoreMenu();
+    document.querySelector('#topAppFloat .taf-panel:not([hidden]) [data-taf-close],#dotsFloat .df-panel:not([hidden]) [data-df-close],#pkFloat .pkf-panel:not([hidden]) [data-pkf-close]')?.click();
+  },true);
+
   function messageMenu(bubble) {
     const row=bubble.closest('.msg');
-    const buttons=[...row.querySelectorAll('.msg-acts button:not(:disabled)')];
+    const buttons=[...row.querySelectorAll('.msg-acts button:not(:disabled,[data-msg-more])')];
     const copy=buttons.find(b=>b.matches('[data-copy-mi],[data-msg-action=copy]'));
     const action=btn=>({
       label:btn.getAttribute('aria-label') || btn.title || btn.textContent,
@@ -33,6 +65,12 @@
     ];
   }
 
+  document.addEventListener('click',event=>{
+    const trigger=event.target.closest('[data-msg-more]');
+    if (!trigger) return;
+    const bubble=trigger.closest('.msg').querySelector('.msg-bubble');
+    if (bubble) openMoreMenu(trigger,messageMenu(bubble),'chat-hold-menu');
+  });
   const nativePaste=new WeakSet();
   function inputMenu(input) {
     const {value,selectionStart:start,selectionEnd:end}=input;

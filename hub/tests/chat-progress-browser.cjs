@@ -57,16 +57,24 @@ const {appendProgress}=require('../chat-progress-prompt');
       }
       await page.locator('.chat-progress-host button').press('Enter');
       await page.locator('.chat-reply-in textarea').fill('아직 입력 중');
-      const pos=await page.evaluate(()=>{
+      await page.evaluate(()=>{
         const s=document.querySelector('.chat-scroll');
         s.scrollTop=123;
         const r=new Range();r.selectNodeContents(s.querySelector('.msg'));
         getSelection().removeAllRanges();getSelection().addRange(r);
-        return [s.scrollTop,String(getSelection())];
       });
+      // A browser may synthesize a trailing newline for the rendered block.
+      // Check the actual selected text and both DOM boundaries across a report.
+      const selection=()=>page.evaluate(()=>{
+        const s=document.querySelector('.chat-scroll'), msg=s.querySelector('.msg');
+        const r=getSelection().getRangeAt(0);
+        return [s.scrollTop,r.startContainer===msg,r.startOffset,r.endContainer===msg,r.endOffset,r.toString()];
+      });
+      const pos=await selection();
+      assert.ok(pos[1] && pos[3] && pos[5].includes('긴 기록 · 0'));
       job.report(75,'두 번째');
       await pct(75);
-      assert.deepEqual(await page.evaluate(()=>[document.querySelector('.chat-scroll').scrollTop,String(getSelection())]),pos);
+      assert.deepEqual(await selection(),pos);
       assert.equal(await page.locator('.chat-reply-in textarea').inputValue(),'아직 입력 중');
       assert.equal(await panel.locator('img').count(),0);
       await go();

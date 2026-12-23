@@ -53,6 +53,28 @@
   opacity:.72; background:repeating-linear-gradient(110deg,var(--ink) 0 4px, transparent 4px 8px);
 }
 .smart-count, .chat-progress-host > button time { color:var(--muted); font-size:11px; font-weight:400; }
+.smart-clock { display:contents; }
+.chat-progress-host > button[aria-expanded=false] .smart-count, .smart-activity:empty { display:none; }
+.smart-activity { color:var(--text); line-height:1.6; padding-block:var(--sp-1); overflow-wrap:anywhere; }
+.smart-note [data-smart-review] { margin-inline-start:auto; flex:none; }
+.smart-eta:empty { display:none; }
+.smart-eta:not(:empty) {
+  flex:none; color:var(--text); font-weight:600; white-space:nowrap;
+  padding-inline-start:var(--sp-2); border-inline-start:1px solid var(--line-strong);
+}
+.smart-context:empty { display:none; }
+.smart-context { color:var(--text); font-size:12px; font-weight:600; white-space:nowrap; }
+.chat-progress-host > button:has(.smart-eta:not(:empty),.smart-context:not(:empty)) {
+  container-type:inline-size; flex-wrap:wrap; row-gap:0;
+  & .smart-clock { display:inline-flex; align-items:baseline; gap:var(--sp-1); }
+  @container (max-width:500px) {
+    & .smart-count { display:none; }
+    & .smart-clock { order:1; flex-basis:100%; font-size:12px; line-height:1.5; }
+    & .smart-clock time { font-size:inherit; }
+    & .smart-eta { padding-inline-start:var(--sp-1); }
+    & .smart-value:not(:empty) { padding-inline:var(--sp-1); font-size:11px; }
+  }
+}
 .chat-progress-host[data-status=running] .smart-value:not(:empty) {
   flex:none; color:var(--on-accent); background:var(--accent-fill);
   padding-inline:var(--sp-2); border-radius:var(--radius-xs);
@@ -94,7 +116,7 @@
 }
 .smart-note { margin-block:var(--sp-1) var(--sp-2); overflow:hidden; line-height:1.5; overflow-wrap:anywhere; }
 .chat-progress-host[data-status=done] > [aria-expanded=false] ~ .smart-note,
-.chat-progress-host:not([data-status=unverified]) > [aria-expanded=true] ~ .smart-note { display:none; }
+.chat-progress-host:not([data-status=unverified],[data-status=approval],[data-status=waiting]) > [aria-expanded=true] ~ .smart-note { display:none; }
 .smart-log { container-type:inline-size; overflow:auto; padding-block:var(--sp-1); overscroll-behavior:contain; overflow-anchor:none; }
 .smart-log summary { cursor:pointer; color:var(--muted); padding-block:var(--sp-2); }
 .smart-log ul { margin:0; padding-inline-start:var(--sp-2); }
@@ -139,6 +161,25 @@
 .pv-rail .smart-switch { margin-inline-start:auto; }
 .smart-log { max-height:clamp(58px,calc(var(--space,480px) - 185px),min(32dvh,320px)); }
 .chat-progress-host.tight [aria-expanded=true] ~ .smart-note { display:none; }
+.smart-tools { display:contents; }
+@media(max-width:760px) {
+  .chat-progress-host .smart-log {
+    max-height:min(19dvh,150px); padding-block:0;
+  }
+  .chat-progress-host .smart-tools {
+    display:flex; align-items:center; gap:var(--sp-1); background:var(--panel);
+    position:sticky; top:0; z-index:2; border-bottom:1px solid var(--line);
+  }
+  .smart-tools .smart-picker { position:static; min-width:0; flex:1; border:0; }
+  .smart-tools .smart-picker span,.smart-tools [data-action]:not([data-action=details],[data-failed]) { display:none; }
+  .smart-tools .smart-picker select { max-width:100%; width:100%; min-height:36px; }
+  .smart-tools [data-evidence] button { min-height:40px; padding-inline:var(--sp-2); }
+  .smart-tools [data-failed] { color:var(--danger); }
+  .smart-log .smart-steps li { padding-block:var(--sp-1); }
+  .chat-progress-host .smart-note > span:last-child { -webkit-line-clamp:1; }
+  .chat-progress-host:is([data-status=approval],[data-status=waiting],[data-status=failed],[data-status=unverified]) .smart-note > span:last-child { -webkit-line-clamp:2; }
+  .chat-progress-host > button { min-height:40px; }
+}
 .chat-progress-host.tight .smart-picker { position:static; }
 .chat-progress-host { position:relative; z-index:6; }
 .chat-progress-host.tight .smart-log:not([hidden]) {
@@ -155,6 +196,13 @@
   .chat-progress-host.tight .smart-log:not([hidden]) {
     background:var(--panel); backdrop-filter:none; -webkit-backdrop-filter:none;
   }
+}
+@media(max-width:760px) {
+  .chat-progress-host.tight .smart-log:not([hidden]) {
+    position:static; max-height:clamp(40px,calc(var(--space,240px) - 130px),min(19dvh,110px)); padding:0;
+    background:var(--panel); border:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+  }
+  .chat-progress-host.tight .smart-log .smart-tools { position:static; }
 }
 @media(max-width:480px) {
   #bar:has(> .smart-switch) { gap:var(--sp-1); }

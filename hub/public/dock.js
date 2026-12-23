@@ -262,7 +262,7 @@
         if (closingWindow) return;
         const term = managedTerms.find(t => String(t.id) === endButton.dataset.winEndTerm);
         const win = winList.find(w => w.closable && String(w.hwnd) === endButton.dataset.winEndHwnd);
-        if ((!term && !win) || !confirm(`“${term ? termLabel(term) : win.title}”을(를) 종료할까요?`)) return;
+        if ((!term && !win) || !await confirmHubMessage(`“${term ? termLabel(term) : win.title}”을(를) 종료할까요?`)) return;
         closingWindow = true;
         endButton.disabled = true;
         try {

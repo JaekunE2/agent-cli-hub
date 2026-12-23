@@ -112,7 +112,7 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
     return interactiveSsh(server, `tmux attach-session -t ${target}`);
   }
 
-  function runSsh(s, command, { timeout = 15000, stdinText = '' } = {}) {
+  async function runSsh(s, command, { timeout = 15000, stdinText = '' } = {}) {
     if (!s?.password) {
       return new Promise((resolve) => {
         const child = spawn('ssh', [...sshBaseArgs(s, false), command], {
@@ -129,6 +129,9 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
         } catch {}
       });
     }
+    let python;
+    try { python = await require('./ssh-python')(config); }
+    catch (e) { return { ok: false, out: '', err: e.message }; }
     const [userPart, hostPart] = String(s.ssh || '').includes('@') ? String(s.ssh).split('@') : ['', String(s.ssh || '')];
     const pyScript = [
       'import json, sys, paramiko',
@@ -152,7 +155,8 @@ function createRemoteCliManager({ dir, config, getVaultDir }) {
       'sys.exit(code)',
     ].join('\n');
     return new Promise((resolve) => {
-      const child = spawn('python', ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(python, ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdin.on('error', () => {});
       let out = '', err = '';
       child.stdout?.on('data', (d) => { out += String(d); });
       child.stderr?.on('data', (d) => { err += String(d); });

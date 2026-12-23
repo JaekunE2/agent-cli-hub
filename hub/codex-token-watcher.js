@@ -5,8 +5,9 @@ const path = require('path');
 const { readAppend, saveState } = require('./codex-token-storage');
 const { accountFor, recordWindows } = require('./codex-token-report');
 
-function watchRollouts({ roots, state, file, getUsage, onError, ready = Promise.resolve() }) {
+function watchRollouts({ roots, state, file, getUsage, onError, onChange, ready = Promise.resolve() }) {
   const observing = new Map();
+  const changed = new Set();
   const queued = new Set();
   const lookedUp = new Map();
   let timer, running = ready, dirty = false;
@@ -31,6 +32,8 @@ function watchRollouts({ roots, state, file, getUsage, onError, ready = Promise.
             const previous = state.events[key];
             if (previous && (previous.reset || !row.reset)) continue;
             state.events[key] = event.completed ? row : { ...row, aborted: true };
+            changed.add(key);
+            onChange?.(key);
             if (row.reset * 1000 > Date.now() && !accountFor(state, row)) unknown.add(row.reset);
           }
           state.files[rollout] = { ...cursor };
@@ -43,14 +46,15 @@ function watchRollouts({ roots, state, file, getUsage, onError, ready = Promise.
     }
     if (dirty) {
       state.collectedAt = new Date().toISOString();
-      await saveState(file, state);
+      await saveState(file, state, { changed });
+      changed.clear();
       dirty = false;
     }
     const missing = [...unknown].filter(reset => Date.now() - (lookedUp.get(reset) || 0) > 60_000);
     if (!getUsage || !missing.length) return;
     for (const reset of missing) lookedUp.set(reset, Date.now());
     recordWindows(state, await getUsage());
-    await saveState(file, state);
+    await saveState(file, state, { changed });
   }
 
   const watchers = [];

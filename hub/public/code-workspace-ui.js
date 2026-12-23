@@ -412,7 +412,7 @@
         });
         const data = await res.json().catch(() => ({ ok: false }));
         if (res.status === 409 && data?.conflict) {
-          if (confirm(`${data.error}\n그래도 덮어쓸까요?`)) {
+          if (await confirmHubMessage(`${data.error}\n그래도 덮어쓸까요?`)) {
             saving = false;
             return await saveCurrentFile(true, targetFile, sentContent);
           }
@@ -470,10 +470,10 @@
     const findText = (options) => {
       if (curFile && !HUB_EDITOR_TOOLS.find(ta, findQuery.value, options)) toast('일치하는 내용이 없습니다.');
     };
-    const closeTab = (name) => {
+    const closeTab = async (name) => {
       const tab = tabs.get(name);
       if (!tab || saving) return;
-      if (tab.value !== tab.savedContent && !confirm('이 파일의 저장하지 않은 변경사항을 버릴까요?')) return;
+      if (tab.value !== tab.savedContent && !await confirmHubMessage('이 파일의 저장하지 않은 변경사항을 버릴까요?')) return;
       tabs.delete(name);
       if (curFile === tab) {
         ++opening;
@@ -534,7 +534,7 @@
           if (affected.includes(curFile)) selectFile(curFile);
           else renderTabs();
         } else if (action === 'trash') {
-          for (const tab of affected) closeTab(tab.abs);
+          for (const tab of affected) await closeTab(tab.abs);
           toast('백업 폴더로 옮겼습니다.', 12000, 'default', { label: '되돌리기', onClick: async () => {
             try {
               await api('/api/code/operation', { method: 'POST', requireOk: true,
@@ -577,7 +577,7 @@
       const restore = d.querySelector('[data-history-restore]');
       restore.onclick = async () => {
         if (tab.value !== tab.savedContent) return toast('현재 파일을 저장하거나 변경사항을 버린 후 복구하세요.');
-        if (!confirm('이 버전으로 복구할까요? 현재 디스크 버전은 백업에 남습니다.')) return;
+        if (!await confirmHubMessage('이 버전으로 복구할까요? 현재 디스크 버전은 백업에 남습니다.')) return;
         restore.disabled = true;
         try {
           await api('/api/code/operation', { method: 'POST', requireOk: true, body: {
@@ -590,10 +590,11 @@
       };
       void preview();
     };
-    const appendToChat = (text) => {
+    const appendToChat = async (text) => {
       const input = document.querySelector('.chat-comp-host [data-chat-prompt]');
       if (!input || input.disabled) return toast('입력할 수 있는 채팅을 먼저 여세요.');
-      if (drw && !drw.close()) return;
+      if (drw && !await drw.close()) return;
+      if (!input.isConnected || input.disabled) return;
       input.value = [input.value, text].filter(Boolean).join('\n\n');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.focus();
@@ -740,7 +741,7 @@
       if (e.target.closest('[data-cw-go]')) return runCodeSearch();
       if (e.target.closest('[data-cw-save]')) return saveCurrentFile();
       if (e.target.closest('[data-cw-reload]') && curFile && !saving &&
-          (!dirty || confirm('저장하지 않은 변경사항을 버릴까요?'))) return openFile(curFile.path, targetLine, true, curFile.root);
+          (!dirty || await confirmHubMessage('저장하지 않은 변경사항을 버릴까요?'))) return openFile(curFile.path, targetLine, true, curFile.root);
     });
 
     const quickOpen = () => {
@@ -775,7 +776,7 @@
     const drw = openDrawer({
       title: '코드 워크스페이스',
       width: 1060,
-      beforeClose: () => !ctl?.hasUnsaved?.() || confirm('저장하지 않은 탭의 변경사항을 버릴까요?'),
+      beforeClose: () => !ctl?.hasUnsaved?.() || confirmHubMessage('저장하지 않은 탭의 변경사항을 버릴까요?'),
       onClose: () => ctl?.destroy?.(),
       bodyHTML: '<div data-cw-drawer-mount></div>',
     });

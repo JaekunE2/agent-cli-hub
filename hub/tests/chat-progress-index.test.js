@@ -29,6 +29,12 @@ for(const agent of ['claude','codex','agy']) test(`${agent} · 색인에 원문�
   await write([...(agent==='codex'?[{type:'event_msg',payload:{type:'task_started',turn_id:'turn'}}]:[]),row('user',req.text),
     row('assistant',s(35)),row('assistant',s(35)),row('assistant',s(100))]);
   assert.equal(p.view(key).recent[0].percent,35);
+  if (agent==='codex') {
+    const usage={input_tokens:120,cached_input_tokens:20,output_tokens:10,total_tokens:130};
+    const sample={type:'event_msg',payload:{type:'token_count',info:{total_token_usage:usage}}};
+    await write([{type:'turn_context',payload:{turn_id:'turn',model:'gpt-6.1-sol'}},sample,sample]);
+    assert.deepEqual(p.view(key).recent[0].usage,{tokens:130,usd:302/1e6});
+  }
   assert.deepEqual(index.get(id).msgs.map(m=>m.text),['내용']);
   await write([{type:'user',message:{content:[{type:'tool_result',tool_use_id:'id',content:s(55)}]}},
     row('assistant','결과',true),

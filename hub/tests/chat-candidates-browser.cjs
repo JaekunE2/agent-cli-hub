@@ -48,8 +48,8 @@ const assert=require('node:assert/strict'), fs=require('node:fs'),path=require('
     await page.locator('.candidate-screens img').nth(5).waitFor({state:'attached'});
     assert.equal(await page.locator('.candidate-screens figcaption').filter({hasText:'통과'}).count(),6);
     assert.match(git('show','HEAD:web/index.html'),/original/);
-    page.on('dialog',d=>d.accept());
     await page.locator('[data-candidate-apply]').nth(2).click();
+    await page.click('.hub-confirm [value=ok]');
     await page.getByText('선택한 후보를 작업 브랜치에 적용했습니다.').waitFor();
     assert.match(git('show','HEAD:web/index.html'),/codex/);
     assert.match(git('show','HEAD:web/design.css'),/claude/);

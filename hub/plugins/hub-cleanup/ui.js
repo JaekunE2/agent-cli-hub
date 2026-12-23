@@ -140,13 +140,13 @@ async function viewCleanup() {
     if (ap || dn) {
       const kind = (ap || dn).closest('.cl-pend')?.dataset.kind;
       const ask = kind === 'cleanup-purge' ? '완전삭제를 승인할까요? 되돌릴 수 없습니다.' : kind === 'nas-archive' ? 'NAS로 옮기고, 사본을 확인한 파일만 로컬에서 지울까요?' : '휴지통으로 옮길까요? (복구 가능)';
-      if (ap && !confirm(ask)) return;
+      if (ap && !await confirmHubMessage(ask)) return;
       const x = await post('/api/cleanup/approve', { id: (ap || dn).dataset[ap ? 'ap' : 'deny'], approve: !!ap });
       toast(x.error || '처리했습니다', 5000); return viewCleanup();
     }
     if (e.target.id === 'clArcPlan' || e.target.id === 'clArcRun') {
       const dry = e.target.id === 'clArcPlan';
-      if (!dry && !confirm('지금 NAS 보관을 실행할까요? 오래된 실험 데이터를 NAS로 옮기고, 사본을 확인한 파일만 로컬에서 지웁니다.')) return;
+      if (!dry && !await confirmHubMessage('지금 NAS 보관을 실행할까요? 오래된 실험 데이터를 NAS로 옮기고, 사본을 확인한 파일만 로컬에서 지웁니다.')) return;
       e.target.disabled = true;
       const x = await post('/api/cleanup/archive/run', { dry });
       if (dry && x.reportMd) return viewCleanup().then(() => $(`[data-rep="${x.reportMd}"]`)?.click());

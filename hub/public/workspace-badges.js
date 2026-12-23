@@ -28,12 +28,15 @@ function folderBadge(target) {
     aria-haspopup="dialog" aria-label="${esc(tip)}" title="${esc(tip)}">${folderBadgeContent(target)}</button>`;
 }
 
-function updateFolderBadges() {
+function updateFolderBadges(includeSidebar = true) {
+  const buttons = document.querySelectorAll(includeSidebar
+    ? '[data-workspace-folder]' : '[data-workspace-folder]:not(#side *)');
+  if (!buttons.length) return;
   const targets = new Map([...Object.values(state.recentByAgent || {}).flat().map((item) => folderTarget(item)),
     ...state.recent.map((item) => folderTarget(item)), ...state.live.map((item) => folderTarget(item)),
     ...state.terms.map((item) => folderTarget(item, true))]
     .filter((target) => target?.key).map((target) => [target.key, target]));
-  for (const button of document.querySelectorAll('[data-workspace-folder]')) {
+  for (const button of buttons) {
     const target = targets.get(button.dataset.workspaceFolder);
     if (!target) continue;
     const tip = folderBadgeTitle(target);

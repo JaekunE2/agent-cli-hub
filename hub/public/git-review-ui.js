@@ -878,6 +878,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           <button type="button" class="pg-file-btn${isSel ? ' on' : ''}" data-gr-file="${esc(f.path)}" data-gr-staged="${opts.staged ? '1' : '0'}" data-gr-untracked="${opts.untracked ? '1' : '0'}" data-gr-key="${esc(key)}">
             <span class="pg-st st-${esc(f.status === '?' ? 'u' : f.status.toLowerCase())}">${esc(f.status)}</span>
             <code class="pg-fpath" title="${esc(f.path)}">${esc(f.path)}</code>
+            ${hubLineCounts(f)}
           </button>
           <div class="pg-file-acts">${editBtn}${stageBtn}</div>
         </div>`;

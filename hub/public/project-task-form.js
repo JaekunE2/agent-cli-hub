@@ -67,13 +67,13 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
     <fieldset class="pj-choices"><legend>선행 작업</legend>${p.tasks.filter(t => t.id !== task?.id).map(t => `<label><input type="checkbox" name="after" value="${esc(t.id)}" ${task?.after.includes(t.id) ? 'checked' : ''}><span>${t.parentId ? '↳ ' : ''}${esc(t.title)}</span></label>`).join('') || '<p>선택할 다른 작업이 없습니다.</p>'}</fieldset></details>
     ${canReply ? `<label class="pj-send-edit"><input type="checkbox" name="prepareReply">현재 작업자에게 전달할 답장 준비</label>
     <small>기본은 기록만 변경합니다. 선택하면 변경된 지시를 답장에서 확인한 뒤 직접 전송합니다.</small>` : ''}`,
-    (f, button) => {
+    async (f, button) => {
       if (button?.value === 'delete') {
         const subCnt = taskDescendants(p.tasks, task.id).size - 1;
         const msg = subCnt > 0
           ? `이 작업과 하위 서브 작업 ${subCnt}개를 함께 삭제할까요?`
           : '이 작업을 삭제하고 다른 카드에 연결된 선행 작업에서도 제거할까요?';
-        if (!confirm(msg)) return false;
+        if (!await confirmHubMessage(msg)) return false;
         return saveProject({ ...p, tasks: removeTaskCascade(p, task.id) });
       }
       const selected = f.get('account');

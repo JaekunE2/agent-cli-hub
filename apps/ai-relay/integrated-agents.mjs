@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module'
 import {createHmac,timingSafeEqual} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -16,10 +17,10 @@ export function authorized(key){
   const value=Buffer.from(key)
   return [secret,scoped].some(s=>value.length===Buffer.byteLength(s)&&timingSafeEqual(value,Buffer.from(s)))
 }
-async function request(path,data){
+async function request(path,data,proof){
   const res=await fetch('http://'+local+':'+hub+'/api/'+path,{
     method:data?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(data?600000:15000),
-    headers:{'x-token':token(),'content-type':'application/json'},
+    headers:{'x-token':token(),...(proof&&{'x-relay-workflow':proof}),'content-type':'application/json'},
     body:data?JSON.stringify(data):undefined
   })
   const result=await res.json()
@@ -85,9 +86,10 @@ export function connect(config,stopped){
       return
     }
     progress('Hub 승인 또는 답변 대기')
-    const {reply}=await request('transcript/sidechat',{
-      question:text,agent:name,caller:'ai',stream:false,allowReadTools:false
-    })
+    const data={question:text,agent:name,caller:'ai',stream:false,allowReadTools:false,
+      workflowId:config.id,issuedAt:Date.now()}
+    const {sign}=createRequire(import.meta.url)(join(hubDir,'relay-workflow.js'))
+    const {reply}=await request('transcript/sidechat',data,sign(token(),data))
     if(reply==='(응답 없음)')throw Error('응답을 확인할 수 없습니다.')
     return reply
   }

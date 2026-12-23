@@ -12,7 +12,7 @@ function setup(terms, accept = true) {
   const posts = [], notes = [];
   const ctx = {
     state: { terms, sel: {} }, termLabel: t => t.id,
-    confirm(note) { notes.push(note); return accept; },
+    async confirmHubMessage(note) { notes.push(note); return accept; },
     async api(url, opts) {
       posts.push([url, opts?.body]);
       return { ok: true };

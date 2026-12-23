@@ -88,7 +88,7 @@ async function dhClick(e) {
       if (r && r.error) { if (r.relogin) setTimeout(viewDelta, 1500); throw new Error(r.error); }
       $('#dhIn').value = ''; toast(running ? '대기열에 넣었습니다' : '보냈습니다'); dhLoad(viewGen);
     }
-    if (e.target.id === 'dhStop') { if (!confirm('이 세션의 실행을 중단할까요?')) return; await dhApi('stop', { session_id: s.id, operation_id: s.operation_id }); toast('중단을 요청했습니다'); dhLoad(viewGen); }
+    if (e.target.id === 'dhStop') { if (!await confirmHubMessage('이 세션의 실행을 중단할까요?')) return; await dhApi('stop', { session_id: s.id, operation_id: s.operation_id }); toast('중단을 요청했습니다'); dhLoad(viewGen); }
   } catch (er) { toast(er.message, 8000); e.target.disabled = false; }
 }
 

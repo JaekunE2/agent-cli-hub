@@ -40,11 +40,11 @@ async function openCHBookActivity(scope) {
     } catch (error) { status.textContent = error.message; return false; }
     finally { busy = false; }
   }
-  form.onsubmit = e => {
+  form.onsubmit = async e => {
     e.preventDefault();
     const f = form.elements;
     if(f.repeat.checked&&!f.project.value){status.textContent='반복 오류를 등록할 프로젝트를 선택하세요.';return f.project.focus();}
-    if((f.report.checked||f.share.checked)&&!confirm($('[data-policy]',form).textContent+'\n선택한 자동 게시 항목을 외부 CHBook에 공유할까요?'))return;
+    if((f.report.checked||f.share.checked)&&!await confirmHubMessage($('[data-policy]',form).textContent+'\n선택한 자동 게시 항목을 외부 CHBook에 공유할까요?'))return;
     run({ action:'options', project:f.project.value, receive:f.receive.checked, repeat:f.repeat.checked, share:f.share.checked, report:f.report.checked });
   };
   $('[data-sync]',drawer).onclick = () => run({ action:'sync' });
@@ -92,7 +92,7 @@ async function chbookCompose(action,run,postId){
     if(busy||!name)return;
     const input=Object.fromEntries(new FormData(form));
     if(!input.text.trim()||(!postId&&!input.title.trim()))return;
-    if(request&&!confirm(`${$('[data-destination]',d).textContent}\n외부 CHBook 게시판에 이 요청을 게시할까요?`))return;
+    if(request&&!await confirmHubMessage(`${$('[data-destination]',d).textContent}\n외부 CHBook 게시판에 이 요청을 게시할까요?`))return;
     publish.disabled=busy=true;
     const ok=await run({action,postId,...input});
     publish.disabled=busy=false;

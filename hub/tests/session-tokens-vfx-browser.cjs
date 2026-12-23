@@ -27,9 +27,14 @@ const fixture=require('./browser-fixture')
         }
       })
       const token=p.locator('#bar [data-session-tokens]')
-      await token.waitFor()
-      assert.match(await token.innerText(),/110K.*토큰/s)
-      for(const el of [token,p.locator('[data-cooperate]:visible').first()]){
+      const mobile=width<=760
+      if(mobile){
+        assert.equal(await token.isVisible(),false)
+        await p.click('[data-chat-tools]')
+        await p.getByText('AI 협업',{exact:true}).click()
+        await p.locator('.more-menu').getByText('자동 1명',{exact:true}).click()
+      }else assert.match(await token.innerText(),/110K.*토큰/s)
+      for(const el of [mobile?p.locator('#btnTermMore'):token,p.locator('[data-cooperate]:visible').first()]){
         const b=await el.boundingBox()
         assert(b.width>40 && b.x>=0 && b.x+b.width<=width,JSON.stringify(b))
       }
@@ -56,13 +61,14 @@ const fixture=require('./browser-fixture')
       if(width===390){
         const effects=await input.evaluate(async el=>{
           const seen=[]
-          for(const name of ['smokePlume','suctionLines','ring','puff','donut','windRibbon']){
+          for(const name of ['smokePlume','kira','ring','puff','donut','windRibbon']){
             const original=SakugaFX[name]
             SakugaFX[name]=(...args)=>{seen.push(name);return original(...args)}
           }
           const fire=async inputType=>{
             await new Promise(r=>setTimeout(r,150))
             el.dispatchEvent(new InputEvent('input',{inputType,bubbles:true}))
+            await new Promise(requestAnimationFrame)
             await new Promise(requestAnimationFrame)
           }
           await fire('insertLineBreak')
@@ -73,9 +79,13 @@ const fixture=require('./browser-fixture')
           hubVfx.setLevel('vivid')
           return seen
         })
-        assert.deepEqual(effects,['smokePlume','suctionLines','ring'])
+        assert.deepEqual(effects,['smokePlume','kira','ring'])
       }
-      await token.click()
+      if(mobile){
+        await input.blur()
+        await p.click('#btnTermMore')
+        await p.getByText('누적 토큰 · 110K',{exact:true}).click()
+      }else await token.click()
       await p.getByText('110,000',{exact:true}).first().waitFor()
       await p.close()
     }

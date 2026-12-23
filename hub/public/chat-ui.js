@@ -105,13 +105,13 @@ function openProjectMemory(cwd, draft='', source='Hub') {
     notes.textContent=data.notes.length?'최근 일치 기록 '+data.notes.length+'개 (최대 30개)':'기록이 없습니다.';
     const open=item=>run(async()=>{
         status.textContent='';
-        if(dirty && !confirm('편집 중인 내용을 선택한 기록으로 바꿀까요?')) return;
+        if(dirty && !await confirmHubMessage('편집 중인 내용을 선택한 기록으로 바꿀까요?')) return;
         const {text}=await request('read',{id:item.id});
         field.value=text.replace(/^# \d{4}-\d\d-\d\dT[^\n]+ · [^\n]*\r?\n\r?\n/,'').trim();
         dirty=false; source='Hub';
         remove.hidden=false;
         remove.onclick=()=>run(async()=>{
-          if(!confirm('이 기록을 저장소 휴지통(.trash)으로 이동할까요?'))return;
+          if(!await confirmHubMessage('이 기록을 저장소 휴지통(.trash)으로 이동할까요?'))return;
           await request('remove',{id:item.id});
           if(!dirty)field.value='';
           await list();
@@ -360,13 +360,14 @@ function pendingChatHtml(pending, { stopped, activeWorking, canImmediate } = {})
   if (!pending.length) return '';
   const waiting = pending.filter(item => item.waiting || item.queueId).length;
   const paused = pending.some(item => item.held || ['미전송','전달 여부 확인 필요'].includes(item.queueLabel));
-  const label = paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
+  const only = pending.length===1 && pending[0];
+  const label = only?.queueLabel || (only?.queueId && '허브 접수 · CLI 전달 대기') || (only?.waiting && !paused && '앞선 메시지 전송 대기') || (paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
     : stopped ? '작업 중단' : pending.some(item => item.sending) ? '전송 중…'
-    : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중';
+    : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중');
   const rows = pending.map(item => {
     const reference = window.messageQuote.parse(item.text);
     const status = item.queueLabel || (item.waiting || item.queueId ? '전송 대기' : item.sending && waiting ? '전송 중' : '');
-    const state = status ? `<span class="ums">${esc(status)}</span>` : '';
+    const state = status && !only ? `<span class="ums">${esc(status)}</span>` : '';
     return `<div class="pending-line"><div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? item.text))}</div>${state}</div>`;
   });
   const now = canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : '';
@@ -500,6 +501,7 @@ globalThis.ChatFeed = (() => {
   }
   // Keep the real composer free for the next draft. Animate only the visible text.
   function chatSendWave(input) {
+    if (document.documentElement.dataset.navEffect === 'plain') return;
     const fx = window.hubVfx?.level();
     const text = input.value;
     if (!fx || fx === 'off' || window.hubMotion?.reduced() ||
@@ -601,7 +603,7 @@ globalThis.ChatFeed = (() => {
     });
     const end = performance.now()+duration+20;
     function check() {
-      if (input.value || !input.isConnected || performance.now() >= end) {
+      if (document.documentElement.dataset.navEffect === 'plain' || input.value || !input.isConnected || performance.now() >= end) {
         input.classList.remove('chat-waving');
         wave.remove();
       }
@@ -674,13 +676,23 @@ globalThis.ChatFeed = (() => {
     for (const rows of pool.values()) {
       for (const row of rows) for (const node of row.nodes) node.remove();
     }
+    const added = [];
     let cursor = host.firstChild;
     for (const { nodes } of next) {
       for (const node of nodes) {
         if (cursor === node) cursor = cursor.nextSibling;
-        else host.insertBefore(node, cursor);
+        else {
+          host.insertBefore(node, cursor);
+          if (node.matches?.('[data-feed-row], .msg[data-structured-row]') && !node.classList.contains('feed-measured')) added.push(node);
+        }
       }
     }
+    // Seed new rows once so prepending history doesn't shift the current reply.
+    const heights = added.map(node => node.getBoundingClientRect().height);
+    added.forEach((node, i) => {
+      if (heights[i]) node.style.containIntrinsicHeight = 'auto ' + heights[i] + 'px';
+      node.classList.add('feed-measured');
+    });
     snapshots.set(host, next);
   }
   // A selection can span multiple bubbles. Resume only the newest pending render.
@@ -806,6 +818,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   </div>`;
   const box = $('.chat', container);
   const msgsHost = $('#chatMsgsHost', box);
+  const pinBar=document.createElement('div');
+  pinBar.className='chat-ux-topbar';
+  pinBar.dataset.chatUxTopbar='';
+  pinBar.hidden=true;
+  if(container.matches('.chat-shell > .chat-scroll')){
+    container.parentElement.querySelector(':scope > [data-chat-ux-topbar]')?.remove();
+    container.before(pinBar);
+  } else msgsHost.before(pinBar);
   let quoteRow;
   const liveHost = $('#chatLiveHost', box);
   const floatWrap = $('.chat-bottom-float', box);
@@ -884,7 +904,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       <div class="sidechat-hd">
         <span class="sidechat-ttl">${ICO.chat} 사이드 채팅 <span class="badge">세션별</span></span>
         <div class="row" style="gap:4px">
-          <button type="button" class="btn-sm${sideChatPinned ? ' primary' : ' ghost'}" data-sc-pin aria-pressed="${sideChatPinned}" title="우측 고정 전환">${ICO.pin} ${sideChatPinned ? '고정됨' : '우측 고정'}</button>
+          <button type="button" class="icon-btn btn-sm${sideChatPinned ? ' primary' : ' ghost'}" data-sc-pin aria-pressed="${sideChatPinned}" title="${sideChatPinned ? '핀 해제' : '우측 고정'}" aria-label="${sideChatPinned ? '핀 해제' : '우측 고정'}">${sideChatPinned ? ICO.unpin : ICO.pin}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-sc-close aria-label="사이드 채팅 닫기">${ICO.close}</button>
         </div>
       </div>
@@ -1130,10 +1150,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     container.scrollTop = container.scrollHeight;
     lastScrollTop = container.scrollTop;
   };
+  let panelVisible = true;
   if (typeof ResizeObserver === 'function') {
     let viewportHeight = container.clientHeight;
     const ro = new ResizeObserver(() => {
       if (gen !== viewGen || !container.isConnected) { ro.disconnect(); return; }
+      const wasVisible = panelVisible;
+      panelVisible = container.clientHeight > 0 && container.clientWidth > 0;
+      if (!panelVisible) return;
+      if (!wasVisible) container._triggerPoll?.();
       const resized = viewportHeight !== container.clientHeight;
       viewportHeight = container.clientHeight;
       if (stickyBottom && !jump) snapToBottom(resized && !deferredRender);
@@ -1330,6 +1355,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
     window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: activeWorking, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
     const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text, item.sending, item.waiting, item.queueId, item.queueLabel, item.held]), stopped, activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
+    // Keep the same text node so polling doesn't invalidate structural selectors.
+    const setLiveText = (el, text) => {
+      if (el.firstChild?.nodeType === 3 && !el.firstChild.nextSibling) {
+        if (el.firstChild.data !== text) el.firstChild.data = text;
+      } else if (el.textContent !== text) el.textContent = text;
+    };
     const wasNearBottom = !editing() && stickyBottom;
     const updateScreen = (pre, force = false) => {
       if (!pre || !lastPreviewText || ChatFeed.locked(pre)) return;
@@ -1337,11 +1368,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const toggle = $('[data-live-toggle]', liveHost);
       if (toggle) {
         toggle.toggleAttribute('data-new-output', paused);
-        toggle.textContent = paused ? '새 출력 보기 ↓' : '터미널 출력 숨기기';
+        setLiveText(toggle, paused ? '새 출력 보기 ↓' : '터미널 출력 숨기기');
       }
       if (!paused) {
         if (pre.textContent !== lastPreviewText) {
-          pre.textContent = lastPreviewText;
+          setLiveText(pre, lastPreviewText);
           window.hubSakuga?.reply?.(pre);
         }
         pre.scrollTop = pre.scrollHeight;
@@ -1353,9 +1384,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (modeKey === lastLiveMode) {
       updateSakugaStatus();
       const actEl = $('[data-live-action]', liveHost);
-      if (actEl && actEl.textContent !== liveAction) actEl.textContent = actEl.title = liveAction;
+      if (actEl && actEl.textContent !== liveAction) setLiveText(actEl, actEl.title = liveAction);
       const elEl = $('[data-live-elapsed]', liveHost);
-      if (elEl) elEl.textContent = elapsedTxt;
+      if (elEl) setLiveText(elEl, elapsedTxt);
       if (hasScreen) {
         // Update text in-place so typing animation and scroll position stay silky smooth
         const preEl = $('.chat-live-pre', liveHost);
@@ -1561,7 +1592,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     return tick(true);
   };
   const tick = (force = false) => {
-    if (gen !== viewGen || !container.isConnected) return Promise.resolve();
+    if (gen !== viewGen || !container.isConnected || document.hidden || !panelVisible) return Promise.resolve();
     if (inFlight) {
       if (!force) return inFlight;
       // Multiple events during a read need one fresh snapshot after it finishes.
@@ -1580,27 +1611,30 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const fallback = Date.now() - lastOutputAt < 4000 ? 3000 : 1100;
       const interval = online ? (working ? 4000 : 12000) : (working ? fallback : 5000);
       const next = idleSince && !failedReads.size ? Math.min(interval, Math.max(100, idleSince + 3000 - Date.now())) : interval;
-      chatPollTimer = setTimeout(tick, document.hidden ? 12000 : next);
+      chatPollTimer = setTimeout(tick, next);
     }
+  };
+  window.retryHubReview=async(prev,btn)=>{
+    if(!prev?.cooperation||prev.status!=='error')return;
+    const term=state.terms.find(t=>String(t.id)===String(prev.termId)&&t.exited===null);
+    if(!term||prev.sessionId&&term.sessionId!==prev.sessionId||!prev.sessionId&&term.startedAt>prev.startedAt)
+      return toast('원래 세션이 열려 있는지 확인하세요.');
+    if(!await confirmHubMessage('이전 검토가 처리됐을 수도 있습니다. 기본 메시지를 다시 보내지 않고 검토만 요청할까요?'))return;
+    btn.disabled=true;
+    try{
+      await api('/api/transcript/sidechat',{method:'POST',requireOk:true,body:{
+        cooperation:true,caller:'ai',callId:'dc-coop-'+Date.now()+'-'+Math.random().toString(36).slice(2),
+        termId:prev.termId,sessionId:prev.sessionId,expectedStartedAt:term.startedAt,
+        agent:prev.agent,question:prev.question,cwd:term.cwd,fast:true
+      }});
+    }catch(error){toast(error.message,5000,'danger')}
+    finally{btn.disabled=false}
   };
   const bindDirectActions = (key) => {
     for(const btn of msgsHost.querySelectorAll('[data-review-retry]')){
       btn.onclick=async()=>{
         const prev=window.HUB_DIRECT_CLI?.listCalls(key).find(c=>c.id===btn.dataset.reviewRetry);
-        if(!prev?.cooperation||prev.status!=='error')return;
-        const term=state.terms.find(t=>String(t.id)===String(prev.termId)&&t.exited===null);
-        if(!term||prev.sessionId&&term.sessionId!==prev.sessionId||!prev.sessionId&&term.startedAt>prev.startedAt)
-          return toast('원래 세션이 열려 있는지 확인하세요.');
-        if(!confirm('이전 검토가 처리됐을 수도 있습니다. 기본 메시지를 다시 보내지 않고 검토만 요청할까요?'))return;
-        btn.disabled=true;
-        try{
-          await api('/api/transcript/sidechat',{method:'POST',requireOk:true,body:{
-            cooperation:true,caller:'ai',callId:'dc-coop-'+Date.now()+'-'+Math.random().toString(36).slice(2),
-            termId:prev.termId,sessionId:prev.sessionId,expectedStartedAt:term.startedAt,
-            agent:prev.agent,question:prev.question,cwd:term.cwd,fast:true
-          }});
-        }catch(error){toast(error.message,5000,'danger')}
-        finally{btn.disabled=false}
+        return window.retryHubReview(prev,btn);
       };
     }
     for (const button of msgsHost.querySelectorAll('[data-direct-cancel], [data-direct-del], [data-direct-copy], [data-direct-apply], [data-direct-quote]')) {
@@ -1713,6 +1747,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (updated && curSid !== updated) {
         lastSig = '';
         curSid = updated;
+        pinBar.hidden=true;
+        pinBar.replaceChildren();
         lastMessageBase = 0;
         container._chatTranscriptEnd = 0;
         confirmedPendingRows.clear();
@@ -1909,6 +1945,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       };
       let lastDay = '';
       const resultMessages = [];
+      const runsByMessage = new Map();
+      for (const run of verification) {
+        if (!runsByMessage.has(run.at)) runsByMessage.set(run.at, []);
+        runsByMessage.get(run.at).push(run);
+      }
       const latestReply = d.messages.findLastIndex(m => m.role === 'assistant' && !String(m.text).startsWith('⚙'));
       let resultRequest = '';
       const toMs = (v) => (typeof v === 'number' ? v : (v ? Date.parse(v) : 0)) || 0;
@@ -1967,7 +2008,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const forkBtn = `<button class="ghost icon-btn btn-sm" data-fork-mi="${k}" aria-label="이 지점에서 분기 만들기" title="이 지점에서 분기 만들기">${ICO.branch}</button>`;
         const editBtn = m.role === 'user' ? `<button class="ghost icon-btn btn-sm" data-edit-mi="${k}" aria-label="이 메시지 수정" title="이 메시지 수정 · 재실행">${ICO.edit}</button>` : '';
         const isPinned = pinSet.has(gi);
-        const pinBtn = `<button class="ghost icon-btn btn-sm" data-pin-gi="${gi}" aria-pressed="${isPinned}" aria-label="${isPinned ? '핀 해제' : '메시지 핀 고정'}" title="${isPinned ? '핀 해제' : '메시지 핀 고정'}">${ICO.pin}</button>`;
+        const pinBtn = `<button class="ghost icon-btn btn-sm" data-pin-gi="${gi}" aria-pressed="${isPinned}" aria-label="${isPinned ? '핀 해제' : '메시지 핀 고정'}" title="${isPinned ? '핀 해제' : '메시지 핀 고정'}">${isPinned ? ICO.unpin : ICO.pin}</button>`;
+        const moreBtn = `<button type="button" class="ghost icon-btn btn-sm" data-msg-more aria-label="메시지 작업" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`;
         const editedBadge = m.edited ? `<span class="badge">수정됨</span>` : '';
         const branchOriginNote = gi === 0 && d.lineage?.parent
           ? `<div class="msg-branch-origin">${ICO.branch} <span>분기 시작 · 원본 #${d.lineage.parent.atIndex + 1}${d.lineage.parent.editedText ? ` · 요청: ${esc(String(d.lineage.parent.editedText).replace(/\s+/g, ' ').trim().slice(0, 80))}` : ''}</span></div>`
@@ -1986,7 +2028,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           const reference = window.messageQuote.parse(rawTxt);
           const bodyHtml = (reference ? window.messageQuote.html(reference, `data-reference-index="${reference.index}"`) : '') +
             linkUrls(linkPaths(hl(reference?.rest ?? rawTxt, terms)));
-          parts.push(`<div class="msg user${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${pinBtn}${quoteBtn}${editBtn}${forkBtn}${copyBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
+          parts.push(`<div class="msg user${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${pinBtn}${quoteBtn}${editBtn}${forkBtn}${copyBtn}${moreBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
         } else {
           if (!unreadInserted && initialSeenGi >= 0 && gi > initialSeenGi) {
             unreadInserted = true;
@@ -1996,7 +2038,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             (!terms.length ? md(rawTxt) : `<div class="msg-body" style="white-space:pre-wrap">${linkUrls(linkPaths(hl(rawTxt, terms)))}</div>`);
           const turn = m.codexTurnId || String(gi);
           const usage = m.codexUsage?.length ? codexAnswerTokensHTML(m.codexUsage, turn, openTokenIds.has(turn)) : '';
-          const runs = verification.filter(run => run.at === gi);
+          const runs = runsByMessage.get(gi) || [];
           const lastRuns = runs.filter((run, i) => runs.findIndex(r => r.group === run.group) === i);
           const imageRun = lastRuns.find(run => run.kind === 'image');
           const observation = imageRun ? { ...imageRun.criteria, ...imageRun.evidence, thumbnail: imageRun.thumbnail, runId: imageRun.id,
@@ -2022,7 +2064,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             : '';
           turnToolCount = 0;
           turnTestStatus = '';
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(ag || 'claude')}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(who)}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}${moreBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
         }
         const nextTs = toMs(d.messages[k + 1]?.ts);
         emitDirectAfter(gi, nextTs);
@@ -2033,7 +2075,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           emitDirect(dc);
         }
       }
-      window.HubEvidence?.capture(msgsHost,d.messages,curSid,verification,b,d.cwd || '',directCalls);
+      window.HubEvidence?.capture(msgsHost,d.messages,curSid,runsByMessage,b,d.cwd || '',directCalls);
       const prevHeight = v.scrollHeight;
       const prevTop = v.scrollTop;
       const olderBanner = b > 0
@@ -2041,34 +2083,101 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         : '';
       const previousPreviews = new Map([...msgsHost.querySelectorAll('.msg.assistant[data-gi] > .msg-col > .chat-result-previews')]
         .map(group => [Number(group.closest('[data-gi]').dataset.gi), group]));
-      const pinnedArr = [...pinSet].sort((a, b) => a - b);
-      const uxTopbar = pinnedArr.length
-        ? `<div class="chat-ux-topbar" data-chat-ux-topbar><span class="ums" style="margin:0">핀 ${pinnedArr.length}:</span>${pinnedArr.map((pGi) => `<button type="button" class="ghost btn-sm" data-pin-jump="${pGi}" style="padding:1px 6px">#${pGi + 1}</button>`).join('')}<button type="button" class="btn-sm" data-pin-playbook="1" style="padding:1px 7px">핀→플레이북</button><button type="button" class="ghost btn-sm" data-pin-clear="1" style="padding:1px 6px">해제</button></div>`
-        : '';
-      ChatFeed.patch(msgsHost, [uxTopbar, lineageBanner, olderBanner, ...parts,
+      ChatFeed.patch(msgsHost, [lineageBanner, olderBanner, ...parts,
         !parts.length && '<div class="empty">메시지 없음</div>', more]);
-      for (const pb of msgsHost.querySelectorAll('[data-pin-gi]')) {
-        pb.onclick = () => {
-          const pGi = Number(pb.dataset.pinGi);
-          const cur = getPins();
-          const next = cur.includes(pGi) ? cur.filter((x) => x !== pGi) : [...cur, pGi];
-          savePins(next);
-          const pinned = getPins().includes(pGi);
+      msgsHost._hasDirectCalls = directCalls.length > 0;
+      const pinSid=curSid;
+      const author=gi=>d.messages[gi-b]?.role==='user'?'나':d.messages[gi-b]?who:'이전 메시지';
+      const preview=gi=>String(d.messages[gi-b]?.text||'').trim().slice(0,140).replace(/\s+/g,' ') || '#'+(gi+1);
+      const jumpPin=gi=>{
+        if(pinSid!==curSid)return;
+        pinBar.activePin=gi;
+        pinBar.selectPin?.(gi);
+        void container._jumpToIndex(gi);
+      };
+      const updatePins=next=>{
+        if(pinSid!==curSid || !box.isConnected)return;
+        savePins(next);
+        const pins=getPins();
+        for (const pb of msgsHost.querySelectorAll('[data-pin-gi]')) {
+          const pinned=pins.includes(Number(pb.dataset.pinGi));
+          if(pb.getAttribute('aria-pressed')!==String(pinned))pb.innerHTML=pinned?ICO.unpin:ICO.pin;
           pb.setAttribute('aria-pressed',String(pinned));
-          pb.title = pinned ? '핀 해제' : '메시지 핀 고정';
+          pb.title=pinned?'핀 해제':'메시지 핀 고정';
           pb.setAttribute('aria-label',pb.title);
-          if (pinned !== cur.includes(pGi)) window.hubSakuga?.feedback?.(pb,pinned ? 'pin' : 'unpin');
-          container._triggerPoll?.();
+          pb.closest('.msg')?.classList.toggle('msg-pinned',pinned);
+        }
+        paintPins(pins);
+      };
+      function paintPins(pins) {
+        pinBar.hidden=!pins.length;
+        if(!pins.length){pinBar.replaceChildren();pinBar.selectPin=null;pinBar.activePin=null;return;}
+        const order=[...pins].reverse();
+        const steps=order.length>1?
+          `<button class="ghost" data-pin-step="-1" title="이전 고정 메시지" aria-label="이전 고정 메시지">${ICO.chevLeft}</button>
+           <button class="ghost" data-pin-step="1" title="다음 고정 메시지" aria-label="다음 고정 메시지">${ICO.chevRight}</button>`:'';
+        pinBar.innerHTML=`<button class="ghost" data-pin-jump title="원문으로 이동">${ICO.pin}
+          <span class="chat-pin-text" aria-live="polite"><b></b><span></span></span></button>
+          ${steps}<button class="ghost icon-btn" data-pin-list title="고정 메시지 목록" aria-label="고정 메시지 목록">${ICO.list}</button>`;
+        const current=$('[data-pin-jump]',pinBar);
+        pinBar.selectPin=gi=>{
+          const i=Math.max(0,order.indexOf(gi));
+          pinBar.activePin=order[i];
+          current.dataset.pinJump=order[i];
+          $('.chat-pin-text b',current).textContent=(i+1)+'/'+order.length+' · '+author(order[i]);
+          $('.chat-pin-text span',current).textContent=preview(order[i]);
+        };
+        pinBar.selectPin(pinBar.activePin);
+        current.onclick=()=>jumpPin(pinBar.activePin);
+        const step=n=>pinBar.selectPin(order[(order.indexOf(pinBar.activePin)+n+order.length)%order.length]);
+        for(const btn of pinBar.querySelectorAll('[data-pin-step]'))btn.onclick=()=>step(Number(btn.dataset.pinStep));
+        pinBar.onkeydown=e=>{
+          if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e.key==='ArrowLeft'?-1:1);}
+        };
+        $('[data-pin-list]',pinBar).onclick=()=>{
+          const drawer=openDrawer({title:'고정 메시지',focus:true,bodyHTML:
+            (order.length>1?'<input type="search" data-pin-search aria-label="고정 메시지 검색" placeholder="고정 메시지 검색">':'')+
+            order.map(i=>
+            `<div class="chat-pin-row"><button class="ghost" data-pin-jump="${i}">
+             <b>${esc(author(i))} · #${i+1}</b>${esc(preview(i))}</button>
+             <button class="ghost icon-btn" data-unpin="${i}" title="핀 해제" aria-label="핀 해제">${ICO.unpin}</button></div>`).join('')+
+            '<p class="ums" data-pin-empty hidden>일치하는 메시지가 없습니다.</p>',
+            footerHTML:`<button data-pin-playbook>플레이북으로 저장</button><button class="ghost icon-btn" data-pin-clear title="모두 해제" aria-label="모두 해제">${ICO.unpinAll}</button>`});
+          const search=$('[data-pin-search]',drawer);
+          if(search)search.oninput=()=>{
+            const q=search.value.trim().toLowerCase();
+            for(const row of drawer.querySelectorAll('.chat-pin-row')){
+              const i=Number($('[data-pin-jump]',row).dataset.pinJump);
+              row.hidden=!(row.firstElementChild.textContent+' '+(d.messages[i-b]?.text||'')).toLowerCase().includes(q);
+            }
+            $('[data-pin-empty]',drawer).hidden=!!$('.chat-pin-row:not([hidden])',drawer);
+          };
+          drawer.addEventListener('click',async e=>{
+            const el=e.target.closest('button');
+            if(!el||pinSid!==curSid)return;
+            if(el.hasAttribute('data-pin-jump')){drawer.close();jumpPin(Number(el.dataset.pinJump));}
+            if(el.hasAttribute('data-unpin')) {
+              const next=getPins().filter(i=>i!==Number(el.dataset.unpin));
+              updatePins(next);
+              el.closest('.chat-pin-row').remove();
+              if(!next.length)drawer.close();else search?.oninput();
+            }
+            if(el.hasAttribute('data-pin-clear')&&await confirmHubMessage('이 대화의 고정을 모두 해제할까요?')){
+              updatePins([]);drawer.close();
+            }
+            if(el.hasAttribute('data-pin-playbook')) {drawer.close();void savePlaybook();}
+          });
         };
       }
-      for (const jb of msgsHost.querySelectorAll('[data-pin-jump]')) {
-        jb.onclick = () => container._jumpToIndex(Number(jb.dataset.pinJump));
-      }
-      const pinClear = $('[data-pin-clear]', msgsHost);
-      if (pinClear) pinClear.onclick = () => { savePins([]); container._triggerPoll?.(); };
-      const pinPlaybook = $('[data-pin-playbook]', msgsHost);
-      if (pinPlaybook) {
-        pinPlaybook.onclick = async () => {
+      paintPins([...pinSet]);
+      for(const pb of msgsHost.querySelectorAll('[data-pin-gi]')) pb.onclick=()=>{
+        const gi=Number(pb.dataset.pinGi),pins=getPins();
+        if(!pins.includes(gi))pinBar.activePin=gi;
+        updatePins(pins.includes(gi)?pins.filter(i=>i!==gi):[...pins,gi]);
+        if(getPins().includes(gi)!==pins.includes(gi))window.hubSakuga?.feedback?.(pb,pins.includes(gi)?'unpin':'pin');
+      };
+      async function savePlaybook() {
+          const pinSet=new Set(getPins());
           const chosen = d.messages
             .map((m, idx) => ({ role: m.role, text: m.text, gi: b + idx }))
             .filter((m) => pinSet.has(m.gi));
@@ -2096,7 +2205,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
               toast(`플레이북 저장됨: ${saved.slug}/SKILL.md`);
             };
           } catch (err) { toast(err.message || '플레이북 추출 실패', 4000, 'danger'); }
-        };
       }
       const collectPlanText = (card) => {
         const picked = [...card.querySelectorAll('[data-plan-idx]:checked')].map((el) => el.dataset.planText).filter(Boolean);
@@ -2282,7 +2390,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           const runEditAction = async (mode) => {
             const text = ta.value.trim();
             if (!text) return toast('수정할 내용을 입력하세요', 3000, 'danger');
-            if (mode === 'rewind-edit' && !confirm('원본 대화에서 이 메시지 이후 기록을 되돌리고 수정된 프롬프트로 다시 실행할까요? (원본 백업 저장됨)')) return;
+            if (mode === 'rewind-edit' && !await confirmHubMessage('원본 대화에서 이 메시지 이후 기록을 되돌리고 수정된 프롬프트로 다시 실행할까요? (원본 백업 저장됨)')) return;
             msgEl.querySelectorAll('button').forEach((btn) => (btn.disabled = true));
             try {
               const res = await api('/api/transcript/edit', {
@@ -2348,6 +2456,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         snapToBottom();
         requestAnimationFrame(snapToBottom);
       } else {
+        if (msgsHost.classList.contains('reading-restored')) {
+          // Preserve the restored anchor when offscreen rows become skippable again.
+          const rows = [...msgsHost.querySelectorAll(':scope > .msg')];
+          const heights = rows.map(row => row.getBoundingClientRect().height);
+          rows.forEach((row, i) => { row.style.containIntrinsicHeight = 'auto ' + heights[i] + 'px'; });
+          msgsHost.classList.remove('reading-restored');
+        }
         ChatFeed.restore(v, msgsHost, scrollAnchor, prevScrollTop);
       }
 

@@ -72,21 +72,24 @@ const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:
       await page.click('#sgMemory button');
       assert.match(await page.textContent('[data-memory-size]'),new RegExp((i+1)+'개'));
       if(i===2){
-        page.on('dialog',dialog=>dialog.accept());
         const panel=page.locator('section[aria-labelledby="sgMemory"] [data-vault]');
         await panel.locator('summary').click();
         await panel.locator('[data-disconnect]').click();
+        await page.click('.hub-confirm [value=ok]');
         await panel.locator('[data-root]').getByText('연결 해제됨').waitFor();
         await panel.locator('[data-reset]').click();
+        await page.click('.hub-confirm [value=ok]');
         await panel.locator('[data-root]').getByText(/Vault/).waitFor();
         await page.evaluate(folder=>{window.openFolderPickerDialog=(_,pick)=>pick(folder)},cwd);
         await panel.locator('[data-change]').click();
+        await page.click('.hub-confirm [value=ok]');
         await panel.getByText(/이전 완료/).waitFor();
         assert.equal((await memory()).notes,3);
         await page.evaluate(folder=>{openProjectMemory(folder)},cwd);
         const drawer=page.locator('.drw-panel').last();
         await drawer.locator('.crow').first().click();
         await drawer.locator('[data-remove]').click();
+        await page.click('.hub-confirm [value=ok]');
         await drawer.getByText('휴지통으로 이동했습니다.').waitFor();
         assert.equal((await memory()).notes,2);
       }

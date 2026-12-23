@@ -152,6 +152,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
   const transcriptIndex = new Map();
   const startingTasks = new Set();
   let agyLaunch = Promise.resolve();
+  const subagentSummary = require('./subagent-monitor').createSubagentSummary(hub);
   const terminalTrace = require('./terminal-delivery-trace').createTerminalDeliveryTrace();
   const receiveOnce = require('./terminal-receipts').terminalReceipts(baseDir);
   const launchOnce = require('./terminal-launch')(hub);
@@ -1839,11 +1840,22 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       }
     }
 
-    if (p === '/api/session/edit-overlaps' && req.method === 'GET') {
+    if (['/api/session/edit-overlaps','/api/session/impact'].includes(p) && req.method === 'GET') {
       const cwd = url.searchParams.get('cwd');
       const root = url.searchParams.get('root') || cwd;
       const agents = [...hub.terms.values()].filter(t => t.exited === null && !t.restoring &&
         !t.meta?.hibernation && !t.meta?.remoteRun && hub.agentOf(t));
+      const impact=p==='/api/session/impact';
+      if (impact || url.searchParams.get('context')==='1') {
+        if (!cwd || !agents.some(t=>t.cwd && !path.relative(t.cwd,cwd))) {
+          send(res,403,{error:'열려 있는 세션의 작업 폴더를 확인하세요.'});
+          return true;
+        }
+        const data=impact ? await require('./project-impact')(cwd,url.searchParams.get('file'))
+          : await require('./project-context')(hub,agents.concat(liveSessions()),cwd);
+        send(res,200,{ok:true,...data});
+        return true;
+      }
       const overlaps = await editOverlaps(hub, agents.concat(liveSessions()), cwd, root);
       send(res, 200, { ok: true, overlaps });
       return true;
@@ -1861,8 +1873,6 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     if (p === '/api/overview') {
       const overview = await overviewSnapshot();
       const terms = await folderList(overview.terms, req, (item) => `term:${item.id}`);
-      const nowMs = Date.now();
-      const subCache = hub._overviewSubagentCache ||= new Map();
       const seenMap = loadTermSeen();
       for (const item of terms) {
         if (item.exited !== null || !['claude', 'codex', 'agy'].includes(item.agent)) continue;
@@ -1890,22 +1900,9 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           liveTerm?.buf ? String(liveTerm.buf).slice(-1400) : '',
         );
         if (stall) item.stallReason = stall;
-        const c = subCache.get(String(item.id));
-        if (c && nowMs - c.at < 2500) {
-          if (c.val) item.subagents = c.val;
-          continue;
-        }
-        let val = null;
-        try {
-          const res = listSubagents(hub, { termId: String(item.id) });
-          const list = Array.isArray(res?.items) ? res.items : [];
-          if (list.length) {
-            const running = list.filter((x) => x.status === 'running').length;
-            val = { running, total: list.length };
-          }
-        } catch {}
-        subCache.set(String(item.id), { at: nowMs, val });
-        if (val) item.subagents = val;
+        const summary = subagentSummary(liveTerm, item.status === 'busy');
+        if (summary) item.subagents = summary;
+        else delete item.subagents;
       }
       const live = await folderList(overview.live, req, listedFolderKey);
       const activeApiChats = await folderList(overview.activeApiChats, req, listedFolderKey);
@@ -2895,11 +2892,13 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         pinnedEffort: delCfg.efforts?.[agent] || '',
       };
       if (del && (caller === 'ai' || depth > 0)) {
-        policy = del.evaluatePolicy({ caller, agent, sessionKey: id || (termIdHint0 ? `term:${termIdHint0}` : 'default'), depth });
+        const relay = caller === 'ai' && !coop && !id && !termIdHint0 && !b.allowReadTools &&
+          req.headers?.['x-relay-workflow'] && local(req) && require('./relay-workflow').verify(hub.localToken?.(),b,req.headers['x-relay-workflow']);
+        policy = del.evaluatePolicy({ caller, agent, relay, sessionKey: id || (termIdHint0 ? `term:${termIdHint0}` : 'default'), depth });
         if (!policy.ok) { send(res, 403, { ok: false, code: policy.code, error: policy.error }); return true; }
         if (policy.requireApproval) {
           const fromTerm = termIdHint0 ? hub.terms.get(termIdHint0) : null;
-          const fromLabel = fromTerm ? (hub.termInfo(fromTerm)?.title || `t:${termIdHint0}`) : (id ? id.slice(0, 8) : 'AI 세션');
+          const fromLabel = relay ? 'AI Relay' : fromTerm ? (hub.termInfo(fromTerm)?.title || `t:${termIdHint0}`) : (id ? id.slice(0, 8) : 'AI 세션');
           const decision = await del.requestApproval({ fromTermId: termIdHint0, fromSessionId: id, fromLabel, agent, question, cwd: String(b.cwd || d?.cwd || '') });
           if (!decision.approved) {
             send(res, 403, { ok: false, code: decision.reason || 'rejected', error: decision.reason === 'timeout' ? '사용자 승인 대기 시간이 초과되었습니다.' : '사용자가 타 AI 호출을 거절했습니다.' });
@@ -2909,7 +2908,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (coop && (!validOwner() || !del.evaluatePolicy({caller,agent,sessionKey:id||'term:'+termIdHint0,depth}).ok)) {
           send(res,409,{ok:false,error:'협업 대상 또는 허용 한도가 변경됐습니다.'}); return true;
         }
-        del.recordCall(id || (termIdHint0 ? `term:${termIdHint0}` : 'default'));
+        if (!relay) del.recordCall(id || (termIdHint0 ? `term:${termIdHint0}` : 'default'));
       }
       const cwd = (d?.cwd && fs.existsSync(d.cwd)) ? d.cwd : (b.cwd && fs.existsSync(b.cwd) ? b.cwd : os.homedir());
       const wantStream = b.stream === true;
@@ -3663,17 +3662,22 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       const nativeSlash = isNativeSlash(b) || (agent === 'codex' && isCodexGoalCommand(b.text));
       const queueAllowed = b.queueIfBusy === true && !b.immediate && b.submit && !nativeSlash
         && !b.keys?.length && typeof b.text === 'string' && b.text.trim() && hub.isCodexTerm?.(t);
+      const afterTurn = b.afterTurn === true;
+      if (afterTurn && (!queueAllowed || t.meta?.projectTask || b.cooperate)) {
+        send(res, 409, { ok:false, delivery:'not-sent', error:'이 세션에서는 완료 후 전송을 지원하지 않습니다.' });
+        return true;
+      }
       const queuePrompt = queueAllowed ? prepareProjectPrompt(baseDir, b.text, t.meta?.cmd, true) : b.text;
       const inputInFlight = () => t._promptSubmission || t._projectDispatchPending || t._queuedChatSubmitting || t._projectSlot;
       const mustWait = () => {
         if (!queueAllowed) return false;
         const [first] = queuedChat.items(t);
-        return b.defer === true || inputInFlight() || (first && !first.state && !first.sending);
+        return afterTurn || b.defer === true || inputInFlight() || (first && !first.state && !first.sending);
       };
       const enqueueChat = async () => {
         try {
           const item = await queuedChat.enqueue(t, b.text, queuePrompt, !!b.resendIfMissing,
-            terminalResume.followup(hub, t, projectAccountKey));
+            terminalResume.followup(hub, t, projectAccountKey), false, afterTurn);
           send(res, 200, { ok: true, queued: true, queueId: item.id, queueState: item.state || 'queued' });
         } catch (error) {
           if (error instanceof WorkspaceError) throw error;
@@ -3688,7 +3692,11 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
       if (inputInFlight() && (b.text || b.immediate || b.submit || keyDuringSend)) {
         send(res, 409, { ok: false, error: '터미널 입력을 전송 중입니다.', delivery: 'not-sent' }); return true;
       }
-      if (b.waitForReady === true && b.submit && typeof b.text === 'string' && b.text.trim()) {
+      // Child CLIs may receive their first request before a viewer attaches or the composer exists.
+      const childStartup = b.waitForReady == null && t.meta?.parentTermId && agent
+        && (!t.lastInputAt || t.lastInputAt === startedAt) && !b.immediate && !b.interactiveReply
+        && !b.keys?.length && !nativeSlash;
+      if ((b.waitForReady === true || childStartup) && b.submit && typeof b.text === 'string' && b.text.trim()) {
         try {
           const trustStartupHooks = !t.meta?.remoteRun && (b.trustStartupHooks ?? t.meta?.trustStartupHooks) === true;
           await waitForTerminalInput(hub, t, queueAllowed ? 5000 : undefined, { trustStartupHooks });
@@ -3990,6 +3998,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
         if (owned.exited === null) hostPid = owned.pid;
       }
       if (p === '/api/term/cleanup') {
+        if (b.cleanup === 'dormant' && (hub.getHelperMissing?.() || hub.config.consoles === false)) {
+          send(res, 503, { ok: false, error: '프로세스 목록을 확인할 수 없어 유휴 터미널을 종료하지 않았습니다. 서버의 Python과 콘솔 설정을 확인하세요.' });
+          return true;
+        }
         const allowed = b.cleanup === 'dormant' ? await canCloseDormantTerm(hub, t, b.startedAt).catch(() => false)
           : b.cleanup === 'exited' && t && t.exited !== null && !t.meta.hibernation;
         if (!allowed) { send(res, 409, { ok: false, skipped: true }); return true; }
@@ -4034,7 +4046,15 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
           } catch (error) { send(res, 200, { ok: true, historyError: error.message }); }
           return true;
         }
-        hub.forgetTerm(t, { keepChildren });
+        if (p === '/api/term/cleanup') {
+          const pid = t.exited === null ? t.pid : 0;
+          const result = await hub.forgetTerm(t, { keepChildren, waitForHost: true });
+          if (!result?.ok || (pid && !await hub.waitFor(() => !hub.pidAlive(pid), 3500, 100))) {
+            overviewStale();
+            send(res, 503, { ok: false, error: '터미널 종료를 확인하지 못했습니다. 목록을 새로고침해 주세요.' });
+            return true;
+          }
+        } else hub.forgetTerm(t, { keepChildren });
         if (typeof hub.refreshIndex === 'function') Promise.resolve(hub.refreshIndex()).catch(() => {});
         overviewStale();
       }

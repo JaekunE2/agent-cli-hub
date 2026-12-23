@@ -65,7 +65,7 @@ function openChatTerminalControls(term, id, addTrace, diagnose = false) {
   drawer.onclick = async event => {
     const key = event.target.closest('[data-terminal-key]');
     if (!key || key.disabled || sending) return;
-    if (key.dataset.terminalKey === 'ctrl+c' && !confirm('현재 터미널 작업을 중단할까요?')) return;
+    if (key.dataset.terminalKey === 'ctrl+c' && !await confirmHubMessage('현재 터미널 작업을 중단할까요?')) return;
     sending = true;
     try {
       if (!await load(true)) return;

@@ -55,3 +55,10 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: npm test
+      - name: Check session states, SMART details and chat navigation
+        shell: pwsh
+        run: |
+          foreach ($name in 'status-tabs','smart-evidence','smart-detail','chat-navigation') {
+            node "tests/$name-browser.cjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

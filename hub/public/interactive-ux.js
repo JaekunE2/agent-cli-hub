@@ -348,9 +348,10 @@ async function bindChecklist(host, scope, initial, changed) {
     await save(items.map((item,j)=>j===i?{...item,done:e.target.checked}:item));
     rows.querySelectorAll('input')[i]?.focus();
   };
-  rows.onclick=e=>{
+  rows.onclick=async e=>{
     const i=Number(e.target.dataset.remove);
-    if (items[i] && confirm('이 항목을 삭제할까요?\n'+items[i].text)) save(items.filter((_,j)=>i!==j));
+    const item=items[i];
+    if (item && await confirmHubMessage('이 항목을 삭제할까요?\n'+item.text) && items[i]===item) save(items.filter((_,j)=>i!==j));
   };
   host.querySelector('[data-template]').onclick=()=>add(['브랜치와 변경 파일 확인','테스트 결과 확인','커밋 범위와 푸시 대상 확인','PR/MR 리뷰와 CI 확인']);
   paint();
@@ -859,13 +860,14 @@ window.HUB_UX = (() => {
   async function syncSmartFollowups(hostEl, { cwd = '', agent = '', chatHost = null, isBusy = false, hasText = false, onRunPrompt, onOpenGit } = {}) {
     if (!hostEl || !hostEl.isConnected) return;
     if (isBusy || hasText) {
-      hostEl.hidden = true;
+      if (!hostEl.hidden) hostEl.hidden = true;
       return;
     }
-    const msgs = chatHost ? [...chatHost.querySelectorAll('.msg.assistant[data-mi]')] : [];
-    const lastA = msgs[msgs.length - 1];
+    const feed = chatHost?.querySelector('#chatMsgsHost');
+    let lastA = feed?.lastElementChild;
+    while (lastA && !lastA.matches('.msg.assistant[data-mi]')) lastA = lastA.previousElementSibling;
     const lastText = lastA?.querySelector('.msg-bubble')?.textContent?.trim() || '';
-    const hasDomFailure = !!(lastA && (lastA.querySelector('.chat-work-failure, [data-work-fix], [data-verify-fix]') || chatHost?.querySelector?.('.msg-direct-a:last-of-type [style*="--danger"]')));
+    const hasDomFailure = !!(lastA && (lastA.querySelector('.chat-work-failure, [data-work-fix], [data-verify-fix]') || (feed._hasDirectCalls && feed.querySelector('.msg-direct-a:last-of-type [style*="--danger"]'))));
     const looksResolved = /(?:오류\s*0건|0\s*errors?|모두\s*통과|전체\s*통과|수정\s*완료|해결\s*완료|검증\s*완료|정상\s*확인)/i.test(lastText);
     const hasRealError = hasDomFailure || (!looksResolved && /(?:Traceback \(most recent call last\)|AssertionError|SyntaxError:|TypeError:|ReferenceError:|Command exited with code [1-9]|ERR_ASSERTION|실패했습니다|오류가 발생했습니다|실행하지 못했습니다)/i.test(lastText));
     const git = cwd ? cachedGit(cwd) : null;
@@ -893,7 +895,7 @@ window.HUB_UX = (() => {
     }
     const finalChips = chips.slice(0, 3);
     if (!finalChips.length) {
-      hostEl.hidden = true;
+      if (!hostEl.hidden) hostEl.hidden = true;
       return;
     }
     const sig = finalChips.map((c) => `${c.id}:${c.label}:${(c.targets || []).join(',')}`).join('|');
@@ -921,7 +923,7 @@ window.HUB_UX = (() => {
         };
       });
     }
-    hostEl.hidden = false;
+    if (hostEl.hidden) hostEl.hidden = false;
   }
 
   // ---------- #7 Composer Input Intent Detection ----------
@@ -953,14 +955,12 @@ window.HUB_UX = (() => {
 
   // ---------- #10 Floating Background Direct-Call Pill ----------
   function syncFloatingDirectPill() {
-    if (!window.HUB_DIRECT_CLI) return;
-    let all = {};
-    try { all = JSON.parse(localStorage.getItem('ach.directCalls.v1') || '{}') || {}; } catch {}
+    if (document.hidden || !window.HUB_DIRECT_CLI) return;
     const curSid = typeof currentSessionId === 'function' ? currentSessionId() : '';
     const curTermKey = state?.sel?.kind === 'term' ? `term:${state.sel.id}` : '';
     const now = Date.now();
     let hit = null;
-    for (const [k, arr] of Object.entries(all)) {
+    for (const [k, arr] of window.HUB_DIRECT_CLI.storedCallGroups()) {
       if (!Array.isArray(arr)) continue;
       for (let i = arr.length - 1; i >= 0; i--) {
         const c = arr[i];
@@ -1191,7 +1191,13 @@ window.HUB_UX = (() => {
     stopHint?.();
     stopHint=null;
     releaseHintAnchor();
-    hintNode?.remove();
+    if (hintNode?.classList.contains('session-hint')) hintNode.remove();
+    else if (hintNode && !hintNode.hidden) {
+      hintNode.hidden = true;
+      hintNode.classList.remove('hub-hint');
+      hintNode.removeAttribute('id');
+      if (hintNode.firstChild) hintNode.firstChild.data = '';
+    }
   }
   function describeHint(el,tip,session) {
     hintAnchor=session ? el.querySelector('.srow-open,.m-row-t,.hd .t') || el : el;
@@ -1303,9 +1309,14 @@ window.HUB_UX = (() => {
         const tip = hintNode ||= document.createElement('div');
         tip.className = 'hub-hint';
         tip.setAttribute('role','tooltip');
-        tip.textContent = session?'':hintText;
+        if (!session) {
+          if (tip.firstChild?.nodeType === 3) tip.firstChild.data = hintText;
+          else tip.textContent = hintText;
+        }
+        tip.hidden = false;
         tip.id='hubControlHint';
-        (el.closest('dialog[open],[role="dialog"]') || document.querySelector('main') || document.body).append(tip);
+        const parent = el.closest('dialog[open],[role="dialog"]') || document.querySelector('main') || document.body;
+        if (tip.parentNode !== parent) parent.append(tip);
         describeHint(el,tip,session);
         if (session) showSessionHint(el,tip,e);
         placeHint(el,tip,session);
@@ -1471,6 +1482,7 @@ window.HUB_UX = (() => {
 
   // ---------- #18 GPU Live Mini Gauge in Session Header ----------
   async function syncGpuChip() {
+    if (document.hidden || matchMedia('(max-width: 760px)').matches) return;
     const actions = document.querySelector('#bar .session-actions');
     if (!actions || typeof api !== 'function') return;
     let data = typeof state !== 'undefined' && state.gpu || gpuCache.data;
@@ -1492,7 +1504,8 @@ window.HUB_UX = (() => {
     const g = active || gpus[0];
     if (!g) return;
     const util = Math.round(Number(g.util ?? g.utilization ?? 0));
-    const temp = g.temp != null ? ` · ${Math.round(Number(g.temp))}°C` : '';
+    const temperature = g.tempC ?? g.temp;
+    const temp = temperature != null ? ` · ${Math.round(Number(temperature))}°C` : '';
     const idx = g.index ?? 0;
     if (!chip) {
       chip = document.createElement('button');
@@ -1501,10 +1514,14 @@ window.HUB_UX = (() => {
       chip.dataset.uxGpuChip = '1';
       chip.title = 'GPU 실시간 상태 · 클릭하여 열기';
       chip.onclick = () => { if (typeof select === 'function') select({ kind: 'gpu' }); };
+      chip.innerHTML = '<span class="dot" style="width:6px;height:6px"></span><span></span>';
       actions.prepend(chip);
     }
-    chip.classList.toggle('hot', Number(g.temp || 0) >= 80);
-    chip.innerHTML = `<span class="dot ${util >= 10 ? 'busy' : 'idle'}" style="width:6px;height:6px"></span><span>GPU${idx} ${util}%${temp}</span>`;
+    const label = `GPU${idx} ${util}%${temp}`;
+    if (chip.lastElementChild.textContent === label) return;
+    chip.classList.toggle('hot', Number(temperature || 0) >= 80);
+    chip.firstElementChild.className = util >= 10 ? 'dot busy' : 'dot idle';
+    chip.lastElementChild.textContent = label;
   }
 
   // ---------- #19 Systemic Motion Engine (Shared-Element Glider, Gestures, Scroll Elevation, Micro-Interactions, Number Rolling) ----------
@@ -1636,9 +1653,8 @@ window.HUB_UX = (() => {
 
   const usageNumPrev = new Map();
   const usageNumRafs = new WeakMap();
-  function bindUsageNumberRolling() {
-    const view = typeof document?.getElementById === 'function' ? document.getElementById('view') : null;
-    if (!view || typeof MutationObserver !== 'function') return;
+  function rollUsageNumbers(view) {
+    if (document.hidden || prefersReducedMotion()) return;
     const roll = (el, from, to, suffix) => {
       if (usageNumRafs.has(el)) cancelAnimationFrame(usageNumRafs.get(el));
       const start = performance.now();
@@ -1651,20 +1667,18 @@ window.HUB_UX = (() => {
       };
       usageNumRafs.set(el, requestAnimationFrame(tick));
     };
-    const obs = new MutationObserver(() => {
-      if (state?.sel?.kind !== 'usage' || prefersReducedMotion()) return;
-      for (const el of view.querySelectorAll('.ucard-big')) {
-        const card = el.closest('.ucard');
-        const key = card?.querySelector('.uh b')?.textContent?.trim();
-        const m = key && /^(-?\d+)(%)$/.exec(el.textContent.trim());
-        if (!m) continue;
-        const next = Number(m[1]);
-        const prev = usageNumPrev.get(key);
-        usageNumPrev.set(key, next);
-        if (prev !== undefined && prev !== next) roll(el, prev, next, m[2]);
-      }
-    });
-    obs.observe(view, { childList: true, subtree: true });
+    const previous = new Map(usageNumPrev);
+    usageNumPrev.clear();
+    for (const el of view.querySelectorAll('.ucard-big')) {
+      const card = el.closest('.ucard');
+      const key = card?.dataset.usageCard || card?.querySelector('.uh b')?.textContent?.trim();
+      const m = key && /^(-?\d+)(%)$/.exec(el.textContent.trim());
+      if (!m) continue;
+      const next = Number(m[1]);
+      const prev = previous.get(key);
+      usageNumPrev.set(key, next);
+      if (prev !== undefined && prev !== next && !el.closest('[hidden]')) roll(el, prev, next, m[2]);
+    }
   }
 
   // Global listeners
@@ -1674,11 +1688,11 @@ window.HUB_UX = (() => {
   bindToastSwipe();
   bindScrollElevation();
   bindMicroInteractions();
-  bindUsageNumberRolling();
   window.addEventListener('offline', () => syncNetStatus(true));
   window.addEventListener('online', () => syncNetStatus(false));
 
   return {
+    rollUsageNumbers,
     drafts,
     seen,
     updateFloatingChip,

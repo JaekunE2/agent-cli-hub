@@ -96,11 +96,11 @@ async function viewRequests() {
     if (act === 'copy') {
       const p = await api(`/api/plugins/requests/prompt/${id}`).catch((er) => ({ error: er.message }));
       if (p.error) return toast(p.error, 5000);
-      try { await navigator.clipboard.writeText(p.prompt); toast('프롬프트를 복사했습니다', 3000); } catch { prompt('복사해서 쓰세요', p.prompt); }
+      try { await navigator.clipboard.writeText(p.prompt); toast('프롬프트를 복사했습니다', 3000); } catch { await promptHubInput({ title:'복사해서 쓰세요', value:p.prompt, copyOnly:true }); }
       return;
     }
     if (act === 'dispatch') {
-      const to = prompt('맡길 터미널 (예: t:12). 비우면 새 Claude 세션을 엽니다. codex로 새로 열려면 "codex"', '');
+      const to = await promptHubInput({title:'맡길 터미널 (예: t:12). 비우면 새 Claude 세션을 엽니다. codex로 새로 열려면 "codex"'});
       if (to === null) return;
       const body = /^t:\d+$/.test(to.trim()) ? { id, to: to.trim() } : { id, agent: to.trim() === 'codex' ? 'codex' : 'claude' };
       b.disabled = true; toast('세션을 준비하는 중… (최대 30초)', 6000);
@@ -111,7 +111,7 @@ async function viewRequests() {
     }
     let note;
     if (act === 'note' || act === 'done' || act === 'dropped') {
-      note = prompt(act === 'note' ? '메모' : '결과·사유 (선택)', '');
+      note = await promptHubInput({title:act === 'note' ? '메모' : '결과·사유 (선택)'});
       if (note === null) return;
       if (act === 'note' && !note.trim()) return;
     }

@@ -225,7 +225,7 @@
       const bulk=e.target.closest('[data-ib-ack-all]');
       if(!bulk&&!e.target.closest('[data-ib-ack]'))return;
       const clear=all.filter(a=>a.dismissible && (bulk ? (filter==='all'||filter===a.cat):a.key===key));
-      if(bulk&&!confirm(`알림 ${clear.length}개를 지울까요? 승인·입력 요청을 포함한 ${all.length-clear.length}개가 남습니다. 대화와 초안은 유지됩니다.`))return;
+      if(bulk&&!await confirmHubMessage(`알림 ${clear.length}개를 지울까요? 승인·입력 요청을 포함한 ${all.length-clear.length}개가 남습니다. 대화와 초안은 유지됩니다.`))return;
       for(const a of clear){
         if(a.rawAttention)window.acknowledgeAttention?.(a.rawAttention);
         a.onDismiss?.();
@@ -569,7 +569,7 @@
         const t=picked().find(t=>String(t.id)===(m.mmOpen||m.mmEsc));
         if(!t)return render();
         if(m.mmOpen){d.close();return select({kind:'term',id:t.id},'split');}
-        if(!confirm(`${label(t)} · 세션에 Esc를 전송할까요? 현재 작업이 중단될 수 있습니다.`))return;
+        if(!await confirmHubMessage(`${label(t)} · 세션에 Esc를 전송할까요? 현재 작업이 중단될 수 있습니다.`))return;
         b.disabled=true;
         try{
           await sendTerminalAction('/api/term/send',{id:t.id,keys:['esc'],expectedStartedAt:t.startedAt});
@@ -1239,8 +1239,8 @@
         if(Object.keys(patch()).length)return;
         if(whTest){
           const link=cfg.hubUrl?`\n${cfg.hubUrl}/?open=home`:'';
-          if(!confirm(`${names[whTest]} · 저장된 채널로 다음 알림을 보낼까요?\n\nAgent CLI Hub · 웹훅 연결 테스트 알림${link}`))return;
-        }else if(!confirm(`${names[whClear]} · 웹훅 연결을 해제할까요?`))return;
+          if(!await confirmHubMessage(`${names[whTest]} · 저장된 채널로 다음 알림을 보낼까요?\n\nAgent CLI Hub · 웹훅 연결 테스트 알림${link}`))return;
+        }else if(!await confirmHubMessage(`${names[whClear]} · 웹훅 연결을 해제할까요?`))return;
       }
       const body=whTest?{channel:whTest}:whClear?{['clear_'+whClear]:true}:patch();
       if(cfg.revision)body.revision=cfg.revision;

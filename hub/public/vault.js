@@ -256,8 +256,8 @@
       d.remove();
     };
     const discard=$('[data-reset]',d);
-    if(discard)discard.onclick=()=>{
-      if(!confirm('보관된 초안을 버리고 원본으로 돌아갈까요?'))return;
+    if(discard)discard.onclick=async()=>{
+      if(!await confirmHubMessage('보관된 초안을 버리고 원본으로 돌아갈까요?'))return;
       drafts.delete(key);dirty=false;d.close();openDocument(kind,existing);
     };
     form.onsubmit=async e=>{
@@ -373,7 +373,7 @@
         error.textContent='이름을 입력하고 중복 여부를 확인하세요.';f.name.focus();return;
       }
       if(http && !/^https?:\/\//i.test(url)){error.textContent='HTTP 서버 주소를 확인하세요.';f.url.focus();return;}
-      if(existing && http!==(existing.transport==='http') && !confirm('연결 방식을 바꾸면 이전 연결의 인자와 인증 정보는 제거됩니다. 저장할까요?'))return;
+      if(existing && http!==(existing.transport==='http') && !await confirmHubMessage('연결 방식을 바꾸면 이전 연결의 인자와 인증 정보는 제거됩니다. 저장할까요?'))return;
       try{
         const data={...read(http),action:'save',name,createOnly:!existing,url,command:http?'':f.command.value.trim(),
           enabled:mode==='on',sessionIsolation:f.sessionIsolation.value,targets:new FormData(form).getAll('targets'),
@@ -494,7 +494,7 @@
     if(!item)return;
     const sync=vaultState.autoLoad!==false;
     const conflicts=kind==='skill' && enabled && sync && targets.filter(c=>item.slots?.[c]?.some(s=>['otherLink','conflict'].includes(s)));
-    if(conflicts?.length && !confirm(`${id} · ${namesFor(conflicts)} · 같은 이름의 원본은 백업하고 기존 링크는 교체합니다. 적용할까요?`))return;
+    if(conflicts?.length && !await confirmHubMessage(`${id} · ${namesFor(conflicts)} · 같은 이름의 원본은 백업하고 기존 링크는 교체합니다. 적용할까요?`))return;
     const action=kind==='skill'?'save':kind==='mcp'?'targets':'save-rule';
     savingTargets=true;
     try{
@@ -555,7 +555,7 @@
               ${sk.preview ? `<details style="margin-top:4px"><summary class="ums" style="cursor:pointer;margin:0">SKILL.md 내용 보기</summary><pre class="mdpre" style="margin-top:4px;max-height:180px;overflow:auto">${esc(sk.preview)}</pre></details>` : ''}
             </div>
             <div class="v-row-right">
-              ${vs ? `<button type="button" class="sw ${cliActive ? 'on' : ''}" data-dc-cli-sw="skill" data-dc-id="${esc(sk.name)}" title="이 CLI에서 켜기/끄기"><i></i>${cliActive ? 'ON' : 'OFF'}</button>` : ''}
+              ${vs ? `<button type="button" class="sw ${cliActive ? 'on' : ''}" role="switch" aria-checked="${!!cliActive}" data-dc-cli-sw="skill" data-dc-id="${esc(sk.name)}" title="이 CLI에서 켜기/끄기"><i></i>${cliActive ? 'ON' : 'OFF'}</button>` : ''}
               <button type="button" class="btn-sm" data-dc-imp-skill="${esc(sk.name)}">${btnLbl}</button>
             </div>
           </div>`;
@@ -576,7 +576,7 @@
               <div class="ums mono" style="margin:2px 0 0">${esc(m.command||'HTTP')}</div>
             </div>
             <div class="v-row-right">
-              ${vm ? `<button type="button" class="sw ${cliActive ? 'on' : ''}" data-dc-cli-sw="mcp" data-dc-id="${esc(m.name)}" title="이 CLI에서 켜기/끄기"><i></i>${cliActive ? 'ON' : 'OFF'}</button>` : ''}
+              ${vm ? `<button type="button" class="sw ${cliActive ? 'on' : ''}" role="switch" aria-checked="${!!cliActive}" data-dc-cli-sw="mcp" data-dc-id="${esc(m.name)}" title="이 CLI에서 켜기/끄기"><i></i>${cliActive ? 'ON' : 'OFF'}</button>` : ''}
               <button type="button" class="btn-sm" data-dc-imp-mcp="${esc(m.name)}">${m.inVault ? '대상 추가' : '가져오기'}</button>
             </div>
           </div>`;
@@ -629,6 +629,7 @@
         <div class="v-list">${listHtml}</div>
       </div>`;
 
+      drwBody.querySelectorAll('[data-dc-cli-sw]').forEach(button => window.hubSakuga?.toggle(button));
       const runImport = async (payload) => {
         const targets = importScope === 'only' ? [cliKey] : ['claude', 'codex', 'agy'];
         const enabled = importScope !== 'none';
@@ -641,7 +642,7 @@
         });
         if(payload.mcps?.length)rows.push(`MCP · ${payload.mcps.join(', ')} · ${sync?'설정 동기화':'원본 유지'}`);
         if(payload.importHarness||payload.rules?.length)rows.push('기본 지침·규칙 · 원본 유지');
-        if(!rows.length || !confirm(`CLI에서 가져오기 · ${vaultState.vaultDir}\n${rows.join('\n')}\n계속할까요?`))return;
+        if(!rows.length || !await confirmHubMessage(`CLI에서 가져오기 · ${vaultState.vaultDir}\n${rows.join('\n')}\n계속할까요?`))return;
         const res = await api('/api/vault/import', {
           method: 'POST',
           body: { cli: cliKey, targets, enabled, sync, ...payload },
@@ -933,6 +934,7 @@
       <button class="btn-sm" data-v-retry="${esc(k)}">이 대상만 다시 적용</button></div>`).join('')}
     <output id="vFeedback" role="status" class="ums"></output>${tabBody}`);
 
+    body.querySelectorAll('[data-v-sw]').forEach(button => window.hubSakuga?.toggle(button));
     if (openSkill && focused?.closest('details[data-v-skill]')?.dataset.vSkill === openSkill) {
       const row = $(`details[data-v-skill="${CSS.escape(openSkill)}"]`, body);
       const action = ['data-v-sw', 'data-v-tgt', 'data-v-tgt-cycle', 'data-v-edit-skill', 'data-v-del']
@@ -945,7 +947,7 @@
     $('#vPickDir', body).onclick = () => {
       if (typeof openFolderPickerDialog !== 'function') return;
       openFolderPickerDialog(st.vaultDir, async (chosen) => {
-        if(chosen===st.vaultDir || !confirm(`${st.vaultDir} → ${chosen}\n스킬·MCP·규칙의 공통 경로가 바뀝니다. 파일은 자동으로 이동하지 않습니다. 기존 CLI 링크를 확인하세요.`))return;
+        if(chosen===st.vaultDir || !await confirmHubMessage(`${st.vaultDir} → ${chosen}\n스킬·MCP·규칙의 공통 경로가 바뀝니다. 파일은 자동으로 이동하지 않습니다. 기존 CLI 링크를 확인하세요.`))return;
         const r = await api('/api/vault/dir', { method: 'POST', body: { vaultDir: chosen } });
         if (r.error) return toast(r.error, 4000, 'danger');
         vaultState = r.state;
@@ -1040,7 +1042,7 @@
       const test=e.target.closest('[data-v-check]');
       if(test){
         const name=test.dataset.vCheck;
-        if(!confirm(`${name} · 등록한 명령을 실행하거나 HTTP 서버에 연결해 초기 응답을 검사합니다. 진행할까요?`))return;
+        if(!await confirmHubMessage(`${name} · 등록한 명령을 실행하거나 HTTP 서버에 연결해 초기 응답을 검사합니다. 진행할까요?`))return;
         test.disabled=true;test.textContent='검사 중…';
         try{
           const r=await api('/api/vault/mcp/check',{method:'POST',requireOk:true,body:{name}});
@@ -1132,7 +1134,7 @@
       if (del) {
         const kind = del.dataset.vDel;
         const id = del.dataset.vId;
-        if (!confirm(`"${id}" 항목을 공통 자원에서 삭제할까요?`)) return;
+        if (!await confirmHubMessage(`"${id}" 항목을 공통 자원에서 삭제할까요?`)) return;
         const endpoint = kind === 'skill' ? '/api/vault/skill' : kind === 'mcp' ? '/api/vault/mcp' : '/api/vault/harness';
         const action = kind === 'rule' ? 'delete-rule' : 'delete';
         const r = await api(endpoint, { method: 'POST', body: { action, name: id, sync: vaultState?.autoLoad !== false } });

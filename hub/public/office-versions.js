@@ -19,9 +19,9 @@ export function versionMenu({history,tools,frame,action,note,it,restore,request,
     list.append(button);
     return button;
   }
-  const open=add('복원',()=>{
+  const open=add('복원',async()=>{
     const row=entries[select.selectedIndex];
-    if(row&&confirm('선택한 버전을 편집기에 열까요? 저장하지 않은 변경은 사라집니다. 원본 파일은 유지됩니다.'))restore(row.blob);
+    if(row&&await confirmHubMessage('선택한 버전을 편집기에 열까요? 저장하지 않은 변경은 사라집니다. 원본 파일은 유지됩니다.'))restore(row.blob);
   });
   add('원본 비교',compare);
   if(window.showOpenFilePicker&&it.name){
@@ -30,13 +30,13 @@ export function versionMenu({history,tools,frame,action,note,it,restore,request,
         const [handle]=await window.showOpenFilePicker({multiple:false});
         if(handle.name!==it.name){note.textContent='같은 이름의 원본을 선택하세요.';return}
         if(await handle.requestPermission({mode:'readwrite'})!=='granted')return;
-        if(confirm('이 기기에 원본을 백업하고 선택한 파일을 바꿀까요?'))request('replace',handle);
+        if(await confirmHubMessage('이 기기에 원본을 백업하고 선택한 파일을 바꿀까요?'))request('replace',handle);
       }catch(e){if(e.name!=='AbortError')note.textContent='파일 쓰기 권한을 확인하세요.'}
     });
     replace.dataset.officeReplace='';
   }
   add('기록 삭제',async()=>{
-    if(confirm('이 기기의 임시본과 백업을 모두 삭제할까요?')){
+    if(await confirmHubMessage('이 기기의 임시본과 백업을 모두 삭제할까요?')){
       try{await history.clear();bar.open=false;note.textContent='기기 기록 삭제됨'}
       catch{note.textContent='기록 삭제 실패'}
     }

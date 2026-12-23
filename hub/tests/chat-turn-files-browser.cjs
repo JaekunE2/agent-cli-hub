@@ -12,7 +12,8 @@ const assert=require('node:assert/strict');
   await p.route('**/api/overview',r=>r.fulfill({json:{terms:[{id:'2',title:'Chat',agent:'codex',cwd:'D:/demo',sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000001',exited:null}],live:[],consoles:[]}}));
   await p.route('**/api/git/**',r=>{requests.push(r.request().url());return r.fulfill({json:{ok:true}})});
   await p.route('**/api/transcript?*',r=>r.fulfill({json:{cwd:'D:/demo',size:4,total:4,messages:['first','last'].flatMap(id=>[
-    {role:'user',text:id},{role:'assistant',text:'수정했습니다.',workResult:{id,checks:[],files:[{path:id+'/한글.js',hasDiff:true,added:3,removed:1}]}}
+    {role:'user',text:id},{role:'assistant',text:'수정했습니다.',workResult:{id,checks:[],files:[{path:id+'/한글.js',hasDiff:true,added:3,removed:1},
+      ...(id==='last'?[{path:'unknown.txt',hasDiff:false}]:[])]}}
   ])}}));
   await p.route('**/api/transcript/work-diff?*',r=>{
     patches.push(new URL(r.request().url()).searchParams.get('result'));
@@ -22,6 +23,10 @@ const assert=require('node:assert/strict');
   await p.waitForFunction(()=>booted&&state.terms.length);
   await p.evaluate(()=>select({kind:'term',id:'2'},'chat',true));
   const work=p.locator('[data-work-result=first]');
+  const partial=await p.locator('[data-work-result=last] summary').innerText();
+  assert.match(partial,/이번 답변 · 파일 2개 변경/);
+  assert.match(partial,/\+3\s*−1/);
+  assert.match(partial,/1개 기준/);
   await work.locator('summary').tap();
   assert.match(await work.innerText(),/파일 1개 변경/);
   assert.match(await work.innerText(),/first\/한글.js/);

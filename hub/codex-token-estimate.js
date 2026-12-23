@@ -48,4 +48,9 @@ function estimatesFor(groups, rows = new Map(), snapshots = new Map(), quotaStat
   });
 }
 
-module.exports = { estimatesFor };
+// Never use the account-level fallback rate for a single request.
+function requestCost(model, input, cached, output) {
+  const rate = rates.get(model);
+  if (rate) return (input * rate[0] + cached * rate[1] + output * rate[2]) / 1e6;
+}
+module.exports = { estimatesFor, requestCost };

@@ -6,11 +6,12 @@ function slashDraftToken(input) {
   const value = input.value;
   const end = input.selectionStart ?? value.length;
   if (input.selectionEnd != null && input.selectionEnd !== end) return null;
-  const match = /(?:^|\s)\/([\p{L}\p{N}_.:-]*)$/u.exec(value.slice(0, end));
-  if (!match) return null;
-  const start = end - match[1].length - 1;
-  const inline = !!(value.slice(0, start).trim() || value.slice(end).trim());
-  return { query: match[1].toLowerCase(), start, end, inline };
+  const start = value.lastIndexOf('/', end - 1);
+  if (start < 0 || start >= end || (start && !/\s/.test(value[start - 1]))) return null;
+  const query = value.slice(start + 1, end);
+  if (!/^[\p{L}\p{N}_.:-]*$/u.test(query)) return null;
+  const inline = /\S/.test(value.slice(0, start)) || /\S/.test(value.slice(end));
+  return { query: query.toLowerCase(), start, end, inline };
 }
 
 // onCommand(command, kind): the composer turns a leading slash command into a badge (kind 'Hub' | 'CLI');
@@ -58,6 +59,7 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
     (getContext().agent === 'local' && ['model','android'].includes(entry.name))));
   const catalog = () => slashCatalog(getContext().agent, requestQuery() === loadedKey ? discovered : []).filter(supported);
   const show = visible => {
+    if (menu.hidden === !visible) return;
     menu.hidden = !visible;
     button?.setAttribute('aria-expanded', String(visible));
     if (!visible) input.removeAttribute('aria-activedescendant');
@@ -95,7 +97,7 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
       const heading = i === 0 || choices[i - 1].hub !== entry.hub
         ? `<div class="slash-group" aria-hidden="true">${entry.hub ? 'Hub' : esc(providerName(agent))}</div>` : '';
       return `${heading}<div role="option" id="${menu.id}-${i}" data-index="${i}" class="slash-option">
-        <strong>${esc(entry.command)}</strong><span>${esc(entry.description || '')}</span>${entry.hub ? '<small>' + (['dot','nb','before','after','compare'].includes(entry.name) ? '명령' : ['usage','gpu','mcp','skills','resume'].includes(entry.name) ? '이동' : '열기') + '</small>' : entry.tui ? '<small>TUI</small>' : entry.customSnippet ? '<small>스니펫</small>' : ''}
+        <strong translate="no">${esc(entry.command)}</strong><span>${esc(entry.description || '')}</span>${entry.hub ? '<small>' + (['dot','nb','before','after','compare'].includes(entry.name) ? '명령' : ['usage','gpu','mcp','skills','resume'].includes(entry.name) ? '이동' : '열기') + '</small>' : entry.tui ? '<small>터미널</small>' : entry.customSnippet ? '<small>스니펫</small>' : ''}
       </div>`;
     }).join('');
     show(true);
@@ -210,10 +212,10 @@ function bindSlashPicker(input, getContext, submit, { showButton = true, onComma
   function syncCommand() {
     if (!onCommand || composing) return;
     const raw = input.value.trimStart();
-    const parsed = /[\r\n\t]/.test(raw.split(/\s/)[0] || '') ? null : slashInput(raw);
+    const token = raw.startsWith('/') && raw.match(/^\/\S+/)?.[0];
+    const parsed = token && slashInput(token);
     let command, kind;
     if (parsed) {
-      const token = raw.split(/\s/)[0];
       if (hubSlashEntry(parsed.key)) { command = token; kind = 'Hub'; }
       else if (catalog().some(item => !item.hub && item.command.toLowerCase() === '/' + parsed.key)) { command = token; kind = 'CLI'; }
     }

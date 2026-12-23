@@ -117,7 +117,7 @@ function keyMeters(a) {
   const pick = [ms.find((m) => /5시간/.test(m.name)), ms.find((m) => /주간 \(전체/.test(m.name)) || ms.find((m) => /주간/.test(m.name))].filter(Boolean);
   return pick.length ? pick : ms.filter((m) => m.headline).concat(ms).slice(0, 2);
 }
-const bar = (pct, thin) => `<span class="ubar${thin ? ' thin' : ''}"><i class="${level(pct)}" style="width:${Math.max(2, Math.min(100, pct))}%"></i></span>`;
+const bar = (pct, thin, min = 2) => `<span class="ubar${thin ? ' thin' : ''}"><i class="${level(pct)}" style="width:${Math.max(min, Math.min(100, pct))}%"></i></span>`;
 const remainingBar = (used, remaining) => `<span class="ubar" aria-hidden="true"><i class="${level(used)}" style="width:${Math.min(100, remaining)}%"></i></span>`;
 
 function usageWindowHTML(label, meter) {
@@ -195,8 +195,13 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
     <div class="drw-body">${bodyHTML}</div>
     ${footerHTML ? `<div class="drw-foot">${footerHTML}</div>` : ''}
   </div>`;
-  const close = () => {
-    if (!d.isConnected || beforeClose?.() === false) return false;
+  const close = (approved=false) => {
+    if (!d.isConnected) return false;
+    if (approved !== true && beforeClose) {
+      const answer=beforeClose();
+      if (answer?.then) return answer.then(ok=>ok!==false && close(true));
+      if (answer===false) return false;
+    }
     document.removeEventListener('keydown', onKey);
     d.remove();
     onClose?.();
@@ -273,7 +278,7 @@ async function switchAgyAccount(email, btn = null) {
     const promptMsg = isEnUI()
       ? `Also restart ${openAgy.length} open Antigravity terminal(s) with ${email}? (Conversations will resume cleanly; Cancel keeps existing terminals on their current session.)`
       : `열려 있는 Antigravity 터미널 ${openAgy.length}개도 ${email} 계정으로 대화를 이어서 전환할까요?\n(확인: 대화 유지한 채 새 계정으로 재개 · 취소: 이후 새 터미널부터 적용)`;
-    restartOpen = confirm(promptMsg);
+    restartOpen = await confirmHubMessage(promptMsg);
   }
   const prev = btn?.innerHTML;
   if (btn) { btn.disabled = true; btn.textContent = '전환 중…'; }
@@ -732,7 +737,7 @@ async function loadCodexResetCredits(host, account) {
         <div data-reset-result role="status" aria-live="polite"></div>`;
       host.querySelector('[data-reset-refresh]').onclick = show;
       host.querySelector('[data-reset-use]').onclick = async () => {
-        if (!pendingKey && !confirm(`${label} 계정의 초기화 티켓 1장을 사용하시겠습니까?\n이 계정의 적용 가능한 Codex 한도가 초기화됩니다.`)) return;
+        if (!pendingKey && !await confirmHubMessage(`${label} 계정의 초기화 티켓 1장을 사용하시겠습니까?\n이 계정의 적용 가능한 Codex 한도가 초기화됩니다.`)) return;
         const button = host.querySelector('[data-reset-use]');
         const refreshButton = host.querySelector('[data-reset-refresh]');
         const result = host.querySelector('[data-reset-result]');
@@ -1127,6 +1132,7 @@ function paintUsage() {
 
   const seg = (val, label, cnt) => `<button data-ufilt="${val}" aria-pressed="${uf===val}" class="${uf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
   const controls = `<div class="row" style="justify-content:space-between;gap:10px">
+    <select id="uFilter" aria-label="AI 사용량 필터"></select>
     <div class="seg" role="group" aria-label="AI 사용량 필터">
       ${seg('all', '전체', counts.all)}
       ${counts.tight ? seg('tight', '10% 이하 남음', counts.tight) : ''}
@@ -1207,6 +1213,15 @@ function paintUsage() {
     : '';
   replaceTabbedContent($('#view'), `<div class="sys-shell">${sysTop}<div class="sys-body"><div class="page-wrap usage-page">${notice}${controls}${ringsHTML}
     ${cards.length || ringsHTML ? bodyBlock : '<div class="h-empty-card"><b>조건에 맞는 계정이 없습니다</b></div>'}</div></div></div>`);
+  window.HUB_UX?.rollUsageNumbers?.($('#view'));
+  const filter = $('#uFilter');
+  if (filter) {
+    const buttons = [...filter.nextElementSibling.querySelectorAll('[data-ufilt]')];
+    for (const button of buttons) {
+      filter.add(new Option(button.textContent.trim(), button.dataset.ufilt, false, button.dataset.ufilt === uf));
+    }
+    filter.onchange = () => buttons[filter.selectedIndex]?.click();
+  }
   const sortEl = $('#uSort');
   if (sortEl) sortEl.onchange = (e) => { state.usageSort = e.target.value; paintUsage(); };
 }
@@ -1311,7 +1326,7 @@ async function openAccounts(onChange, defaultProvider = '') {
       if (await switchAgyAccount(b.dataset.acAgyswap, b)) paint();
     }));
     body.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
-      if (!confirm('이 계정을 목록에서 삭제할까요?')) return;
+      if (!await confirmHubMessage('이 계정을 목록에서 삭제할까요?')) return;
       const x = await api('/api/usage/accounts', { method: 'POST', body: { action: 'delete', id: b.dataset.del } });
       if (x.error) return toast(x.error, 6000, 'danger');
       paint(); refreshUsage();

@@ -312,16 +312,22 @@ class SearchIndex {
   }
 
   // The cache only speeds up the next start: write it at most every 5 minutes (force: on shutdown).
-  // JSON of ~40 MB + gzip blocked the server ~0.8 s every 20 s; gzip now runs on the thread pool.
+  // A forced shutdown snapshot supersedes any pending asynchronous write.
   save(force = false) {
-    if (!this.dirty) return;
-    if (!force && Date.now() - (this.savedAt || 0) < 5 * 60e3) return;
+    if (!this.dirty && !(force && this.saving)) return;
+    if (!force && (this.saving || Date.now() - (this.savedAt || 0) < 5 * 60e3)) return;
+    const docs = [...this.docs.values()];
     this.dirty = false;
     this.savedAt = Date.now();
-    const docs = [...this.docs.values()];
-    const raw = Buffer.from(JSON.stringify({ v: CACHE_VER, docs }));
-    if (force) { fs.writeFileSync(CACHE_FILE, zlib.gzipSync(raw)); return; }
-    zlib.gzip(raw, (err, buf) => { if (!err) fs.writeFile(CACHE_FILE, buf, () => {}); });
+    if (force) {
+      this.saving = null;
+      fs.writeFileSync(CACHE_FILE, zlib.gzipSync(JSON.stringify({ v: CACHE_VER, docs })));
+      return;
+    }
+    const ticket = this.saving = {};
+    require('./search-cache-save')(CACHE_FILE, CACHE_VER, docs, () => this.saving === ticket)
+      .catch(() => { if (this.saving === ticket) this.dirty = true; })
+      .finally(() => { if (this.saving === ticket) this.saving = null; });
   }
 
   watchFiles(onTranscript) {
@@ -544,7 +550,29 @@ class SearchIndex {
         }
         if (r.auto !== undefined && doc.auto === null) doc.auto = r.auto;
         if (r.limit) doc.limit = r.limit;
-        if (r.tokens && r.tokens.total >= (doc.tokens?.total || 0)) doc.tokens = r.tokens;
+        if (r.tokens && r.tokens.total >= (doc.tokens?.total || 0)) {
+          const current = doc._smart;
+          if (current?.turn && current.turn === doc._codexTurn && (!p.turn_id || p.turn_id === current.turn) &&
+              current.ids?.length === 1 && r.tokens.total > doc.tokens.total) {
+            const input = r.tokens.input - doc.tokens.input;
+            const cached = r.tokens.cacheRead - doc.tokens.cacheRead;
+            const output = r.tokens.output - doc.tokens.output;
+            const delta = input + cached + output;
+            if (Math.min(input,cached,output) >= 0 && delta > 0) {
+              const cost = require('./codex-token-estimate').requestCost(doc._lastCtx?.model,input,cached,output);
+              const rows = doc._smartUsage ||= [];
+              let item = rows.find(x=>x.id===current.id);
+              if (!item) {
+                item = {id:current.id,tokens:0,usd:0};
+                rows.unshift(item);
+                if (rows.length>20) rows.pop();
+              }
+              item.tokens += delta;
+              item.usd = cost==null || item.usd==null ? null : item.usd + cost;
+            }
+          }
+          doc.tokens = r.tokens;
+        }
         if (!r.msg) return;
         if (p.type === 'message') {
           r.msg.text = r.msg.role === 'user' ? smart.user(r.msg.text,r.msg) : smart.assistant(r.msg.text,e.timestamp);

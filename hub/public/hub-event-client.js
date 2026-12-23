@@ -101,12 +101,14 @@ window.startHubEvents = (handlers) => {
     }
   };
 
-  const wake = () => {
+  const wake = event => {
     if (stopped || document.hidden) return;
-    if (!online || (window.HUB_RELAY && Date.now() - lastFrame > 22_000)) scheduleReconnect(true);
+    const restored = event.type === 'online' || event.persisted;
+    if (!online || (window.HUB_RELAY && (restored || Date.now() - lastFrame > 15_000))) scheduleReconnect(true);
   };
   document.addEventListener('visibilitychange', wake);
   window.addEventListener('online', wake);
+  window.addEventListener('pageshow', event => { if (event.persisted) wake(event); });
   void loop();
   return () => online;
 };

@@ -173,7 +173,7 @@ function officeActions(host,frame,it,key,sid,port,history,url){
   };
 }
 window.openOfficeSheet = async function(host,url,it,options={}) {
-  if(host.querySelector('iframe[data-office][data-unsaved]')&&!confirm('저장하지 않은 수정이 있습니다. 다른 문서를 열까요?'))return;
+  if(host.querySelector('iframe[data-office][data-unsaved]')&&!await confirmHubMessage('저장하지 않은 수정이 있습니다. 다른 문서를 열까요?'))return;
   const sid=typeof currentSessionId==='function'?currentSessionId():null;
   const ext=it.ext.toLowerCase();
   const kind=/^(zip|epub|ods)$/.test(ext)?'archive':/^(sqlite3?|db)$/.test(ext)?'database':/^(jsonl?|ya?ml|xml|ipynb)$/.test(ext)?'data':/^hwpx?$/.test(ext)?'hwp':/^(mmd|mermaid)$/.test(ext)?'mmd':/^(docx|pptx|pdf)$/.test(ext)?ext:'';

@@ -41,8 +41,8 @@ function createTransfers({ dir, serverCfg, save }) {
   function target(ticket) {
     const host = ticket.gpu.split(':')[0], server = serverCfg(host);
     if (!server || identity(server) !== ticket.transfer.server) throw new Error('The original GPU server configuration has changed');
-    const ssh = sshProcess({ ...server, authMode: server.password && !server.key ? 'password' : 'key' }, { dir, base: 'http://127.0.0.1' });
-    return { host, server, ssh };
+    const connect = () => sshProcess({ ...server, authMode: server.password && !server.key ? 'password' : 'key' }, { dir, base: 'http://127.0.0.1' });
+    return { host, server, connect };
   }
   function result(ticket, error) {
     busy.delete(ticket.id);
@@ -67,7 +67,7 @@ function createTransfers({ dir, serverCfg, save }) {
       || !ticket.transfer?.dirs.length || ['pending', 'cleaned', 'cleanupFailed'].includes(ticket.cleanupStatus)
       || (ticket.retainUntil && Date.now() >= ticket.retainUntil)) throw new Error('No retained results are available for retry');
     if (!ticket.transfer.onHub && !request.caller) throw new Error('Use ccd gpu fetch on the PC that submitted the job');
-    const { host, server, ssh } = target(ticket);
+    const { host, server, connect } = target(ticket);
     ticket.phase = 'fetching';
     ticket.fetchStatus = 'fetching';
     save();
@@ -77,7 +77,8 @@ function createTransfers({ dir, serverCfg, save }) {
       return { ok: true, host, gpu: ticket.gpu, transfer: ticket.transfer, retryKey: key };
     }
     busy.set(ticket.id, {});
-    fetchResults(ssh, server.slurm, ticket.transfer, () => {}).then(error => result(ticket, error), error => result(ticket, error.message));
+    connect().then(ssh => fetchResults(ssh, server.slurm, ticket.transfer, () => {}))
+      .then(error => result(ticket, error), error => result(ticket, error.message));
     return { ok: true };
   }
   function sweep(tickets, now) {
@@ -91,9 +92,9 @@ function createTransfers({ dir, serverCfg, save }) {
       if (ticket.cleanupStatus !== 'pending' && ticket.cleanupStatus !== 'cleanupFailed'
         && !(ticket.cleanupStatus === 'retained' && ticket.retainUntil <= now)) continue;
       busy.set(ticket.id, {});
-      Promise.resolve().then(() => {
-        const { server, ssh } = target(ticket);
-        return cleanup(ssh, server.slurm, ticket.id, ticket.transfer);
+      Promise.resolve().then(async () => {
+        const { server, connect } = target(ticket);
+        return cleanup(await connect(), server.slurm, ticket.id, ticket.transfer);
       }).then(() => {
         ticket.cleanupStatus = 'cleaned';
         delete ticket.cleanupError;

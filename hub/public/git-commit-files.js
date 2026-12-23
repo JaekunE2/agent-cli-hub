@@ -29,7 +29,7 @@ window.hubCommitFiles=async function(detail,cwd,hash,merge) {
       } catch (err) { if (selected===item) patch.textContent=err.message; }
     };
     function paint(n) {
-      rows.innerHTML=files.slice(0,n).map((f,i)=>'<button class="btn-sm ghost" type="button" data-index="'+i+'" aria-pressed="false"><code>'+esc(f.status)+'</code> '+esc(f.path)+'</button>').join('');
+      rows.innerHTML=files.slice(0,n).map((f,i)=>'<button class="btn-sm ghost" type="button" data-index="'+i+'" aria-pressed="false"><code>'+esc(f.status)+'</code> <span>'+esc(f.path)+'</span>'+hubLineCounts(f)+'</button>').join('');
       if (n<files.length) {
         const more=document.createElement('button');
         more.type='button';

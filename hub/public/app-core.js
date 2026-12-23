@@ -37,20 +37,6 @@ window.hubLoadScript = (src) => {
   return p;
 };
 
-// Keep --app-h locked to the exact visible mobile viewport (handles Android Chrome PWA, iOS Safari & soft keyboard).
-(() => {
-  const syncAppHeight = () => {
-    const vv = window.visualViewport;
-    const h = vv && vv.height ? Math.min(window.innerHeight || vv.height, vv.height) : window.innerHeight;
-    if (h > 0) document.documentElement.style.setProperty('--app-h', `${Math.floor(h)}px`);
-  };
-  syncAppHeight();
-  window.addEventListener('resize', syncAppHeight, { passive: true });
-  window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 120), { passive: true });
-  window.visualViewport?.addEventListener('resize', syncAppHeight, { passive: true });
-  window.visualViewport?.addEventListener('scroll', syncAppHeight, { passive: true });
-})();
-
 const $ = (s, el = document) => el.querySelector(s);
 const desktopInvoke = window.__TAURI_INTERNALS__?.invoke?.bind(window.__TAURI_INTERNALS__);
 const uiLocale = () => (document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR');
@@ -189,15 +175,26 @@ async function api(path, opts) {
 }
 
 // User navigation paints immediately. Background feeds share a frame.
-let hubFrame = 0, refreshFolders = false;
+const hubNarrow = matchMedia('(max-width: 760px)');
+function hubSidebarVisible() {
+  return hubNarrow.matches ? document.body.classList.contains('drawer')
+    : !document.body.classList.contains('side-collapsed');
+}
+let hubFrame = 0, refreshFolders = false, pendingSidePaint = false;
 function queueHubPaint(folders = false) {
   refreshFolders ||= folders;
-  if (hubFrame) return;
+  pendingSidePaint = true;
+  if (document.hidden || hubFrame) return;
   hubFrame = requestAnimationFrame(() => {
     hubFrame = 0;
-    renderSide(false);
-    refreshHomeWidgets();
-    if (refreshFolders) updateFolderBadges();
+    if (document.hidden) return;
+    const side = hubSidebarVisible();
+    if (side) {
+      pendingSidePaint = false;
+      renderSide(false);
+    }
+    if (state.sel.kind === 'home') refreshHomeWidgets();
+    if (refreshFolders) updateFolderBadges(side);
     refreshFolders = false;
   });
 }
@@ -223,8 +220,9 @@ async function requestHub(path, { requireOk = false, responseAsBlob = false, ...
   };
   const lookup=async error=>{
     if(!recover || !state.features.deliveryLookup || opts.signal?.reason?.name==='AbortError')throw error;
-    const signal=AbortSignal.timeout(launch?16000:6500);
-    for(const ms of [0,350,700,1400,2500]) {
+    // An interrupted Hub may take more than ten seconds to restore its PTY snapshot.
+    const signal=AbortSignal.timeout(20000);
+    for(const ms of [0,350,700,1400,2500,3000,4000,4000]) {
       if(ms)await new Promise(resolve=>setTimeout(resolve,ms));
       if(signal.aborted || opts.signal?.reason?.name==='AbortError')break;
       try {
@@ -344,9 +342,10 @@ function paintBrandStatus() {
     if (mark) mark.className = `brand-mark st-${tone}`;
     if (led) led.className = `brand-led${tone === 'ok' ? '' : ' ' + tone}`;
     if (sub) {
-      sub.innerHTML = !hubOk
+      const html = !hubOk
         ? `<span class="srv-pip down"><i></i>${state.hubAuthRequired ? '접속 인증 필요' : '허브 연결 끊김'}</span>`
         : `<span class="srv-pip ${ptyOk ? 'ok' : 'warn'}"><i></i>${ptyOk ? '허브 연결됨' : '터미널 재연결'}</span><span>·</span><span class="srv-pip ${usageOk ? 'ok' : 'warn'}"><i></i>사용량 ${usageOk ? '정상' : usageLabel === 'OFF' ? '꺼짐' : usageLabel}</span>`;
+      if (sub.innerHTML !== html) sub.innerHTML = html;
     }
   }
   const btn = document.getElementById('brandHome');
@@ -567,7 +566,7 @@ function toggleServerStatusPopover(anchor) {
 function updateDocTitle() {
   const n = state.unreadTerms.size;
   const { hubOk } = computeHubHealth();
-  document.title = !hubOk
+  const title = !hubOk
     ? '⚠ [연결 끊김] Agent CLI Hub'
     : n
       ? `(${n}) Agent CLI Hub`
@@ -830,7 +829,7 @@ function paintActiveTermStatus() {
   if (t.hibernation) {
     pill.className = 'term-live-pill dormant';
     pill.title = meta.title;
-    pill.textContent = meta.label;
+    if (pill.textContent !== meta.label) pill.textContent = meta.label;
     return;
   }
   const st = meta.state;
@@ -838,19 +837,19 @@ function paintActiveTermStatus() {
   if (meta.needsInput) {
     pill.className = 'term-live-pill approval';
     pill.title = meta.title;
-    pill.textContent = startup || meta.label;
+    if (pill.textContent !== (startup || meta.label)) pill.textContent = startup || meta.label;
     return;
   }
   if (meta.outcome) {
     pill.className = 'term-live-pill ' + meta.outcome;
     pill.title = meta.title;
-    pill.textContent = meta.label;
+    if (pill.textContent !== meta.label) pill.textContent = meta.label;
     return;
   }
   const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
   pill.className = `term-live-pill ${startup || st === 'busy' ? 'busy' : justDone ? 'done' : st === 'exited' ? 'exited' : meta.dormant ? 'dormant' : 'idle'}`;
   pill.title = meta.dormant ? '1시간 이상 입력·출력 활동 없음' : '';
-  pill.innerHTML = startup ? esc(startup) : st === 'busy'
+  const html = startup ? esc(startup) : st === 'busy'
     ? '<span class="dot busy" style="width:6px;height:6px"></span>실행 중'
     : justDone
       ? `${ICO.check} 작업 완료`
@@ -859,6 +858,7 @@ function paintActiveTermStatus() {
         : meta.dormant
           ? '<span class="dot dormant" style="width:6px;height:6px"></span>유휴'
           : '대기';
+  if (pill.innerHTML !== html) pill.innerHTML = html;
 }
 
 // ---------- data ----------
@@ -937,6 +937,7 @@ async function refreshOverview() {
     if (o.sessionGroups && Array.isArray(o.sessionGroups.groups)) state.sessionGroups = o.sessionGroups;
     state.disk = o.disk || null;
     state.consolesOff = !!o.consolesOff;
+    $('[data-clean-dormant]')?.syncAvailability?.();
     // optional features the server turned on (Antigravity is off unless config "antigravity": true)
     state.features = o.features || state.features || { agy: true };
     if (o.pluginState && typeof o.pluginState === 'object') Object.assign(state, o.pluginState); // fields the enabled plugins add (plugins.js)
@@ -1023,8 +1024,9 @@ async function refreshOverview() {
               const latestStartup = terminalStartupLabel(latest);
               if (latestState === 'idle' && !latestStartup && !latest.needsInput) {
                 fireTermDoneNotice(latest, 'idle');
-                renderSide?.();
-                paintActiveTermStatus?.();
+                if (!document.hidden && hubSidebarVisible()) renderSide(false);
+                else pendingSidePaint = true;
+                if (!document.hidden) paintActiveTermStatus?.();
               }
             }, TERM_DONE_SETTLE_MS);
             termPendingDone.set(id, timer);
@@ -1049,9 +1051,10 @@ async function refreshOverview() {
     }
   }
   updateDocTitle();
+  window.HUB_OPS?.syncInboxBadge?.();
+  if (document.hidden) return;
   paintActiveTermStatus();
   queueHubPaint(true);
-  window.HUB_OPS?.syncInboxBadge?.();
   window.HUB_UX?.syncNetStatus?.(state.hubDown && !state.hubAuthRequired);
   window.HUB_UX?.syncFloatingDirectPill?.();
   if (booted && state.sel.kind === 'projects' && !$('.pj-dialog[open]')) {
@@ -1321,6 +1324,8 @@ function termStatusMeta(t, now = Date.now()) {
   }
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 새 작업이나 입력 없음' };
+  if (state.unreadTerms.has(String(t.id)) || (t.turnEndedAt>0 && t.turnEndedAt>=(t.lastInputAt||0)))
+    return { state:'idle', completed:true, dormant:false, label:'완료', shortLabel:'완료', badgeClass:'ok', dot:'idle', title:'' };
   return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
 }
 function termStatusLabel(t) {
@@ -1339,7 +1344,7 @@ function canOfferHibernation(t) {
 }
 
 async function requestTermHibernation(t) {
-  if (!canOfferHibernation(t) || !confirm(`“${termLabel(t)}” 세션을 절전할까요? 다음에 같은 대화에서 재개할 수 있습니다.`)) return;
+  if (!canOfferHibernation(t) || !await confirmHubMessage(`“${termLabel(t)}” 세션을 절전할까요? 다음에 같은 대화에서 재개할 수 있습니다.`)) return;
   try {
     await api('/api/term/hibernate', { method: 'POST', requireOk: true, body: { id: t.id, startedAt: t.startedAt } });
     await refreshOverview();
@@ -1353,34 +1358,66 @@ function openTerminalCleanup(afterCleanup) {
   if (!exited.length && !dormant.length) return;
   const d = openDrawer({
     title: '터미널 정리',
-    bodyHTML: `<p>종료된 터미널 <strong>${exited.length}</strong></p>
-      <label class="row"><input type="checkbox" data-clean-dormant ${dormant.length ? '' : 'disabled'}> 유휴 터미널도 종료 <strong>${dormant.length}</strong></label>
+    bodyHTML: `<p>종료된 터미널 <strong data-clean-exited>${exited.length}</strong></p>
+      <label class="row"><input type="checkbox" data-clean-dormant disabled> 유휴 터미널도 종료 <strong>${dormant.length}</strong></label>
       <p class="ums">1시간 이상 입출력이 없는 터미널을 종료합니다. 저장된 대화는 전체 목록에서 볼 수 있습니다.</p>
+      <p class="ums" role="alert" data-clean-blocked hidden>프로세스 목록을 확인할 수 없어 유휴 종료가 비활성화됐습니다. 허브 서버의 Python과 콘솔 설정을 확인하세요.</p>
       <p class="ums" role="status" data-clean-status></p>`,
     footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="danger" data-clean-confirm>정리</button>',
     focus: true,
   });
   const include = $('[data-clean-dormant]', d), submit = $('[data-clean-confirm]', d);
   const status = $('[data-clean-status]', d);
-  submit.disabled = !exited.length;
+  const warning = $('[data-clean-blocked]', d);
+  const candidates = () => dormant.filter(t => {
+    const current = state.terms.find(row => row.id === t.id && row.startedAt === t.startedAt);
+    return current && canOfferDormantCleanup(current);
+  });
   include.onchange = () => { submit.disabled = !exited.length && !include.checked; };
+  const syncAvailability = () => {
+    const blocked = state.services?.helper?.ok === false || state.consolesOff;
+    const count = candidates().length;
+    const exitedCount = $('[data-clean-exited]', d);
+    if (exitedCount.textContent !== String(exited.length)) exitedCount.textContent = String(exited.length);
+    const label = include.parentElement.querySelector('strong');
+    if (label.textContent !== String(count)) label.textContent = String(count);
+    warning.hidden = !blocked || !count;
+    include.disabled = blocked || !count;
+    if (include.disabled) include.checked = false;
+    include.onchange();
+  };
+  include.syncAvailability = syncAvailability;
+  syncAvailability();
+  const failed = async message => {
+    status.textContent = message;
+    await refreshOverview();
+    if (!include.isConnected) return;
+    include.syncAvailability = syncAvailability;
+    syncAvailability();
+  };
   submit.onclick = async () => {
+    include.syncAvailability = null;
     const targets = [...exited.map(t => ({ id: t.id, cleanup: 'exited' }))];
-    if (include.checked) targets.push(...dormant.filter(canOfferDormantCleanup)
+    if (include.checked && !include.disabled) targets.push(...candidates()
       .map(t => ({ id: t.id, startedAt: t.startedAt, cleanup: 'dormant' })));
     include.disabled = submit.disabled = true;
     let cleaned = 0, skipped = 0;
     for (const body of targets) {
+      status.textContent = `정리 중 ${cleaned + skipped + 1}/${targets.length} · 완료 ${cleaned} · 건너뜀 ${skipped}`;
       let result;
       try { result = await api('/api/term/cleanup', { method: 'POST', body }); }
-      catch (error) { status.textContent = error.message; return; }
-      if (result.ok) cleaned++;
+      catch (error) { return failed(error.message); }
+      if (result.ok) {
+        cleaned++;
+        const list = body.cleanup === 'exited' ? exited : dormant;
+        const i = list.findIndex(t => t.id === body.id);
+        if (i >= 0) list.splice(i, 1);
+      }
       else if (result.skipped) skipped++;
       else {
-        status.textContent = result.error === 'unknown api'
+        return failed(result.error === 'unknown api'
           ? 'Hub 서버를 다시 시작하면 터미널 정리를 사용할 수 있습니다.'
-          : result.error || '터미널 정리에 실패했습니다.';
-        return;
+          : result.error || '터미널 정리에 실패했습니다.');
       }
     }
     d.close();

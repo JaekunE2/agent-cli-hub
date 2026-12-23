@@ -384,8 +384,24 @@ class SakugaCheckbox extends fx.Base {
   get value() { return this.getAttribute('value') || 'on'; }
   attributeChangedCallback(name) { if (!this.inp) return; if (name === 'checked') this.checked = this.hasAttribute('checked'); else this.inp.disabled = this.disabled; }
   form() { this.internals.setFormValue(this.checked ? this.value : null); }
-  render() { return `<label part="label"><input type="checkbox"${this.hasAttribute('checked') ? ' checked' : ''}${this.disabled ? ' disabled' : ''}><span class="box" part="box"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10.5l4.5 4.5 8.5-10"/></svg></span><slot></slot></label>`; }
+  static mark(x,y,checked) {
+    if (checked) kira(x + 6, y - 6, {r:8, life:.32});
+    else puff(x, y, {size:4, n:2, life:.21});
+  }
+  render() {
+    const mark = `<span class="box" part="box"><svg part="tick" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10.5l4.5 4.5 8.5-10"/></svg></span>`;
+    if (this.hasAttribute('hub')) return '<slot></slot>' + mark;
+    return `<label part="label"><input type="checkbox"${this.hasAttribute('checked') ? ' checked' : ''}${this.disabled ? ' disabled' : ''}>${mark}<slot></slot></label>`;
+  }
   setup() {
+    if (this.hasAttribute('hub')) {
+      this.addEventListener('change', e => {
+        if (!window.hubSakuga?.enabled()) return;
+        const c = at(this.$('.box'));
+        SakugaCheckbox.mark(c.x,c.y,e.target.checked);
+      });
+      return;
+    }
     const inp = this.inp = this.$('input'), box = this.box = this.$('.box'); this.s = new Spring(1, 600, 13); this.form();
     inp.addEventListener('change', () => {
       this.form(); this.s.x = 0.68; const c = at(box);
@@ -398,7 +414,7 @@ class SakugaCheckbox extends fx.Base {
       this.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
-  frame(dt) { const y = this.s.step(dt); this.box.style.transform = Math.abs(y - 1) < 0.001 ? '' : `scale(${y}) rotate(${(1 - y) * 20}deg)`; }
+  frame(dt) { if (!this.s) return this.rest(); const y = this.s.step(dt); this.box.style.transform = Math.abs(y - 1) < 0.001 ? '' : `scale(${y}) rotate(${(1 - y) * 20}deg)`; }
 }
 fx.define('sakuga-checkbox', SakugaCheckbox);
 }
@@ -921,7 +937,7 @@ const wedgeD = (cx, cy, r, a0, a1) => {
 
 class SakugaDial extends fx.Base {
   static delegates = true;
-  static observedAttributes = ['value'];
+  static observedAttributes = ['value', 'vram'];
   static css = `
     :host { display: inline-block; width: 210px; }
     .wrap { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; user-select: none; -webkit-user-select: none; }
@@ -950,13 +966,28 @@ class SakugaDial extends fx.Base {
     :host([hub]) .gauge { cursor:default; touch-action:auto; }
     :host([hub]) .read { bottom:9px; font-size:21px; }
     :host([hub]) .needle { fill:var(--sk-acc); }
+    :host([hub][vram]) .arc-sh { display:none; }
+    :host([hub][vram]) svg.dial { overflow:hidden; }
+    :host([hub][vram]) .read { bottom:6px; font-size:20px; }
+    .mem-track, .mem-fill { fill:none; stroke-width:8; }
+    .mem-track { stroke:var(--sk-ink); opacity:.12; }
+    .mem-fill { stroke:var(--sk-fill); }
+    .mem-label { display:flex; align-items:center; justify-content:center; gap:6px; font:700 20px/1.2 system-ui,sans-serif; color:var(--sk-ink); }
+    .mem-label::before { content:""; width:16px; height:8px; background:var(--sk-fill); }
+    :host(:not([vram])) :is(.mem-label,.mem-track,.mem-fill) { display:none; }
+    :host([vram]) .wrap { gap:0; }
   `;
 
   attributeChangedCallback() {
     if (!this.ang || !this.hasAttribute('hub')) return;
     const percent = clamp(Number(this.getAttribute('value')) || 0, 0, 100);
     this._val = percent;
-    this.read.textContent = percent + '%';
+    const memory = this.hasAttribute('vram') ? clamp(Number(this.getAttribute('vram')) || 0, 0, 100) : null;
+    this.read.textContent = (memory == null ? '' : '코어 ') + percent + '%';
+    if (this.memArc) {
+      this.memArc.setAttribute('d', memory == null ? '' : arcD(88, 88, 83, MIN_ANG, this.valToAng(memory / 50)));
+      this.memLabel.textContent = memory == null ? '' : 'VRAM ' + memory + '%';
+    }
     this.gauge.setAttribute('aria-valuenow', percent);
     this.ang.to = this.valToAng(percent / 50);
     this.updateRedArc(percent / 50);
@@ -1025,8 +1056,22 @@ class SakugaDial extends fx.Base {
       this.gauge.setAttribute('role', 'meter');
       this.gauge.setAttribute('aria-label', this.getAttribute('label'));
       this.gauge.setAttribute('aria-valuemax', '100');
+      if (this.hasAttribute('vram')) {
+        this.$('svg.dial').insertAdjacentHTML('beforeend', `
+          <path class="mem-track" d="${arcD(88, 88, 83, MIN_ANG, MAX_ANG)}"/>
+          <path class="mem-fill"/>`);
+        this.memArc = this.$('.mem-fill');
+        this.memLabel = document.createElement('div');
+        this.memLabel.className = 'mem-label';
+        this.gauge.after(this.memLabel);
+      }
       this.ang = new Spring(MIN_ANG, 210, 24);
       this.attributeChangedCallback();
+      // Polling recreates device rows. Paint the current reading without replaying a sweep from zero.
+      if (this.memArc) {
+        this.ang.x = this.ang.to;
+        this.ptr.setAttribute('transform', `translate(88 88) rotate(${this.ang.x})`);
+      }
       return;
     }
     this.back = this.backLayer();
@@ -3140,6 +3185,10 @@ class SakugaSelect extends fx.Base {
     .opt[aria-selected="true"] .chk { opacity: 1; transform: scale(1); }
     :host([hub]) { min-width:0; }
     :host([hub]) :is(.trig,.opt) { font:inherit; padding:var(--sp-2) var(--sp-3); min-height:36px; border-radius:var(--radius-sm); box-shadow:none; }
+    :host([hub]) .trig { color:var(--sk-control-ink); background:var(--sk-paper); border:var(--sk-rule); border-radius:var(--sk-corner); min-height:var(--sk-height); padding:4px var(--sk-gap); font-size:var(--sk-type); font-weight:550; box-shadow:var(--sk-shadow); }
+    :host([hub]) .chev { fill:none; stroke:currentColor; stroke-width:2; }
+    :host([hub]) .menu { border:var(--sk-rule); border-radius:var(--sk-corner); box-shadow:var(--sk-shadow); }
+    :host([hub]) .opt[aria-selected=true] { background:var(--sk-fill-ink); color:var(--sk-contrast); }
     :host([hub]) .opt:is(:hover,:focus-visible) { color:var(--bg); background:var(--accent); }
   `;
 
@@ -3154,7 +3203,7 @@ class SakugaSelect extends fx.Base {
     return `<div class="sel">
       <button type="button" class="trig" aria-haspopup="listbox" aria-expanded="false">
         <span class="lbl">${ph}</span>
-        <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 5 4-5z"/></svg>
+        <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 5 4-5${this.hasAttribute('hub') ? '' : 'z'}"/></svg>
       </button>
       <div class="menu closed" role="listbox">
         ${opts.map((o, i) => `<button type="button" class="opt" role="option" data-v="${esc(o.v)}" data-i="${i}" aria-selected="false"><span>${esc(o.t)}</span><svg class="chk" viewBox="0 0 20 15" aria-hidden="true"><path d="M2.5 7.5l4.8 4.8L17.5 2.5"/></svg></button>`).join('')}

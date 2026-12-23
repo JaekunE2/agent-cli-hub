@@ -687,7 +687,7 @@ function mountStructuredChat(view, gen, chat) {
       {divider:true},
       {label:'여러 에이전트로 비교',onClick:()=>openProjectCandidates(null,null,scope,input.value.trim(),comparisonSent)},
       {label:'독립 브랜치에서 새 작업',onClick:async()=>{
-        if(!confirm('현재 브랜치의 마지막 커밋에서 별도 작업 폴더와 세션을 만들까요? 저장소의 미커밋 변경은 포함되지 않습니다.'))return;
+        if(!await confirmHubMessage('현재 브랜치의 마지막 커밋에서 별도 작업 폴더와 세션을 만들까요? 저장소의 미커밋 변경은 포함되지 않습니다.'))return;
         let workspace;
         try {
           workspace=await previewRequest({...scope,op:'isolate'});

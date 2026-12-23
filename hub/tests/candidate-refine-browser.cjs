@@ -36,8 +36,8 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
     await page.locator('[data-candidate-apply]').nth(2).waitFor();
     assert.deepEqual(calls,['claude']);
     assert.match(git('show','HEAD:web/index.html'),/original/);
-    page.on('dialog',d=>d.accept());
     await page.locator('[data-candidate-apply]').nth(2).click();
+    await page.click('.hub-confirm [value=ok]');
     await page.getByText('선택한 후보를 작업 브랜치에 적용했습니다.').waitFor();
     assert.match(git('show','HEAD:web/index.html'),/claude.*codex/);
     assert.deepEqual(errors,[]);

@@ -9,11 +9,132 @@ const progressLabels = {
 function progressDisplayStatus(row) {
   return row?.status==='unverified' && row.reason==='report' ? 'answered' : row?.status;
 }
-function progressSummary(data,offline) {
+function progressSummary(data,offline,planned) {
   const row=data.recent?.find(item=>item.requestId===data.currentId);
   const status=offline && !row?.endedAt ? 'reconnecting' : progressDisplayStatus(row);
   const label=status==='running' && row.confirming ? '응답 대기 중' : progressLabels[status] || '다음 요청부터 적용';
-  return {row:status==='answered' ? {...row,percent:null,message:''} : row,status,label};
+  return {row:status==='answered' ? {...row,percent:null,message:''} : row,status,label,estimate:progressEstimate(row,status,planned)};
+}
+
+// Replay this attempt only, so reopening a tab produces the same displayed time.
+function progressEstimate(row, status, planned=[]) {
+  const reports=row?.history;
+  const last=reports?.at(-1);
+  if(status!=='running' || !last || row.confirming || row.endedAt ||
+     !Number.isInteger(last.percent) || last.percent!==row.percent || last.percent<=0 || last.percent>=100) return;
+  let start=reports.length-1;
+  while(start>0){
+    const a=reports[start-1], b=reports[start];
+    if(!Number.isInteger(a.percent) || a.percent>b.percent || a.at>=b.at ||
+       a.at<row.startedAt || b.at-a.at>120000) break;
+    start--;
+  }
+  const first=reports[start];
+  if(last.at-first.at<90000 || last.percent<25) return;
+  const required=new Set(planned);
+  let phase, stage, shown, pending, advances=0;
+  for(let i=start;i<reports.length;i++){
+    const item=reports[i];
+    const next=progressPhase(item.message,item.percent)[0];
+    if(next!==phase){
+      phase=next;
+      stage=item;
+      pending=null;
+    }
+    if(i===start || item.percent===reports[i-1].percent) continue;
+    advances++;
+    if(item.percent===stage.percent || item.at-stage.at<30000) continue;
+    required.delete(phase);
+    if(required.size || advances<2 || item.at-first.at<90000 || item.percent<25 ||
+       phase==='analysis' || phase==='design') continue;
+    const rate=from=>(item.at-from.at)/(item.percent-from.percent);
+    const total=rate(first), recent=rate(stage);
+    // A burst followed by a stall can have an apparently reasonable average.
+    const latest=rate(reports[i-1]);
+    if(!shown && Math.max(total,recent,latest)>2*Math.min(total,recent,latest)) continue;
+    const finish=item.at+(100-item.percent)*(total+2*recent)/3;
+    if(!shown){
+      shown={finish,changedAt:item.at};
+      continue;
+    }
+    const drift=finish-shown.finish;
+    if(Math.abs(drift)<120000){ pending=null; continue; }
+    if(!pending || Math.sign(drift)!==pending.direction){
+      pending={direction:Math.sign(drift),at:item.at};
+      continue;
+    }
+    if(item.at-pending.at<30000 || item.at-shown.changedAt<90000) continue;
+    const change=Math.floor(finish/60000)-Math.floor(shown.finish/60000);
+    shown={finish,changedAt:item.at,change};
+    pending=null;
+  }
+  if(shown && shown.finish>last.at && phase!=='analysis' && phase!=='design') return {...shown,at:last.at};
+}
+// The first window is a rough pace estimate, never a measured completion time.
+function progressWindow(row,status,recent=[]) {
+  if(status!=='running' || !row || row.confirming || row.endedAt || !Number.isFinite(row.startedAt)) return;
+  const start=row.startedAt;
+  const samples=recent.filter(r=>r.status==='done' && r.agent===row.agent && r.channel===row.channel &&
+    r.endedAt<=start && r.endedAt>r.startedAt && !r.previousAttempts?.length)
+    .slice(0,7).map(r=>r.endedAt-r.startedAt).sort((a,b)=>a-b);
+  let range;
+  function project(at,left,source) {
+    if(!(left>0 && Number.isFinite(left))) return;
+    // Round outward to whole minutes. Keep a valid range through small changes.
+    const from=Math.floor((at+left*.5)/60000)*60000;
+    const finish=Math.ceil((at+left*1.5)/60000)*60000;
+    if(range && at<range.finish && (at-range.changedAt<30000 ||
+       (at+left>=range.from && at+left<=range.finish))) {
+      range.at=at;
+      return;
+    }
+    range={from,finish,at,changedAt:at,source};
+  }
+  if(samples.length) {
+    const mid=(samples.length-1)/2;
+    project(start,(samples[Math.floor(mid)]+samples[Math.ceil(mid)])/2,'history');
+  }
+  let base={at:start,percent:0}, prev=base;
+  for(const item of row.history || []) {
+    if(item.at<start || !Number.isFinite(item.at)) continue;
+    if(item.at<prev.at || item.at-prev.at>120000 || !Number.isInteger(item.percent) ||
+       item.percent<prev.percent || item.percent>=100) {
+      range=undefined;
+      base=prev={at:item.at,percent:item.percent ?? 0};
+      continue;
+    }
+    if(item.percent>prev.percent && item.at>base.at){
+      project(item.at,(item.at-base.at)*(100-item.percent)/(item.percent-base.percent),'pace');
+    }
+    if(item.at===base.at) base=item;
+    prev=item;
+  }
+  return range;
+}
+function progressEtaText(estimate, now=Date.now()) {
+  if(!estimate || now<estimate.at) return '';
+  const en=document.documentElement.lang==='en';
+  if(now-estimate.at>=120000 || estimate.finish<=now) return en?'Updating ETA':'시각 재산정 중';
+  const end=new Date(estimate.finish), today=new Date(now);
+  let day='';
+  if(end.toDateString()!==today.toDateString()){
+    today.setDate(today.getDate()+1);
+    day=end.toDateString()===today.toDateString() ? (en?'Tomorrow ':'내일 ')
+      : (end.getMonth()+1)+'/'+end.getDate()+' ';
+  }
+  if(estimate.from!=null){
+    const from=new Date(estimate.from);
+    const first=from.toTimeString().slice(0,5);
+    const last=end.toTimeString().slice(0,5);
+    const label=en?'ETA ':'예상 완료 ';
+    if(estimate.from<Math.floor(now/60000)*60000)
+      return label+(en?'by ':'')+day+last+(en?'':'까지');
+    return label+(from.toDateString()===end.toDateString()?day+first+'~'+last:first+'~'+day+last);
+  }
+  const delta=estimate.change;
+  const changed=delta && now-estimate.changedAt<60000;
+  const shift=changed?' ('+(delta>0?'+':'−')+Math.abs(delta)+(en?'m)':'분)'):'';
+  return (en?'ETA ':'예상 완료 ')+day+end.toTimeString().slice(0,5)+shift;
 }
 
 const smartPhases = [
@@ -100,30 +221,122 @@ function progressTimeline(recent) {
   return entries;
 }
 
-window.createProgressView = host => {
+function progressAction(status,term) {
+  const en=document.documentElement.lang==='en';
+  if(status==='reconnecting') return en?'Checking connection. Task status unknown.':'연결 복구 후 작업 상태를 다시 확인합니다.';
+  if(status==='approval') return en?'Review the permission request.':'요청한 권한을 확인하고 승인 여부를 선택하세요.';
+  if(status==='waiting') return term?.responseKind==='selection'
+    ? (en?'Choose an option to continue.':'항목을 선택하면 작업이 이어집니다.')
+    : (en?'Reply to continue.':'질문에 답하면 작업이 이어집니다.');
+  if(status==='sending' && term?.dispatchPending) return en?'Waiting for CLI startup.':'CLI가 시작되면 요청을 전달합니다.';
+}
+window.createProgressView = (host,readTerminal=()=>null) => {
   host.innerHTML = `<button class="ghost" type="button" aria-expanded="false" title="진행 기록">
-    <strong></strong><span class="smart-value"></span><span class="smart-count"></span><time></time>${ICO.chevDown}</button>
+    <strong></strong><span class="smart-value"></span><span class="smart-context"></span><span class="smart-count"></span><span class="smart-clock"><time></time><span class="smart-eta"></span></span>${ICO.chevDown}</button>
     <div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률"><i></i></div>
     <div class="smart-note" aria-live="polite"><span class="smart-tag"></span><span></span></div>
     <div class="smart-log" tabindex="0" role="region" aria-label="진행 기록" hidden>
-      <div class="smart-picker" hidden><span>작업 선택</span><select aria-label="작업 선택"></select></div>
-      <ol class="smart-steps"></ol><div class="smart-attempts"></div></div>`;
+      <div class="smart-tools"><div class="smart-picker" hidden><span>작업 선택</span><select aria-label="작업 선택"></select></div></div>
+      <div class="ums smart-activity"></div><ol class="smart-steps"></ol><div class="smart-attempts"></div></div>`;
   const get = sel => $(sel,host);
   const button=get('button'), meter=get('.smart-meter'), note=get('.smart-note');
   const log=get('.smart-log'), list=get('ol'), picker=get('.smart-picker'), select=get('select');
-  let key, data, row, choices, groups, currentItems;
+  const review=document.createElement('button');
+  review.type='button';
+  review.className='ghost btn-sm';
+  review.dataset.smartReview='';
+  review.textContent=document.documentElement.lang==='en'?'Review':'확인하기';
+  review.onclick=()=>{
+    const parent=host.parentElement;
+    const target=parent.querySelector('[data-prompt-card] button:not(:disabled)') || parent.querySelector('[data-chat-prompt],.xterm-helper-textarea');
+    if(!target) return toast('연결된 터미널에서 요청을 확인하세요.');
+    target.scrollIntoView({block:'nearest'});
+    target.focus({preventScroll:true});
+  };
+  const eta=get('.smart-eta'), elapsed=get('time'), context=get('.smart-context');
+  let planned=[], estimate, key, data, row, choices, groups, currentItems;
   const clock = at => new Date(at).toTimeString().slice(0,8);
-  function tick() {
-    if (!row) return;
-    const entry=row.history?.at(-1);
-    if (row.status==='running' && entry && entry.at<=Date.now()-60000 && !note.dataset.stamp) {
-      note.dataset.stamp=String(entry.at);
-      const last=document.documentElement.lang==='en'?'Last report':'마지막 보고';
-      note.lastChild.textContent=note.title=last+' '+clock(entry.at)+' · '+progressText(row.message);
+  const activity=get('.smart-activity');
+  function outputAt(record){
+    const at=readTerminal()?.lastOutputAt;
+    return at>=record.startedAt && at<=(record.endedAt || Date.now()) ? at : 0;
+  }
+  function paintActivity(record){
+    const parts=[];
+    const en=document.documentElement.lang==='en';
+    if(record && record.requestId===row?.requestId && !record.endedAt){
+      const report=record.history?.at(-1)?.at;
+      const output=outputAt(record);
+      const {plan,contextPct,testing,checks}=record.activity || {};
+      if(report) parts.push((en?'Reported ':'진행 보고 ')+clock(report));
+      if(output) {
+        const seconds=Math.floor((Date.now()-output)/1000);
+        parts.push((en?'Terminal output ':'터미널 출력 ')+(seconds<60?seconds+(en?'s ago':'초 전'):clock(output)));
+      }
+      if(!report && !output && record.deliveredAt) parts.push('CLI 전달 '+clock(record.deliveredAt));
+      const parent=host.parentElement;
+      const live=parent?.querySelector('[data-live-action]')?.textContent?.trim();
+      const parallel=parent?.closest('#view')?.querySelector('.subagent-jump:not([hidden])')?.dataset.count;
+      if(live && live!==record.message) parts.push(live.slice(0,70));
+      if(plan) parts.push('계획 '+plan.done+'/'+plan.total+' 완료');
+      if(parallel) parts.push('에이전트 '+parallel+'개 실행 중');
+      if(testing) parts.push('검증 명령 '+testing+'개 진행 중');
+      if(checks?.length) parts.push(window.smartCheckSummary?.(checks));
+      if(contextPct!=null) parts.push('컨텍스트 약 '+contextPct+'%');
+      if(host.dataset.status==='running') parts.push(!estimate?'예상 시각 산정 중':
+        estimate.finish<=Date.now()?'예상 시각 경과':Date.now()-estimate.at>=120000?'예상 시각 재산정 중':
+        estimate.source==='history'?'최근 완료 시간 기준 예상 범위':
+        estimate.source==='pace'?'현재 진행 속도 기준 예상 범위':
+        estimate.change && Date.now()-estimate.changedAt<90000?'예상 시각 조정됨':'예상 시각 안정적');
+      if(record.previousAttempts?.length) parts.push((en?'Attempt ':'시도 ')+(record.previousAttempts.length+1));
     }
-    const s = Math.max(0,Math.floor(((row.endedAt || Date.now())-row.startedAt)/1000));
-    get('time').textContent = [Math.floor(s/3600),Math.floor(s/60)%60,s%60].slice(s>=3600?0:1)
+    const text=parts.join(' · ');
+    if(activity.textContent!==text) activity.textContent=text;
+  }
+  log.refreshEtaPlan=()=>{
+    if(!row || host.dataset.status!=='running') return;
+    const next=window.HubEvidence.plannedPhases(log,row.requestId);
+    if(next.join()===planned.join()) return;
+    planned=next;
+    estimate=progressEstimate(row,'running',planned) || progressWindow(row,'running',data.recent);
+    tick();
+  };
+  function tick() {
+    if (!row) {
+      if(context.textContent) context.textContent='';
+      if(eta.textContent) eta.textContent='';
+      return;
+    }
+    const entry=row.history?.at(-1);
+    const last=entry?.at || row.startedAt;
+    if(host.dataset.status==='running' && !row.confirming && Date.now()-last>=60000){
+      const output=outputAt(row);
+      const active=output>last && Date.now()-output<60000;
+      const en=document.documentElement.lang==='en';
+      const stale=Date.now()-Math.max(output,last)>=120000;
+      const stamp=stale ? (en?'No recent activity':'최근 활동 미확인') : active ? (en?'Recent terminal output':'최근 터미널 출력 있음')
+        : (en?'Last report ':'마지막 보고 ')+clock(last);
+      const text=entry ? stamp+' · '+progressText(row.message)
+        : active || stale ? stamp : (en?'Waiting for first report':'첫 진행 보고를 기다리고 있습니다.');
+      if(note.title!==text) note.lastChild.textContent=note.title=text;
+    }
+    if(!log.hidden && !select.value) paintActivity(row);
+    const wait=['waiting','approval'].includes(host.dataset.status) && row.waitingSince;
+    const s = Math.max(0,Math.floor(((row.endedAt || Date.now())-(wait||row.startedAt))/1000));
+    const duration = [Math.floor(s/3600),Math.floor(s/60)%60,s%60].slice(s>=3600?0:1)
       .map(n=>String(n).padStart(2,'0')).join(':');
+    const time=wait ? duration+(document.documentElement.lang==='en'?' waiting':' 대기') : duration;
+    if(elapsed.textContent!==time) elapsed.textContent=time;
+    const en=document.documentElement.lang==='en';
+    const running=host.dataset.status==='running';
+    const pct=row.activity?.contextPct;
+    const usage=Number.isFinite(pct) ? (en?'Context ':'컨텍스트 ')+pct+'%'
+      : running && row.agent==='codex' ? (en?'Context —':'컨텍스트 —') : '';
+    if(context.textContent!==usage) context.textContent=usage;
+    const pending=entry ? (en?'Estimating ETA':'예상 완료 산정 중')
+      : (en?'ETA pending first report':'예상 완료 · 첫 보고 대기');
+    const finish=progressEtaText(estimate) || (running && !row.confirming ? pending : '');
+    if(eta.textContent!==finish) eta.textContent=finish;
   }
   function paintSteps(target,items) {
     if(!items.length){
@@ -177,14 +390,17 @@ window.createProgressView = host => {
     const items=log.hidden || recent===groups[0]?currentItems:progressTimeline(recent);
     get('.smart-count').textContent=items.length ? '기록 '+items.length : '진행 기록';
     if(log.hidden)return;
+    paintActivity(recent?.[0]);
     window.HubEvidence?.attach(log,recent?.[0]);
+    const compact=matchMedia('(max-width:760px)').matches;
     const options=groups.map((group,i)=>{
       const first=group.slice().reverse().find(r=>r.history?.length)?.history[0];
       const status=progressDisplayStatus(group[0]);
       const label=i?progressLabels[status]+' '+new Date(group[0].endedAt).toLocaleString(undefined,{
         month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'
       }):status==='answered'?progressLabels.answered:'현재 작업';
-      return [label+(first?.message?' · '+progressText(first.message):''),i?group[0].requestId:''];
+      const short=compact && !i ? '' : first?.message ? progressText(first.message) : '';
+      return [label+(short?' · '+(compact ? short.slice(0,22)+(short.length>22?'…':'') : short):''),i?group[0].requestId:''];
     });
     const signature=JSON.stringify(options);
     if(choices!==signature){
@@ -213,14 +429,16 @@ window.createProgressView = host => {
     data=next;
     host.hidden=!data.enabled;
     if (host.hidden) { row=null; return; }
-    const summary=progressSummary(data,offline);
+    planned=window.HubEvidence?.plannedPhases?.(log,data.currentId) || [];
+    const summary=progressSummary(data,offline,planned);
     const {status,label}=summary;
     row=summary.row;
+    estimate=summary.estimate || progressWindow(row,status,data.recent);
     const number=row?.percent;
     host.dataset.status=status || 'idle';
     get('strong').textContent=label;
     get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';
-    get('time').hidden=!row;
+    elapsed.hidden=!row;
     meter.hidden=!row || status==='no-report' || status==='answered';
     if (row && before?.requestId === row.requestId && window.hubSakuga?.enabled()) {
       const changed = prior !== status;
@@ -250,8 +468,17 @@ window.createProgressView = host => {
     note.lastChild.textContent = note.title = prefix+(previous?'직전 작업 · '+progressText(previous):progressText(message) || (unknown?'Cursor 응답을 식별할 수 없어 진행률을 확인 중입니다.':status==='running'?'AI가 작업 내용을 확인하고 있습니다.':label));
     note.firstChild.hidden=!message || status==='unverified';
     if(!note.firstChild.hidden)paintProgressTag(note.firstChild,progressPhase(message,number));
-    delete note.dataset.stamp;
     note.hidden=!row || (!message && status!=='running');
+    const action=progressAction(status,readTerminal());
+    if(['waiting','approval'].includes(status)) {
+      if(!review.isConnected) note.lastChild.before(review);
+    } else review.remove();
+    if(action){
+      note.hidden=false;
+      note.firstChild.hidden=true;
+      const question=!review.isConnected ? '' : host.parentElement?.querySelector('[data-prompt-card] .chat-prompt-q')?.textContent?.trim();
+      note.lastChild.textContent=note.title=question || action;
+    }
     if(status==='unverified'){
       note.hidden=false;
       note.lastChild.textContent=note.title=({checks:'확인되지 않은 도구 실행이 있습니다. 실행 결과를 확인하세요.',
@@ -259,7 +486,7 @@ window.createProgressView = host => {
     }
     tick();
 
-    const storage='ach-progress-history:'+data.key;
+    const storage=(matchMedia('(max-width:760px)').matches?'ach-mobile-history:':'ach-progress-history:')+data.key;
     if (key!==storage) {
       key=storage;
       select.value="";

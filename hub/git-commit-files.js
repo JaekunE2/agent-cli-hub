@@ -14,9 +14,14 @@ module.exports=async function commitFiles(params,run) {
   if (hash!==id) throw Error('Invalid Git commit.');
   const args=['diff-tree','--root','--no-commit-id','-r','--no-ext-diff','--no-textconv','--no-renames',
     ...(parent?[parent]:[]),hash];
-  const parts=(await git(...args,'--name-status','-z','--')).split('\0');
+  const [names,stats]=await Promise.all([
+    git(...args,'--name-status','-z','--'),
+    params.has('file') ? '' : git(...args,'--numstat','-z','--').catch(()=>'')
+  ]);
+  const parts=names.split('\0');
   const files=[];
   for (let i=0;i+1<parts.length;i+=2) files.push({status:parts[i],path:parts[i+1]});
+  if (stats) require('./git-line-stats').attach(files,stats);
   if (!params.has('file')) return {ok:true,files,parent};
   const file=params.get('file');
   if (!files.some(f=>f.path===file)) throw Error('File not in commit.');

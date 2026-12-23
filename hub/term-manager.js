@@ -9,7 +9,7 @@ const { Terminal: HeadlessTerminal } = require('@xterm/headless');
 const { ACTIVE_SCROLLBACK, useTermScreen } = require('./term-screen-cache');
 const { createTermScreenMonitor } = require('./term-events');
 const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
-const { composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt } = require('./prompt-submission');
+const { composerText, staleCodexMessage, hasCodexPasteDraft, isPlaceholder, submitPrompt } = require('./prompt-submission');
 const { prepareAgyPrompt, unwrapChatPrompt } = require('./project-prompt');
 const { startupChoice } = require('./startup-choice');
 const { withoutClaudeSuggestion } = require('./claude-composer');
@@ -184,9 +184,9 @@ function repairRestoredTerminalInput(hub, term) {
   return term._inputMirrorRepair ??= hub.repairTerminalMirror?.(term);
 }
 
-async function redrawTerminalInput(hub, term) {
+async function redrawTerminalInput(hub, term, verifyingPaste = false) {
   if (!hub.resizeTerm || term.exited !== null || !(term.cols > 0 && term.rows > 0)
-    || (term._inputRedrawAt && Date.now() - term._inputRedrawAt < 10000)) return false;
+    || (!verifyingPaste && term._inputRedrawAt && Date.now() - term._inputRedrawAt < 10000)) return false;
   term._inputRedrawAt = Date.now();
   const { cols, rows } = term;
   const nudgedRows = rows > 1 ? rows - 1 : rows + 1;
@@ -260,7 +260,8 @@ async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHo
       return Date.now() - readySince >= 1000;
     }
     readySince = undefined;
-    if (!redrawn && canResize && Date.now() - startedAt >= 2500) {
+    if (!redrawn && canResize && (Date.now() - startedAt >= 2500
+      || (agent === 'codex' && staleCodexMessage(current.trimEnd().split('\n'))))) {
       redrawn = true;
       await redrawTerminalInput(hub, term);
     }
@@ -272,7 +273,10 @@ async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHo
   const message = submissionBlockMessage(screen());
   if (message) throw new Error(message);
   if (freshCodex && firstInputSeq !== term._interactiveInputSeq) throw new Error('전송 중 터미널 입력 상태가 바뀌었습니다.');
-  if (!ready) throw new Error('CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
+  if (!ready) {
+    const stale = agent === 'codex' && staleCodexMessage(screen().trimEnd().split('\n'));
+    throw new Error(stale || 'CLI가 작업 입력을 받을 준비가 되지 않았습니다.');
+  }
 }
 
 async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false, dedupeConfirmed = repeatSubmit, onDeliveryStage } = {}) {
@@ -356,12 +360,12 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       previousDraft, onDraft: (draft) => { term._pendingPromptDraft = { text, inputSeq, draft }; },
       paste: cliAdapters.formatPastePayload(cli, text, { nativeSlash }),
       pasteMarker: cli,
-      recoverInput: ['codex', 'claude', 'agy'].includes(cli) && hub.resizeTerm ? async () => {
+      recoverInput: ['codex', 'claude', 'agy'].includes(cli) && hub.resizeTerm ? async verifyingPaste => {
         guard(read());
         const widened = cli === 'codex' && await widenHeadlessCodex(hub, term);
         // A width change alone can leave the same stale ConPTY frame in the composer.
         if (widened) guard(read());
-        return await redrawTerminalInput(hub, term) || widened;
+        return await redrawTerminalInput(hub, term, verifyingPaste) || widened;
       } : undefined,
       write: async (data) => {
         await writeProjectTerm(hub, term, data, () => {
@@ -652,7 +656,7 @@ function createTermManager(hub) {
     }
     let best = null, earliest = Infinity;
     for (const d of records) {
-      if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd || d.mtime < start - 1000) continue;
+      if (d.agent !== 'codex' || d.auto || !d.cwd || d.mtime < start - 1000 || path.resolve(d.cwd).toLowerCase() !== cwd) continue;
       let created = codexCreatedAt(d);
       const precise = Number.isFinite(created);
       if (!precise) {
@@ -897,6 +901,7 @@ function createTermManager(hub) {
       ? { sessionId: termSessionId(t) } : {}),
     ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
+    ...(t.exited === null && isCodexTerm(t) && !t.meta?.projectTask && { supportsFollowup: true }),
     queuedChatCount: t.meta?.queuedChat?.length || 0,
     queuedChatState: chatQueueState(t),
     ...(t.meta?.queuedChatReceipt && { queuedChatReceipt: { state: t.meta.queuedChatReceipt.state } }),

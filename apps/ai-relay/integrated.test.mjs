@@ -13,39 +13,38 @@ function mock(t,ask){
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   return ()=>integrated(root,()=>false,()=>ask)
 }
-test('3회 토의는 직전 반론을 반영하고 마지막에 한 번만 정리한다',async t=>{
+test('남은 쟁점이 있으면 여섯 차례를 넘어 이어가며 중단 후 답변은 보존한다',async t=>{
   const calls=[]
   const open=mock(t,async(by,text)=>{
     calls.push({by,text})
     if(calls.length===5)throw Error('연결 실패')
-    return '의견'+calls.length+'가'.repeat(800)
+    const issue=calls.length<16?'\n[추가 논점] 새 질문 '+calls.length+'은 무엇인가?':''
+    return '의견'+calls.length+'가'.repeat(800)+issue
   })
   const flow=open()
-  const input={op:'start',mode:'discussion',members:['Dots','agy','Muse','Pickle'],goal:'가'.repeat(900),account:1}
-  for(const rounds of [0,7,1.5,'2',null])assert.throws(()=>flow({...input,rounds}))
-  const {id}=flow({...input,rounds:3})
+  const {id}=flow({op:'start',mode:'discussion',members:['Dots','agy'],goal:'가'.repeat(900),account:1})
   await tick()
   assert.equal(flow().status,'확인 필요')
   const again=open()
-  assert.throws(()=>again({op:'resume',id,by:'Muse'}))
+  assert.throws(()=>again({op:'resume',id,by:'agy'}))
   again({op:'resume',id,by:'claude'})
   await tick()
   assert.equal(again().status,'토의 완료')
-  assert.deepEqual(again().steps.map(s=>s.by),[...input.members,...Array(2).fill(['claude','agy','Muse','Pickle']).flat(),'claude'])
-  assert.equal(calls.length,14)
-  assert.match(calls[5].text,/반론 검토.*반례/)
-  assert.match(calls[9].text,/대안 비교.*위험/)
-  assert.match(calls[9].text,/의견9/)
+  assert.ok(again().steps.at(-2).pass>6)
+  assert.equal(again().steps[4].by,'claude')
+  assert.equal(again().steps[0].by,'Dots')
+  assert.match(calls[5].text,/새 질문/)
   assert.equal(calls.filter(c=>c.text.startsWith('토의 정리')).length,1)
-  again({op:'follow',id,after:13,question:'나'.repeat(500),account:1,members:input.members,rounds:6})
-  await tick()
-  assert.equal(again().status,'토의 완료')
-  assert.equal(again().steps.length,38)
-  assert.match(calls[26].text,/4차 · 위험 검토/)
-  assert.match(calls[30].text,/5차 · 실행 계획/)
-  assert.match(calls[34].text,/6차 · 최종 검증/)
-  assert.match(calls.at(-1).text,/토의 정리[\s\S]*의견15[\s\S]*의견38/)
   assert.ok(calls.every(c=>c.text.length<=6000))
+})
+test('반복 논점과 수동 토의는 추가 전달 없이 정리한다',async t=>{
+  for(const adaptive of [true,false]){
+    const flow=mock(t,async()=>'결과\n[추가 논점] 같은 질문입니다')()
+    flow({op:'start',mode:'discussion',members:['Dots','agy'],goal:'목표',account:1,adaptive})
+    await tick()
+    assert.equal(flow().status,'토의 완료')
+    assert.equal(flow().steps.length,adaptive?5:3)
+  }
 })
 test('기능 토의는 서로의 의견을 전달하고 같은 기록에서 후속 질문을 받는다',async t=>{
   const calls=[]

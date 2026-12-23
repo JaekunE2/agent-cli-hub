@@ -51,12 +51,19 @@ async function readAppend(file, saved, onEvent) {
   return cursor;
 }
 
+// Keep recent changes in the existing index until the next startup compaction.
+const pendingEvents = new WeakMap();
+function needsCompaction(state) {
+  return Object.keys(pendingEvents.get(state) || state.events).length > SHARD_THRESHOLD;
+}
+
 async function readState(file) {
   try {
     const parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
     if (parsed && parsed.sharded === true && Array.isArray(parsed.shards)) {
       const shardDir = shardDirFor(file);
-      const events = { ...(parsed.events && typeof parsed.events === 'object' ? parsed.events : {}) };
+      const pending = parsed.events || {};
+      const events = {};
       for (const name of parsed.shards) {
         if (!isValidShardName(name)) continue;
         const sf = path.join(shardDir, `${name}.json`);
@@ -65,7 +72,9 @@ async function readState(file) {
           if (part && typeof part === 'object') Object.assign(events, part);
         } catch (e) { if (e.code !== 'ENOENT') throw e; }
       }
-      return { ...parsed, events };
+      const state = { ...parsed, events: Object.assign(events, pending) };
+      pendingEvents.set(state, pending);
+      return state;
     }
     return parsed;
   } catch (e) {
@@ -108,7 +117,13 @@ async function writeAtomicJson(file, raw) {
   }
 }
 
-async function saveState(file, state, { forceShard = false } = {}) {
+async function saveState(file, state, { forceShard = false, changed } = {}) {
+  const pending = pendingEvents.get(state);
+  if (changed && pending && !forceShard) {
+    for (const key of changed) pending[key] = state.events[key];
+    await writeAtomicJson(file, JSON.stringify({ ...state, events: pending }));
+    return;
+  }
   const eventEntries = state?.events && typeof state.events === 'object' ? Object.entries(state.events) : [];
   if (forceShard || state?.sharded === true || eventEntries.length > SHARD_THRESHOLD) {
     const shardDir = shardDirFor(file);
@@ -133,6 +148,9 @@ async function saveState(file, state, { forceShard = false } = {}) {
     }
     const indexObj = { ...state, events: {}, sharded: true, shards };
     await writeAtomicJson(file, JSON.stringify(indexObj));
+    state.sharded = true;
+    state.shards = shards;
+    pendingEvents.set(state, {});
     return { sharded: true, shards };
   }
   await writeAtomicJson(file, JSON.stringify(state));
@@ -171,4 +189,4 @@ async function restoreWeeklyObservations(state, now = Date.now()) {
   return true;
 }
 
-module.exports = { retryFileOp, readAppend, rolloutRoots, readState, saveState, restoreWeeklyObservations, stateSignature, shardDirFor, SHARD_THRESHOLD };
+module.exports = { retryFileOp, readAppend, rolloutRoots, readState, saveState, needsCompaction, restoreWeeklyObservations, stateSignature, shardDirFor, SHARD_THRESHOLD };

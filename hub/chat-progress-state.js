@@ -51,6 +51,11 @@ function transition(row, status, info = {}) {
       if (row.history.length) row.reason = 'report';
     }
   }
+  if (row.status !== status) {
+    if (status==='approval' || status==='waiting') row.waitingSince=Date.now();
+    else delete row.waitingSince;
+    if (status==='running' && !row.deliveredAt) row.deliveredAt=Date.now();
+  }
   row.status = status;
   if (settled(row)) {
     row.endedAt = Date.now();

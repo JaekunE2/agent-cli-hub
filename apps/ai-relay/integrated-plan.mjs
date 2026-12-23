@@ -23,7 +23,7 @@ export function plan(v){
     if(!Array.isArray(v.members)||v.members.length<2||v.members.length>4||new Set(v.members).size!==v.members.length)
       throw Error('서로 다른 AI를 2~4개 선택하세요.')
     const members=v.members.map(agent)
-    return {goal,team:'기능 토의',mode:v.mode,account,members,rounds:v.rounds??1,steps:round(members,goal,v.rounds)}
+    return {goal,team:'기능 토의',mode:v.mode,account,members,adaptive:v.adaptive!==false,steps:round(members,goal)}
   }
   const roles=['조사','작성','중간','최종'].map(k=>agent(v.roles[k]))
   if(roles[1]===roles[2]||roles[1]===roles[3])throw Error('작성과 검수는 다른 AI를 선택하세요.')

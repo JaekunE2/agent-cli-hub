@@ -446,7 +446,7 @@ async function pkGrantClick(e,post,refresh){
     const allow = e.target.closest('[data-allow]'), deny = e.target.closest('[data-deny]');
     if (allow || deny) {
       const id = (allow || deny).dataset.allow || (allow || deny).dataset.deny;
-      if (allow && !confirm(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 피클은 이 세션에 입력하고 답을 읽을 수 있습니다. 허용할까요?`)) return;
+      if (allow && !await confirmHubMessage(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 피클은 이 세션에 입력하고 답을 읽을 수 있습니다. 허용할까요?`)) return;
       (allow || deny).disabled = true;
       const x = await post('/api/plugins/pickle/sessions/decide', { id, ok: !!allow });
       toast(x.error || (allow ? `${id} 허용 — 세션을 엽니다` : `${id} 거절했습니다`), 4000);
@@ -458,21 +458,21 @@ async function pkGrantClick(e,post,refresh){
 function pkBindAccess($,S,post,refresh){
   if ($('#pkMode')) $('#pkMode').onchange = async (e) => {
     const mode = e.target.value;
-    if (mode === 'on' && !confirm('"바로 열기"는 피클이 허락 없이 세션을 열고 지시할 수 있게 합니다. 바꿀까요?')) { e.target.value = S.mode; return; }
+    if (mode === 'on' && !await confirmHubMessage('"바로 열기"는 피클이 허락 없이 세션을 열고 지시할 수 있게 합니다. 바꿀까요?')) { e.target.value = S.mode; return; }
     const x = await post('/api/plugins/pickle/sessions/mode', { mode });
     toast(x.error || `피클 세션: ${PK_MODE[mode]}${mode !== 'off' ? ' — 안내문을 다시 보내 주세요(피클 연결)' : ''}`, 4000);
     refresh(true);
   };
   if ($('#pkShareAll')) $('#pkShareAll').onchange = async (e) => {
     const on = e.target.checked;
-    if (on && !confirm('열려 있는 내 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있게 합니다. 켤까요?')) { e.target.checked = false; return; }
+    if (on && !await confirmHubMessage('열려 있는 내 세션 전부를 피클이 보고, 메시지를 보내고, 답을 읽을 수 있게 합니다. 켤까요?')) { e.target.checked = false; return; }
     const x = await post('/api/plugins/pickle/sessions/share', { all: on });
     toast(x.error || (on ? '내 세션 전부를 피클에게 공유했습니다' : '전부 공유를 껐습니다 (따로 공유한 세션만 남습니다)'), 4000);
     refresh(true);
   };
   if ($('#pkShare')) $('#pkShare').onchange = async (e) => {
     if (!e.target.value) return;
-    if (!confirm(`${e.target.value} 을 피클에게 공유합니다. 피클이 이 세션에 입력하고 대화를 읽을 수 있습니다. 공유할까요?`)) { e.target.value = ''; return; }
+    if (!await confirmHubMessage(`${e.target.value} 을 피클에게 공유합니다. 피클이 이 세션에 입력하고 대화를 읽을 수 있습니다. 공유할까요?`)) { e.target.value = ''; return; }
     const x = await post('/api/plugins/pickle/sessions/share', { term: e.target.value, on: true });
     toast(x.error || `${e.target.value} 을 피클에게 공유했습니다`, 3000);
     refresh(true);
@@ -596,7 +596,7 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
   }else void checkFunnel(false);
   $('#pkFunnelCheck').onclick = () => checkFunnel(true);
   $('#pkFunnelOff').onclick = async () => {
-    if (!confirm('피클용 Tailscale Funnel 외부 노출을 끌까요?')) return;
+    if (!await confirmHubMessage('피클용 Tailscale Funnel 외부 노출을 끌까요?')) return;
     const btn = $('#pkFunnelOff');
     btn.disabled = true;
     try {
@@ -635,7 +635,7 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
     toast(x.error || `피클 세션 폴더: ${x.cwd}`, 4000);
   };
   $('#pkRotate').onclick = async () => {
-    if (!confirm('주소를 바꾸면 피클에게 알려 둔 예전 비밀 주소는 더 이상 열리지 않습니다. 바꿀까요?')) return;
+    if (!await confirmHubMessage('주소를 바꾸면 피클에게 알려 둔 예전 비밀 주소는 더 이상 열리지 않습니다. 바꿀까요?')) return;
     const x = await post('/api/plugins/pickle/rotate', {});
     toast(x.error || '새 주소를 만들었습니다. 안내문을 다시 복사해 피클에게 보내 주세요', 5000);
     if (!x.error) { box.style.display = 'none'; refresh(); }
@@ -855,7 +855,7 @@ HubPlugins.register({
     panel.querySelector('[data-big]').onclick = () => { showPanel(false); if (sel) pkSel = sel; select({ kind: 'pickle' }); };
     panel.querySelectorAll('[data-ok],[data-no]').forEach((el) => { el.onclick = async () => {
       const id = el.dataset.ok || el.dataset.no;
-      if (el.dataset.ok && !confirm(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 허용할까요?`)) return;
+      if (el.dataset.ok && !await confirmHubMessage(`피클이 요청한 세션 ${id} 을 열고 첫 지시를 보냅니다. 허용할까요?`)) return;
       const x = await post('/api/plugins/pickle/sessions/decide', { id, ok: !!el.dataset.ok });
       toast(x.error || (el.dataset.ok ? `${id} 허용 — 세션을 엽니다` : `${id} 거절했습니다`), 4000);
       refresh(false);

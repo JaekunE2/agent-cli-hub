@@ -177,7 +177,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
     host.querySelectorAll('[data-ref-del]').forEach((btn) => {
       btn.onclick = async () => {
         const nm = btn.dataset.refDel;
-        if (!confirm(`참조 파일 "${nm}"을(를) 삭제할까요?`)) return;
+        if (!await confirmHubMessage(`참조 파일 "${nm}"을(를) 삭제할까요?`)) return;
         const r = await api('/api/projects/refs', { method: 'DELETE', body: { ...scope, name: nm } });
         if (r?.error) return toast(r.error, 4000, 'danger');
         paint({ dir, files: r.files });

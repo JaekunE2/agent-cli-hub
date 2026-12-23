@@ -365,13 +365,13 @@ function ticks(x, y, { n = 3, r = 16, len = 9, dir = -0.9, life = 0.4, fan = 0.4
     g.fill(); g.restore();
   });
 }
-function donut(x, y, { r = 20, vx = 30, vy = -50, life = 1, tilt = -0.25 } = {}) {
+function donut(x, y, { r = 20, vx = 30, vy = -50, life = 1, tilt = -0.25, layer } = {}) {
   r *= tune.fxScale; const ph = rnd(TAU);
   add(life, (k, t) => {
     const s = back(clamp(t / 0.22)) * (1 - inn(clamp((k - 0.6) / 0.4))), px = x + vx * out(k) * life, py = y + vy * out(k) * life, hole = 0.42 + 0.22 * k, p = new Path2D(); if (s < 0.03) return;
     for (const [m, bump] of [[1, 0.09], [hole, 0.05]]) for (let i = 0; i <= 48; i++) { const a = i / 48 * TAU, rr = r * s * m * (1 + bump * Math.sin(a * 9 + ph + t * 2)), ex = Math.cos(a) * rr, ey = Math.sin(a) * rr * 0.52; p[i ? 'lineTo' : 'moveTo'](px + ex * Math.cos(tilt) - ey * Math.sin(tilt), py + ex * Math.sin(tilt) + ey * Math.cos(tilt)); }
     g.save(); g.lineWidth = 3; g.strokeStyle = P.line; g.stroke(p); g.restore(); g.save(); g.clip(p, 'evenodd'); g.fillStyle = P.shade; g.fillRect(-1e4, -1e4, 2e4, 2e4); g.translate(r * 0.06, -r * 0.2); g.fillStyle = P.fill; g.fill(p, 'evenodd'); g.restore();
-  });
+  }, layer);
 }
 function wob(x, y, { dir = 1, r = 16, life = 0.45 } = {}) {
   add(life, (k) => { g.strokeStyle = P.ink; g.lineWidth = 2.2 * (1 - k); if (g.lineWidth < 0.2) return; g.beginPath(); for (const d of [0, 7]) { const rr = r + d + out(k) * 8, c = dir > 0 ? 0 : Math.PI; g.moveTo(x - dir * r + Math.cos(c - 0.45) * rr, y + Math.sin(c - 0.45) * rr); g.arc(x - dir * r, y, rr, c - 0.45, c + 0.45); } g.stroke(); });
@@ -2667,7 +2667,7 @@ const api = window.SakugaFX = {
   version: 2, paused: false, tune, applyTune,
   get P() { return P; }, get calm() { return calm; }, get now() { return now; },
   TAU, clamp, lerp, rnd, out, inn, back, Spring,
-  advance, later, persist, add, blob, shape, get g() { return g; },
+  advance, later, persist, add, backLayer, blob, shape, get g() { return g; },
   // v1 effects
   puff, burst, scatter, shards, ring, splash, slash, lines, ticks, donut, wob, kira, sfx, hollow, dotted,
   // v2 new effects
@@ -3014,11 +3014,24 @@ class SakugaButton extends fx.Base {
   set disabled(v) { this.toggleAttribute('disabled', !!v); }
   attributeChangedCallback() { if (this.b) this.b.disabled = this.disabled; }
 
+  static press(x,y,primary) {
+    ticks(x,y,{dir:-1.05,n:3,r:4,len:primary?14:9,fan:.48,life:.32});
+  }
   render() {
+    if (this.hasAttribute('hub')) return '<slot></slot>';
     return `<button class="btn${this.primary ? '' : ' alt'}" type="button" part="button"${this.disabled ? ' disabled' : ''}><slot>${this.primary ? 'Confirm' : 'Cancel'}</slot>`
       + (this.primary ? '<svg class="ok" viewBox="0 0 24 18" aria-hidden="true"><path d="M3 9.5l6 6L21 2.5"/></svg>' : '') + '</button>';
   }
   setup() {
+    if (this.hasAttribute('hub')) {
+      this.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (!button || button.disabled || !window.hubSakuga?.enabled()) return;
+        const c = at(button, 1, 0);
+        SakugaButton.press(c.x - 6, c.y, this.primary);
+      }, true);
+      return;
+    }
     const b = this.b = this.$('.btn');
     this.ok = new Spring(0, 420, 14); this.seq = 0;
     if (!this.primary) {
@@ -3044,11 +3057,18 @@ class SakugaButton extends fx.Base {
   }
   // a check lands on the button with a glint, and goes after a while. hold is how long it stays, in seconds.
   done(hold = 1.8) {
+    if (this.hasAttribute('hub')) {
+      if (this.primary && window.hubSakuga?.enabled() && this.getClientRects().length) {
+        const c = at(this, 1, 0);
+        kira(c.x - 6, c.y + 3, {r:12, life:.45});
+      }
+      return;
+    }
     if (!this.primary || !this.b) return; const n = this.seq; this.ok.to = 1; const q = at(this.b, 1, 0);
     kira(q.x - 16, q.y + 2, { r: 15, life: 1 }); ticks(q.x - 2, q.y - 12, { dir: -0.8, n: 2, r: 6, len: 12 });
     if (hold > 0) later(hold * 1000, () => { if (n === this.seq) this.ok.to = 0; });
   }
-  frame(dt) { this.sq.step(dt); if (this.primary) this.b.style.setProperty('--ok', Math.max(0, this.ok.step(dt)).toFixed(3)); }
+  frame(dt) { if (!this.sq) return this.rest(); this.sq.step(dt); if (this.primary) this.b.style.setProperty('--ok', Math.max(0, this.ok.step(dt)).toFixed(3)); }
 }
 fx.define('sakuga-button', SakugaButton);
 }
@@ -3087,6 +3107,7 @@ class SakugaSegmented extends fx.Base {
   }
 
   render() {
+    if (this.hasAttribute('hub')) return '<slot></slot>';
     const opts = this.items;
     return `<div class="bar" part="bar" role="tablist">
       <div class="ghost g0" aria-hidden="true"></div>
@@ -3099,7 +3120,23 @@ class SakugaSegmented extends fx.Base {
     </div>`;
   }
 
+  static dash(old, next) {
+    if (!old || !next || next.disabled || next === old || !window.hubSakuga?.enabled()) return;
+    const a = at(old), b = at(next);
+    if (Math.abs(a.y - b.y) < 2 && window.hubVfx.level() !== 'subtle')
+      afterimageDash(a.x, b.x, a.y, {h: Math.max(8, b.h - 20), life:.18});
+    kira(b.x + b.w * .38, b.y - b.h * .38, {r:7, life:.32});
+  }
   setup() {
+    if (this.hasAttribute('hub')) {
+      // Native buttons own focus and state. Keep the dash clear of the labels.
+      this.addEventListener('click', e => {
+        const next = e.target.closest('button');
+        const old = this.querySelector('button.on');
+        SakugaSegmented.dash(old, next);
+      }, true);
+      return;
+    }
     this.bar = this.$('.bar');
     this.thumb = this.$('.thumb');
     this.thumbSvg = this.$('.thumb svg');
@@ -3237,6 +3274,7 @@ class SakugaSegmented extends fx.Base {
   }
 
   frame(dt) {
+    if (!this.tx) return this.rest();
     const x = this.tx.step(dt), w = Math.max(28, this.tw.step(dt)), y = this.ty.step(dt);
     const sx = this.sx.step(dt), sy = this.sy.step(dt), rot = this.rot.step(dt);
     this.thumb.style.width = `${w.toFixed(1)}px`;

@@ -469,7 +469,7 @@ function calDetail(it) {
         try { await api('/api/calendar/task',{method:'POST', requireOk:true, body:{id:it.id,done:!it.done}}); }
         finally {btn.disabled=false;}
       }
-      if (a === 'del') { if (!confirm(`“${it.title}” 일정을 삭제할까요?`)) return; await api('/api/calendar/event/delete', { method: 'POST', requireOk:true, body: { id: it.id } }); }
+      if (a === 'del') { if (!await confirmHubMessage(`“${it.title}” 일정을 삭제할까요?`)) return; await api('/api/calendar/event/delete', { method: 'POST', requireOk:true, body: { id: it.id } }); }
       if (a === 'edit') { d.close(); return calEventDialog(it); }
       d.close(); await loadCalendar(); paintCalendar();
     } catch (er) { toast(er.message, 6000, 'danger'); }
@@ -662,7 +662,7 @@ function calMsSetup() {
   $('#calMsForm', d).onsubmit = (e) => { e.preventDefault(); submit(); };
   d.addEventListener('click', async (e) => {
     if (e.target.closest('[data-del]')) {
-      if (!confirm('Teams 캘린더 연결을 해제할까요?')) return;
+      if (!await confirmHubMessage('Teams 캘린더 연결을 해제할까요?')) return;
       await api('/api/calendar/ms/disconnect', { method: 'POST', body: {} });
       d.close(); toast('Teams 캘린더 연결 해제됨'); await loadCalendar(); return paintCalendar();
     }

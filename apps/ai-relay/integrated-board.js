@@ -7,10 +7,11 @@ export function paint(j,request){
   const rows=j.steps||j.preview||['자료 조사','초안 작성','G1 중간 검수','최종본 작성','G2 최종 검수'].map(title=>({title}))
   const count=rows.filter(r=>r.result).length
   $('flowStatus').textContent=j.status||'준비'
+  $('flowProgress').hidden=j.mode==='discussion'||j.preview?.at(-1)?.title==='토의 정리'
   $('flowProgress').max=rows.length
   $('flowProgress').value=count
   $('flowGoal').textContent=[j.team,j.goal].filter(Boolean).join(' · ')||'목표와 담당 AI를 정해 시작하세요.'
-  $('flowCount').textContent='단계 완료 '+count+' / '+rows.length
+  $('flowCount').textContent=$('flowProgress').hidden?(j.running?'토의 진행 중':j.status==='토의 완료'?'토의 결과':'토의 기록'):'단계 완료 '+count+' / '+rows.length
   const steps=$('flowSteps'),controls=$('flowControls')
   const toggle=$('flowTranscript')
   toggle.hidden=j.mode!=='discussion'
@@ -76,9 +77,13 @@ export function paint(j,request){
     recipients.id='flowRecipients'
     send.id='flowFollow'
     send.onclick=()=>$('flowMembers').hidden?$('flowTalk').click():input.value.trim()?request({op:'follow',after:rows.length,question:input.value.trim()}):input.focus()
-    controls.append(recipients,input,send)
+    const more=document.createElement('button')
+    more.textContent='계속 토의'
+    more.onclick=()=>request({op:'follow',after:rows.length,question:'직전 정리에서 남은 쟁점과 반례를 중심으로 더 깊게 토의하세요.',members:j.members,account:j.account,adaptive:document.querySelector('[name=adaptive]').checked})
+    controls.append(recipients,input,send,more)
     syncFollow()
   }else if(j.running){
+    if(j.mode==='discussion'&&j.adaptive&&!j.finish&&!j.stop&&!j.pause)action('이번 의견 후 정리','finish')
     if(!j.pause&&!j.stop)action('단계 후 일시정지','pause')
     if(!j.stop)action('추가 전달 중지','stop')
   }else if(j.status==='승인 대기')action('최종본 승인 · 완료','approve')

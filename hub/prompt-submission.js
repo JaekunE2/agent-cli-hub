@@ -9,10 +9,21 @@ const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
 const CODEX_STATUS_ROW = /^\s*(?:← for agents\b.*|Goal (?:achieved|active|paused)(?: \([^)]*\))?(?:\s*·\s*⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)\s*$/i;
 
+const isPromptLine = line => /^\s*[›»❯>](?:\s|$)/.test(line);
+
+// ConPTY can retain a complete Codex turn and footer but omit the next composer.
+function staleCodexMessage(lines, start = lines.findLastIndex(isPromptLine)) {
+  if (start < 0 || !/^\s*[›»]/.test(lines[start])) return '';
+  const end = lines.findLastIndex((line, i) => i > start && /^\s*▸\s*Worked for\s+\d+.*[•·]/i.test(line));
+  if (end < 0 || lines[end - 1].trim() || !lines.slice(end + 1).some(line => /^\s*•\s+\S/.test(line))) return '';
+  if (!FOOTER_LINE_RE.test(lines.at(-1)) && !CODEX_STATUS_ROW.test(lines.at(-1))) return '';
+  return '이전 답변만 보이고 새 CLI 입력창을 확인하지 못했습니다. 터미널에서 입력창을 확인한 뒤 다시 보내세요.';
+}
+
 function composerText(screen, cursorLine) {
   const lines = screen.trimEnd().split('\n');
-  const start = lines.findLastIndex((line) => /^\s*[›»❯>](?:\s|$)/.test(line));
-  if (start < 0) return null;
+  const start = lines.findLastIndex(isPromptLine);
+  if (start < 0 || staleCodexMessage(lines, start)) return null;
   // A truncated PTY snapshot can preserve the placeholder but lose its prompt marker.
   if (cursorLine > start && isPlaceholder(lines[cursorLine]) && !lines[cursorLine - 1]?.trim()) return null;
   let footer = lines.length;
@@ -119,8 +130,12 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     view = await current();
     return view.draft != null;
   };
-  if (view.draft == null && !await waitFor(hasComposer, recoverInput ? 2500 : 5000, 150)
-    && await recoverInput?.()) await waitFor(hasComposer, 2500, 150);
+  if (view.draft == null) {
+    const stale = recoverInput && staleCodexMessage(view.screen.trimEnd().split('\n'));
+    if (stale || !await waitFor(hasComposer, recoverInput ? 2500 : 5000, 150)) {
+      if (await recoverInput?.() || stale) await waitFor(hasComposer, 2500, 150);
+    }
+  }
   let draft = view.draft;
   const alreadyPresent = matched(draft) || (resend && renderedMatch(draft)) || wrappedRetry(draft) || (!!draft && draft === previousDraft)
     || (explicitDraft && draft && (freshPaste(draft) || (!PASTE_MARKER.test(draft.trimStart()) && expected.endsWith(unwrap(draft)))));
@@ -151,7 +166,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
       if (draft && !isPlaceholder(draft)) throw new Error(DRAFT);
     }
     if (explicitDraft) throw new Error('CLI 입력창에서 전송한 내용을 확인하지 못했습니다.');
-    if (draft == null) throw new Error('CLI 입력창을 확인하지 못했습니다.');
+    if (draft == null) throw new Error(staleCodexMessage(view.screen.trimEnd().split('\n')) || 'CLI 입력창을 확인하지 못했습니다.');
     await write(paste);
     pasted = true;
     const hasPaste = async () => {
@@ -160,7 +175,8 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     };
     let hasConfirmedPaste = await waitFor(hasPaste, recoverInput ? 2500 : 10000, 150);
     if (!hasConfirmedPaste && recoverInput) {
-      await recoverInput();
+      // A startup redraw cannot verify text written afterwards. Never paste it twice.
+      await recoverInput(true);
       hasConfirmedPaste = await waitFor(hasPaste, 7500, 150);
     }
     if (!hasConfirmedPaste) {
@@ -181,7 +197,7 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   };
   view = await current();
   if (!sameDraft(view.draft) && !await waitFor(seesSameDraft, 1500, 150)
-    && (view.draft == null || !view.draft || isPlaceholder(view.draft)) && await recoverInput?.()) {
+    && (view.draft == null || !view.draft || isPlaceholder(view.draft)) && await recoverInput?.(true)) {
     await waitFor(seesSameDraft, 2500, 150);
   }
   if (!sameDraft(view.draft)) {
@@ -233,4 +249,4 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   }
 }
 
-module.exports = { composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt };
+module.exports = { DRAFT, staleCodexMessage, composerText, hasCodexPasteDraft, isPlaceholder, submitPrompt };

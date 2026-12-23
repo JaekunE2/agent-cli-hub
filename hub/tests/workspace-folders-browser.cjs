@@ -59,6 +59,13 @@ async function codeAndChat(page, app) {
   await page.locator('[data-cw-switch]').first().click();
   assert.equal(await editor.inputValue(), 'unsaved change');
   await page.locator('[data-cw-close-tab]').first().click();
+  await page.click('.hub-confirm [value=cancel]');
+  assert.equal(await editor.inputValue(), 'unsaved change');
+  await page.locator('[data-drw-close]').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await editor.inputValue(), 'unsaved change');
+  await page.locator('[data-cw-close-tab]').first().click();
+  await page.click('.hub-confirm [value=ok]');
   await page.locator('[data-drw-close]').click();
   await waitTitle(page, header, app.main);
   assert.equal(await page.locator('.xterm').count(), 0);
@@ -150,7 +157,6 @@ async function remote(page, app) {
           page.setDefaultTimeout(10000);
           const errors = [];
           page.on('pageerror', (error) => errors.push(error.message));
-          page.on('dialog', (dialog) => dialog.accept());
           try { await scenario(page, app); assert.deepEqual(errors, []); }
           finally { await page.close(); }
         }

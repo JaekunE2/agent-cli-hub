@@ -750,6 +750,7 @@ function syncAttentionShortcut(replies, reviews) {
     if (!jump) continue;
     if (!count && jump === document.activeElement) anchor.focus();
     jump.hidden = !count;
+    if (mobile) jump.dataset.count = count > 9 ? '9+' : count;
     if (jump.textContent !== short) jump.textContent = short;
     jump.title = label;
     jump.setAttribute('aria-label', (en ? 'Alerts · ' : '알림 · ') + label + (en ? ' · Show list' : ' · 목록 보기'));
@@ -875,7 +876,7 @@ function openStaleCleanup() {
   sync();
   run.onclick = async () => {
     const chosen = selected().map(b => rows[b.dataset.row]);
-    if (!confirm(`선택한 ${chosen.length}개를 정리할까요? 유휴 터미널을 종료하면 저장하지 않은 작업이 사라질 수 있습니다.`)) return;
+    if (!await confirmHubMessage(`선택한 ${chosen.length}개를 정리할까요? 유휴 터미널을 종료하면 저장하지 않은 작업이 사라질 수 있습니다.`)) return;
     running = true;
     d.querySelectorAll('button,input').forEach(b => b.disabled = true);
     let done = 0, skipped = 0, failed = 0, closedOnly = 0;
@@ -1138,24 +1139,30 @@ function renderSide(refreshLists = true) {
   };
   const attentionTerms = new Set(baseTerms.filter(needsAttention));
   const termNeedsAttention = t => attentionTerms.has(t);
-  const termIsBusy = (t) => !termNeedsAttention(t) && termStatusMeta(t, now).state === 'busy';
-  const termIsDone = (t) => {
-    if (termNeedsAttention(t)) return false;
-    const meta = termStatusMeta(t, now);
-    if (meta.state === 'busy') return false;
-    return state.unreadTerms.has(String(t.id)) || (meta.state === 'idle' && !meta.needsInput && !meta.outcome && !meta.dormant);
-  };
+  const statuses=new Map(baseTerms.map(t=>{
+    if(termNeedsAttention(t))return [t,'attention'];
+    const meta=termStatusMeta(t,now);
+    if(meta.state==='busy')return [t,'busy'];
+    if(state.unreadTerms.has(String(t.id)))return [t,'done'];
+    if(meta.state!=='idle'||meta.dormant)return [t,''];
+    return [t,meta.completed?'done':'waiting'];
+  }));
+  const termIsBusy=t=>statuses.get(t)==='busy';
+  const termIsDone=t=>statuses.get(t)==='done';
+  const termIsWaiting=t=>statuses.get(t)==='waiting';
   const visibleBaseTerms = baseTerms.filter((t) => notFavAbove({ kind: 'term', item: t }));
   const visibleCons = cons.filter((c) => notFavAbove({ kind: 'console', item: c }));
   const statusAttentionCnt = visibleBaseTerms.filter(termNeedsAttention).length;
   const statusBusyCnt = visibleBaseTerms.filter(termIsBusy).length + visibleCons.filter((c) => consoleStateOf(c) === 'busy').length;
+  const statusWaitCnt = visibleBaseTerms.filter(termIsWaiting).length + visibleCons.filter(c => consoleStateOf(c)==='idle').length;
   const statusDoneCnt = visibleBaseTerms.filter(termIsDone).length;
   const shownTerms = sf === 'attention' ? baseTerms.filter(termNeedsAttention)
     : sf === 'busy' ? baseTerms.filter(termIsBusy)
+    : sf === 'waiting' ? baseTerms.filter(termIsWaiting)
     : sf === 'done' ? baseTerms.filter(termIsDone)
     : baseTerms;
   const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy')
-    : sf ? [] : cons;
+    : sf === 'waiting' ? cons.filter(c => consoleStateOf(c)==='idle') : sf ? [] : cons;
   const unreadDone = visibleBaseTerms.filter(t => state.unreadTerms.has(String(t.id)) && termIsDone(t)).length;
   const statusButton = (val, label, count = 0) => {
     const pending = val === 'done' ? unreadDone : val === 'attention' ? count : 0;
@@ -1167,7 +1174,7 @@ function renderSide(refreshLists = true) {
   };
   const statusSummary = `<div class="side-status-chips" role="group" aria-label="세션 상태 필터">
     ${statusButton('', '전체')}${statusButton('attention', '확인 필요', statusAttentionCnt)}
-    ${statusButton('busy', '실행 중', statusBusyCnt)}${statusButton('done', '완료', statusDoneCnt)}
+    ${statusButton('waiting', '대기', statusWaitCnt)}${statusButton('busy', '실행 중', statusBusyCnt)}${statusButton('done', '완료', statusDoneCnt)}
   </div>`;
   const seenSids = new Set([
     ...shownTerms.map(t => t.sessionId),
@@ -1221,7 +1228,7 @@ function renderSide(refreshLists = true) {
       const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
-        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : unread && st === 'idle' && !meta.needsInput ? '' : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : termIsDone(t) ? (unread ? '' : '<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
@@ -1624,7 +1631,7 @@ function renderSide(refreshLists = true) {
         <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
       </span>
     </div>
-    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '활성', liveCount)}</div>${sessionAgentPicker()}</div>
+    ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '열림', liveCount)}</div>${sessionAgentPicker()}</div>
       ${statusSummary}
       <div class="side-history">${recentRows}</div>`}
   </div>`;
@@ -1859,7 +1866,7 @@ $('#side')?.addEventListener('click', async (e) => {
       {label:'최근 활동순으로 정렬', icon:SIDE_ORDER_ICO, onClick:sortSidebarByActivity},
       {label:'세션 기록 새로고침', icon:ICO.refresh, onClick:()=>refreshRecent(true)},
       state.terms.some(t => (termStateOf(t) === 'exited' && !t.hibernation) || canOfferDormantCleanup(t)) &&
-        {label:'터미널 정리', icon:ICO.trash, onClick:openTerminalCleanup},
+        {label:'터미널 정리', icon:ICO.trash, onClick:()=>openTerminalCleanup()},
     ]);
   }
   const subBtn = e.target.closest('[data-side-subagents]');
@@ -2372,11 +2379,11 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
   };
 
   if (t.startupBlock === 'conversation-lock') {
-    if (!confirm(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
+    if (!await confirmHubMessage(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
     return doClose({ killChildren: false });
   }
   if (t.exited !== null) {
-    if (historyId && !confirm(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
+    if (historyId && !await confirmHubMessage(`“${lbl}” · t:${tid}\n${historyNote}`)) return;
     return doClose({ killChildren: false });
   }
 
@@ -2389,7 +2396,7 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
 
   const groups = Array.isArray(info.groups) ? info.groups : [];
   if (!groups.length) {
-    if (!confirm(`“${lbl}” 세션을 종료할까요?\n${historyNote}`)) return;
+    if (!await confirmHubMessage(`“${lbl}” 세션을 종료할까요?\n${historyNote}`)) return;
     return doClose({ killChildren: true });
   }
 

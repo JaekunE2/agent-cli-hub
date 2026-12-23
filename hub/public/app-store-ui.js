@@ -575,13 +575,13 @@
         return;
       }
       if (b.dataset.m === 'remove') {
-        if (!confirm(`${a.name}을(를) 제거할까요? 앱 폴더가 지워지고, 함께 설치된 허브 플러그인도 제거됩니다.`)) return;
+        if (!await confirmHubMessage(`${a.name}을(를) 제거할까요? 앱 폴더가 지워지고, 함께 설치된 허브 플러그인도 제거됩니다.`)) return;
         b.disabled = true;
         const rowEl = b.closest('[data-row]');
         let r;
         try { r = await api(`/api/apps/${encodeURIComponent(a.id)}`, { method: 'DELETE', requireOk: true }); }
         catch (er) {
-          if (!confirm(`${er.message}\n\n제거 스크립트를 건너뛰고 강제로 제거할까요?`)) { b.disabled = false; rowEl.animate?.([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 300 }); return; }
+          if (!await confirmHubMessage(`${er.message}\n\n제거 스크립트를 건너뛰고 강제로 제거할까요?`)) { b.disabled = false; rowEl.animate?.([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 300 }); return; }
           r = await api(`/api/apps/${encodeURIComponent(a.id)}?force=1`, { method: 'DELETE' }).catch((x) => { toast(x.message, 5000, 'danger'); return null; });
           if (!r) return;
         }

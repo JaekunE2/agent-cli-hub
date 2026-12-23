@@ -33,8 +33,11 @@ function candidateSuggestion(row,scope,onAccepted) {
     if(draft===text)return;
     draft=text;
     const intent=suggestedCandidates(text);
-    button.textContent=intent?.refine?'원하는 부분만 조합':'여러 에이전트로 비교';
-    button.hidden=!intent||!scope();
+    const hidden = !intent || !scope();
+    if (button.hidden !== hidden) button.hidden = hidden;
+    if (hidden) return;
+    const label = intent.refine ? '원하는 부분만 조합' : '여러 에이전트로 비교';
+    if (button.textContent !== label) button.textContent = label;
   };
 }
 

@@ -40,9 +40,11 @@ function goalProgress(p) {
 
 async function refreshResearch() {
   let r; try { r = await api('/api/research', { requireOk:true }); } catch { return; }
+  const rows = projects => JSON.stringify(projects?.map(p => [p.slug, p.name, p.phase, p.status, p.director?.busy]));
+  const changed = rows(state.research) !== rows(r.projects || []);
   state.researchEnabled = Array.isArray(r.projects);
   state.research = r.projects || [];
-  queueHubPaint();
+  if (changed) queueHubPaint();
   if (state.sel.kind === 'research') paintResearch(true);
 }
 
@@ -265,7 +267,7 @@ async function researchAction(slug, act) {
     rCache.json = ''; return refreshResearch();
   }
   if (act === 'submit') {
-    if (!confirm('이 연구를 이어서 투고 패키지(형식·익명화·보충자료·커버레터·체크리스트)까지 준비합니다. 실제 제출은 직접 하셔야 합니다. 진행할까요?')) return;
+    if (!await confirmHubMessage('이 연구를 이어서 투고 패키지(형식·익명화·보충자료·커버레터·체크리스트)까지 준비합니다. 실제 제출은 직접 하셔야 합니다. 진행할까요?')) return;
     const r = await api('/api/research/submit', { method: 'POST', body: { slug } });
     if (r.error) return toast(r.error, 6000);
     toast('투고 준비를 시작했습니다'); rCache.json = ''; return refreshResearch();

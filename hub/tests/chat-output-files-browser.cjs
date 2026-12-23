@@ -63,12 +63,11 @@ const {chromium} = require('playwright');
       await dialog.locator('#avBody').evaluate(h=>{
         h.innerHTML='<iframe data-office data-unsaved></iframe>';
       });
-      let prompts=0;
-      p.on('dialog',d=>{prompts++;return d.dismiss()});
       await dialog.locator('#avClose').click();
+      await p.click('.hub-confirm [value=cancel]');
       await p.keyboard.press('Escape');
+      await p.click('.hub-confirm [value=cancel]');
       await dialog.locator('iframe').waitFor();
-      assert.equal(prompts,2);
       await dialog.locator('iframe').evaluate(f=>delete f.dataset.unsaved);
       await dialog.locator('#avClose').click();
       await dialog.waitFor({state:'detached'});

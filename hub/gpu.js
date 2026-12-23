@@ -102,7 +102,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       const [index, uuid, name, total, used, util, reserved, pwrDraw, pwrLimit, pstate, clkCur, clkMax] = l.split(',').map((x) => x.trim());
       const num = (x) => (x !== undefined && x !== '' && Number.isFinite(Number(x)) ? Number(x) : null);
       const resMB = num(reserved) || 0;
-      const rawUtil = Number(util) || 0;
+      const rawUtil = num(util);
       const curMHz = num(clkCur), maxMHz = num(clkMax);
       const pwrW = num(pwrDraw) != null ? Math.round(num(pwrDraw)) : null;
       const pwrLimW = num(pwrLimit) != null ? Math.round(num(pwrLimit)) : null;
@@ -145,7 +145,7 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       if (sm >= 2 || pType === 'C') g.activeProcs.push({ pid, name, sm, mem });
     }
     for (const g of list) {
-      if (g.activeProcs) {
+      if (g.activeProcs && g.rawUtil != null) {
         g.activeProcs.sort((a, b) => (b.sm - a.sm) || (b.mem - a.mem));
         // In P5/P8 or at idle power with no compute process, DWM/WebView2 repaints make the raw
         // utilisation jump 4-54 % at idle clocks (210-450 MHz): scale it down to what it really is.
@@ -200,8 +200,11 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
   }
   const sshArgs = (s) => ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new',
     ...(s.port ? ['-p', String(s.port)] : []), ...(s.key ? ['-i', s.key] : []), s.ssh];
-  const runSshServer = (s, command, timeout = 15000) => {
+  const runSshServer = async (s, command, timeout = 15000) => {
     if (!s?.password) return run('ssh', [...sshArgs(s), command], timeout);
+    let python;
+    try { python = await require('./ssh-python')(config); }
+    catch (e) { return { err: e.message }; }
     const [userPart, hostPart] = String(s.ssh || '').includes('@') ? String(s.ssh).split('@') : ['', String(s.ssh || '')];
     const pyScript = [
       'import json, sys, paramiko',
@@ -222,7 +225,8 @@ module.exports = function gpuQueue({ dir, file = 'gpu-queue.json', config = {}, 
       'sys.exit(code)',
     ].join('\n');
     return new Promise((resolve) => {
-      const child = spawn('python', ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(python, ['-c', pyScript], { timeout, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child.stdin.on('error', () => {});
       let out = '', err = '';
       child.stdout?.on('data', (d) => { out += String(d); });
       child.stderr?.on('data', (d) => { err += String(d); });

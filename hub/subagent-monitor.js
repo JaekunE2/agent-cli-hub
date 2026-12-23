@@ -234,6 +234,36 @@ function listCalls(hub, params) {
   return items.sort((a, b) => b.startedAt - a.startedAt);
 }
 
+// Overview is on the interactive path. Refresh one terminal per turn, never a full log scan per request.
+function createSubagentSummary(hub, read = listSubagents) {
+  const cache = new WeakMap(), pending = new Set();
+  function refresh() {
+    const term = pending.values().next().value;
+    pending.delete(term);
+    const item = cache.get(term);
+    if (term.exited === null && hub.terms.get(String(term.id)) === term) {
+      try {
+        const list = read(hub, { termId: String(term.id) });
+        const running = list.filter(call => call.status === 'running').length;
+        item.summary = list.length ? { running, total: list.length } : null;
+      } catch {} // Keep the last result if a log is rotating.
+      item.at = Date.now();
+    }
+    if (pending.size) setTimeout(refresh, 25).unref();
+  }
+  return (term, busy) => {
+    if (!term || term.exited !== null) return;
+    let item = cache.get(term);
+    if (!item) cache.set(term, item = {});
+    const active = busy || item.summary?.running || term.lastOutputAt > item.at || term.lastInputAt > item.at;
+    if (!item.at || Date.now() - item.at >= (active ? 3000 : 60000)) {
+      if (!pending.size) setImmediate(refresh).unref();
+      pending.add(term);
+    }
+    return item.summary;
+  };
+}
+
 function listSubagents(hub, params) {
   return listCalls(hub, params).map(({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath, daemon }) =>
     ({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath,
@@ -273,4 +303,4 @@ function recordHook(hub, data) {
   return { type: 'hook-event', termId: String(term.id), sessionId: state.sessionId };
 }
 
-module.exports = { listSubagents, readSubagentDetail, recordHook };
+module.exports = { createSubagentSummary, listSubagents, readSubagentDetail, recordHook };

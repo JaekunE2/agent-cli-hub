@@ -450,7 +450,7 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
       const msg = subCnt > 0
         ? `이 작업과 하위 서브 작업 ${subCnt}개를 함께 삭제할까요?`
         : '이 작업을 삭제하고 다른 카드에 연결된 선행 작업에서도 제거할까요?';
-      if (!confirm(msg)) return;
+      if (!await confirmHubMessage(msg)) return;
       d.close();
       const tasks = typeof removeTaskCascade === 'function'
         ? removeTaskCascade(p, task.id)
@@ -1411,7 +1411,7 @@ async function removeProject(p, button) {
   const delMsg = document.documentElement.lang === 'en'
     ? `Terminate dedicated CLI terminals for “${p.name}” and permanently delete linked CLI conversations? Running CLI jobs will stop; workspace files will be kept.`
     : `“${p.name}”의 전용 CLI 터미널을 종료하고 Project와 연결된 원본 대화를 영구 삭제할까요? 진행 중인 CLI 작업은 중단됩니다. 작업 파일은 유지됩니다.`;
-  if (!confirm(delMsg)) return;
+  if (!await confirmHubMessage(delMsg)) return;
   if (button) button.disabled = true;
   try {
     const r = await api('/api/projects', { method: 'DELETE', body: { id: p.id, revision: p.revision, stopRunning: true } });

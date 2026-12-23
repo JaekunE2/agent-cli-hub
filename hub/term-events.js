@@ -81,26 +81,34 @@ function createTermEventStore(filePath, { maxEvents = 2000 } = {}) {
       .sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0));
   }
 
+  // A transcript is polled repeatedly. Streaming edits can mutate a row in place.
+  const messageKeys = new WeakMap();
+  function metadata(m) {
+    let entry = messageKeys.get(m);
+    if (entry && entry.role === m.role && entry.text === m.text && entry.ts === m.ts) return entry;
+    const prefix = String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    entry = { role:m.role, text:m.text, ts:m.ts, key:`${m.role}|${prefix}`, at:Date.parse(m.ts || '') };
+    messageKeys.set(m, entry);
+    return entry;
+  }
+
   function mergeIntoMessages(messages, sessionId) {
     const evs = forSession(sessionId);
     if (!evs.length) return messages;
-    const base = Array.isArray(messages) ? messages.slice() : [];
-    const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const seen = new Set(base.map((m) => `${m.role}|${norm(m.text).slice(0, 120)}`));
-    const merged = base.map((m, idx) => ({ ...m, _order: idx }));
+    const seen = new Set();
+    const merged = (Array.isArray(messages) ? messages : []).map((message, order) => {
+      const { key, at } = metadata(message);
+      seen.add(key);
+      return { message, order, at };
+    });
     for (const ev of evs) {
-      const key = `${ev.role}|${norm(ev.text).slice(0, 120)}`;
+      const { key, at, role, text, ts } = metadata(ev);
       if (seen.has(key)) continue;
       seen.add(key);
-      merged.push({ role: ev.role, text: ev.text, ts: ev.ts, _fromTermEvent: true, _order: 1e9 });
+      merged.push({ message: { role, text, ts }, order: 1e9, at });
     }
-    merged.sort((a, b) => {
-      const ta = Date.parse(a.ts || '');
-      const tb = Date.parse(b.ts || '');
-      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
-      return a._order - b._order;
-    });
-    return merged.map(({ _order, _fromTermEvent, ...rest }) => rest);
+    merged.sort((a, b) => (a.at - b.at) || (a.order - b.order));
+    return merged.map(row => row.message);
   }
 
   return {

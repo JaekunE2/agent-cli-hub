@@ -300,7 +300,7 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
     const copy = e.target.closest('[data-copy]');
     if (copy) return copyText(selectionIn(scrEl) || scrEl.textContent, copy);
     const k = e.target.closest('[data-key]')?.dataset.key;
-    if (k && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) sendKey(k);
+    if (k && (k!=='ctrl+c' || await confirmHubMessage('현재 터미널 작업을 중단할까요?'))) sendKey(k);
   };
   tick();
   const addPath = (txt) => { setConsoleInput(true); inp.value += (inp.value && !inp.value.endsWith(' ') ? ' ' : '') + txt; fitInp(); inp.focus(); };
@@ -838,7 +838,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
     }
   };
-  let retryWsTimer = 0;
+  let retryWsTimer = 0, viewerBeat = 0;
   let pendingWriteChunks = [], writeRaf = 0;
   const flushScreenWrite = () => {
     writeRaf = 0;
@@ -864,7 +864,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!upgradeFromPoll) ws = socket;
     if (!embedded && !upgradeFromPoll) xws = socket;
     let timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, window.HUB_RELAY ? 8000 : 3500);
-    let opened = false, receivedSnapshot = false;
+    let opened = false, receivedSnapshot = false, unanswered = 0;
     socket.onopen = () => {
       clearTimeout(timeout);
       if (!current()) { try { socket.close(); } catch {} return; }
@@ -890,6 +890,26 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     socket.onmessage = (m) => {
       if (!current() || socket !== ws) return;
       const msg = JSON.parse(m.data);
+      if (msg.type === 'viewer-ack') { unanswered = 0; return; }
+      if (msg.type === 'resize' && msg.relayHeartbeat) {
+        clearInterval(viewerBeat);
+        const probe = () => {
+          if (!current() || exited || socket !== ws || socket.readyState !== WebSocket.OPEN) return;
+          if (unanswered >= 2) {
+            // Don't wait for a broken network to complete the close handshake.
+            receivedSnapshot = false;
+            const lost = socket.onclose;
+            socket.onclose = socket.onmessage = null;
+            socket.close();
+            lost({ code: 4000 });
+            return;
+          }
+          unanswered++;
+          socket.send(JSON.stringify({ type:'viewer', visible:visible(), probe:true }));
+        };
+        viewerBeat = setInterval(probe, 10000);
+        probe();
+      }
       if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
       if (msg.type === 'data' && !receivedSnapshot) {
         clearTimeout(timeout);
@@ -914,6 +934,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
     };
     socket.onclose = event => {
+      if (socket === ws) clearInterval(viewerBeat);
       clearTimeout(timeout);
       if (!current() || exited || (!upgradeFromPoll && ws !== socket)) return;
       clientIncident('WebSocket', termId, '연결 종료 · ' + event.code);
@@ -1103,7 +1124,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       send(e.key === 'ArrowUp' ? PTY_KEYS.up : PTY_KEYS.down);
     }
   };
-  fullEl.addEventListener('click', (e) => {
+  fullEl.addEventListener('click', async (e) => {
     const copy = e.target.closest('[data-copy]');
     if (copy) {
       if (screen?.hasSelection()) { copyText(screen.getSelection(), copy); screen.clearSelection(); return; }
@@ -1113,7 +1134,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       return copyText(lines.join('\n'), copy);
     }
     const k = e.target.closest('[data-key]')?.dataset.key;
-    if (k && PTY_KEYS[k] && (k!=='ctrl+c' || confirm('현재 터미널 작업을 중단할까요?'))) {
+    if (k && PTY_KEYS[k] && (k!=='ctrl+c' || await confirmHubMessage('현재 터미널 작업을 중단할까요?'))) {
       send(PTY_KEYS[k]);
       if (!IS_MOBILE) screen?.focus();
     }
@@ -1128,6 +1149,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const cleanupTermListeners = () => {
     clearTimeout(retryWsTimer);
+    clearInterval(viewerBeat);
     clearTimeout(resizeTimer);
     if (bottomRaf) { cancelAnimationFrame(bottomRaf); bottomRaf = 0; }
     if (writeRaf) { cancelAnimationFrame(writeRaf); writeRaf = 0; }
@@ -1278,6 +1300,7 @@ function viewTerm() {
     if (more) {
       e.stopPropagation();
       return openMoreMenu(more, [
+        ...mobileSessionItems(more),
         t?.cwd ? {heading:t.cwd} : null,
         sessionAccountItem(more, sid, String(id)),
         t?.cwd ? (!IS_REMOTE

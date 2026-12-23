@@ -57,6 +57,18 @@ function createChatProgress(hub) {
     }
     recoverSkipped(book,term||hub.terms?.get(book?.termId));
     const recent = book?.enabled ? requests(book.recent) : [];
+    const current = recent.find(r=>r.requestId===book.currentId && !r.endedAt);
+    const doc = recent.length ? hub.index?.get?.(key) : null;
+    for (const usage of doc?._smartUsage || []) {
+      const request = recent.find(r=>r.requestId===usage.id);
+      if (request) request.usage={tokens:usage.tokens,usd:usage.usd};
+    }
+    if (current && doc?._smart?.id && doc._smart.id===current.requestId && doc._work &&
+        (!doc._smart.turn || doc._smart.turn===doc._codexTurn)) {
+      const {plan,contextPct,calls=[],checks=[]}=doc._work;
+      current.activity={plan,contextPct,testing:calls.filter(c=>c.command).length,
+        checks:checks.map(({count,failed,failedCount,passedCount,durationMs})=>({count,failed,failedCount,passedCount,durationMs}))};
+    }
     return {available:true, ...(rollback?{replaced:true}:{}), key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
   }
   function start({sessionId, term, agent, channel, source, continuation = false, chat}) {

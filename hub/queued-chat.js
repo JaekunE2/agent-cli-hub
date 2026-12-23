@@ -1,6 +1,6 @@
 'use strict';
 
-const { composerText, isPlaceholder } = require('./prompt-submission');
+const { DRAFT, staleCodexMessage, composerText, isPlaceholder } = require('./prompt-submission');
 const { randomUUID } = require('node:crypto');
 const { extractProgress } = require('./chat-progress-prompt');
 const { chatQueueState } = require('./chat-queue-state');
@@ -67,7 +67,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     const { screen, draft } = read(term);
     const block = submissionBlockMessage(screen);
     if (block) return block;
-    if (term.restoring || draft === null) return 'CLI 입력창을 확인하지 못했습니다.';
+    if (term.restoring || draft === null) return staleCodexMessage(screen.trimEnd().split('\n')) || 'CLI 입력창을 확인하지 못했습니다.';
     const prompt = entry?.prompt ?? entry?.text;
     const compactBase = (v) => String(v || '').replace(/\s+\[Hub SMART [a-f0-9]{24}\][\s\S]*$/i, '').replace(/[\s\u00b7]/g, '');
     const sameWrappedDraft = !!draft && !!prompt && compactBase(draft) === compactBase(prompt);
@@ -76,7 +76,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
       (extractProgress(term._pendingPromptDraft?.text).text === prompt && term._pendingPromptDraft.draft === draft
         && term._pendingPromptDraft.inputSeq === term._interactiveInputSeq))) || (hasSmartDraft && sameWrappedDraft);
     return draft && !isPlaceholder(draft) && !ownDraft
-      ? 'CLI 입력창에 제출되지 않은 다른 내용이 있습니다. 터미널에서 내용을 확인하세요.' : '';
+      ? DRAFT : '';
   }
   async function discardOwnDraft(term, entry) {
     const draft = term._pendingPromptDraft;
@@ -95,7 +95,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     if (!result?.ok) throw new Error('터미널에 남은 전송 초안을 정리하지 못했습니다.');
     term._pendingPromptDraft = undefined;
   }
-  const enqueue = (term, text, prompt = text, retry = false, projectFollowup, immediate = false) => serialize(term, async () => {
+  const enqueue = (term, text, prompt = text, retry = false, projectFollowup, immediate = false, afterTurn = false) => serialize(term, async () => {
     if (!pending(term)) throw new Error('대기 메시지를 저장할 터미널이 종료됐습니다.');
     const existing = projectFollowup && items(term).find(item => item.id === projectFollowup.id);
     if (existing) return existing;
@@ -106,7 +106,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     }
     if (items(term).length >= 20) throw new Error('터미널 대기 메시지가 20개를 넘을 수 없습니다.');
     const item = { id: projectFollowup?.id || randomUUID(), text, ...(prompt !== text && { prompt }), ...(retry && { retry }),
-      ...(projectFollowup && { projectFollowup }), ...(immediate && { sending: true }), at: Date.now() };
+      ...(projectFollowup && { projectFollowup }), ...(afterTurn && { afterTurn }), ...(immediate && { sending: true }), at: Date.now() };
     if (immediate) term._queuedChatSubmitting = true;
     try {
       await save(term, [...identify(items(term)), item]);
@@ -125,11 +125,12 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
     const live = pending(term);
     const screen = live && items(term).length ? read(term).screen : '';
     const lock = sessionStartupBlock(screen) === 'conversation-lock' ? submissionBlockMessage(screen) : '';
+    const stale = screen && staleCodexMessage(screen.trimEnd().split('\n'));
     return {
       items: items(term).map((item, index) => ({
-        id: item.id, text: item.text, at: item.at, state: chatQueueState(term, item),
+        id: item.id, ...(item.afterTurn && { afterTurn: true }), text: item.text, at: item.at, state: chatQueueState(term, item),
         error: (chatQueueState(term, item) === 'not-sent' && lock)
-          || item.error || (term.exited !== null ? '대기 메시지를 저장할 터미널이 종료됐습니다.'
+          || (item.error === DRAFT && stale) || item.error || (term.exited !== null ? '대기 메시지를 저장할 터미널이 종료됐습니다.'
           : index === 0 && !item.sending ? inputBlock(term, item) : undefined), code: item.code,
         canRecover: Boolean(recoverySession(term, item)),
         ...(item.projectFollowup && { projectFollowup: true }),
@@ -155,7 +156,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
       await submit(term, queue, index, true);
     } else if (action === 'retry' && pending(term) && ['uncertain', 'not-sent'].includes(state)) {
       await save(term, queue.map((value, i) => i === index
-        ? { id, text: item.text, prompt: item.prompt, at: item.at, retry: true,
+        ? { id, text: item.text, prompt: item.prompt, at: item.at, retry: true, ...(item.afterTurn && { afterTurn: true }),
           ...(item.projectFollowup && { projectFollowup: item.projectFollowup }) } : value));
     } else if (action === 'skip' || (action === 'confirm' && state === 'uncertain')) {
       if (state !== 'queued') await discardOwnDraft(term, item);
@@ -189,11 +190,18 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
       onChange();
     }
   });
+  function waitingForTurn(term, item) {
+    if (!item.afterTurn) return false;
+    const info = hub.termInfo(term);
+    return info.turnActive === true || info.status !== 'idle' || info.needsInput || info.startupBlock ||
+      (term.lastInputAt && Date.now() - term.lastInputAt < 2000);
+  }
   const drain = async term => {
     if (term.restoring || term._promptSubmission || term._projectDispatchPending || term._projectSlot) return;
     const queue = identify(items(term));
     const [first, ...rest] = queue;
     if (!first || first.sending || first.state) return;
+    if (pending(term) && waitingForTurn(term, first)) return;
     if (first.projectFollowup && pending(term) && projectInputBusy(term)) {
       // A late startup menu makes the project look busy until the readiness check handles it.
       if (!term.meta?.trustStartupHooks || !sessionStartupBlock(read(term).screen)) return;
@@ -211,6 +219,7 @@ function createQueuedChat(hub, onChange, beforeSend, afterSend = () => {}) {
   };
   async function submit(term, queue, index, immediate = false) {
     const item = queue[index];
+    if (!immediate && waitingForTurn(term, item)) return;
     let prompt = item.prompt ?? item.text;
     const update = (entry) => queue.map((value, i) => i === index ? entry : value);
     let reserved = false;

@@ -15,6 +15,13 @@
 .flow-modes{display:grid;grid-template-columns:1fr 1fr;gap:.4rem}
 #flowMembers{margin-block-start:var(--gap)}
 #flowSelected{display:block;overflow-wrap:anywhere}
+#flowAccess{margin-block:.75rem;border-bottom:1px solid var(--line);padding-bottom:.75rem}
+#flowAccess summary{font-weight:600;cursor:pointer}
+#flowAccess>label,#flowAllowed,.flow-adaptive{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-block:.75rem}
+#flowAllowed label{display:flex;align-items:center;gap:.35rem}
+#flowAccess small,#flowEstimate{display:block;line-height:1.55;overflow-wrap:anywhere}
+#flowMode{flex:1}
+#flowAccess input,.flow-adaptive input{width:auto;accent-color:var(--accent)}
 #flowQuick{display:flex;flex-wrap:wrap;gap:.4rem;margin-block:.65rem}
 .integrated button[aria-pressed=true],#flowPeople label:has(:checked){
   background:var(--surface);border-color:var(--accent);box-shadow:inset 0 -2px var(--accent)

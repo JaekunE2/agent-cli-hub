@@ -52,6 +52,8 @@
     starFill: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
     clip: svg('<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>', 14),
     pin: svg('<path d="M8 3h8M9 3v6l-4 5v1h14v-1l-4-5V3M12 15v6"/>'),
+    unpin: svg('<path d="M8 3h8m-1 0v6l3 3M9 9l-4 5v1h10m-3 0v6M3 3l18 18"/>',16,2),
+    unpinAll: svg('<path d="M9 2h7m-1 0v5l2 2M8 8l-4 4v1h9m-3 0v6M19 5v4l3 4v1h-4m-4 3v5M2 2l20 20"/>',18,1.8),
     mic: svg('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/>'),
     assistant: svg('<path d="M20 13v2a4 4 0 0 1-4 4H9l-5 3V8a4 4 0 0 1 4-4h4"/><path d="m18 2 1.3 3.7L23 7l-3.7 1.3L18 12l-1.3-3.7L13 7l3.7-1.3Z"/><path d="M8 11h3m-3 4h7"/>', 17),
     folder: svg('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>', 14),
@@ -379,18 +381,67 @@
     return `<span class="session-title-parts" title="${esc(name)}"><span>${esc(chars.join(''))}</span>${tail ? `<span>${esc(tail)}</span>` : ''}</span>`;
   };
 
+  // Remember the activation point even when an action removes its menu or awaits a request.
+  let activation;
+  function rememberActivation(e) {
+    if (!e.isTrusted) return;
+    if (e.detail>0 || e.type==='contextmenu') {
+      activation={at:performance.now(),x:e.clientX,y:e.clientY,gap:e.pointerType==='touch'?28:16};
+      return;
+    }
+    const el=e.target.closest?.('button,a,input,select,summary,[role=button],[role=menuitem]')||e.target;
+    const rect=el.getBoundingClientRect?.();
+    if(!rect)return;
+    activation={at:performance.now(),x:rect.left+rect.width/2,y:rect.top+rect.height/2,gap:16};
+  }
+  document.addEventListener('click',rememberActivation,true);
+  document.addEventListener('contextmenu',rememberActivation,true);
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Enter'||e.key===' ') rememberActivation(e);
+    else activation=null;
+  },true);
+
+  function showNearTrigger(dialog) {
+    const point=activation;
+    activation=null;
+    dialog.showModal();
+    if(!point||performance.now()-point.at>4000)return;
+    const vp=window.visualViewport;
+    function place() {
+      const w=vp?.width||innerWidth,h=vp?.height||innerHeight;
+      const x=vp?.offsetLeft||0,y=vp?.offsetTop||0;
+      const pad=12;
+      dialog.style.maxWidth=Math.max(1,w-pad*2)+'px';
+      dialog.style.maxHeight=Math.max(1,h-pad*2)+'px';
+      const clamp=(n,a,b)=>Math.max(a,Math.min(n,b));
+      const width=dialog.offsetWidth,height=dialog.offsetHeight;
+      const roomAbove=point.y-y-pad-point.gap;
+      const above=roomAbove>=height||roomAbove>h/2;
+      const left=clamp(point.x-width+94,x+pad,x+w-width-pad);
+      const top=clamp(above?point.y-point.gap-height:point.y+point.gap,y+pad,y+h-height-pad);
+      dialog.classList.toggle('hub-actions-left',point.x-left<width/2);
+      Object.assign(dialog.style,{position:'fixed',inset:'auto',margin:'0',left:left+'px',top:top+'px'});
+    }
+    place();
+    const bounds=vp||window;
+    bounds.addEventListener('resize',place);
+    dialog.addEventListener('close',()=>bounds.removeEventListener('resize',place),{once:true});
+  }
+
+  window.confirmHubMessage = detail => window.confirmHubAction({title:'작업 확인',detail,action:'확인'});
   window.confirmHubAction = ({ title, target, detail, action = '삭제' }) => new Promise(resolve => {
+    if (document.querySelector('dialog.hub-confirm[open]')) return resolve(false);
     const d = document.createElement('dialog');
     d.className = 'pj-dialog est-dialog hub-confirm';
     d.setAttribute('aria-label', title);
-    d.innerHTML = `<form method="dialog">
-      <div class="dlg-head"><h3>${esc(title)}</h3></div>
-      <strong>${esc(target)}</strong><p>${esc(detail)}</p>
+    d.innerHTML = `<form method="dialog"><div class="hub-confirm-text">
+      <h3>${esc(title)}</h3>
+      ${target?'<strong>'+esc(target)+'</strong>':''}<p>${esc(String(detail??''))}</p></div>
       <div class="row"><button type="submit" value="cancel" autofocus>취소</button>
-      <button type="submit" class="danger" value="ok">${esc(action)}</button></div></form>`;
+      <button type="submit" class="${target?'danger':'primary'}" value="ok">${esc(action)}</button></div></form>`;
     d.onclose = () => { d.remove(); resolve(d.returnValue === 'ok'); };
     document.body.append(d);
-    d.showModal();
+    showNearTrigger(d);
   });
 
   // ---------- Lightweight Estimate Dialog (replaces window.prompt) ----------
@@ -748,7 +799,7 @@
   }
   window.isTauriHost = isTauriHost;
 
-  function promptHubInput({ title = '입력', label = '', placeholder = '', value = '', action = '확인' } = {}) {
+  function promptHubInput({ title = '입력', label = '', placeholder = '', value = '', action = '확인', copyOnly = false } = {}) {
     return new Promise((resolve) => {
       const dlg = document.createElement('dialog');
       dlg.className = 'pj-dialog hub-prompt-dialog';
@@ -756,7 +807,8 @@
       dlg.innerHTML = `<form method="dialog" class="hub-prompt-form">
         <h3 style="margin:0 0 8px;font-size:15px">${esc(title)}</h3>
         ${label ? `<p class="ums" style="margin:0 0 8px">${esc(label)}</p>` : ''}
-        <input type="text" data-hub-prompt-in style="width:100%;margin-bottom:12px" placeholder="${esc(placeholder)}" value="${esc(value)}" autofocus>
+        ${copyOnly ? '<textarea readonly rows="6" data-hub-prompt-in autofocus>'+esc(value)+'</textarea>' :
+          '<input type="text" data-hub-prompt-in style="width:100%;margin-bottom:12px" placeholder="'+esc(placeholder)+'" value="'+esc(value)+'" autofocus>'}
         <div class="row" style="justify-content:flex-end;gap:8px">
           <button type="submit" value="cancel" class="ghost btn-sm" formnovalidate>취소</button>
           <button type="submit" value="ok" class="primary btn-sm">${esc(action)}</button>
@@ -771,7 +823,7 @@
         dlg.remove();
         resolve(val);
       });
-      dlg.showModal();
+      showNearTrigger(dlg);
       inp?.focus();
       inp?.select?.();
     });

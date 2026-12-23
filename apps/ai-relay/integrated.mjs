@@ -35,6 +35,12 @@ export function integrated(root,busy,open=connect){
     if(v.op==='start'){
       start({...plan(v),id:randomUUID()})
     }else if(job.running){
+      if(v.op==='finish'&&job.mode==='discussion'&&!job.stop){
+        job.finish=true
+        job.status='현재 의견 교환 후 정리'
+        save()
+        return job
+      }
       if(v.op==='stop')job.stop=true
       else if(v.op==='pause')job.pause=true
       else throw Error('진행 중인 작업입니다.')
@@ -42,8 +48,8 @@ export function integrated(root,busy,open=connect){
       save()
     }else if(v.op==='follow'&&job.mode==='discussion'&&job.status==='토의 완료'){
       if(v.after!==job.steps.length)throw Error('토의가 갱신됐습니다. 최신 내용을 확인하세요.')
-      const {members,account,rounds,steps}=plan({mode:'discussion',goal:clean(v.question,500),account:v.account,members:v.members,rounds:v.rounds})
-      start({...job,members,account,rounds,steps:[...job.steps,...steps]})
+      const {members,account,adaptive,steps}=plan({mode:'discussion',goal:clean(v.question,500),account:v.account,members:v.members,adaptive:v.adaptive})
+      start({...job,members,account,adaptive,finish:false,steps:[...job.steps,...steps]})
     }else if(v.op==='resume'&&['일시정지','확인 필요'].includes(job.status)){
       const steps=structuredClone(job.steps)
       const next=steps.find(r=>!r.result)

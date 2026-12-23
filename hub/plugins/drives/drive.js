@@ -77,8 +77,8 @@ async function driveClick(e) {
   }
   const act = e.target.closest('[data-dact]')?.dataset.dact;
   try {
-    if (act === 'rm' && confirm(`${p} 을(를) 휴지통으로 옮길까요? (드라이브 웹의 🗑에서 복원)`)) { await dApi('delete', {}, { path: p }); paintDrive(); }
-    if (act === 'mv') { const to = prompt('새 이름 또는 옮길 경로 (드라이브 기준, 폴더면 그 안으로)', p); if (to && to !== p) { await dApi('move', {}, { from: p, to }); paintDrive(); } }
+    if (act === 'rm' && await confirmHubMessage(`${p} 을(를) 휴지통으로 옮길까요? (드라이브 웹의 🗑에서 복원)`)) { await dApi('delete', {}, { path: p }); paintDrive(); }
+    if (act === 'mv') { const to = await promptHubInput({title:'새 이름 또는 옮길 경로 (드라이브 기준, 폴더면 그 안으로)', value:p}); if (to && to !== p) { await dApi('move', {}, { from: p, to }); paintDrive(); } }
     if (act === 'send') sendDriveFileDialog(p);
   } catch (er) { toast(er.message, 6000); }
 }
@@ -96,8 +96,8 @@ function driveUpload(files) {
       x.open('PUT', `/api/netdrive/file?path=${encodeURIComponent(target)}${overwrite ? '&overwrite=1' : ''}`);
       x.setRequestHeader('x-token', TOKEN);
       x.upload.onprogress = (ev) => { n.textContent = `올리는 중 ${i}/${files.length} ${f.name} — ${fmtSize(ev.loaded)} / ${fmtSize(f.size)}`; };
-      x.onload = () => {
-        if (x.status === 409 && !overwrite) { if (confirm(`${f.name} 이(가) 이미 있습니다. 덮어쓸까요?`)) return put(true); return next(); }
+      x.onload = async () => {
+        if (x.status === 409 && !overwrite) { if (await confirmHubMessage(`${f.name} 이(가) 이미 있습니다. 덮어쓸까요?`)) return put(true); return next(); }
         if (x.status >= 300) toast(`${f.name}: 올리기 실패 (${x.status})`, 6000);
         next();
       };

@@ -62,9 +62,9 @@ function isLocalHostSession() {
 }
 
 // Host PC Folder Browser Modal (works on Remote, Mobile, and Local PC; also triggers native Windows Folder Dialog on Local PC)
-function openFolderPickerDialog(initialPath, onPick, context = '') {
+async function openFolderPickerDialog(initialPath, onPick, context = '') {
   if (desktopBridge) {
-    if (context && !confirm(context)) return;
+    if (context && !await confirmHubMessage(context)) return;
     return desktopBridge.pickFolder(initialPath).then((path) => {
       if (path) return onPick(path);
     }).catch((error) => {

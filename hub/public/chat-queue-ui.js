@@ -88,7 +88,7 @@ function mountChatQueue(root, chatHost) {
       const time = item.at ? new Date(item.at).toLocaleTimeString() : '';
       return `<li data-queue-id="${esc(item.id)}" data-state="${esc(item.state)}">
         <div class="chat-queue-row">
-          <span class="ums">${esc(chatQueueLabels[item.state] || item.state)}${time ? ` · ${esc(time)}` : ''}</span>
+          <span class="ums">${esc(item.afterTurn && item.state==='queued' ? '작업 완료 후 실행' : chatQueueLabels[item.state] || item.state)}${time ? ` · ${esc(time)}` : ''}</span>
           ${item.state !== 'submitting' ? '<button type="button" class="ghost btn-sm" data-queue-action="skip">제거</button>' : ''}
         </div>
         <div class="chat-queue-text">${esc(item.text)}</div>
@@ -135,7 +135,7 @@ function mountChatQueue(root, chatHost) {
         for (const hint of queued) {
           const item = response.items.find(x => x.id === hint.queueId);
           if (item) {
-            hint.queueLabel = chatQueueLabels[item.state];
+            hint.queueLabel = item.state==='queued' ? (item.afterTurn ? '작업 완료 후 실행' : '허브 접수 · CLI 전달 대기') : chatQueueLabels[item.state];
           } else if (response.receipt?.id === hint.queueId && response.receipt.state === 'confirmed') {
             delete hint.queueId;
             delete hint.queueLabel;
@@ -177,21 +177,21 @@ function mountChatQueue(root, chatHost) {
     }
   }
   toggle.onclick = () => expand(panel.hidden);
-  list.onclick = event => {
+  list.onclick = async event => {
     const button = event.target.closest('[data-queue-action]');
     if (!button || changing) return;
     const row = button.closest('[data-queue-id]');
     const action = button.dataset.queueAction;
     if (action === 'inspect') return select({ kind: 'term', id: String(termId) }, IS_MOBILE ? 'screen' : 'split');
     if (action === 'retry' && row.dataset.state === 'uncertain'
-      && !confirm('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+      && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
     if (action === 'skip') {
       const prompt = row === list.firstElementChild && list.children.length > 1
         ? '이 메시지를 대기열에서 제외하고 다음 메시지로 진행할까요?'
         : '이 메시지를 대기열에서 제외할까요?';
-      if (!confirm(prompt)) return;
+      if (!await confirmHubMessage(prompt)) return;
     }
-    void load(action, row);
+    if (!changing && list.contains(row)) void load(action, row);
   };
   root.openQueue = () => { expand(true); toggle.focus({ preventScroll: true }); };
   return term => {

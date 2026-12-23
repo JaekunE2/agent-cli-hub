@@ -56,7 +56,7 @@ async function showTranscript(name) {
   openDrawer({ title: name, bodyHTML: `<pre style="white-space:pre-wrap;line-height:1.5">${esc(text)}</pre>`, width: 620 });
 }
 async function rerunDay() {
-  if (!confirm(`${CD.date} 통화를 다시 처리할까요? (녹취·요약)`)) return;
+  if (!await confirmHubMessage(`${CD.date} 통화를 다시 처리할까요? (녹취·요약)`)) return;
   const r = await api(`/api/calls/run?date=${encodeURIComponent(CD.date)}`, { method: 'POST', body: {} }).catch((e) => ({ error: e.message }));
   toast(r.error || `${CD.date} 처리를 시작했습니다`, 5000);
   setTimeout(() => { if (state.sel.kind === 'calls') viewCalls(); }, 1500);

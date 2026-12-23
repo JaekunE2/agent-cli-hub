@@ -176,8 +176,8 @@ const unifiedVault = createUnifiedVault({
 // ---------- console helper (python, JSON lines) ----------
 let helper, helperBuf = '', rid = 0, helperFails = 0, helperMissing = null;
 const pending = new Map();
-function startHelper() {
-  helper = spawn(PY, [path.join(__dirname, 'consolehelper.py')], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } });
+function startHelper(python = PY) {
+  helper = spawn(python, [path.join(__dirname, 'consolehelper.py')], { windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } });
   helper.stdout.setEncoding('utf8');
   helper.stdout.on('data', (d) => {
     helperBuf += d;
@@ -189,13 +189,28 @@ function startHelper() {
   });
   helper.stderr.on('data', (d) => console.error('[helper]', String(d).trim()));
   const started = Date.now();
-  helper.on('error', (e) => { if (e.code === 'ENOENT') helperMissing = `Python(${PY})을 찾을 수 없어 기존 콘솔 창 보기/입력이 꺼져 있습니다. config.json의 "python"에 경로를 지정하세요.`; });
+  helper.on('error', (e) => {
+    if (e.code !== 'ENOENT') return;
+    for (const cb of pending.values()) cb({ok:false, error:'helper unavailable'});
+    pending.clear();
+    if (python === 'python' && !process.env.CCD_PYTHON && !CONFIG.python &&
+        process.platform === 'win32' && process.env.LOCALAPPDATA) {
+      const dir = path.join(process.env.LOCALAPPDATA, 'Programs', 'Python');
+      let versions = [];
+      try { versions = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+      const fallback = versions.filter(v => v.isDirectory() && /^Python3[0-9]+$/.test(v.name))
+        .sort((a,b) => Number(b.name.slice(6)) - Number(a.name.slice(6)))
+        .map(v => path.join(dir, v.name, 'python.exe')).find(p => fs.existsSync(p));
+      if (fallback) return startHelper(fallback);
+    }
+    helperMissing = 'Python을 찾을 수 없습니다. config.json의 python 경로를 확인하세요.';
+  });
   helper.on('exit', () => {
     for (const cb of pending.values()) cb({ ok: false, error: helperMissing || 'helper exited' });
     pending.clear();
     helperFails = Date.now() - started < 5000 ? helperFails + 1 : 0;
     if (helperMissing || helperFails > 5) { helperMissing = helperMissing || 'console helper keeps crashing; console-window features disabled'; console.error('[helper]', helperMissing); return; }
-    setTimeout(startHelper, 1000);
+    setTimeout(startHelper, 1000, python);
   });
 }
 startHelper();
@@ -829,6 +844,8 @@ const STATIC = {
   '/chat-progress.css': 'public/chat-progress.css',
   '/sakuga-select.css': 'public/sakuga-select.css',
   '/chat-progress-view.js': 'public/chat-progress-view.js', '/chat-progress-ui.js': 'public/chat-progress-ui.js',
+  '/project-impact.js': 'public/project-impact.js',
+  '/project-context.js': 'public/project-context.js', '/chat-navigation.js': 'public/chat-navigation.js',
   '/smart-evidence.js': 'public/smart-evidence.js', '/smart-actions.js': 'public/smart-actions.js',
   '/smart-diagnose.js': 'public/smart-diagnose.js', '/smart-tools.js': 'public/smart-tools.js',
   '/git-commit-files.js': 'public/git-commit-files.js',
@@ -1578,11 +1595,13 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('pong', () => { ws.isAlive = true; });
     ws.readOnlyTermViewer = url.searchParams.get('preview') === '1' || (isRelayReq(req) && relayRole(req) === 'readonly');
     ws.hiddenTermViewer = url.searchParams.get('hidden') === '1';
+    const relayHeartbeat = isRelayReq(req) && !ws.readOnlyTermViewer;
+    let viewerExpiry;
     ws.on('error', () => t.clients.delete(ws));
-    ws.on('close', () => t.clients.delete(ws));
+    ws.on('close', () => { clearTimeout(viewerExpiry); t.clients.delete(ws); });
     t.clients.add(ws);
     if (!ws.hiddenTermViewer && !ws.readOnlyTermViewer) useTermScreen(t);
-    ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
+    ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows, ...(relayHeartbeat && { relayHeartbeat }) }));
     const initLimit = ws.readOnlyTermViewer ? 24576 : 400000;
     let initBuf = t.buf || '';
     if (initBuf.length > initLimit) {
@@ -1599,6 +1618,12 @@ server.on('upgrade', (req, sock, head) => {
       if (msg.type === 'viewer' && typeof msg.visible === 'boolean') {
         ws.hiddenTermViewer = !msg.visible;
         if (msg.visible) useTermScreen(t);
+        // A tunnel-level pong only proves the local relay proxy is alive.
+        if (relayHeartbeat && msg.probe) {
+          ws.send(JSON.stringify({ type: 'viewer-ack' }));
+          if (viewerExpiry) viewerExpiry.refresh();
+          else viewerExpiry = setTimeout(() => { ws.hiddenTermViewer = true; }, 30000).unref();
+        }
       }
       if (ws.hiddenTermViewer) return;
       if (msg.type === 'input' && typeof msg.data === 'string' && msg.data) {

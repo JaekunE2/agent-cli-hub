@@ -35,14 +35,21 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       await page.uncheck('[data-row]:checked >> nth=0');
       assert.equal(await page.locator('[data-row]:checked').count(),1);
       assert.ok(await page.locator('.drw-body').evaluate(el=>el.scrollWidth<=el.clientWidth));
-      page.once('dialog',d=>d.dismiss());
       await page.click('[data-run]');
+      await page.click('.hub-confirm [value=cancel]');
       assert.equal(calls.length,0);
       await page.check('[data-all]');
-      page.once('dialog',d=>d.accept());
       await page.click('[data-run]');
+      await page.click('.hub-confirm [value=ok]');
       await page.waitForSelector('[data-run]',{state:'detached'});
       assert.deepEqual(calls.map(x=>x.action||x.cleanup).sort(),['archive','archive','archive','dormant']);
+      await page.evaluate(()=>{
+        state.services = {helper:{ok:false}};
+        openTerminalCleanup();
+      });
+      assert.ok(await page.locator('[data-clean-dormant]').isDisabled());
+      await page.getByText(/프로세스 목록을 확인할 수 없어/).waitFor();
+      assert.ok(await page.locator('[data-clean-confirm]').isDisabled());
     }
   } finally { await browser.close(); await app.close(); }
 })()

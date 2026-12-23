@@ -92,7 +92,7 @@ function mountSubagents(bar, params) {
     if (focused) ([...list.querySelectorAll('button')].find(b => b.dataset.tsItem === focused) || list).focus();
   }
   async function refresh(afterHook = false) {
-    if (request.signal.aborted) return;
+    if (document.hidden || request.signal.aborted) return;
     if (pending) {
       refreshQueued ||= afterHook;
       return;
@@ -148,10 +148,11 @@ function mountSubagents(bar, params) {
   const socketUrl = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/hooks`);
   let ws, reconnectTimer;
   function refreshFromHook() {
-    if (request.signal.aborted) return;
+    if (document.hidden || request.signal.aborted) return;
     void refresh(true);
     if (viewer?.open) viewer.dispatchEvent(new Event('hook-event'));
   }
+  document.addEventListener('visibilitychange', refreshFromHook, {signal:request.signal});
   function connect(reconnecting = false) {
     ws = new WebSocket(socketUrl);
     ws.onopen = () => { if (reconnecting) refreshFromHook(); };

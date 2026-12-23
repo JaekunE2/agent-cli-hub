@@ -68,6 +68,28 @@ function fixture() {
   };
 }
 
+
+test('완료 후 실행은 재시작 뒤에도 실행·입력 대기를 보존하고 한 번만 전달한다', async () => {
+  const f=fixture(), t=f.term;
+  const info={status:'busy',turnActive:true};
+  f.hub.termInfo=()=>info;
+  f.ready();
+  const sent=await f.send(t,'later',{defer:false,afterTurn:true});
+  assert.equal(sent.queued,true);
+  f.restart();
+  assert.equal((await f.list(t)).items[0].afterTurn,true);
+  await f.tick();
+  info.status='idle';
+  await f.tick();
+  info.turnActive=false;
+  info.needsInput=true;
+  await f.tick();
+  assert.deepEqual(t.writes,[]);
+  info.needsInput=false;
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(t.writes,['\x1b[200~later\x1b[201~',PTY_KEYS.enter]);
+});
 test('협업은 접수된 기본 메시지만 검토하고 대기·실패 요청은 건너뛴다',async t=>{
   const f=fixture(),calls=[]
   f.hub.aiDelegation={getConfig:()=>({mode:'auto',allowedAgents:['agy']})}
@@ -519,6 +541,55 @@ test('a restored PTY mirror is repaired before queued chat treats old output as 
   assert.equal(repairs, 1);
   assert.deepEqual(f.term.writes, ['\x1b[200~Resume sending\x1b[201~', '\r']);
   assert.equal((await f.list(f.term)).receipt.id, pending.queueId);
+});
+
+const completedTurn = ['› Earlier request', '', '', '▸ Worked for 26s • 11:41 AM',
+  '', '• Previous answer', '  more details', '', '', '', '  ? for shortcuts'].map(line => line.padEnd(200)).join('\n');
+
+test('send now restores the missing Codex prompt without submitting a stale answer or clearing a draft', async () => {
+  const f = fixture();
+  const { composerText } = require('../prompt-submission');
+  for (const y of [undefined, 7, 8, 9, 10]) assert.equal(composerText(completedTurn, y), null);
+  const item = await f.send(f.term, 'Resume');
+  f.term.screen = '› Real draft';
+  const send = state => f.resolve(f.term, item.queueId, 'send-now', state);
+  assert.match((await send('queued')).items[0].error, /다른 내용/);
+  f.term.screen = completedTurn;
+  Object.assign(f.term, { cols: 200, rows: 32 });
+  const sizes = [];
+  f.hub.resizeTerm = (term, cols, rows) => {
+    sizes.push(rows);
+    Object.assign(term, { cols, rows });
+  };
+  assert.match((await f.list(f.term)).items[0].error, /이전 답변/);
+  const blocked = await send('not-sent');
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.error, /새 CLI 입력창/);
+  assert.equal((await f.list(f.term)).items[0].id, item.queueId);
+  assert.deepEqual(sizes, [31, 32]);
+  assert.deepEqual(f.term.writes, []);
+
+  const fresh = completedTurn.replace('  ? for shortcuts', '› Real draft\n  continued\n\n  ? for shortcuts');
+  f.term.screen = fresh;
+  assert.match((await send('not-sent')).items[0].error, /다른 내용/);
+  assert.deepEqual(f.term.writes, []);
+  assert.equal(f.term.screen, fresh);
+
+  f.term.screen = completedTurn;
+  f.term._inputRedrawAt -= 11000;
+  f.hub.waitFor = async check => await check() || await check();
+  const resize = f.hub.resizeTerm;
+  f.hub.resizeTerm = (term, cols, rows) => {
+    resize(term, cols, rows);
+    if (rows === 32) f.clear(term);
+  };
+  f.ready();
+  const result = await send('not-sent');
+  assert.deepEqual(sizes, [31, 32, 31, 32]);
+  assert.deepEqual(f.term.writes, ['\x1b[200~Resume\x1b[201~', '\r']);
+  assert.equal(result.receipt.id, item.queueId);
+  assert.equal(result.receipt.state, 'confirmed');
+  assert.equal(result.items.length, 0);
 });
 
 test('send now submits the selected queued item while busy and leaves the other items in order', async () => {

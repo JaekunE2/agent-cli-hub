@@ -36,6 +36,11 @@
 .slash-option:hover, .slash-option[aria-selected=true] { background: var(--panel2); }
 .slash-option[aria-selected=true] { outline: 1px solid var(--accent); outline-offset: -1px; }
 .slash-option strong, .slash-option span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slash-option strong { flex-shrink: .3; font-family: var(--mono); }
+.slash-option strong { flex-shrink: .15; font-family: var(--mono); }
 .slash-option span, .slash-option small { color: var(--muted); }
-.slash-option small { margin-left: auto; }
+.slash-option small { margin-inline-start: auto; flex-shrink:0; }
+.slash-option:is(:hover,[aria-selected=true]) :is(span,small) { color:inherit; }
+@media (max-width:480px) {
+  .slash-option span { white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+  .slash-menu .slash-option { min-height:40px; }
+}

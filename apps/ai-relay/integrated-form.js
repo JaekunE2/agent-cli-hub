@@ -8,17 +8,43 @@ export function choices(value){
   return select
 }
 export let syncFollow=()=>{}
-function depth(text){
-  const q=text.trim().replace(/\s+/g,' ')
-  if(!q||/간단|짧게|한 줄|한줄|요약만|빠르게|brief|quick/i.test(q))return [1,'간단한 의견']
-  if(/최종\s*검증|끝까지\s*검토|철저히\s*검증|심층\s*검증|최대한\s*깊게|검증까지/.test(q))return [6,'최종 검증']
-  if(/실행\s*계획|도입\s*계획|구현\s*계획|로드맵|실행\s*순서|단계별\s*계획/.test(q))return [5,'실행 계획']
-  if(/위험\s*(검토|분석|평가)|리스크\s*(검토|분석|평가)|실패\s*(조건|시나리오)|위험\s*요소/.test(q))return [4,'위험 검토']
-  if(/심층|깊이|깊게|정밀|종합 분석|전체 기능|우선순위|트레이드오프|아키텍처|장단점|리스크|위험|deep dive|trade-?offs?/i.test(q))
-    return [3,'대안 비교']
-  if(/분석|비교|검토|반론|개선|원인|전략|해결|설계|대안|문제|review|compare|analy[sz]e/i.test(q)||q.length>=40)
-    return [2,'반론 검토']
-  return [1,'의견 교환']
+async function setupAccess(update){
+  if(typeof parent.api!=='function')return
+  const access=$('flowAccess'),save=$('flowApply'),mode=$('flowMode'),status=$('flowSaved')
+  const agents=['codex','claude','agy']
+  const boxes=agents.map(key=>{
+    const label=document.createElement('label'),input=document.createElement('input')
+    input.type='checkbox'
+    input.value=key
+    label.append(input,names[key])
+    $('flowAllowed').append(label)
+    return input
+  })
+  const url='/api/delegation/config'
+  function display(config){
+    const cfg=config.relay||config
+    mode.value=cfg.mode
+    for(const box of boxes)box.checked=cfg.allowedAgents.includes(box.value)
+    update(cfg)
+  }
+  access.hidden=false
+  save.disabled=true
+  try{
+    display((await parent.api(url,{requireOk:true})).config)
+    save.disabled=false
+  }catch{status.textContent='참여 설정을 불러오지 못했습니다. 다시 열어 주세요.';return}
+  access.onchange=()=>{status.textContent='저장 전'}
+  save.onclick=async()=>{
+    save.disabled=true
+    const relay={mode:mode.value,allowedAgents:boxes.filter(b=>b.checked).map(b=>b.value)}
+    try{
+      const {config}=await parent.api(url,{method:'POST',body:{relay},requireOk:true})
+      if(!config.relay)throw Error('Hub 서버 업데이트 후 다시 저장하세요.')
+      display(config)
+      status.textContent='저장했습니다.'
+    }catch(e){status.textContent=e.message}
+    finally{save.disabled=false}
+  }
 }
 export function setup(start,preview){
   const f=$('flowForm'),e=f.elements
@@ -61,7 +87,7 @@ export function setup(start,preview){
     if(!el)return
     const index=selected.indexOf(name)
     const role=talk?(index<0?'참여 후보':index===0?'첫 의견 · 최종 정리':(index+1)+'번째 의견'):titles[slot]
-    const source=cli(name)?'Hub · 자동 호출 설정 적용':({
+    const source=cli(name)?'AI Relay 참여 설정 적용':({
       Dots:'기본 대화',Muse:'선택한 계정의 대화',Pickle:'작업함 · 답변 대기',
       bird:'웹 작업함 · 전송 승인 필요',grok:'MCP 작업함',duet:'전용 Chrome 대화'
     })[name]
@@ -109,12 +135,10 @@ export function setup(start,preview){
   }
   function quick(){
     const cfg=policy?.config
-    const limit=cfg?Math.min(cfg.maxCallsPerSession,cfg.maxCallsPerDay-policy.dailyCount):3
     const allowed=people.map(b=>b.value).filter(k=>cli(k)&&(!cfg||cfg.mode!=='off'&&cfg.allowedAgents.includes(k)))
     const web=['Dots','Muse']
-    const available=[...allowed.slice(0,Math.max(0,limit-1)),...web]
+    const available=[...allowed,...web]
     const trio=available.slice(0,3)
-    if(trio.every(cli)&&limit<4)trio[2]='Dots'
     const teams=[available.slice(0,2),web,trio]
     $('flowQuick').replaceChildren()
     const shown=new Set()
@@ -147,7 +171,6 @@ export function setup(start,preview){
   }
   e.goal.oninput=()=>{
     $('flowExample').hidden=!talk||!!e.goal.value.trim()
-    if(talk&&e.rounds.value==='auto')notice()
   }
   $('flowExample').onclick=()=>{
     if(!e.goal.value.trim())e.goal.value='AI 비서의 전체 기능을 사용자 관점에서 토의해 줘. 불필요한 설정과 빠진 기능을 찾고, 개선 우선순위 3가지와 다른 의견을 정리해 줘.'
@@ -156,29 +179,13 @@ export function setup(start,preview){
   }
   $('flowTalk').onclick=()=>mode(true)
   $('flowWrite').onclick=()=>mode(false)
-  function discussion(text){
-    const auto=e.rounds.value==='auto'
-    const [suggested,reason]=depth(text)
-    let rounds=auto?suggested:Number(e.rounds.value)
-    const cfg=policy?.config
-    const perRound=selected.filter(cli).length
-    const summary=Number(cli(selected[0]))
-    const limit=cfg?Math.min(cfg.maxCallsPerSession,cfg.maxCallsPerDay-policy.dailyCount):Infinity
-    while(auto&&rounds>1&&perRound*rounds+summary>limit)rounds--
-    const calls=perRound*rounds+summary
-    const prefix=auto?'자동 '+rounds+'회 · '+(rounds<suggested?'호출 한도 반영':reason)+' · ':''
-    const estimate=selected.length<2?'체크한 AI만 참여합니다.':
-      prefix+selected.length+'명 × '+rounds+'회 + 첫 AI 정리 1회 · 총 '+(selected.length*rounds+1)+'회 호출'
-    return {rounds,estimate,blocked:calls>limit}
-  }
   syncFollow=()=>{
     const button=$('flowFollow')
     if(!button)return
-    const {estimate,blocked}=discussion($('flowQuestion').value)
-    button.disabled=talk&&(selected.length<2||blocked)
+    button.disabled=talk&&selected.length<2
     button.textContent=talk?'이어서 토의':'참여 AI 선택'
     $('flowRecipients').textContent=!talk?'기능 토의에서 참여 AI를 선택하세요.':
-      $('flowSelected').textContent+' · '+estimate+(blocked?' · 호출 한도 초과':' · 기존 주제와 직전 정리도 전달합니다.')
+      $('flowSelected').textContent+' · 기존 주제와 직전 정리도 전달합니다.'
   }
   function notice(event){
     const cfg=policy?.config
@@ -203,7 +210,6 @@ export function setup(start,preview){
       if(name)profile(name)
       else $('flowProfile').hidden=true
     }
-    const {rounds,estimate}=discussion(e.goal.value)
     for(const box of people){
       const locked=!!denied(box.value)
       box.parentElement.hidden=hidden(box.value)
@@ -211,10 +217,10 @@ export function setup(start,preview){
       box.nextElementSibling.textContent=locked?'미허용':order>=0?String(order+1).padStart(2,'0')+' · '+(order===0?'정리':'참여'):''
       box.parentElement.toggleAttribute('data-denied',locked)
       box.disabled=locked||(!box.checked&&selected.length>=4)
-      box.parentElement.title=locked?'Hub 자동 호출 설정에서 허용하세요.':''
+      box.parentElement.title=locked?'AI Relay 참여 설정에서 허용하세요.':''
     }
     if(talk){
-      $('flowEstimate').textContent=estimate
+      $('flowEstimate').textContent=e.adaptive.checked?'새 쟁점이 없거나 반복되면 정리합니다. 답변이 이어지는 동안 사용량이 늘어날 수 있습니다.':'각자 의견을 낸 뒤 정리합니다. 필요할 때 계속 토의할 수 있습니다.'
       $('flowSelected').textContent='참여 AI '+list.length+'/4 · '+(list.map(k=>names[k]).join(' → ')||'2~4명 선택')
       for(const button of $('flowQuick').children)button.setAttribute('aria-pressed',String(button.dataset.people===list.join()))
     }
@@ -222,32 +228,27 @@ export function setup(start,preview){
     const [research,writer,review,final]=list
     const conflict=talk?(list.length<2?'참여할 AI를 2명 이상 선택하세요.':''):writer===review||writer===final?'작성과 검수는 서로 다른 AI를 선택하세요.':
       e.parallel.checked&&research===review?'병렬 분석과 조사는 서로 다른 AI를 선택하세요.':''
-    preview(list,!talk&&e.parallel.checked,talk,rounds)
+    preview(list,!talk&&e.parallel.checked,talk)
     $('forgetTeam').hidden=!saved.has(e.preset.value)
-    const calls=(talk?[...Array(rounds).fill(list).flat(),list[0]]:[research,writer,review,writer,final,...(e.parallel.checked?[review]:[])]).filter(cli)
-    const max=calls.length+[writer,final].filter(cli).length
-    const blocked=cfg&&(cfg.mode==='off'||calls.some(k=>!cfg.allowedAgents.includes(k))||
-      calls.length>cfg.maxCallsPerSession||calls.length+policy.dailyCount>cfg.maxCallsPerDay)
+    const calls=list.filter(cli)
+    const blocked=calls.some(denied)
     f.querySelector('.primary').disabled=!!conflict||!!(calls.length&&blocked)
     syncFollow()
     $('flowNotice').textContent=[
       conflict,
       list.some(k=>['bird','duet','grok'].includes(k))?'시작 전에 담당 비서 탭에서 연결하세요. 현재 열린 대화로 작업 내용과 이전 결과를 보냅니다.':'',
-      talk?(calls.length?'Hub AI 호출 '+calls.length+'회.':''):calls.length?'Hub AI 호출 '+calls.length+'회 · 재검수 시 최대 '+max+'회.':'',
-      !talk&&calls.length&&cfg?'세션 한도 '+cfg.maxCallsPerSession+'회 · 오늘 '+policy.dailyCount+'/'+cfg.maxCallsPerDay+'회 사용.':'',
-      calls.length&&blocked?'현재 허용 목록이나 한도를 확인하세요.':'',
+      calls.length&&blocked?'AI Relay 참여 설정에서 사용할 AI를 확인하세요.':'',
       calls.length&&cfg?.mode==='confirm'?'Hub에서 각 호출을 승인하세요.':'',
       list.includes('Dots')?'기본 Dots 대화를 사용합니다.':'',
       list.includes('Muse')?'선택한 Muse 대화를 사용합니다.':'',
       list.includes('Pickle')?'피클은 작업함에서 완료를 기다립니다.':''
     ].filter(Boolean).join(' ')
   }
-  if(typeof parent.api==='function')parent.api('/api/delegation/state').then(r=>{
-    if(!r.config?.allowedAgents)return
-    policy=r
+  setupAccess(cfg=>{
+    policy={config:cfg}
     quick()
     notice()
-  }).catch(()=>{})
+  })
   f.onchange=notice
   $('assistantOptions')?.addEventListener('click',notice)
   for(const field of fields)field.onchange=()=>{
@@ -302,14 +303,13 @@ export function setup(start,preview){
     const goal=[e.goal.value.trim(),e.target.value&&'대상: '+e.target.value,e.due.value&&'마감: '+e.due.value].filter(Boolean).join('\n')
     if(f.querySelector('.primary').disabled)return
     if(talk){
-      return start({op:'start',mode:'discussion',members:selected,rounds:discussion(e.goal.value).rounds,goal:e.goal.value.trim(),account:Number(e.muse.value)})
+      return start({op:'start',mode:'discussion',members:selected,adaptive:e.adaptive.checked,goal:e.goal.value.trim(),account:Number(e.muse.value)})
     }
     start({op:'start',goal,team:e.preset.value,roles:Object.fromEntries(keys.map((k,i)=>[k,fields[i].value])),
       parallel:e.parallel.checked,account:Number(e.muse.value)})
   }
-  return question=>{
+  return ()=>{
     if(!talk){mode(true);$('flowMembers').scrollIntoView({block:'center'});return}
-    const {rounds,blocked}=discussion(question)
-    if(selected.length>=2&&!blocked)return {members:selected,rounds,account:Number(e.muse.value)}
+    if(selected.length>=2)return {members:selected,adaptive:e.adaptive.checked,account:Number(e.muse.value)}
   }
 }

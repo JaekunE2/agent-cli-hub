@@ -222,6 +222,8 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
           ['changes','worktrees'].includes(view) ? {} : gitCheckpoints.listCheckpoints(git.root, { resolved:true }).catch(() => ({ checkpoints: [] })),
           summary || changesOnly ? {} : gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
           !summary && id && hub.terms?.has(id) ? require('./git-workspace').peers(hub,git.root,gitCheckpoints,hub.terms.get(id)) : 0,
+          !summary && view==='changes' && git.root ? require('./git-line-stats').changes(git, async (root,args) =>
+            (await run('git',args,{cwd:root,timeout:3000,env:{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}})).stdout) : null,
         ]);
         if (summary) {
           send(res,200,{ok:true,root:git.root,staged:git.staged,unstaged:git.unstaged,untracked:git.untracked,checkpoints:ck.checkpoints || []});

@@ -22,7 +22,7 @@ function memoryLocation(view,cwd,refresh){
     if(!current)return;
     const transfer=!!(current.root&&parent!==null&&$('[data-transfer]',host).checked);
     const target=reset?current.base:parent;
-    if(!confirm((target?(transfer?'기록을 복사하고 검증 후 전환할까요?':'기록을 복사하지 않고 전환할까요?'):'저장소 연결을 해제할까요?')+'\n'+(target||current.root)))return;
+    if(!await confirmHubMessage((target?(transfer?'기록을 복사하고 검증 후 전환할까요?':'기록을 복사하지 않고 전환할까요?'):'저장소 연결을 해제할까요?')+'\n'+(target||current.root)))return;
     msg.textContent='처리 중…';
     try{
       const result=await request({action:'relocate',expected:current.root,parent,reset,transfer});

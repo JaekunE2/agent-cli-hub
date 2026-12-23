@@ -5,12 +5,15 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { readGpuServerStore, mergeGpuServers, isLocalGpuHub } = require('../../gpu-server-store');
 
-function sshProcess(server, { dir, base }) {
-  if (server.authMode !== 'password') {
-    const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4',
-      ...(server.port ? ['-p', String(server.port)] : []), ...(server.key ? ['-i', server.key] : []), server.ssh];
-    return (command, stdio, timeout) => spawn('ssh', [...args, command], { stdio, timeout, windowsHide: true });
-  }
+function keySshProcess(server) {
+  if (server.authMode === 'password') throw new Error('Password SSH needs a Hub connection.');
+  const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4',
+    ...(server.port ? ['-p', String(server.port)] : []), ...(server.key ? ['-i', server.key] : []), server.ssh];
+  return (command, stdio, timeout) => spawn('ssh', [...args, command], { stdio, timeout, windowsHide: true });
+}
+
+async function sshProcess(server, { dir, base }) {
+  if (server.authMode !== 'password') return keySshProcess(server);
   if (!isLocalGpuHub(base)) throw new Error('Run password-based GPU jobs on the Hub PC.');
   let config = {};
   try { config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')); } catch {}
@@ -23,8 +26,8 @@ function sshProcess(server, { dir, base }) {
   const host = server.ssh.slice(at + 1);
   const port = Number(server.port || 22);
   const pins = path.join(dir, 'data', 'gpu-ssh-hosts');
+  const py = await require('../../ssh-python')(config);
   return (command, stdio, timeout) => {
-    const py = process.env.CCD_PYTHON || config.python || 'python';
     const child = spawn(py, [path.join(__dirname, 'password-ssh.py')], {
       timeout, windowsHide: true, stdio: ['pipe', ...stdio.slice(1)],
     });
@@ -36,4 +39,4 @@ function sshProcess(server, { dir, base }) {
   };
 }
 
-module.exports = { sshProcess };
+module.exports = { sshProcess, keySshProcess };
