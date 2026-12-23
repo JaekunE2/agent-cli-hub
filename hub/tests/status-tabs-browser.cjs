@@ -41,8 +41,11 @@ const { chromium } = require('playwright');
       assert.equal(await row.getAttribute('data-key'), 'term:3');
       assert.match(await row.innerText(), /미확인 완료/);
       await row.locator('.srow-open').tap();
-      assert.equal(await done.locator('.status-alert').count(), 0);
+      assert.equal(await p.evaluate(() => state.unreadTerms.has('3')), false);
+      // The mobile drawer defers painting hidden rows until it reopens.
       if (width === 320) await p.tap('#btnMenu');
+      await done.waitFor({state:'visible'});
+      assert.equal(await done.locator('.status-alert').count(), 0);
       await p.evaluate(() => { state.unreadTerms.add('1'); renderSide(); });
       await menu.tap();
       await p.getByRole('menuitem', { name: /모두 읽음 처리/ }).tap();

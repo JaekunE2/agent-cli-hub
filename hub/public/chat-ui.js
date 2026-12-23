@@ -1145,9 +1145,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         anchor: !follow && ChatFeed.anchor(container, msgsHost), limit: msgLimit, renderedThrough } : null);
     }
   };
-  const snapToBottom = (resized = false) => {
+  const mobileFeed = matchMedia('(max-width: 760px)');
+  const snapToBottom = (resized = false, showControls = false) => {
+    // Do not follow each partial answer. Keep explicit navigation and the final reply.
+    if (!showControls && mobileFeed.matches && container.hasAttribute('data-streaming')) return;
     if (!container.isConnected || jump || !stickyBottom || ChatFeed.locked(box) || (editing() && resized !== true)) return;
-    container.scrollTop = container.scrollHeight;
+    if (!ChatFeed.atEnd(container)) container.scrollTop = container.scrollHeight;
     lastScrollTop = container.scrollTop;
   };
   let panelVisible = true;
@@ -1324,6 +1327,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
     // Removing the live output can otherwise clamp scrollTop even with auto-follow off.
     if (ChatFeed.defer(liveHost, () => tick(true))) return activeWorking;
+    const alreadyStreaming = container.hasAttribute('data-streaming');
+    const hold = activeWorking && !interactive && !hint && mobileFeed.matches;
+    container.toggleAttribute('data-streaming', hold);
     if (!editing() && stickyBottom) box.style.minHeight = '';
     else if (!box.style.minHeight && container.scrollTop > 0) {
       box.style.minHeight = Math.ceil(container.scrollTop + container.clientHeight) + 'px';
@@ -1331,7 +1337,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const sendRow = container.closest('.chat-shell')?.querySelector('.chat-reply-bar:has(.chat-send-btn) .chat-conn-bar');
     if (!activeWorking || interactive || !(lt || conPid)) sendRow?.querySelector('[data-live-stop]')?.remove();
     if (!activeWorking && !hint) {
-      if (liveHost.innerHTML) liveHost.replaceChildren();
+      if (liveHost.firstChild) {
+        liveHost.replaceChildren();
+        snapToBottom();
+      }
       lastLiveMode = '';
       lastPreviewText = '';
       lastLiveAction = '';
@@ -1392,7 +1401,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const preEl = $('.chat-live-pre', liveHost);
         if (preEl && preEl.textContent !== preview) {
           updateScreen(preEl);
-          if (wasNearBottom) snapToBottom();
+          // The preview scrolls independently. Its height is observed separately.
         }
       }
       return activeWorking;
@@ -1566,7 +1575,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
       };
     }
-    if (wasNearBottom) snapToBottom();
+    if (wasNearBottom) snapToBottom(false, !alreadyStreaming);
     const pre = $('.chat-live-pre', liveHost);
     if (pre) {
       if (readingTop != null) pre.textContent = oldScreen.textContent;
@@ -2493,7 +2502,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             newReplies = [];
           }
         }
-        else if (v.scrollTop < lastScrollTop) stickyBottom = false;
+        else if (v.scrollTop < lastScrollTop || (v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
         lastScrollTop = v.scrollTop;
         floatWrap.hidden = !(dist > 2 || hasMore || deferredRender);
         window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore, actionText: lastLiveAction });

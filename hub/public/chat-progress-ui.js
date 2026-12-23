@@ -130,7 +130,7 @@ window.ChatProgress = (() => {
       const stick=scroll && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);
       view?.paint(data,offline);
       hint?.(data,offline);
-      if (stick) scroll.scrollTop=scroll.scrollHeight;
+      if (stick && !scroll.hasAttribute('data-streaming') && !ChatFeed.atEnd(scroll)) scroll.scrollTop=scroll.scrollHeight;
     };
     let refreshTimer, missed=false;
     function scheduleRefresh(event) {

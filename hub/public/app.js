@@ -4407,6 +4407,7 @@ playHubSplash(false);
       }
       if (addedMsgs.length === 0 || addedMsgs.length > 4) return;
       addedMsgs.forEach((el) => {
+        if (el.matches('.msg.assistant') && el.closest('.chat-scroll[data-streaming]')) return;
         el.classList.add('hub-msg-enter');
         setTimeout(() => el.classList.remove('hub-msg-enter'), 440);
       });
