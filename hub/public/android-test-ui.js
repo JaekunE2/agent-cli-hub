@@ -326,6 +326,73 @@ function hudVoiceInput(w,request){
   };
 }
 
+function bindHudDownload(link){
+  const base=hubWebAppBase('hud-studio')+'/';
+  const filename='signal-hud-android.apk';
+  link.href=base+filename;
+  link.download=filename;
+  if(!hubRelayPrefix)return;
+  link.setAttribute('aria-live','polite');
+  const label=link.textContent;
+  let busy=false,ready='';
+  link.onclick=async event=>{
+    if(ready&&link.href===ready)return;
+    if(!link.pathname.endsWith('/'+filename))return;
+    event.preventDefault();
+    if(busy)return;
+    busy=true;
+    link.textContent='설치 파일 확인 중…';
+    const ctrl=new AbortController();
+    async function get(path,size){
+      for(let i=0;i<3;i++){
+        if(ctrl.signal.aborted)throw Error();
+        try{
+          const r=await fetch(base+'apk/'+path,{redirect:'error',cache:'no-store',
+            signal:AbortSignal.any([ctrl.signal,AbortSignal.timeout(18000)])});
+          if(!r.ok)throw Error();
+          if(!size)return await r.json();
+          const data=await r.arrayBuffer();
+          if(data.byteLength!==size)throw Error();
+          return data;
+        }catch(e){
+          if(i===2||ctrl.signal.aborted)throw e;
+          await new Promise(resolve=>setTimeout(resolve,400*(i+1)));
+        }
+      }
+    }
+    try{
+      const {size,chunk,sha256}=await get('manifest.json');
+      if(!Number.isSafeInteger(size)||size<1||size>128*1024*1024||chunk!==524288||!/^[a-f0-9]{64}$/.test(sha256))throw Error();
+      const bytes=new Uint8Array(size);
+      let next=0,done=0;
+      async function worker(){
+        while(next*chunk<size){
+          const part=next++,offset=part*chunk;
+          const buf=await get(sha256+'/'+part+'.bin',Math.min(chunk,size-offset));
+          bytes.set(new Uint8Array(buf),offset);
+          done+=buf.byteLength;
+          link.textContent='APK 받는 중 · '+Math.floor(100*done/size)+'%';
+        }
+      }
+      await Promise.all([worker(),worker(),worker()]);
+      const hash=await crypto.subtle.digest('SHA-256',bytes);
+      if(Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')!==sha256)throw Error();
+      const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.android.package-archive'}));
+      ready=url;
+      link.href=url;
+      link.textContent='APK 준비 완료 · 다시 저장';
+      setTimeout(()=>{
+        URL.revokeObjectURL(url);
+        if(ready===url){ready='';link.href=base+filename;link.textContent=label}
+      },120000);
+      link.click();
+    }catch{
+      ctrl.abort();
+      link.textContent='APK 받기 실패 · 다시 시도';
+    }finally{busy=false}
+  };
+}
+
 function linkHudStudio(panel,pcView){
   const link=panel.querySelector('[data-local-voice] a');
   const relay=typeof hubRelayPrefix==='string'&&!!hubRelayPrefix;
@@ -452,7 +519,17 @@ function linkHudStudio(panel,pcView){
       return original(resource,opts);
     });
     const apk=get('clientDownload');
-    if(apk?.getAttribute('href')?.endsWith('signal-hud-android.apk'))apk.href=hubWebAppBase('hud-studio')+'/signal-hud-android.apk';
+    if(relay){
+      const bound=new WeakSet();
+      doc.addEventListener('click',event=>{
+        const a=event.target.closest?.('a[href]');
+        if(!a||a.origin!==location.origin||!a.pathname.endsWith('/clients/signal-hud-android.apk'))return;
+        a.removeAttribute('target');
+        if(bound.has(a))return;
+        bound.add(a);
+        bindHudDownload(a);
+      },true);
+    }else if(apk?.getAttribute('href')?.includes('signal-hud-android.apk'))bindHudDownload(apk);
     const desk=frame.contentDocument.getElementById('voiceDesk');
     if(desk){
       const button=frame.contentDocument.createElement('button');
@@ -465,18 +542,125 @@ function linkHudStudio(panel,pcView){
   attach();
 }
 
-function showHudPhone(actions,status){
+function bindHudLink(button,note,url){
+  const site=new URL(url);
+  const root=site.pathname.replace(/\/$/,'');
+  if(site.origin!=='https://web--chbook--2h22nb99gs2g.code.run'||!/^\/h\/[a-z0-9-]{4,40}$/i.test(root))return;
+  if(location.origin!==site.origin||hubRelayPrefix!==root){
+    note.textContent='기존 앱 연결은 전체 권한으로 등록해 둔 모바일 릴레이 화면에서 열어 주세요. 이 화면에서는 기기를 새로 등록할 필요가 없습니다.';
+    return;
+  }
+  const choices=document.createElement('div');
+  choices.className='art-line';
+  note.after(choices);
+  button.hidden=false;
+  button.textContent='기존 앱 연결';
+  async function load(id){
+    if(button.disabled)return;
+    button.disabled=true;
+    choices.replaceChildren();
+    note.textContent='앱의 연결 요청 확인 중…';
+    try{
+      const r=await fetch(root+'/_hud/link',{method:'POST',headers:{'X-Hud-Link':'1','X-Hud-Approve':id},
+        cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)});
+      if(r.status===401||r.status===403){
+        note.textContent='전체 권한으로 등록한 모바일 허브에서 연결해 주세요.';
+        return;
+      }
+      if(r.status===410){note.textContent='요청이 만료됐습니다. 앱에서 다시 요청하세요.';return}
+      if(!r.ok)throw Error();
+      const data=await r.json();
+      if(id!=='pending'&&data.approved===true){
+        note.textContent='연결을 승인했습니다. Signal HUD 앱으로 돌아가세요.';
+        return;
+      }
+      if(!Array.isArray(data.requests))throw Error();
+      note.textContent='Signal HUD 앱에서 ‘기존 허브로 연결’을 누른 뒤 여기서 다시 확인하세요.';
+      for(const item of data.requests){
+        if(!/^[0-9]{6}$/.test(item.label)||!/^[a-f0-9]{32}$/.test(item.id))continue;
+        const pick=document.createElement('button');
+        pick.type='button';pick.textContent=item.label+' 연결';
+        pick.onclick=()=>load(item.id);
+        choices.append(pick);
+      }
+      if(choices.childElementCount)note.textContent='내 앱에 표시된 번호와 일치하는 요청만 선택하세요.';
+    }catch{
+      note.textContent='연결 요청을 확인할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.';
+    }finally{button.disabled=false;button.textContent='요청 다시 확인'}
+  }
+  button.onclick=()=>load('pending');
+  if(button.closest('#hud-connect'))button.onclick();
+}
+
+function offerHudLink(){
+  const install=location.hash==='#signal-hud-install';
+  if((!install&&location.hash!=='#signal-hud-connect')||!hubRelayPrefix||
+     location.origin!=='https://web--chbook--2h22nb99gs2g.code.run')return;
+  history.replaceState(history.state,'',location.pathname+location.search);
+  showHudLinkDialog(install);
+}
+
+function showHudLinkDialog(install){
+  let d=document.querySelector('#hud-connect');
+  if(!d){
+    d=document.createElement('dialog');
+    d.id='hud-connect';
+    d.setAttribute('aria-labelledby','hud-connect-title');
+    d.innerHTML=`<div class="box"><strong id="hud-connect-title">Signal HUD 연결</strong>
+      <p role="status">이미 설치했다면 기존 허브 등록으로 연결하세요. 처음 사용하거나 구버전이면 APK를 먼저 설치하세요.</p>
+      <div class="art-line"><button data-connect hidden>Signal HUD 연결</button>
+      <a class="btnlike btn-sm" data-install>0.9.12 APK 받기</a><button class="ghost">닫기</button></div></div>`;
+    if(hubRelayPrefix)bindHudLink(d.querySelector('[data-connect]'),d.querySelector('p'),location.origin+hubRelayPrefix);
+    else d.querySelector('p').textContent='이미 전체 권한으로 등록한 모바일 릴레이 화면에서 Signal HUD → 휴대폰 → 기존 앱 연결을 선택하세요.';
+    bindHudDownload(d.querySelector('[data-install]'));
+    d.querySelector('.ghost').onclick=()=>d.close();
+    d.onclose=()=>d.remove();
+    document.body.append(d);
+    d.showModal();
+  }
+  if(install){
+    d.querySelector('strong').textContent='Signal HUD 설치·업데이트';
+    d.querySelector('p').textContent='아래 APK 받기를 누르고 다운로드한 파일을 열어 설치하세요. 기존 앱은 삭제하지 않아도 됩니다.';
+    d.querySelector('[data-install]').focus();
+  }
+}
+// Keep chat links in the authenticated window, including standalone mobile Hub sessions.
+window.addEventListener('click',event=>{
+  const a=event.target.closest?.('a[href*="#signal-hud-"]');
+  if(!a||a.origin!=='https://web--chbook--2h22nb99gs2g.code.run'||a.search)return;
+  const root=a.pathname.replace(/\/$/,'');
+  if(!/^\/h\/[a-z0-9-]{4,40}$/i.test(root))return;
+  const install=a.hash==='#signal-hud-install';
+  if(!install&&a.hash!=='#signal-hud-connect')return;
+  if(hubRelayPrefix){
+    if(root!==hubRelayPrefix||a.origin!==location.origin)return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  showHudLinkDialog(install);
+},true);
+if(typeof hubRelayPrefix==='string'&&hubRelayPrefix){
+  window.addEventListener('hashchange',offerHudLink);
+  offerHudLink();
+}
+
+function showHudPhone(actions,status,view){
   const local=onHubFileHost()&&!window.HUB_RELAY_BASE;
   const base=hubWebAppBase('signal-hud')+'/';
   actions.innerHTML=`<div class="hud-phone">
-    <strong>Signal HUD · 이 휴대폰에서 실행</strong>
-    <p>앱에서 마이크를 켜고 “시그널, 카메라 열어 줘”처럼 설정한 시동어와 명령을 말하세요. 화면 조작은 휴대폰에서 한 단계씩 확인하고 실행합니다.</p>
+    <strong>Signal HUD · 휴대폰</strong>
+    ${view ? `<p>웹 HUD는 지금 연결된 허브에서 추가 등록 없이 사용할 수 있어요.</p>
+      <button class="btn-sm" type="button" data-web-hud aria-expanded="false">웹 HUD 열기</button>` : ''}
+    <p>다른 앱 위에 HUD를 띄우거나 휴대폰을 조작하려면 Android 앱이 필요합니다.</p>
     <div class="art-line">
+      <button type="button" data-hud-link hidden>기존 앱 연결</button>
       <a class="btnlike btn-sm" data-apk download="signal-hud-android.apk">Signal HUD 설치·업데이트 · Android</a>
-      <button class="btn-sm" data-copy disabled>허브 주소 복사</button>
     </div>
-    <div class="ums" role="status" data-link></div>
-    <details><summary>처음 연결하기</summary>
+    <div class="ums" role="status" data-connect-note></div>
+    <details><summary>Android 앱 연결 설정</summary>
+      <p>새 기기를 수동으로 연결할 때만 아래 절차를 따르세요.</p>
+      <div class="ums" role="status" data-link></div>
+      <button class="btn-sm" data-copy disabled>허브 주소 복사</button>
       <ol>
         <li>Signal HUD 앱에 복사한 허브 주소를 붙여넣으세요.</li>
         <li>허브 PC에서 본인 기기용 전체 권한 코드를 발급해 앱에 입력하세요. 코드는 5분간 한 번만 쓸 수 있습니다.</li>
@@ -491,7 +675,16 @@ function showHudPhone(actions,status){
     <div class="art-line" data-examples></div>
   </div>`;
   const box=actions.firstElementChild,find=s=>box.querySelector(s);
-  find('[data-apk]').href=hubWebAppBase('hud-studio')+'/signal-hud-android.apk';
+  if(view){
+    const web=find('[data-web-hud]');
+    web.onclick=()=>{
+      view.hidden=!view.hidden;
+      web.setAttribute('aria-expanded',String(!view.hidden));
+      web.textContent=view.hidden?'웹 HUD 열기':'웹 HUD 접기';
+      if(!view.hidden)view.scrollIntoView({block:'nearest'});
+    };
+  }
+  bindHudDownload(find('[data-apk]'));
   if(local)find('[data-pair]').onclick=()=>window.openCHBookRelayDrawer();
   const link=find('[data-link]'),copy=find('[data-copy]');
   const unavailable=()=>{link.textContent='허브 PC에서 고정 URL 릴레이 연결을 확인하세요.'};
@@ -501,6 +694,7 @@ function showHudPhone(actions,status){
   source.then(st=>{
     if(!st.connected||!/^https:\/\/[\w.-]+(?::\d+)?\/h\/[\w-]+\/?$/.test(st.fixedUrl))return unavailable();
     const url=st.fixedUrl;
+    if(!local)bindHudLink(find('[data-hud-link]'),find('[data-connect-note]'),url);
     link.textContent='릴레이 연결됨 · '+url;
     copy.disabled=false;
     copy.onclick=()=>window.writeHubClipboard(url).then(()=>{link.textContent='허브 주소 복사됨 · '+url},()=>{link.textContent='이 주소를 복사하세요 · '+url});
@@ -578,7 +772,11 @@ function mountHudControls(pcView) {
     for(const b of panel.querySelectorAll('[data-target]'))b.setAttribute('aria-pressed',String(b.dataset.target===target));
     actions.replaceChildren();
     panel.querySelector('[data-refresh]').hidden=target==='phone';
-    if(target==='phone')return showHudPhone(actions,status);
+    if(target==='phone'){
+      status.textContent='';
+      const frame=pcView.matches('iframe')?pcView:pcView.querySelector('iframe');
+      return showHudPhone(actions,status,frame?.src?pcView:null);
+    }
     status.textContent='연결 확인 중…';
     try{
       const data=await request({target,action:'list'});

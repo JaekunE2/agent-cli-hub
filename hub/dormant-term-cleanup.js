@@ -2,6 +2,11 @@
 
 const IDLE_MS = 60 * 60 * 1000;
 
+function dormantIdleMs(hub) {
+  const ms = Number(hub?.getDormantMs?.());
+  return Number.isFinite(ms) && ms >= IDLE_MS ? ms : IDLE_MS;
+}
+
 function terminalActivityAt(info) {
   return Number(info.lastActivityAt) || Math.max(info.lastOutputAt || 0, info.lastInputAt || 0, info.startedAt || 0);
 }
@@ -21,7 +26,7 @@ async function canCloseDormantTerm(hub, term, startedAt, checkProcesses) {
   if (checkProcesses && !checkProcesses(processes, owns)) return false;
   const info = hub.termInfo(term);
   const activity = terminalActivityAt(info);
-  if (info.exited !== null || info.startedAt !== startedAt || !activity || Date.now() - activity < IDLE_MS
+  if (info.exited !== null || info.startedAt !== startedAt || !activity || Date.now() - activity < dormantIdleMs(hub)
       || info.restoring || info.startupBlock || info.needsInput || info.queuedChatCount || info.directBusy || term._promptSubmission
       || term._projectDispatchPending || (info.agent && info.status !== 'idle')) return false;
   if (!info.agent && [...processes].some(([pid, proc]) => pid !== term.pid && owns(pid) && !/^conhost\.exe$/i.test(proc.name))) return false;
@@ -35,4 +40,4 @@ async function canCloseDormantTerm(hub, term, startedAt, checkProcesses) {
   return !gpu.gpus.some(g => g.host === 'local' && g.procs?.some(p => owns(p.pid)));
 }
 
-module.exports = { canCloseDormantTerm, terminalActivityAt, IDLE_MS };
+module.exports = { canCloseDormantTerm, terminalActivityAt, dormantIdleMs, IDLE_MS };

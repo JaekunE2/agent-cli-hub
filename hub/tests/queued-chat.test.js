@@ -69,6 +69,24 @@ function fixture() {
 }
 
 
+test('이미지만 보낼 때 Codex 첨부 표시를 확인하면 한 번 제출하고 대기열에서 제거한다', async () => {
+  const f = fixture();
+  const text = 'D:\\개인\\uploads\\20261224\\145531_image.png';
+  const paste = '\x1b[200~' + text + '\x1b[201~';
+  const post = f.hub.ptyPost;
+  f.hub.ptyPost = async (id, route, payload) => {
+    const result = await post(id, route, payload);
+    if (route === '/write' && payload.data === paste) f.term.screen = '› [Image #1]';
+    return result;
+  };
+  f.ready();
+  await f.send(f.term, text);
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(f.term.writes, [paste, PTY_KEYS.enter]);
+  assert.deepEqual((await f.list(f.term)).items, []);
+});
+
 test('완료 후 실행은 재시작 뒤에도 실행·입력 대기를 보존하고 한 번만 전달한다', async () => {
   const f=fixture(), t=f.term;
   const info={status:'busy',turnActive:true};

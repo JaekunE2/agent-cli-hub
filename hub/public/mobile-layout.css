@@ -37,7 +37,6 @@
   #homeStats .h-stat-val { font-size:16px; }
   #homeLists .m-row { padding-block:var(--sp-1); }
   #homeLists .sheet-hd { padding-block:var(--sp-1); }
-  #homeLists .home-session-meta { min-height:0; }
   #homeLists .sheet.schedule-empty { flex-direction:row; align-items:center; justify-content:space-between; }
   #homeLists .schedule-empty .sheet-hd { display:contents; }
   #homeLists .schedule-empty .sheet-hd h2 { padding-inline-start:var(--sp-3); }
@@ -95,7 +94,7 @@
 body:has(#view .chat-shell.chat-focus:not(.has-pv *)) :is(#side,#bar,.mtop,.side-reopen,.side-float-btn) { display:none; }
 .chat-shell.chat-focus .tool-stream-host { display:none; }
 @media(max-width:760px) {
-  body:has(#view [data-chat-prompt]:focus):has(#bar .session-head):not(:has(#bar .smart-switch:not([data-unavailable]))) :is(#bar,.mtop),
+  :root[data-short-viewport] body:has(#view [data-chat-prompt]:focus):has(#bar .session-head):not(:has(#bar .smart-switch:not([data-unavailable]))) :is(#bar,.mtop),
   :root[data-short-viewport] body:has(#view [data-chat-prompt]:focus) #bar:has(.smart-switch:not([data-unavailable])) .session-head,
   :root[data-short-viewport] .chat-shell:has([data-chat-prompt]:focus) .tool-stream-host { display:none; }
   :root[data-short-viewport] .chat-shell:has([data-chat-prompt]:focus) .chat-reply-bar { padding-block:var(--sp-1) max(var(--sp-1),env(safe-area-inset-bottom)); }
@@ -138,7 +137,7 @@ body:has(#view .chat-shell.chat-focus:not(.has-pv *)) :is(#side,#bar,.mtop,.side
   :root[data-short-viewport] body:has(#bar .session-head):has([data-chat-prompt]:focus) .mtop { display:none; }
   .chat-shell .chat-conn-bar:has([data-cooperate]) { margin-block:0; }
   /* Keep the stop row's space while restoring the active turn. */
-  .chat-shell:not(:has(#chatLiveHost[aria-busy=true])) .chat-conn-bar:has([data-cooperate]) { min-height:0; }
+  .chat-shell:not(:has(#chatLiveHost[aria-busy=true])) .chat-conn-bar:has([data-cooperate]):not(:has([data-chat-smart-chips] button)) { min-height:0; }
   .chat-shell .chat-conn-bar :is([data-cooperate]:has(option[value=""]:checked),[data-chat-settings][aria-expanded=false]),
   .chat-reply-in [data-chat-tools] span:not(.ico) { display:none; }
   .chat-reply-in [data-chat-tools] { min-height:40px; min-width:40px; padding:0; flex:none; }

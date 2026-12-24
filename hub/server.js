@@ -712,7 +712,7 @@ async function postNotice({ text, to = 'all', boardOnly = false, fromPid = 0 }) 
   if (boardOnly || CONFIG.operator?.noticeDeliver !== true || !INSTANCE.notices) return { ok: true, sent: [] };
   const want = String(to).split(',').map((x) => x.trim()).filter(Boolean);
   const now = Date.now();
-  const DORMANT_MS = 60 * 60 * 1000;
+  const DORMANT_MS = hub.getDormantMs?.() || 60 * 60 * 1000;
   const isActive = (t, agent) => {
     const st = agent === 'codex' ? hub.codexStatus?.(t) : agent === 'agy' ? hub.agyStatus?.(t) : hub.claudeStatus?.(t);
     if (st === 'busy') return true;

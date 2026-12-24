@@ -57,6 +57,45 @@ const { chromium } = require('playwright');
       await p.waitForFunction(() => document.querySelector('[data-chat-preview]')?.naturalWidth === 4);
       console.log('PASS mobile SMART and attachment preview', width);
     }
+    const relay = await browser.newPage({ isMobile: true, hasTouch: true, acceptDownloads: true });
+    relay.setDefaultTimeout(6000);
+    await relay.addInitScript(() => { window.HUB_RELAY_BASE = '/h/mock'; window.HUB_RELAY = true; });
+    const data = Buffer.alloc(524291, 7);
+    data.write('end', 524288);
+    let changed = true, retry = true, downloads = 0;
+    relay.on('download', () => downloads++);
+    await relay.route('**/api/artifact-file?*', r => {
+      const range = r.request().headers().range;
+      if (range === 'bytes=524288-1048575' && retry) {
+        retry = false;
+        return r.fulfill({status:502});
+      }
+      const start = range === 'bytes=0-524287' ? 0 : 524288;
+      assert.equal(range, 'bytes='+start+'-'+(start+524287));
+      const end = Math.min(start+524287, data.length-1);
+      return r.fulfill({ status:206, body:data.subarray(start,end+1), headers:{
+        'content-range':'bytes '+start+'-'+end+'/'+data.length, etag:changed && start ? '"v2"' : '"v1"'
+      }});
+    });
+    await relay.goto(app.url);
+    await relay.evaluate(size => {
+      const item = {path:'sample.zip', name:'sample.zip', kind:'file', ext:'zip', size};
+      const card = createChatArtifactCard('test', item, artUrl('test',item.path));
+      card.id = 'relay-check';
+      card.style.cssText = 'position:fixed;inset:0;z-index:2147483600';
+      document.body.append(card);
+    }, data.length);
+    const button = relay.locator('#relay-check .chat-result-download');
+    await button.tap();
+    await relay.waitForFunction(() => document.querySelector('#relay-check a').textContent === '다시 시도');
+    assert.equal(downloads, 0);
+    changed = false;
+    retry = true;
+    const [saved] = await Promise.all([relay.waitForEvent('download'), button.tap()]);
+    assert.equal(saved.suggestedFilename(), 'sample.zip');
+    assert.deepEqual(require('node:fs').readFileSync(await saved.path()), data);
+    assert.equal(downloads, 1);
+    console.log('PASS relay download rejects changed files and retries transient errors');
   } finally {
     await browser.close();
     await app.close();

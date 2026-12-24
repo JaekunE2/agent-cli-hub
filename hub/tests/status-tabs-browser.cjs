@@ -34,6 +34,56 @@ const { chromium } = require('playwright');
       assert.ok((await strip.boundingBox()).height <= 36);
       assert.equal(await strip.locator('[data-sfilt]').count(), 5);
       assert.equal(await done.getAttribute('aria-label'), '완료 1건, 미확인 완료 1건');
+      // Outside Home, overview updates normally reuse the sidebar. Each filter must still repaint.
+      await p.evaluate(async () => {
+        await select({kind:'term',id:'1'},'chat',true);
+        renderSide();
+      });
+      if (width === 1200) {
+        const rapid = await p.evaluate(() => {
+          const list = document.querySelector('.side-history');
+          // Even a closed Windows pane used to retain each old feed for five seconds.
+          const {setInterval:start,clearInterval:stop} = window;
+          const timers = new Set();
+          window.setInterval = (...args) => {
+            const id = start(...args);
+            if ([3500,5000].includes(args[1])) timers.add(id);
+            return id;
+          };
+          window.clearInterval = id => { timers.delete(id); stop(id); };
+          const now = Date.now;
+          Date.now = () => now() + 65000;
+          try {
+            select({kind:'term',id:'2'}, 'chat');
+            const previous = [...timers];
+            const scroll = document.querySelector('.chat-scroll');
+            const entry = scroll.getAnimations().find(a=>a.id==='hub-view-enter');
+            const paused = entry.playState === 'paused';
+            select({kind:'term',id:'1'}, 'chat');
+            return [previous.every(id=>!timers.has(id)), list.isConnected, paused, entry.playState, scroll._startEntry == null,
+              document.querySelector('.side-history .srow.sel').dataset.key];
+          } finally { Date.now = now; window.setInterval = start; window.clearInterval = stop; }
+        });
+        assert.deepEqual(rapid, [true,true,true,'idle',true,'term:1']);
+      }
+      if (width === 320 && !await done.isVisible()) await p.tap('#btnMenu');
+      const transitions = await p.evaluate(async () => {
+        const results = [];
+        for (const filter of ['waiting','busy','attention','done','done','waiting','']) {
+          if (results.length === 5) hubVfx.setLevel('off');
+          document.querySelector('[data-sfilt="'+filter+'"]').click();
+          await new Promise(requestAnimationFrame);
+          const active = document.querySelector('[data-sfilt][aria-pressed=true]');
+          results.push([active.dataset.sfilt, document.querySelector('.side-history .srow')?.dataset.key || '',
+            active.getAnimations({subtree:true}).some(a => a.animationName === 'hub-tab-glide')]);
+        }
+        hubVfx.setLevel('vivid');
+        return results;
+      });
+      assert.deepEqual(transitions, [
+        ['waiting','term:1',true], ['busy','',true], ['attention','term:2',true],
+        ['done','term:3',true], ['','term:3',true], ['waiting','term:1',false], ['','term:3',false]
+      ]);
       await p.tap('[data-sfilt=waiting]');
       assert.equal(await p.locator('.side-history .srow').first().getAttribute('data-key'),'term:1');
       await done.tap();

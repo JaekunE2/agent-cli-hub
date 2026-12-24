@@ -58,7 +58,7 @@ jobs:
       - name: Check session states, SMART details and chat navigation
         shell: pwsh
         run: |
-          foreach ($name in 'status-tabs','smart-evidence','smart-detail','chat-navigation','mobile-chat-stream','mobile-chat-position') {
+          foreach ($name in 'status-tabs','smart-evidence','smart-detail','chat-navigation','mobile-chat-stream','mobile-chat-position','chat-window-slide','refresh-motion','gpu-dial','gpu-refresh','chat-turn-files','chat-work-undo','work-review','smart-trial','smart-diagnosis','chat-typing') {
             node "tests/$name-browser.cjs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

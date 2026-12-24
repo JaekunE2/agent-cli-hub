@@ -316,7 +316,7 @@ function openSessionGroupModal(focusGroupId = '') {
       out.push({
         keys: [`sid:${r.sessionId}`],
         label: sessionLabel(r),
-        sub: [r.agent || 'claude', base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · '),
+        sub: [displayAgent(r), base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · '),
       });
     }
     return out;
@@ -926,13 +926,37 @@ function markCompletedSessionsSeen() {
   toast(`미확인 완료 ${count}건을 모두 확인 처리했습니다.`);
 }
 
+function sideRenderSig(refreshLists) {
+  const terms = (state.terms || []).map(t => `${t.id}:${t.status}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}`).join('|');
+  const rec = (state.recent || []).slice(0, 5).map(r => `${r.sessionId}:${r.mtime || 0}`).join('|');
+  const live = (state.live || []).map(l => `${l.sessionId}:${l.status}`).join('|');
+  const cons = (state.consoles || []).map(c => `${c.id}:${c.visible ? 1 : 0}:${c.claude?.length || 0}`).join('|');
+  const unread = [...(state.unreadTerms || [])].join(',');
+  let prefs = '';
+  try {
+    prefs = `${localStorage.getItem('hub.side.folded') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
+  } catch {}
+  return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.favs?.size || 0}:${state.recent?.length || 0}:${state.projects?.length || 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${Math.floor(Date.now() / 60000)}:${unread}:${prefs}:${terms}:${rec}:${live}:${cons}:${refreshLists ? 1 : 0}`;
+}
+
 function renderSide(refreshLists = true) {
-  staleGroups = [];
-  const projectRuns = projectRunVisibility(state.projects, state.terms);
-  const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
   if (isSideDragging) { pendingSideRender = true; return; }
   const side = $('#side');
   if (!side) return;
+  if (state.sideStatusFilter === undefined) {
+    try { state.sideStatusFilter = localStorage.getItem('ach-side-status-filter') || ''; } catch { state.sideStatusFilter = ''; }
+  }
+  const sig = sideRenderSig(refreshLists);
+  if (side._sidebarHTML && side._lastSig === sig && !termDoneMotion.size
+      && !(booted && state.sel.kind === 'terms' && state.termsTab !== 'active')
+      && !(refreshLists && booted && state.sel.kind === 'home')) {
+    paintHubStatusBanner();
+    return;
+  }
+  side._lastSig = sig;
+  staleGroups = [];
+  const projectRuns = projectRunVisibility(state.projects, state.terms);
+  const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
   const prevTop = side.scrollTop;
   const prevHistoryTop = $('.side-history', side)?.scrollTop || 0;
   const focusedNav = side.contains(document.activeElement) && document.activeElement.closest('.snav-item')?.dataset.key;
@@ -1023,7 +1047,7 @@ function renderSide(refreshLists = true) {
         const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(sid);
         const dot = structuredSideState(sid) || (directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null));
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
-          ${agentIcon(r?.agent || 'claude', dot === 'approval' ? 'idle' : dot)}
+          ${agentIcon(displayAgent(r, sid), dot === 'approval' ? 'idle' : dot)}
           <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(lbl)}</span><span class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</span></button>
           <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
@@ -1093,9 +1117,6 @@ function renderSide(refreshLists = true) {
 
   // Unified Recent Conversations & Active Terminals
   const rf = state.recentFilter || '';
-  if (state.sideStatusFilter === undefined) {
-    try { state.sideStatusFilter = localStorage.getItem('ach-side-status-filter') || ''; } catch { state.sideStatusFilter = ''; }
-  }
   const sf = state.sideStatusFilter || '';
   const agent = state.recentAgent;
   const matchesAgent = item => !agent || (item?.agent || 'claude') === agent;
@@ -1232,7 +1253,6 @@ function renderSide(refreshLists = true) {
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
         hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
-        t.subagents?.total ? `<span class="srow-tag srow-subagent${t.subagents.running ? ' busy' : ''}" role="button" tabindex="0" data-side-subagents="${esc(t.id)}" title="${'서브에이전트 활동 바로 보기 ('}${t.subagents.running ? `실행 ${t.subagents.running} / 전체 ${t.subagents.total}` : `${t.subagents.total}개`})">${t.subagents.running ? `서브 ${t.subagents.running} 실행` : `서브 ${t.subagents.total}`}</span>` : '',
         branchTagHTML(t.branch, true),
         subKindTag,
         st !== 'busy' && lastActivity ? `<span data-session-age>${esc(ago(lastActivity))}</span>` : '',
@@ -1252,12 +1272,12 @@ function renderSide(refreshLists = true) {
       const cs = sessionOfConsole(c);
       const isSel = curKind === 'console' && String(state.sel.id) === String(c.id);
       return `<div class="srow${isSel ? ' sel' : ''}" data-key="console:${esc(c.id)}"${pkey && bucketKey ? ` data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : ''}>
-        ${leading}${agentIcon(cs ? (cs.agent || 'claude') : 'shell', st === 'busy' ? 'busy' : 'idle')}
+        ${leading}${agentIcon(displayAgent(cs) || 'shell', st === 'busy' ? 'busy' : 'idle')}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(consoleLabel(c))}</span><span class="srow-s">${sideLiveStateTag(st)}<span class="srow-tag con">콘솔</span></span></button>
       </div>`;
     }
     const r = entry.item;
-    const ag = r.agent || 'claude';
+    const ag = displayAgent(r);
     const fk = `sid:${r.sessionId}`, on = favs.has(fk);
     const isSel = ['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === r.sessionId;
     const brTip = branchTooltip(r.branch);
@@ -1660,9 +1680,18 @@ function renderSide(refreshLists = true) {
     // Keep focus, scroll and icons intact when only the session selection changed.
     const key = ['term', 'recent', 'console'].includes(curKind) && state.sel.id != null
       ? curKind + ':' + state.sel.id : '';
-    const withoutSelection = html => html.replaceAll('<div class="srow sel" data-key=', '<div class="srow" data-key=');
-    if (key && previous && previous.dataset.key !== key && oldHTML && !termDoneMotion.size &&
-        withoutSelection(oldHTML) === withoutSelection(h)) {
+    const ages = [];
+    const stableRows = (html, collect) => html
+      .replaceAll('<div class="srow sel" data-key=', '<div class="srow" data-key=')
+      .replace(/<span data-session-age>([^<&]*)<\/span>/g, (_, age) => {
+        if (collect) ages.push(age);
+        return '<span data-session-age></span>';
+      });
+    if (key && previous && oldHTML && !termDoneMotion.size && stableRows(oldHTML) === stableRows(h,true)) {
+      // Crossing a minute boundary should not rebuild every session and its controls.
+      side.querySelectorAll('[data-session-age]').forEach((el,i) => {
+        if (ages[i] != null && el.textContent !== ages[i]) el.textContent = ages[i];
+      });
       for (const row of side.querySelectorAll('.srow.sel, .srow[data-key="' + CSS.escape(key) + '"]')) {
         row.classList.remove('session-slide');
         row.classList.toggle('sel', row.dataset.key === key);

@@ -69,6 +69,10 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
         const n = Number(patch.sideStaleDays);
         if (Number.isFinite(n) && n >= 0 && n <= 365) cur.sideStaleDays = Math.floor(n);
       }
+      if (patch.dormantHours !== undefined) {
+        const n = Number(patch.dormantHours);
+        if (Number.isFinite(n) && n >= 1 && n <= 24) cur.dormantHours = Math.floor(n);
+      }
       if (patch.dailyTokenBudget !== undefined) {
         const n = Number(patch.dailyTokenBudget);
         if (Number.isFinite(n) && n >= 0 && n <= 1_000_000_000) cur.dailyTokenBudget = Math.floor(n);

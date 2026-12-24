@@ -697,6 +697,10 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     onError: (scope, err) => hub.logServerError?.(scope, err),
   });
   const { loadTermSeen, saveTermSeen, loadUiPrefs, saveUiPrefs } = workspacePrefs;
+  hub.getDormantMs = () => {
+    const h = Number(loadUiPrefs()?.dormantHours);
+    return (Number.isFinite(h) && h >= 1 && h <= 24 ? Math.floor(h) : 1) * 60 * 60 * 1000;
+  };
 
   function pruneOldExitedTerms() {
     if (!hub.terms || typeof hub.forgetTerm !== 'function') return 0;

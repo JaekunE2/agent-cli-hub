@@ -517,7 +517,8 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 
 /* Composable Drag-and-Drop Docking Panels */
 .dock-ws { display: flex; height: 100%; min-height: 0; width: 100%; overflow: hidden; }
-.dock-pane { flex: 1 1 0; min-width: 240px; min-height: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; position: relative; transition: box-shadow .12s; }
+.dock-pane { flex: 1 1 0; min-width: 240px; min-height: 0; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; position: relative; contain: layout style; transition: box-shadow .12s; }
+.xterm .xterm-width-cache-measure-container { position: absolute; left: -9999px; top: -9999px; contain: layout style; }
 .dock-pane.dragging { opacity: .62; }
 .dock-pane.drop-left { box-shadow: inset 3px 0 0 var(--accent); }
 .dock-pane.drop-right { box-shadow: inset -3px 0 0 var(--accent); }
@@ -683,6 +684,23 @@ textarea { font: inherit; color: inherit; background: var(--panel); border: 1px 
 pre:has(> span:is(.pg-dl-add,.pg-dl-del)) { background: var(--panel); color: var(--text); }
 pre span:is(.pg-dl-add,.pg-dl-del,.pg-dl-hunk) { display: inline-block; min-width: 100%; }
 .chat-work-diff { max-height: 65dvh; overflow: auto; white-space: pre; }
+.chat-work-dialog .box { overflow:auto; }
+.chat-work-undo { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:var(--sp-2); }
+.chat-work-undo [role=status] { flex:1 1 220px; white-space:pre-line; overflow-wrap:anywhere; }
+.chat-work-undo [role=status]:empty { display:none; }
+.work-review-tools, .work-review-tools details[open] { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); }
+.work-review-tools summary { cursor:pointer; font-size:var(--fs-sm); }
+.work-compare, .work-batch { max-height:32dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.work-batch label { display:flex; align-items:center; gap:var(--sp-2); padding:var(--sp-2); }
+.work-reviewed::before { content:'✓'; color:var(--accent); }
+.work-outside::before { content:'⚠'; color:var(--danger); }
+[data-smart-report] details > textarea, [data-smart-report] details > label { display:block; margin-block:var(--sp-2); }
+[data-smart-report] details > button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.work-peers { font-size:var(--fs-sm); overflow-wrap:anywhere; }
+.work-peers:empty { display:none; }
+.chat-work-diff [data-work-hunk] { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1); white-space:normal; }
+.chat-work-diff [data-work-hunk] button:first-child { margin-inline-start:auto; }
+.chat-work-dialog [role=status] { overflow-wrap:anywhere; }
 .msg-hd { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); line-height: 1; flex-wrap: wrap; min-width: 0; max-width: 100%; margin-bottom: 2px; }
 .msg-hd .w-role { font-weight: 650; color: var(--text); }
 .msg-hd .w-ts { font-size: 11px; }
@@ -779,7 +797,7 @@ pre span:is(.pg-dl-add,.pg-dl-del,.pg-dl-hunk) { display: inline-block; min-widt
 .chat-queue-panel > [data-queue-note] { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-1); }
 .chat-queue-panel[data-folded] li + li { display:none; }
 [data-chat-recovering] { position: sticky; bottom: var(--sp-3); block-size: 0; pointer-events: none; }
-[data-chat-recovering] .badge { transform: translateY(-100%); background: var(--panel); color: var(--text); }
+[data-chat-recovering] .badge { position: absolute; inset-block-end: 0; inset-inline-start: var(--sp-3); background: var(--panel); color: var(--text); }
 [data-chat-send-error] { flex-wrap: wrap; overflow-wrap: anywhere; }
 [data-chat-send-error] .chat-send-error-actions { flex-wrap: wrap; max-inline-size: 100%; }
 .termhint { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 5; max-width: calc(100% - 32px); padding: 8px 12px; border-radius: var(--radius-md); background: rgba(24, 27, 36, .95); color: #eef1f6; font-size: 13px; box-shadow: var(--shadow-med); }
@@ -845,7 +863,7 @@ pre span:is(.pg-dl-add,.pg-dl-del,.pg-dl-hunk) { display: inline-block; min-widt
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 label.row:has(> input:is([type="checkbox"], [type="radio"])) { flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
 label.row > input:is([type="checkbox"], [type="radio"]) { flex: none; margin-top: 3px; }
-label.row:has(> input:is([type="checkbox"], [type="radio"])) > :not(input) { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+label.row > input:is([type="checkbox"], [type="radio"]) ~ :not(input) { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
 .err { color: var(--danger); padding: 16px; }
 
 /* Ephemeral Side Chat */
@@ -1843,7 +1861,7 @@ dialog.pj-dialog.hub-confirm[open] { overflow:hidden; display:flex; padding:var(
   .session-views .subagent-jump:not([hidden]) { display:inline-flex; min-width:38px; min-height:38px; align-items:center; gap:var(--sp-1); }
 }
 .chat-quote-bar.quote-expanded .chat-quote-lbl { display:block; text-align:start; white-space:pre-wrap; height:auto; overflow:auto; max-height:18dvh; overflow-wrap:anywhere; }
-.chat-quote-bar:has(.chat-quote-lbl) button { min-height:36px; }
+.chat-quote-bar:is([data-chat-quote],[data-structured-quote],[data-chat-pipeline-lock]) button { min-height:36px; }
 .chat .structured-tool-list > .tool-tally { position:sticky; top:0; background:var(--panel2); z-index:1; }
 .structured-tool-list [data-recent-tools] .structured-tool-list { max-height:none; }
 .request-failure { color:var(--danger); overflow-wrap:anywhere; }
@@ -2288,7 +2306,7 @@ dialog.pj-dialog.hub-confirm[open] { overflow:hidden; display:flex; padding:var(
 [data-session-git] .row, [data-session-checks] .row { gap:var(--sp-2); margin-block:var(--sp-2); flex-wrap:wrap; }
 [data-session-git] :is(select,input), [data-session-checks] :is(label,form input) { min-width:0; max-width:100%; flex:1 1 8rem; }
 [data-session-checks] label span { min-width:0; flex:1; overflow-wrap:anywhere; }
-[data-session-checks] label:has(:checked) span { text-decoration:line-through; }
+[data-session-checks] label input:checked ~ span { text-decoration:line-through; }
 .pg-push code { min-width:0; overflow-wrap:anywhere; }
 .pg-review .pg-commit-bar input { flex:1; min-width:min(160px,100%); }
 .pg-review .pg-revert { display:flex; justify-content:flex-end; border-top:1px solid var(--line); padding:4px 8px; }

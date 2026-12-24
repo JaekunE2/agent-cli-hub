@@ -83,7 +83,7 @@ async function switchRecommended(sid, termId = '', button = null) {
   }
 }
 
-async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath = '' } = {}) {
+async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath = '', brief = '' } = {}) {
   const d = openDrawer({
     focus:true, title: workHandoff ? '다른 CLI로 이어하기' : '다른 계정 · 에이전트로 이어하기',
     bodyHTML: '<div id="swBody">AI 사용량 및 계정 확인 중…</div>',
@@ -133,6 +133,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     </div>
     ${s?.limit ? `<div class="err" style="padding:0 0 6px">${esc(s.limit.text)}</div>` : ''}
     ${workHandoff ? `<p>마지막 요청과 작업 폴더의 Git 변경을 전달합니다.${artifactPath ? ' 열린 산출물도 함께 전달합니다.' : ''}</p>` : '<div class="empty" style="padding:0 0 4px">숫자는 남은 한도(%) 기준입니다. 같은 플랫폼은 그대로 재개하고, 다른 플랫폼은 직전 맥락(handoff)을 자동 인계합니다.</div>'}
+    ${workHandoff && brief ? `<label><input type="checkbox" data-include-brief> 아래 작업을 전환 후 즉시 실행</label><label>인계 메모<textarea data-work-brief rows="3" maxlength="4000" style="width:100%">${esc(brief.slice(0,4000))}</textarea></label>` : ''}
     <div class="swlist">
       ${samePlat.length ? `<div class="swgrp-hd">같은 플랫폼 · 즉시 재개</div>${samePlat.map(rowHTML).join('')}` : ''}
       ${crossPlat.length ? `<div class="swgrp-hd">다른 플랫폼 · 맥락 교차 인계</div>${crossPlat.map(rowHTML).join('')}` : ''}
@@ -212,7 +213,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
       effort: meVals.effort,
       cont: workHandoff || $('#swCont', d).checked,
       skip: workHandoff ? false : ($('#swSkip', d)?.checked ?? true),
-      ...(workHandoff && { workHandoff, artifactPath }),
+      ...(workHandoff && { workHandoff, artifactPath, ...($('[data-include-brief]',d)?.checked && {followUp:$('[data-work-brief]',d).value.trim()}) }),
       openMode,
     };
     let res;
@@ -237,6 +238,40 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
 
 // ---------- GPU / resource queue ----------
 const fmtMB = (m) => (m >= 1024 ? `${(m / 1024).toFixed(1)}G` : `${Math.round(m)}M`);
+// Compare server markup so focus, switches and their live state stay intact.
+function patchWidgetReadings(root, previous, html) {
+  const owner = root.firstElementChild;
+  if (!previous || !owner) return false;
+  const parse = source => {
+    const template = document.createElement('template');
+    template.innerHTML = source;
+    return template.content;
+  };
+  function patch(live, old, next) {
+    if (old.isEqualNode(next)) return true;
+    if (!live || old.nodeName !== next.nodeName || (live !== root && live.nodeName !== next.nodeName)) return false;
+    if (next.nodeType === 3) {
+      live.data = next.data;
+      return true;
+    }
+    // A different device, control or measurement layout needs the normal render.
+    if (old.childNodes.length !== next.childNodes.length ||
+        live.childNodes.length !== next.childNodes.length ||
+        old.attributes?.length !== next.attributes?.length) return false;
+    for (const attr of next.attributes || []) {
+      if (old.getAttribute(attr.name) === attr.value) continue;
+      if (!old.hasAttribute(attr.name) || !['class','style','value','vram'].includes(attr.name)) return false;
+      live.setAttribute(attr.name, attr.value);
+    }
+    return Array.from(next.childNodes).every((node,i) => patch(live.childNodes[i],old.childNodes[i],node));
+  }
+  const old = owner._widgetSource?.html === previous ? owner._widgetSource.tree : parse(previous);
+  const tree = parse(html);
+  if (!patch(root, old, tree)) return false;
+  owner._widgetSource = {html, tree};
+  return true;
+}
+
 async function refreshGpu() {
   let next;
   try { next = await api('/api/gpu', { requireOk:true }); } catch { return; }
@@ -246,7 +281,7 @@ async function refreshGpu() {
     const device = state.gpu.gpus?.find(g => String(g.key ?? g.index) === el.dataset.gpuDevice);
     const html = gpuDeviceBody(device);
     if (el._metrics !== html) {
-      el.innerHTML = html;
+      if (!patchWidgetReadings(el, el._metrics, html)) el.innerHTML = html;
       el._metrics = html;
     }
   }
@@ -432,8 +467,10 @@ function gpuDeviceBody(g) {
 
 function openGpuDeviceDrawer(g) {
   if (!g) return;
-  const body = `<div data-gpu-device="${esc(g.key ?? g.index)}">${gpuDeviceBody(g)}</div>`;
-  openDrawer({ title: `${g.server ? g.server + ' · ' : ''}GPU ${g.index} · ${g.name}`, bodyHTML: body, focus:true, footerHTML: '<button data-drw-close>닫기</button>', width: 460 });
+  const html = gpuDeviceBody(g);
+  const body = `<div data-gpu-device="${esc(g.key ?? g.index)}">${html}</div>`;
+  const drawer = openDrawer({ title: `${g.server ? g.server + ' · ' : ''}GPU ${g.index} · ${g.name}`, bodyHTML: body, focus:true, footerHTML: '<button data-drw-close>닫기</button>', width: 460 });
+  drawer.querySelector('[data-gpu-device]')._metrics = html;
 }
 
 function viewGpu() {
@@ -838,16 +875,22 @@ function paintGpu() {
   }
   const fullHtml = `<div class="sys-shell" data-gpu-view="1">${sysTop}<div class="sys-body"><div class="page-wrap">${tabs}${content}</div></div></div>`;
   const viewEl = $('#view');
-  if (viewEl._lastGpuHtml === fullHtml && viewEl.querySelector('[data-gpu-view]')) return;
+  const previous = viewEl.querySelector('[data-gpu-view]') && viewEl._lastGpuHtml;
+  if (previous === fullHtml) return;
   viewEl._lastGpuHtml = fullHtml;
   const metrics = () => [...viewEl.querySelectorAll('[data-wait-count], [data-device-row] .gpu-list-bar .up')]
     .map(el => [el.closest('[data-device-row]')?.dataset.deviceRow + ':' +
       (el.parentElement.querySelector('.gpu-list-lbl')?.textContent || 'waiting'), el]);
   const before = new Map(metrics().map(([key, el]) => [key, el.textContent]));
-  replaceTabbedContent(viewEl, fullHtml);
-  viewEl.querySelectorAll('[data-gtoggle]').forEach(button => window.hubSakuga?.toggle(button));
+  if (tab !== 'devices' || !patchWidgetReadings(viewEl, previous, fullHtml)) {
+    replaceTabbedContent(viewEl, fullHtml);
+    viewEl.querySelectorAll('[data-gtoggle]').forEach(button => window.hubSakuga?.toggle(button));
+  }
   for (const [key, el] of metrics()) {
-    if (before.has(key) && before.get(key) !== el.textContent) el.classList.add('metric-pop');
+    if (before.has(key) && before.get(key) !== el.textContent) {
+      el.classList.add('metric-pop');
+      el.onanimationend = () => el.classList.remove('metric-pop');
+    }
   }
 }
 

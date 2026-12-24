@@ -45,6 +45,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
               return getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' &&
                 face.display !== 'none' && face.clipPath.startsWith('polygon(');
             };
+            if (innerWidth < 761) setSidebarOpen(true);
             const shapes = angled('#bar .session-views .seg button.on') && angled('.srow.sel');
             return {term,chat,fixed,stopped,off,shapes};
           }, [style, theme]);

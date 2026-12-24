@@ -18,16 +18,10 @@ try{
    updateHomeWidget('homeStats',homeStatsHTML())
    updateHomeWidget('homeLists',homeListsHTML())
  })
- const term=p.locator('#homeLists [data-open-term="2"]')
- await term.locator('.m-row-t').hover()
- await p.waitForFunction(()=>document.querySelector('#homeLists [data-open-term="2"]').style.getPropertyValue('--task-done')==='62%')
- assert.match(await term.evaluate(el=>getComputedStyle(el,'::after').animationName),/hub-card-flow/)
- const paint=await term.evaluate(el=>{const c=getComputedStyle(el,'::after');return [c.backgroundImage,c.backgroundSize]})
- assert.match(paint[0],/linear-gradient\(103deg/)
- assert.match(paint[1],/^62% /)
+ assert.equal(await p.locator('#homeLists [data-open-term], #homeStats [data-hnav=terms]').count(),0)
  // Freeze the first frame to catch transient overflow.
  await p.addStyleTag({content:'#homeLists .m-row:hover::after{animation-play-state:paused!important}'})
- const cards=['#homeStats .h-stat','#homeLists [data-open-term]','#homeLists [data-hrecent]','#homeLists .home-schedule','#homeLists [data-home-plugin]','#side .snav-item','#side .snav-subitem']
+ const cards=['#homeStats .h-stat','#homeLists [data-hrecent]','#homeLists .home-schedule','#homeLists [data-home-plugin]','#side .snav-item','#side .snav-subitem']
  for(const selector of cards){
    const el=p.locator(selector).first()
    await el.hover()
@@ -37,8 +31,21 @@ try{
    }
    assert.equal(await el.evaluate(e=>getComputedStyle(e,'::after').backgroundColor),'rgb(0, 0, 0)',selector)
  }
- assert.equal(await term.evaluate(el=>el.style.getPropertyValue('--task-done')),'')
- await p.click('#homeLists [data-hnav=terms]')
+ await p.click('#homeLists [data-hnav=terms-recent]')
+ await p.click('[data-terms-tab=active]')
+ await p.evaluate(()=>{
+   state.terms.find(x=>x.id==='2').status='busy'
+   paintTermsBody()
+ })
+ const term=p.locator('#termsBody [data-open-term="2"]')
+ await term.locator('.m-row-t').hover()
+ await p.waitForFunction(()=>document.querySelector('#termsBody [data-open-term="2"]').style.getPropertyValue('--task-done')==='62%')
+ assert.match(await term.evaluate(el=>getComputedStyle(el,'::after').animationName),/hub-card-flow/)
+ const paint=await term.evaluate(el=>{const c=getComputedStyle(el,'::after');return [c.backgroundImage,c.backgroundSize]})
+ assert.match(paint[0],/linear-gradient\(103deg/)
+ assert.match(paint[1],/^62% /)
+ await p.mouse.move(0,0)
+ await p.waitForFunction(()=>!document.querySelector('#termsBody [data-open-term="2"]').style.getPropertyValue('--task-done'))
  const row=p.locator('#termsBody .m-row').first()
  await row.hover()
  assert.equal(await row.evaluate(el=>getComputedStyle(el,'::after').backgroundColor),'rgb(0, 0, 0)')

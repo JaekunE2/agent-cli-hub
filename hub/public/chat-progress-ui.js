@@ -63,7 +63,7 @@ window.ChatProgress = (() => {
     host.className='chat-progress-host';
     host.hidden=true;
     // Reserve the switch's slot from the first frame so the bar never reflows when availability resolves.
-    const setUsable=on=>{ toggle.toggleAttribute('data-unavailable',!on); toggle.inert=!on; };
+    const setUsable=on=>{ toggle.toggleAttribute('data-unavailable',!on); if(toggle.inert===on) toggle.inert=!on; };
     setUsable(false);
     const scroll=$('.chat-scroll',shell);
     const content=scroll || $('#termwrap',shell);
@@ -123,11 +123,13 @@ window.ChatProgress = (() => {
     let hint;
     const paint=()=>{
       setUsable(!!data.available);
-      toggle.setAttribute('aria-checked',String(data.enabled));
-      window.hubSakuga?.toggle(toggle);
-      toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
+      if(toggle.getAttribute('aria-checked')!==String(data.enabled)) {
+        toggle.setAttribute('aria-checked',String(data.enabled));
+        window.hubSakuga?.toggle(toggle);
+        toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
+      }
       if (view && data.enabled) adjust();
-      const stick=scroll && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);
+      const stick=scroll?.firstElementChild && scroll.clientHeight && ChatFeed.atEnd(scroll) && !ChatFeed.locked(scroll);
       view?.paint(data,offline);
       hint?.(data,offline);
       if (stick && !scroll.hasAttribute('data-streaming') && !ChatFeed.atEnd(scroll)) scroll.scrollTop=scroll.scrollHeight;

@@ -905,6 +905,83 @@ function onHubFileHost() {
   return window.HUB_FILE_HOST ?? ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 }
 
+// The relay buffers each response. Request bounded ranges even on the first click.
+async function downloadRelayArtifact(link, url) {
+  if (link.dataset.receiving) return;
+  link.dataset.receiving = '1';
+  const label = link.textContent, original = link.href;
+  const parts = [], chunk = 524288, ctrl = new AbortController();
+  let total, tag, next = 1, done = 0;
+  async function read(i) {
+    const start = i * chunk, end = start + chunk - 1;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (ctrl.signal.aborted) throw Error();
+      try {
+        const r = await fetch(url, {
+          headers: {Range:'bytes='+start+'-'+end}, cache:'no-store', redirect:'error',
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(18000)])
+        });
+        const range = r.headers.get('content-range');
+        if (!i && r.status === 416 && range === 'bytes */0') { total = 0; return; }
+        const size = Number(range?.split('/')[1]), last = Math.min(end, size - 1);
+        const etag = r.headers.get('etag');
+        if (r.status !== 206 || !etag || !Number.isSafeInteger(size) || last < start ||
+            range !== 'bytes '+start+'-'+last+'/'+size || (i && (size !== total || etag !== tag))) throw Error();
+        const bytes = await r.blob();
+        if (bytes.size !== last - start + 1) throw Error();
+        if (!i) { total = size; tag = etag; }
+        parts[i] = bytes;
+        done += bytes.size;
+        link.textContent = Math.floor(100 * done / total)+'%';
+        return;
+      } catch (e) {
+        if (attempt === 2 || ctrl.signal.aborted) throw e;
+        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+      }
+    }
+  }
+  async function worker() {
+    while (next * chunk < total) await read(next++);
+  }
+  try {
+    link.textContent = '받는 중…';
+    await read(0);
+    await Promise.all([worker(), worker()]);
+    if (done !== total) throw Error();
+    const type = /\.apk$/i.test(link.download) ? 'application/vnd.android.package-archive' : 'application/octet-stream';
+    const saved = URL.createObjectURL(new Blob(parts, {type}));
+    link.href = saved;
+    link.textContent = '다시 저장';
+    const save = document.createElement('a');
+    save.href = saved;
+    save.download = link.download || 'file';
+    document.body.append(save);
+    save.click();
+    save.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(saved);
+      if (link.href === saved) { link.href = original; link.textContent = label; }
+    }, 120000);
+  } catch {
+    ctrl.abort();
+    link.textContent = '다시 시도';
+    toast('다운로드 실패 · 연결과 파일 상태를 확인해 주세요.', 4000, 'danger');
+  } finally {
+    delete link.dataset.receiving;
+  }
+}
+
+if (typeof hubRelayPrefix === 'string' && hubRelayPrefix) document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[download][href]');
+  if (!link || link.origin !== location.origin) return;
+  const url = new URL(link.href);
+  if (url.pathname !== hubRelayPrefix+'/api/artifact-file' && url.pathname !== '/api/artifact-file') return;
+  if (url.searchParams.get('dl') !== '1') return;
+  event.preventDefault();
+  event.stopPropagation();
+  downloadRelayArtifact(link, hubRelayPrefix+'/api/artifact-file'+url.search);
+}, true);
+
 function artifactDeviceActions(item, sid, termId, url) {
   if (!onHubFileHost()) return url ? [
     {label:'다운로드', href:url+'&dl=1', download:item.name || 'file'}

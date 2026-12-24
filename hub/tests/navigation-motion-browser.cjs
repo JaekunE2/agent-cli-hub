@@ -46,11 +46,22 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
             await shape('.cw-bar [aria-pressed=true]');
           }
           if (kind === 'apps') {
-            await p.click('#btnAppStore');
+            await p.click('#btnEmptyStore');
             await p.click('[data-ast-tab=mine]');
             await shape('.ast-tab[aria-current=page]');
           } else if (kind !== 'home') await shape('.tablist button.on');
         }
+        const timing = await p.evaluate(() => {
+          const entry = () => document.getAnimations().find(a => a.id === 'hub-view-enter');
+          select({kind:'term', id:'2'}, 'chat');
+          const first = entry();
+          select({kind:'term', id:'1'}, 'chat');
+          const next = entry();
+          select({kind:'term', id:'2'}, 'chat');
+          return [first.effect.getTiming().duration, next.effect.getTiming().duration,
+            next.playState, entry().effect.getTiming().duration];
+        });
+        assert.deepEqual(timing, [325, 120, 'idle', 120]);
       }
       assert.deepEqual(errors,[]);
     }

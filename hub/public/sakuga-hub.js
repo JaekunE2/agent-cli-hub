@@ -586,8 +586,9 @@
   const strokes = new WeakMap();
   function reply(el, done = false, agent) {
     if (!el || !enabled() || document.hidden || window.hubVfx.level() === 'subtle') return;
+    if (!done && crowded()) return;
     const now = performance.now();
-    if (!done && now-(strokes.get(el) ?? -Infinity)<220) return;
+    if (!done && now-(strokes.get(el) ?? -Infinity)<650) return;
     strokes.set(el,now);
     requestAnimationFrame(()=>{
       if (!el.isConnected || !enabled()) return;
@@ -617,23 +618,26 @@
   function depart(scroll) {
     if (!scroll || !enabled() || window.hubVfx.level() === 'subtle') return;
     const box = scroll.getBoundingClientRect();
-    const seen = new Set();
+    // Finish hit testing before any overlay invalidates the outgoing chat's layout.
+    const bubbles = new Set();
     for (const fraction of [.2,.5,.8]) {
       const bubble = document.elementFromPoint(box.left+box.width*.4,box.top+box.height*fraction)?.closest('.msg')?.querySelector('.msg-bubble');
-      if (!bubble || !scroll.contains(bubble) || seen.has(bubble)) continue;
-      seen.add(bubble);
-      const rect = bubble.getBoundingClientRect();
+      if (bubble && scroll.contains(bubble)) bubbles.add(bubble);
+    }
+    const rects = Array.from(bubbles, bubble => bubble.getBoundingClientRect());
+    return signal => rects.forEach(rect => {
       const ghost = document.createElement('i');
       const top = Math.max(rect.top,box.top);
       const height = Math.min(rect.bottom,box.bottom)-top;
-      if (height < 8) continue;
+      if (height < 8) return;
       ghost.setAttribute('aria-hidden','true');
       ghost.style.cssText = `position:fixed;pointer-events:none;z-index:12;left:${rect.left}px;top:${top}px;
         width:${rect.width}px;height:${height}px;background:var(--text);border-radius:var(--radius-md)`;
       document.body.append(ghost);
+      signal.addEventListener('abort', () => ghost.remove(), {once:true});
       ghost.animate([{opacity:.09,translate:'0 0'},{opacity:0,translate:'-42px 0'}],
-        {duration:190,easing:'ease-out',fill:'both'}).onfinish = () => ghost.remove();
-    }
+        {duration:120,easing:'ease-out',fill:'both'}).onfinish = () => ghost.remove();
+    });
   }
   function vivid() {
     return enabled() && !document.hidden && window.hubVfx.level() === 'vivid';

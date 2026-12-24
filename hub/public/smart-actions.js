@@ -60,8 +60,10 @@ window.smartActions=async function(row,turn,section,planned=[]) {
       runs.map(r=>'<div>'+text(r.kind)+' · '+text(r.status)+' '+text(r.path)+'</div>').join(''))+
     '</section>'});
   const view=host.querySelector('[data-smart-report]');
-  view.querySelectorAll('[data-diff]').forEach(b=>b.onclick=()=>{
-    const f=files[b.dataset.diff]; openChatWorkDiff(turn.sid,f.id,f.path);
+  view.querySelectorAll('[data-diff]').forEach(b=>{
+    const f=files[b.dataset.diff];
+    bindWorkReview(b,turn.sid,f.id,f.path);
+    b.onclick=()=>openChatWorkDiff(turn.sid,f.id,f.path,turn.cwd,turn);
   });
   window.smartTools?.(view,row,turn);
 };

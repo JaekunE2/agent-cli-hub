@@ -848,7 +848,7 @@ function paintActiveTermStatus() {
   }
   const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
   pill.className = `term-live-pill ${startup || st === 'busy' ? 'busy' : justDone ? 'done' : st === 'exited' ? 'exited' : meta.dormant ? 'dormant' : 'idle'}`;
-  pill.title = meta.dormant ? '1시간 이상 입력·출력 활동 없음' : '';
+  pill.title = meta.dormant ? `${dormantHoursSetting()}시간 이상 입력·출력 활동 없음` : '';
   const html = startup ? esc(startup) : st === 'busy'
     ? '<span class="dot busy" style="width:6px;height:6px"></span>실행 중'
     : justDone
@@ -1182,7 +1182,13 @@ const consoleOf = (pid) => state.consoles.find((c) => c.pids.includes(pid));
 const sessionOfConsole = (c) => state.live.find((s) => c.pids.includes(s.pid));
 // claude sets its terminal title to the session name ("✳ task"); strip the status glyph
 const stripGlyph = (s) => String(s || '').replace(/^[^\p{L}\p{N}]+\s*/u, '');
-const providerName = agent => ({ claude: 'Claude Code', 'claude-api': 'Claude API', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor', gflow: 'Google Flow', local: '로컬 LLM' })[agent] || '터미널';
+const providerName = agent => ({ claude: 'Claude Code', 'claude-api': 'Claude API', codex: 'Codex', agy: 'Antigravity CLI', cursor: 'Cursor', gemini: 'Gemini', gflow: 'Google Flow', local: '로컬 LLM' })[agent] || '터미널';
+function displayAgent(record, sid = record?.sessionId) {
+  const identity = x => x?.codex ? 'codex' : x?.agy ? 'agy' : x?.agent || (x?.claude ? 'claude' : '');
+  const known = identity(record);
+  if (known || !sid) return known;
+  return identity(state.live?.find(s => s.sessionId === sid)) || identity(recentSession(sid));
+}
 function recentSession(id) {
   if (!id) return undefined;
   return state.recent.find(r => r.sessionId === id)
@@ -1300,10 +1306,17 @@ function consoleStateOf(c) {
   return s?.status === 'busy' ? 'busy' : 'idle';
 }
 const TERM_DORMANT_MS = 60 * 60 * 1000;
+function dormantHoursSetting() {
+  try {
+    const n = Number(localStorage.getItem('ach-dormant-hours'));
+    if (Number.isFinite(n) && n >= 1 && n <= 24) return Math.floor(n);
+  } catch {}
+  return 1;
+}
 function isTermDormant(t, now = Date.now()) {
   if (!t || termStateOf(t) !== 'idle') return false;
   const ts = termActivityTs(t);
-  return ts > 0 && (now - ts) >= TERM_DORMANT_MS;
+  return ts > 0 && (now - ts) >= dormantHoursSetting() * TERM_DORMANT_MS;
 }
 function termStatusMeta(t, now = Date.now()) {
   if (!t) return { state: 'exited', dormant: false, label: '종료됨', shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
@@ -1323,7 +1336,7 @@ function termStatusMeta(t, now = Date.now()) {
       badgeClass:'warn',dot:'idle',dormant:isTermDormant(t,now)};
   }
   if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
-  if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: '1시간 이상 새 작업이나 입력 없음' };
+  if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: `${dormantHoursSetting()}시간 이상 새 작업이나 입력 없음` };
   if (state.unreadTerms.has(String(t.id)) || (t.turnEndedAt>0 && t.turnEndedAt>=(t.lastInputAt||0)))
     return { state:'idle', completed:true, dormant:false, label:'완료', shortLabel:'완료', badgeClass:'ok', dot:'idle', title:'' };
   return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
@@ -1593,7 +1606,8 @@ function agentIcon(agent, dot = '') {
     return wrap(`<span class="ag-ico agy" title="Antigravity${acc ? ` (${esc(acc)})` : ''}">${AG_SVG.agy}</span>`);
   }
   if (agent === 'gflow') return wrap(`<span class="ag-ico gflow" title="Google Flow">${AG_SVG.gflow}</span>`);
-  return wrap(`<span class="ag-ico claude" title="Claude">${AG_SVG.claude}</span>`);
+  if (agent === 'claude' || agent === 'claude-api') return wrap(`<span class="ag-ico claude" title="${agent === 'claude' ? 'Claude' : 'Claude API'}">${AG_SVG.claude}</span>`);
+  return wrap(`<span class="ag-ico bot" title="${agent === 'gemini' ? 'Gemini' : 'AI'}">${AG_SVG.bot}</span>`);
 }
 function agentBadge(agent) {
   if (agent === 'codex') return '<span class="badge cx">Codex</span>';
@@ -1620,7 +1634,7 @@ const cleanSideTitle = (s) => {
 };
 const sessionLabel = (r, id = r?.sessionId, liveName = '') =>
   cleanSideTitle(r?.title) || cleanSideTitle(r?.firstPrompt) || cleanSideTitle(liveName)
-  || [providerName(r?.agent || 'claude'), id?.slice(0, 8)].filter(Boolean).join(' · ');
+  || [providerName(displayAgent(r, id)), id?.slice(0, 8)].filter(Boolean).join(' · ');
 
 function branchTooltip(br) {
   if (!br) return '';

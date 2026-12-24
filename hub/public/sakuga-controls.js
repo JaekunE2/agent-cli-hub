@@ -978,20 +978,26 @@ class SakugaDial extends fx.Base {
     :host([vram]) .wrap { gap:0; }
   `;
 
-  attributeChangedCallback() {
+  attributeChangedCallback(name) {
     if (!this.ang || !this.hasAttribute('hub')) return;
     const percent = clamp(Number(this.getAttribute('value')) || 0, 0, 100);
-    this._val = percent;
     const memory = this.hasAttribute('vram') ? clamp(Number(this.getAttribute('vram')) || 0, 0, 100) : null;
-    this.read.textContent = (memory == null ? '' : '코어 ') + percent + '%';
-    if (this.memArc) {
+    if (this.memArc && name !== 'value') {
       this.memArc.setAttribute('d', memory == null ? '' : arcD(88, 88, 83, MIN_ANG, this.valToAng(memory / 50)));
       this.memLabel.textContent = memory == null ? '' : 'VRAM ' + memory + '%';
     }
+    if (name === 'vram') return;
+    this._val = percent;
+    this.read.textContent = (memory == null ? '' : '코어 ') + percent + '%';
     this.gauge.setAttribute('aria-valuenow', percent);
     this.ang.to = this.valToAng(percent / 50);
     this.updateRedArc(percent / 50);
-    this.wake();
+    // Device readings must agree with the number even between animation frames.
+    if (this.memArc || this.closest('[data-gpu-view],[data-gpu-device]') || window.hubMotion?.reduced?.()) {
+      this.ang.x = this.ang.to;
+      this.ang.v = 0;
+      this.ptr.setAttribute('transform', `translate(88 88) rotate(${this.ang.x})`);
+    } else this.wake();
   }
 
   get value() { return this._val ?? 0.4; }
@@ -1067,11 +1073,6 @@ class SakugaDial extends fx.Base {
       }
       this.ang = new Spring(MIN_ANG, 210, 24);
       this.attributeChangedCallback();
-      // Polling recreates device rows. Paint the current reading without replaying a sweep from zero.
-      if (this.memArc) {
-        this.ang.x = this.ang.to;
-        this.ptr.setAttribute('transform', `translate(88 88) rotate(${this.ang.x})`);
-      }
       return;
     }
     this.back = this.backLayer();
@@ -4236,7 +4237,11 @@ class SakugaTabs extends fx.Base {
       t.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1, Home: -99, End: 99 }[e.key]; if (!d) return; e.preventDefault(); const n = Math.abs(d) > 1 ? (d < 0 ? 0 : this.tabs.length - 1) : (i + d + this.tabs.length) % this.tabs.length; this.go(n); this.tabs[n].focus(); });
     });
     this.go(+(this.getAttribute('selected') || 0), true);
-    new ResizeObserver(() => this.go(this.selected, true)).observe(this.$('.tabs'));
+    let tabRoRaf = 0;
+    new ResizeObserver(() => {
+      if (tabRoRaf) return;
+      tabRoRaf = requestAnimationFrame(() => { tabRoRaf = 0; if (this.isConnected) this.go(this.selected, true); });
+    }).observe(this.$('.tabs'));
   }
   frame(dt) {
     const sx = this.sx, x = sx.step(dt), w = this.sw.step(dt) + Math.min(46, Math.abs(sx.v) * 0.06), u = this.up.step(dt);

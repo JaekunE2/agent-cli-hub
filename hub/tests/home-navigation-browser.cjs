@@ -50,11 +50,12 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await p.click('[data-see-apps]');
     assert.equal(await rows('[data-side-favs] .srow'), 6);
     assert.ok(await rows('[data-side-app-chip]') >= 3);
-    assert.equal(new Set(await p.locator('.home-session-meta .folder-short').allTextContents()).size, 4);
+    assert.equal(await rows('#homeStats [data-hnav="terms"], #homeLists :is([data-open-term],[data-open-con])'), 0);
+    assert.equal(await rows('#homeLists [data-hnav="terms-recent"]'), 1);
     await p.evaluate(() => resumeRecentSession('ref-0'));
     assert.equal(await p.evaluate(() => state.sel.kind), 'term');
     assert.equal(launches, 0);
     assert.deepEqual(errors, []);
-    console.log('PASS mobile navigation, folder suffixes and linked history');
+    console.log('PASS mobile navigation, home cards and linked history');
   } finally { await browser.close(); await app.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

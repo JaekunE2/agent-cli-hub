@@ -393,7 +393,7 @@ window.HUB_DIRECT_CLI = (() => {
     return `${callsVersion}:${list.map((c) => `${c.id}:${c.status}:${c.reply?.length || 0}:${c.error ? 1 : 0}`).join(',')}`;
   }
   function renderCallHTML(entry) {
-    const agLabel = providerName(entry.agent || 'claude');
+    const agLabel = providerName(entry.agent);
     const when = entry.ts ? new Date(entry.ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
     const elapsedSec = entry.status === 'running' ? ((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000) : 0;
     const sec = entry.status === 'running'
@@ -448,11 +448,11 @@ window.HUB_DIRECT_CLI = (() => {
       <div class="msg-meta">${when ? `<span>${esc(when)}</span>` : ''}</div>
     </div>
     <div class="msg assistant msg-direct-a${entry.status === 'running' ? ' msg-live' : ''}${isCompare ? ' is-compare-card' : ''}" data-direct-id="${esc(entry.id)}">
-      ${isCompare ? '' : `<div class="msg-av">${agentIcon(entry.agent || 'claude')}</div>`}
+      ${isCompare ? '' : `<div class="msg-av">${agentIcon(entry.agent)}</div>`}
       <div class="msg-col">
         <div class="msg-hd direct-card-hd"${accTip ? ` title="${esc(accTip)}"` : ''}>
           ${isCompare && entry.status === 'done' && entry.reply ? `<input type="checkbox" data-direct-sel="${esc(entry.id)}" data-direct-grp="${esc(entry.compareId)}" checked aria-label="${esc(`${agLabel} ${'결과 통합 적용에 포함'}`)}" title="통합 적용에 포함">` : ''}
-          ${isCompare ? `<span class="direct-card-av">${agentIcon(entry.agent || 'claude')}</span>` : ''}
+          ${isCompare ? `<span class="direct-card-av">${agentIcon(entry.agent)}</span>` : ''}
           <span class="w-role">${entry.cooperation?'협업 검토 · ':''}${esc(agLabel)}</span>
           ${entry.status === 'running' ? '<span class="chat-working-pill">실행 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}
           ${metaParts ? `<span class="direct-card-meta" data-direct-time="${esc(entry.id)}">${esc(metaParts)}</span>` : ''}
@@ -572,7 +572,7 @@ function sessionAccountItem(anchor, sid = '', termId = '') {
   return {
     label: '계정 · CLI 전환', icon: ICO.swap,
     onClick: () => {
-      const agent = term?.agent || (term?.codex ? 'codex' : term?.agy ? 'agy' : recentSession(sid)?.agent || 'claude');
+      const agent = displayAgent(term, sid) || 'CLI';
       const label = (kind,name) => [structuredLabels[kind] || kind,sessionAccountAlias(name || '현재 계정')].join(' · ');
       const menu = openMoreMenu(anchor, [
         {heading:label(agent,term?.accountLabel)},
@@ -947,7 +947,7 @@ function viewTranscript() {
   const gen = viewGen;
   const sid = state.sel.id;
   const r = recentSession(sid) || state.sel.archivedRecord;
-  const sessionAgent = r?.agent || state.sel.sessionAgent;
+  const sessionAgent = displayAgent(r, sid) || state.sel.sessionAgent;
   const live = state.live.find((x) => x.sessionId === sid);
   const linkedTerm = state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
   const linkedConPid = !linkedTerm && live && !isDesktopSession(live) ? consoleOf(live.pid)?.id : null;
@@ -990,7 +990,7 @@ function viewTranscript() {
   const title = esc(sessionLabel(r, sid, live?.name));
   const backLabel = state.sel.fromSearch ? '검색 결과' : '최근 대화';
   setSessionBar(`<button id="btnBackRecent" class="ghost btn-sm session-back" aria-label="${backLabel}">${ICO.chevLeft}<span>${backLabel}</span></button>
-    <h2 title="더블클릭하여 명칭 변경" style="cursor:pointer"><span data-session-title title="${title}">${title}</span><small data-history-origin>${esc(providerName(sessionAgent || 'claude'))} · ${hasLivePane ? '연결됨' : '기록 열람 중'}</small></h2>`,
+    <h2 title="더블클릭하여 명칭 변경" style="cursor:pointer"><span data-session-title title="${title}">${title}</span><small data-history-origin>${esc(providerName(sessionAgent))} · ${hasLivePane ? '연결됨' : '기록 열람 중'}</small></h2>`,
     dockTopSegHTML({
       openSet: new Set(initialPanels),
       isContentTab,

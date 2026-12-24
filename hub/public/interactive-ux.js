@@ -669,23 +669,23 @@ window.HUB_UX = (() => {
     return rec.pending;
   }
 
-  async function syncQuestionRail(container, msgsHost, { sid = '', total = 0 } = {}) {
+  async function syncQuestionRail(container, msgsHost, { sid = '', total = 0, localQuestions = null } = {}) {
     if (!container || !msgsHost) return;
     const shell = container.closest('.chat-shell');
     if (!shell) return;
 
-    const users = msgsHost.querySelectorAll('.msg.user[data-gi]');
+    const users = localQuestions ? [] : msgsHost.querySelectorAll('.msg.user[data-gi]');
     const latest = Number(users[users.length - 1]?.dataset.gi ?? -1);
     const request = container._railRequest = {};
-    let full = sid ? await fetchFullQuestions(sid, total, latest) : null;
+    let full = sid && !localQuestions ? await fetchFullQuestions(sid, total, latest) : null;
     if (!container.isConnected || request !== container._railRequest) return;
     if (sid && full?.at && latest >= full.total && total > full.total) {
       full = await fetchFullQuestions(sid, total, latest);
       if (!container.isConnected || request !== container._railRequest) return;
     }
-    let questions = full?.questions || [];
+    let questions = localQuestions || full?.questions || [];
     let totalMsgs = Math.max(full?.total || 0, total || container._chatMsgTotal || 0);
-    if (!questions.length) {
+    if (!localQuestions && !questions.length) {
       questions = [...users].map((el) => ({
         gi: Number(el.dataset.gi),
         text: (el.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
@@ -731,9 +731,15 @@ window.HUB_UX = (() => {
       if (!qs.length) return;
       const cTop = container.getBoundingClientRect().top + 48;
       let visGi = -1;
-      for (const el of msgsHost.querySelectorAll('.msg[data-gi]')) {
-        if (el.getBoundingClientRect().top <= cTop) visGi = Number(el.dataset.gi);
+      // Messages are in scroll order. Avoid measuring every offscreen bubble.
+      const rows = msgsHost.querySelectorAll('.msg[data-gi]');
+      let lo = 0, hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (rows[mid].getBoundingClientRect().top <= cTop) lo = mid + 1;
+        else hi = mid;
       }
+      if (lo) visGi = Number(rows[lo - 1].dataset.gi);
       if (visGi < 0) return;
       let activeQ = 0;
       for (let i = 0; i < qs.length; i++) {
@@ -748,7 +754,16 @@ window.HUB_UX = (() => {
       if (rail.classList.contains('scrubbing')) return;
       rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
     };
-    updateActiveDot();
+    // Merge history refreshes and scroll events before measuring the active question.
+    const queueDot = () => {
+      if (container._railFrame) return;
+      container._railFrame = requestAnimationFrame(() => {
+        container._railFrame = 0;
+        if (rail.isConnected) updateActiveDot();
+      });
+    };
+    rail._queueDot = queueDot;
+    queueDot();
 
     if (!rail._uxScrubBound) {
       rail._uxScrubBound = true;
@@ -841,17 +856,13 @@ window.HUB_UX = (() => {
 
     if (!container._uxRailBound) {
       container._uxRailBound = true;
-      let hideT = null;
       container.addEventListener('scroll', () => {
         const rEl = shell.querySelector('.chat-q-rail');
         if (!rEl) return;
         rEl.classList.add('visible');
-        clearTimeout(hideT);
-        hideT = setTimeout(() => { if (!rEl.classList.contains('scrubbing')) rEl.classList.remove('visible'); }, 1800);
-        if (!container._railFrame) container._railFrame = requestAnimationFrame(() => {
-          container._railFrame = 0;
-          if (rEl.isConnected) updateActiveDot();
-        });
+        clearTimeout(container._railHideTimer);
+        container._railHideTimer = setTimeout(() => { if (!rEl.classList.contains('scrubbing')) rEl.classList.remove('visible'); }, 1800);
+        rEl._queueDot?.();
       }, { passive: true });
     }
   }
@@ -1268,7 +1279,7 @@ window.HUB_UX = (() => {
     }
     const stop=target && window.ChatProgress?.watch(target,(data,offline)=>{
       if (!el.isConnected || hintTarget!==el) return;
-      details.hidden=!data.enabled;
+      if(details.hidden===!!data.enabled) details.hidden=!data.enabled;
       percent=null;
       if (data.enabled) {
         const {row,status,label}=progressSummary(data,offline);
@@ -1276,12 +1287,37 @@ window.HUB_UX = (() => {
         const known=Number.isInteger(number) && number>=0 && number<=100;
         if (known) percent=number;
         const text=status==='running' && !row.confirming && !known ? '진행률 보고 대기' : label;
-        details.dataset.status=status || 'idle';
-        details.innerHTML=`<div><b>SMART</b><span>${safeEsc(text)}</span>${known?`<strong>AI 추정 ${number}%</strong>`:''}</div>
-          ${known?`<div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률" aria-valuenow="${number}"><i style="width:${number}%"></i></div>`:''}
-          ${row?.message?`<p><span class="smart-tag"></span> ${safeEsc(progressText(row.message))}</p>`:''}`;
-        if(row?.message)paintProgressTag(details.querySelector('.smart-tag'),progressPhase(row.message,number));
-      } else details.replaceChildren();
+        if(details.dataset.status!==(status || 'idle')) details.dataset.status=status || 'idle';
+        if(!details.firstChild) details.innerHTML='<div><b>SMART</b><span></span></div>';
+        setProgressText(details.querySelector('span'),text);
+        let meter=details.querySelector('.smart-meter');
+        if(known) {
+          if(!meter) {
+            details.firstChild.insertAdjacentHTML('beforeend','<strong></strong>');
+            details.firstChild.insertAdjacentHTML('afterend','<div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률"><i></i></div>');
+            meter=details.querySelector('.smart-meter');
+          }
+          if(meter.getAttribute('aria-valuenow')!==String(number)){
+            details.querySelector('strong').textContent='AI 추정 '+number+'%';
+            meter.setAttribute('aria-valuenow',number);
+            meter.firstChild.style.width=number+'%';
+          }
+        } else if(meter) {
+          meter.remove();
+          details.querySelector('strong').remove();
+        }
+        let message=details.querySelector('p');
+        if(row?.message) {
+          if(!message) {
+            message=document.createElement('p');
+            message.innerHTML='<span class="smart-tag"></span> ';
+            details.append(message);
+          }
+          paintProgressTag(message.firstChild,progressPhase(row.message,number));
+          const body=' '+progressText(row.message);
+          if(message.lastChild.data!==body) message.lastChild.data=body;
+        } else message?.remove();
+      } else if(details.firstChild) details.replaceChildren();
       paintRowProgress(el);
       placeHint(el,tip,true);
     });
@@ -1615,11 +1651,10 @@ window.HUB_UX = (() => {
     document.addEventListener('scroll', (e) => {
       const target = e.target;
       if (!(target instanceof HTMLElement)) return;
-      const scrolled = target.scrollTop > 8;
       if (target.id === 'view' || target.classList.contains('chat-scroll') || target.classList.contains('scroll')) {
-        document.getElementById('bar')?.classList.toggle('is-scrolled', scrolled);
+        document.getElementById('bar')?.classList.toggle('is-scrolled', target.scrollTop > 8);
       } else if (target.classList.contains('drw-body')) {
-        target.closest('.drw-panel')?.querySelector('.drw-head')?.classList.toggle('is-scrolled', scrolled);
+        target.closest('.drw-panel')?.querySelector('.drw-head')?.classList.toggle('is-scrolled', target.scrollTop > 8);
       }
     }, { capture: true, passive: true });
   }

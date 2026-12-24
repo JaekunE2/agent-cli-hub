@@ -90,6 +90,42 @@ async function replay(target, frames, { resend = false, cli = 'codex', text = me
   return { ok, writes };
 }
 
+test('Codex converts a single pasted image path into a fresh attachment badge', async () => {
+  const badge = ['› [Image #1]', '', '  GPT-6.3-Astra high · D:\\demo'];
+  for (const text of ['D:\\개인\\uploads\\20261224\\145531_image.png', '"/tmp/my image.jpg"']) {
+    for (const immediate of [false, true]) {
+      assert.deepEqual(await replay('term', [ready, badge, running], { text, immediate }),
+        { ok: true, writes: [text, PTY_KEYS.enter] });
+    }
+    const queued = [running[0], 'Queued follow-up inputs', '  • [Image #1]', ...ready];
+    assert.deepEqual(await replay('term', [running, [running[0], ...badge], queued], { text, immediate: true }),
+      { ok: true, writes: [text, PTY_KEYS.enter] });
+    assert.deepEqual(await replay('term', [badge], { text, resend: true, immediate: true }),
+      { ok: false, writes: [] });
+  }
+});
+
+test('Codex does not repeat Enter or accept a queue entry already present before submission', async () => {
+  const text = '/tmp/example.png';
+  const badge = ['› [Image #1]'];
+  assert.deepEqual(await replay('automatic', [ready, badge, badge], { text }),
+    { ok: false, writes: [text, PTY_KEYS.enter] });
+  const previous = [running[0], 'Queued follow-up inputs', '  • [Image #1]'];
+  assert.deepEqual(await replay('term', [[...previous, ...ready], [...previous, ...badge], [...previous, ...ready]], { text }),
+    { ok: false, writes: [text, PTY_KEYS.enter] });
+});
+
+test('an image badge cannot acknowledge other text, another CLI or multiple attachments', async () => {
+  for (const [text, badge, cli] of [
+    ['/tmp/a.png explain', '[Image #1]'], ['/tmp/a.png /tmp/b.png', '[Image #1]'],
+    ['/tmp/a.png', '[Image #1] extra'], ['/tmp/a.png', '[Image #2]'],
+    ['/tmp/a.png', '[Image #1]', 'claude'], ['/tmp/a.txt', '[Image #1]'],
+  ]) {
+    const result = await replay('term', [ready, ['› ' + badge], running], { text, cli });
+    assert.deepEqual(result, { ok: false, writes: [text] });
+  }
+});
+
 test('Codex confirms a busy /goal from its recorded objective without sending a second Enter', async () => {
   const value = '검토 내용을 "다섯 번" 확인하고 C:\\fixture 결과를 요약합니다.';
   const text = '/goal ' + value;

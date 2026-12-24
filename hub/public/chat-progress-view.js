@@ -171,8 +171,11 @@ function phaseLabel(phase) {
   return document.documentElement.lang==='en'?phase[2]:phase[1];
 }
 function paintProgressTag(el,phase) {
-  el.dataset.phase=phase[0];
-  el.textContent=phaseLabel(phase);
+  if(el.dataset.phase!==phase[0]) el.dataset.phase=phase[0];
+  setProgressText(el,phaseLabel(phase));
+}
+function setProgressText(el,text) {
+  if(el.textContent!==text) el.textContent=text;
 }
 // Requests are newest first. A late completion must not split overlapping work.
 function progressGroups(recent) {
@@ -301,7 +304,7 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     estimate=progressEstimate(row,'running',planned) || progressWindow(row,'running',data.recent);
     tick();
   };
-  function tick() {
+  function tick(noteText) {
     if (!row) {
       if(context.textContent) context.textContent='';
       if(eta.textContent) eta.textContent='';
@@ -318,8 +321,9 @@ window.createProgressView = (host,readTerminal=()=>null) => {
         : (en?'Last report ':'마지막 보고 ')+clock(last);
       const text=entry ? stamp+' · '+progressText(row.message)
         : active || stale ? stamp : (en?'Waiting for first report':'첫 진행 보고를 기다리고 있습니다.');
-      if(note.title!==text) note.lastChild.textContent=note.title=text;
+      noteText=text;
     }
+    if(noteText!=null && note.title!==noteText) note.lastChild.textContent=note.title=noteText;
     if(!log.hidden && !select.value) paintActivity(row);
     const wait=['waiting','approval'].includes(host.dataset.status) && row.waitingSince;
     const s = Math.max(0,Math.floor(((row.endedAt || Date.now())-(wait||row.startedAt))/1000));
@@ -340,7 +344,7 @@ window.createProgressView = (host,readTerminal=()=>null) => {
   }
   function paintSteps(target,items) {
     if(!items.length){
-      target.innerHTML='<li class="smart-empty">진행 기록이 없습니다.</li>';
+      if(!target.querySelector('.smart-empty')) target.innerHTML='<li class="smart-empty">진행 기록이 없습니다.</li>';
       return;
     }
     const old=new Map(Array.from(target.children,li=>[li.entry,li]));
@@ -388,7 +392,7 @@ window.createProgressView = (host,readTerminal=()=>null) => {
   function history() {
     const recent=groups.find((group,i)=>i && group[0].requestId===select.value) || groups[0];
     const items=log.hidden || recent===groups[0]?currentItems:progressTimeline(recent);
-    get('.smart-count').textContent=items.length ? '기록 '+items.length : '진행 기록';
+    setProgressText(get('.smart-count'),items.length ? '기록 '+items.length : '진행 기록');
     if(log.hidden)return;
     paintActivity(recent?.[0]);
     window.HubEvidence?.attach(log,recent?.[0]);
@@ -435,26 +439,32 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     row=summary.row;
     estimate=summary.estimate || progressWindow(row,status,data.recent);
     const number=row?.percent;
-    host.dataset.status=status || 'idle';
-    get('strong').textContent=label;
-    get('.smart-value').textContent=number==null?'':'AI 추정 '+number+'%';
+    if(prior!==(status || 'idle')) host.dataset.status=status || 'idle';
+    setProgressText(get('strong'),label);
+    setProgressText(get('.smart-value'),number==null?'':'AI 추정 '+number+'%');
     elapsed.hidden=!row;
     meter.hidden=!row || status==='no-report' || status==='answered';
+    const moved = meter.getAttribute('aria-valuenow') !== (number==null ? null : String(number));
     if (row && before?.requestId === row.requestId && window.hubSakuga?.enabled()) {
       const changed = prior !== status;
-      const moved = number != null && meter.getAttribute('aria-valuenow') !== String(number);
       if (changed || moved) {
         const target = get(changed ? 'strong' : '.smart-value');
         target.getAnimations().find(a => a.id === 'smart-update')?.cancel();
         target.animate([{opacity:.52,translate:'0 2px'}, {opacity:1,translate:'0 0'}],
           {duration:220,easing:'ease-out',id:'smart-update'});
       }
-      if (moved && !meter.hidden && (status === 'running' || status === 'done'))
+      if (moved && number!=null && !meter.hidden && (status === 'running' || status === 'done'))
         window.hubSakuga.meter(meter,number);
     }
-    if (number==null) meter.removeAttribute('aria-valuenow');
-    else meter.setAttribute('aria-valuenow',number);
-    meter.firstChild.style.width=number==null?'':number+'%';
+    if (moved) {
+      if (number==null) meter.removeAttribute('aria-valuenow');
+      else meter.setAttribute('aria-valuenow',number);
+      meter.firstChild.style.width=number==null?'':number+'%';
+      if (number!=null && status==='running' && prior===status) {
+        const shine=meter.firstChild.getAnimations({subtree:true}).find(a=>a.animationName==='smart-shimmer');
+        if (shine?.playState==='finished') shine.play();
+      }
+    }
     const unknown = row?.agent==='cursor' && row.channel==='terminal' && status==='running' && number==null;
     groups=progressGroups(data.recent || []);
     currentItems=progressTimeline(groups[0]);
@@ -465,7 +475,7 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     const reason=previous?(row.previousAttempts?.length?'실패 후 재시도':'새 요청'):
       latest?.run.order===0 && latest.message===message?latest.reason:'';
     const prefix=reason?reason+' · ':'';
-    note.lastChild.textContent = note.title = prefix+(previous?'직전 작업 · '+progressText(previous):progressText(message) || (unknown?'Cursor 응답을 식별할 수 없어 진행률을 확인 중입니다.':status==='running'?'AI가 작업 내용을 확인하고 있습니다.':label));
+    let noteText=prefix+(previous?'직전 작업 · '+progressText(previous):progressText(message) || (unknown?'Cursor 응답을 식별할 수 없어 진행률을 확인 중입니다.':status==='running'?'AI가 작업 내용을 확인하고 있습니다.':label));
     note.firstChild.hidden=!message || status==='unverified';
     if(!note.firstChild.hidden)paintProgressTag(note.firstChild,progressPhase(message,number));
     note.hidden=!row || (!message && status!=='running');
@@ -477,14 +487,14 @@ window.createProgressView = (host,readTerminal=()=>null) => {
       note.hidden=false;
       note.firstChild.hidden=true;
       const question=!review.isConnected ? '' : host.parentElement?.querySelector('[data-prompt-card] .chat-prompt-q')?.textContent?.trim();
-      note.lastChild.textContent=note.title=question || action;
+      noteText=question || action;
     }
     if(status==='unverified'){
       note.hidden=false;
-      note.lastChild.textContent=note.title=({checks:'확인되지 않은 도구 실행이 있습니다. 실행 결과를 확인하세요.',
+      noteText=({checks:'확인되지 않은 도구 실행이 있습니다. 실행 결과를 확인하세요.',
         reply:'최종 답변을 확인하지 못했습니다. 대화 기록을 확인하세요.'})[row.reason] || '대화와 검증 결과를 확인하세요.';
     }
-    tick();
+    tick(noteText);
 
     const storage=(matchMedia('(max-width:760px)').matches?'ach-mobile-history:':'ach-progress-history:')+data.key;
     if (key!==storage) {

@@ -5,6 +5,24 @@ window.smartDiagnose=async(view,term,cwd,turn)=>{
   const query=new URLSearchParams({term:term?.id||'',startedAt:term?.startedAt||''});
   if(route) query.set('route',location.origin+route);
   health.replaceChildren();
+  const timing=document.createElement('details');
+  timing.innerHTML='<summary>지연 측정</summary><span role="status"></span>';
+  view.append(timing);
+  timing.ontoggle=async()=>{
+    if(!timing.open||timing.busy)return;
+    timing.busy=true;
+    const output=$('span',timing);
+    output.textContent='측정 중…';
+    const start=performance.now();
+    const frame=new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(Math.round(performance.now()-start)))));
+    try{
+      await api('/api/smart/health?'+query,{requireOk:true});
+      const elapsed=Math.round(performance.now()-start);
+      output.textContent=(route||window.HUB_RELAY?'릴레이 경유 왕복':'허브 왕복')+' '+elapsed+' ms · '+
+        '화면 두 프레임'+' '+await frame+' ms';
+    }catch(e){output.textContent=e.message;}
+    finally{timing.busy=false;}
+  };
   function check(label,read,format) {
     const line=document.createElement('div');
     line.textContent=label+' · 확인 중…';

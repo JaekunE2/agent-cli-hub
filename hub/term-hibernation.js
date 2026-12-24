@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { canCloseDormantTerm, terminalActivityAt, IDLE_MS } = require('./dormant-term-cleanup');
+const { canCloseDormantTerm, terminalActivityAt, dormantIdleMs } = require('./dormant-term-cleanup');
 const { composerText, isPlaceholder } = require('./prompt-submission');
 const { hasAgyCliConversation } = require('./agy-session');
 
@@ -27,7 +27,7 @@ function hasEmptyComposer(hub, term) {
 
 function canDeferTerminalRecovery(hub, term, info, sessionId) {
   const activity = terminalActivityAt(info);
-  if (!activity || Date.now() - activity < IDLE_MS || info.status !== 'idle' || info.exited !== null
+  if (!activity || Date.now() - activity < dormantIdleMs(hub) || info.status !== 'idle' || info.exited !== null
     || info.restoring || info.startupBlock || info.needsInput || info.queuedChatCount || info.directBusy
     || term.meta.operator || term.meta.projectTask || term.meta.projectMerge || term.meta.remoteRun
     || term.research || term.meta.research || term._promptSubmission || term._queuedChatSubmitting) return false;
@@ -47,7 +47,7 @@ async function hibernateTerm(hub, term, startedAt) {
     if (!hasNativeRecord(hub, agent, sessionId) || hub.hasTerminalSchedule?.(term, sessionId)) return false;
     const snapshot = await hub.ptyCall(`/buf?id=${encodeURIComponent(term.id)}`);
     if (!Number.isSafeInteger(snapshot?.revision) || !Number.isFinite(snapshot.lastWriteAt) || !snapshot.buf
-      || Date.now() - snapshot.lastWriteAt < IDLE_MS) return false;
+      || Date.now() - snapshot.lastWriteAt < dormantIdleMs(hub)) return false;
     const sameInput = term._interactiveInputSeq;
     const allowed = await canCloseDormantTerm(hub, term, startedAt, (processes, owns) => {
       const root = processes.get(pid);

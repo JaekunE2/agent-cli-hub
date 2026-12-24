@@ -150,7 +150,6 @@
     &:is(.primary,.on):focus-visible { outline-color:var(--sk-control-ink); outline-offset:2px; }
   }
   & #homeLists .m-row-main > button.m-row-t { min-height:var(--sk-height); }
-  & #homeLists .home-session-meta .folder-badge { font-size:var(--sk-type); min-height:var(--sk-height); }
   & :is(.icon-btn,.msg-act,.pv-rail-btn,.chat-reply-in button:not(.chat-send-btn),button.ghost:not(.sw,.smart-switch,.srow-open,.settings-disclosure)) {
     border-radius:var(--sk-corner);
   }

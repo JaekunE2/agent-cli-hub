@@ -81,7 +81,7 @@
   }
 
   let shellDialog = null;
-  let refreshMountedWindows;
+  let mountedWindows;
 
   function openWindowTerminal(term, gen) {
     if (shellDialog?.open) return;
@@ -254,7 +254,13 @@
       if (refreshSnaps) snapNonce = Date.now();
       renderWindows();
     };
-    refreshMountedWindows = refreshWindows;
+    function dispose() {
+      clearInterval(winPollTimer);
+      clearInterval(snapTimer);
+      clearPreviews();
+      if (mountedWindows?.dispose === dispose) mountedWindows = null;
+    }
+    mountedWindows = { refreshWindows, dispose };
 
     rootEl.addEventListener('click', async (e) => {
       const endButton = e.target.closest('[data-win-end-term], [data-win-end-hwnd]');
@@ -309,13 +315,7 @@
 
     if (isOpen()) refreshWindows(false);
     winPollTimer = setInterval(() => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) {
-        clearInterval(winPollTimer);
-        clearInterval(snapTimer);
-        clearPreviews();
-        if (refreshMountedWindows === refreshWindows) refreshMountedWindows = null;
-        return;
-      }
+      if (gen !== currentViewGen() || !rootEl.isConnected) return dispose();
       if (isOpen()) refreshWindows(false);
     }, 5000);
     snapTimer = setInterval(() => {
@@ -641,6 +641,7 @@
     mountWindowsPane,
     openWindowTerminal,
     closeWindowTerminal: () => shellDialog?.close(),
-    refreshWindows: () => refreshMountedWindows?.(false),
+    refreshWindows: () => mountedWindows?.refreshWindows(false),
+    disposeWindows: () => mountedWindows?.dispose(),
   };
 })();

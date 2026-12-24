@@ -259,6 +259,29 @@ async function verify(page, state, { native = false } = {}) {
   await page.getByRole('heading', { name: '백그라운드 서비스' }).waitFor();
   assert.equal(await page.getByRole('button', { name: /Reviewer/ }).count(), 0);
   await page.getByRole('button', { name: /AGY worker/ }).waitFor();
+  const popover = page.locator('.ts-subagent-list:visible');
+  const cursorRow = popover.locator('[data-ts-item="term:2"]');
+  const original = await cursorRow.elementHandle();
+  await cursorRow.focus();
+  await popover.locator('details').evaluate(el => { el.open = true; });
+  await popover.evaluate(el => {
+    el.style.height = '175px';
+    el.scrollTop = 24;
+  });
+  const offset = await popover.evaluate(el => el.scrollTop);
+  assert.ok(offset > 0);
+  state.worker.name = 'Reviewer updated';
+  await receiveHook();
+  await popover.getByText('Reviewer updated', { exact: true }).waitFor();
+  assert.ok(await original.evaluate(el => el.isConnected && el === document.activeElement));
+  assert.equal(await popover.evaluate(el => el.scrollTop), offset);
+  assert.ok(await cursorRow.evaluate(el => el.nextElementSibling.offsetTop - el.offsetTop - el.offsetHeight >= 6));
+  await popover.evaluate(el => {
+    el.style.removeProperty('height');
+    el.querySelector('details').open = false;
+  });
+  state.worker.name = 'Reviewer';
+  console.log('PASS: subagent refresh preserves rows, focus, scroll and expanded history');
   const oldToolbox = await toolbox.elementHandle();
   const lateList = state.holdList([{ ...state.worker, name: 'Late prior worker', status: 'running' }]);
   await receiveHook();

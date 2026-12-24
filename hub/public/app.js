@@ -3,7 +3,13 @@
 function stopView() {
   homeObserver?.disconnect();
   for (const host of document.querySelectorAll('#view .chat-comp-host')) host._disposeComposerUI?.();
-  for (const feed of document.querySelectorAll('#view, #view .chat-scroll')) feed._saveChatPosition?.();
+  for (const feed of document.querySelectorAll('#view, #view .chat-scroll')) {
+    clearTimeout(feed._railHideTimer);
+    cancelAnimationFrame(feed._railFrame);
+    feed._saveChatPosition?.();
+  }
+  window.ACH_DOCK?.disposeWindows?.();
+  if (typeof chatPollTimer !== 'undefined') clearTimeout(chatPollTimer);
   $('#searchBody')?._abortSearch?.();
   stopSchedulesView();
   if (typeof stopStructuredChatView === 'function') stopStructuredChatView();
@@ -67,13 +73,15 @@ function select(sel, tab, persistTab = false) {
   const pageChanged = booted && (state.sel.kind !== sel.kind || state.sel.id !== sel.id ||
     state.sel.version !== sel.version || (sel.kind === 'apps' && $('#ast')) || (tab && state.tab !== tab));
   if (sel.kind !== state.sel.kind || String(sel.id) !== String(state.sel.id)) closeWorkspacePanel();
-  const sessionView = ['term','recent','structured','gemini','console'].includes(sel.kind);
+  const sessionKinds = ['term','recent','structured','gemini','console'];
+  const sessionView = sessionKinds.includes(sel.kind);
   const switching = sel.kind === state.sel.kind && sel.id === state.sel.id;
+  const sessionChange = sessionView && !switching && sessionKinds.includes(state.sel.kind);
   const previousTab = state.tab;
   const slide = tabGlide.current;
   stopViewMotion();
-  if (!slide && pageChanged && sessionView && viewMotionEnabled())
-    window.hubSakuga?.depart?.($('#view .chat-scroll'));
+  const depart = !sessionChange && !slide && pageChanged && sessionView && viewMotionEnabled()
+    ? window.hubSakuga?.depart?.($('#view .chat-scroll')) : null;
   stopView();
   if (leaving) setTimeout(() => {
     if (state.sel.kind === 'term' && String(state.sel.id) === String(leaving.id)) return;
@@ -129,7 +137,9 @@ function select(sel, tab, persistTab = false) {
     const order = ['screen','split','chat','dock','files','floorplan'];
     const back = sel.kind === 'home' || (switching && order.indexOf(state.tab) < order.indexOf(previousTab));
     const enter = () => {
-      if (viewGen === gen) window.hubMotion.enterView($('#view'), back ? -1 : 1, switching, slide);
+      if (viewGen !== gen) return;
+      window.hubMotion.enterView($('#view'), back ? -1 : 1, switching, slide, sessionChange);
+      if (viewMotion) depart?.(viewMotion.signal);
     };
     if (res?.then) res.then(enter, () => {});
     else if (window.HubPlugins?.views?.[sel.kind]) queueMicrotask(enter);
@@ -141,7 +151,7 @@ function select(sel, tab, persistTab = false) {
 
 // Capture the old face before a tab handler replaces its entire toolbar.
 const tabGlide = (() => {
-  const selector = `:is(.tablist,.tabs,.seg,.win-tabs,.cw-file-tab,.pj-hr-tabs,.pj-flow-bar,
+  const selector = `:is(.tablist,.tabs,.seg,.win-tabs,.cw-file-tab,.pj-hr-tabs,.pj-flow-bar,.side-status-chips,
     .cw-bar .btn-grp,.app-mode,.review-mode,#astTabs,.settings-index) > button,
     [data-apptab],.pj-subchat-tab,[data-lp-vp],[data-screen-device]`;
   const active = '.on,[aria-current=page],[aria-selected=true],[aria-pressed=true],[data-apptab].primary';
@@ -149,8 +159,10 @@ const tabGlide = (() => {
   let last, current;
   function start(event) {
     last = current = null;
-    const tab = event.target.closest?.(selector);
+    let tab = event.target.closest?.(selector);
     if (!tab || tab.disabled || !viewMotionEnabled()) return;
+    // Selecting the active status again resets the filter to All.
+    if (tab.hasAttribute('data-sfilt') && tab.matches(active)) tab = tab.parentElement.querySelector('[data-sfilt=""]') || tab;
     const row = tab.closest('.session-views');
     const buttons = row ? row.querySelectorAll('.seg > button') : tab.parentElement.children;
     const visible = [...buttons].filter(b => b.matches(selector) && b.offsetWidth);
@@ -209,7 +221,7 @@ function viewMotionEnabled() {
   return document.documentElement.dataset.navEffect === 'full' &&
     window.hubVfx?.level() !== 'off' && !window.hubMotion.reduced();
 }
-window.hubMotion.enterView = function (host, dir = 1, switching = false, slide = null) {
+window.hubMotion.enterView = function (host, dir = 1, switching = false, slide = null, sessionChange = false) {
   stopViewMotion();
   const level = window.hubVfx?.level();
   if (!host?.isConnected || !viewMotionEnabled()) return;
@@ -221,14 +233,13 @@ window.hubMotion.enterView = function (host, dir = 1, switching = false, slide =
   const targets = Array.from(panes.length ? panes : [host], body =>
     body.querySelector('.chat-scroll, .xterm') ||
     (body.querySelector('.chat-comp-host, .tdock-comp, .chat-shell, #tin, [data-chat-prompt]') ? null : body)
-  ).filter(el => el?.clientWidth && el.clientHeight);
+  ).filter(el => el && (sessionChange || (el.clientWidth && el.clientHeight)));
   if (!targets.length) return;
   const controller = viewMotion = new AbortController();
   const { signal } = controller;
   const soft = level === 'subtle';
   const distance = dir * (soft ? 10 : 16);
-  const duration = switching ? 280 : 325;
-  const r = targets[0].getBoundingClientRect();
+  const duration = sessionChange ? 120 : switching ? 280 : 325;
   const animations = targets.map(el => el.animate([
     { translate: distance + 'px 0', easing: 'cubic-bezier(.22,.65,.3,1)' },
     { translate: -distance * .07 + 'px 0', offset: .72 },
@@ -237,7 +248,23 @@ window.hubMotion.enterView = function (host, dir = 1, switching = false, slide =
 
   const doc = host.ownerDocument;
   let edge;
-  if (!slide) {
+  if (sessionChange) {
+    // Keep the first frame until the new chat is mounted. Never wait on terminal I/O.
+    const i = targets.findIndex(el => el.matches('.chat-scroll') && el.querySelector('.chat:not([data-painted])'));
+    if (i >= 0) {
+      const scroll = targets[i], motion = animations[i];
+      motion.pause();
+      const release = () => {
+        clearTimeout(timeout);
+        delete scroll._startEntry;
+        if (!signal.aborted && scroll.isConnected) motion.play();
+      };
+      const timeout = setTimeout(release, 180);
+      scroll._startEntry = release;
+      signal.addEventListener('abort', release, {once:true});
+    }
+  } else if (!slide) {
+    const r = targets[0].getBoundingClientRect();
     const x = r.left;
     const active = $('#bar .session-views button.on.is-focused') ||
       $('#bar button.on, #bar [aria-current=page]') || host.querySelector('[role=tab][aria-selected=true]');
@@ -417,7 +444,7 @@ function viewSearch() {
     }
     const hitsMarkup = (r, hits) => hits.map(x => {
       const tool = x.role === 'assistant' && /^\s*(⚙|…\s*(?:text\(|await tools\.|tools\.exec_command|[\w.]+patch\())/i.test(x.snippet);
-      const author = x.role === 'user' ? '사용자' : providerName(r.agent || 'claude');
+      const author = x.role === 'user' ? '사용자' : providerName(displayAgent(r));
       return `<button type="button" class="hit${tool ? ' mono' : ''}" data-sid="${esc(r.sessionId)}" data-at="${x.i}">
         <span class="r">${esc(author)}</span><span class="x">${hl(x.snippet, terms)}</span></button>`;
     }).join('');
@@ -756,7 +783,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     const recHits = visibleRecentSessions(state.recentAgent)
       .filter((r) => !visibleSessionIds.has(r.sessionId) && hit(sessionLabel(r), r.cwd || '', r.agent || ''))
       .map((r) => ({
-        icon: agentIcon(r.agent || 'claude'),
+        icon: agentIcon(displayAgent(r)),
         title: sessionLabel(r),
         sub: [base(r.cwd), ago(r.mtime)].filter(Boolean).join(' · '),
         run: () => select({ kind: 'recent', id: r.sessionId }, 'chat'),
@@ -2270,6 +2297,17 @@ function viewAppearance({ focusSection = '' } = {}) {
             <option value="0">사용 안 함</option>
           </select>
         </section>
+        <section class="settings-group" aria-labelledby="sgDormantHours">
+          <div><h2 id="sgDormantHours"><label for="dormantHours">${ICO.clock || ICO.settings}<span>유휴 세션 기준 시간</span></label></h2>
+            <small class="muted">활동 없는 실행 세션의 유휴 전환 · 절전/정리 기준 (1~24시간)</small></div>
+          <select id="dormantHours" aria-label="유휴 세션 기준 시간">
+            ${Array.from({ length: 24 }, (_, i) => {
+              const h = i + 1;
+              const label = h === 1 ? '1시간 (기본)' : h === 24 ? '24시간 (하루)' : `${h}시간`;
+              return `<option value="${h}">${label}</option>`;
+            }).join('')}
+          </select>
+        </section>
         <section class="settings-group" aria-labelledby="sgTokenBudget">
           <div><h2 id="sgTokenBudget"><label for="dailyTokenBudget">${ICO.bell || ICO.settings}<span>일일 토큰 예산 알림</span></label></h2>
             <small class="muted">서버 동기화 기준값</small></div>
@@ -2735,6 +2773,18 @@ function viewAppearance({ focusSection = '' } = {}) {
       void api('/api/ui-prefs', { method: 'POST', body: { sideStaleDays: Number(staleSel.value) } }).catch(() => {});
       renderSide();
       toast(staleSel.value === '0' ? '장기 미사용 자동 분류를 껐습니다.' : `장기 미사용 기준을 ${staleSel.value}일로 변경했습니다.`);
+    };
+  }
+  const dormantSel = $('#dormantHours', view);
+  if (dormantSel) {
+    dormantSel.value = String(typeof dormantHoursSetting === 'function' ? dormantHoursSetting() : 1);
+    dormantSel.onchange = () => {
+      const h = Math.min(24, Math.max(1, Math.floor(Number(dormantSel.value) || 1)));
+      dormantSel.value = String(h);
+      try { localStorage.setItem('ach-dormant-hours', String(h)); } catch {}
+      void api('/api/ui-prefs', { method: 'POST', body: { dormantHours: h } }).catch(() => {});
+      renderSide();
+      toast(`유휴 세션 기준을 ${h}시간으로 변경했습니다.`);
     };
   }
   const budgetSel = $('#dailyTokenBudget', view);
@@ -4326,6 +4376,8 @@ playHubSplash(false);
       seg.prepend(pill);
       seg.classList.add('has-pill');
     }
+    // Multi-panel toggles draw their own highlight. Their pill is always hidden.
+    if (seg.matches('#bar .bar-dock-seg')) return;
     const left = active.offsetLeft;
     const top = active.offsetTop + 2;
     const width = active.offsetWidth;
@@ -4363,36 +4415,53 @@ playHubSplash(false);
   }
   window.__hubSyncSegPills = syncAllSegPills;
 
+  let pillFrame;
+  function schedulePills() {
+    if (pillFrame) return;
+    pillFrame = requestAnimationFrame(() => {
+      pillFrame = 0;
+      syncAllSegPills();
+    });
+  }
   const bar = document.getElementById('bar');
   if (bar && typeof MutationObserver === 'function') {
-    new MutationObserver(() => requestAnimationFrame(syncAllSegPills))
+    new MutationObserver(schedulePills)
       .observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   }
-  window.addEventListener('resize', () => requestAnimationFrame(syncAllSegPills), { passive: true });
-  requestAnimationFrame(syncAllSegPills);
+  window.addEventListener('resize', schedulePills, { passive: true });
+  schedulePills();
 
   // Live Chat Message Bubble Spring Pop-in + Eased Home Stat Number Count-Up
   const viewRoot = document.getElementById('view');
-  function animateStatNum(el) {
-    if (!el || el._counted || window.hubMotion?.reduced?.()) return;
-    const raw = (el.textContent || '').trim();
+  window.animateStatNum = (el, rawTarget = el.textContent) => {
+    const from = el._statTarget == null ? 0 : parseInt(el.textContent, 10) || 0;
+    if (el._statTarget === rawTarget) return;
+    el._statTarget = rawTarget;
+    cancelAnimationFrame(el._statFrame);
+    const raw = rawTarget.trim();
     const m = /^(\d{1,5})(개|%|건|명|회|GB|MB)?$/.exec(raw);
-    if (!m) return;
+    if (!m || window.hubMotion?.reduced?.()) {
+      if (el.textContent !== rawTarget) el.textContent = rawTarget;
+      return;
+    }
     const target = Number(m[1]);
     const unit = m[2] || '';
-    if (target <= 1) return;
-    el._counted = true;
+    if (target === from || (from === 0 && target <= 1)) {
+      if (el.textContent !== rawTarget) el.textContent = rawTarget;
+      return;
+    }
     const start = performance.now();
     const dur = document.documentElement.dataset.style === 'sakuga' ? 360 : 480;
     const step = (now) => {
       if (!el.isConnected) return;
-      const p = Math.min(1, (now - start) / dur);
+      const p = Math.max(0, Math.min(1, (now - start) / dur));
       const eased = 1 - Math.pow(1 - p, 3);
-      el.textContent = `${Math.round(target * eased)}${unit}`;
-      if (p < 1) requestAnimationFrame(step);
+      const text = Math.round(from + (target - from) * eased) + unit;
+      if (el.textContent !== text) el.textContent = text;
+      if (p < 1) el._statFrame = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
-  }
+    el._statFrame = requestAnimationFrame(step);
+  };
   if (viewRoot && typeof MutationObserver === 'function') {
     new MutationObserver((records) => {
       if (window.hubMotion?.reduced?.()) return;
@@ -4400,9 +4469,10 @@ playHubSplash(false);
       for (const rec of records) {
         for (const node of rec.addedNodes) {
           if (node.nodeType !== 1) continue;
-          if (node.matches?.('.msg.user, .msg.assistant')) addedMsgs.push(node);
+          if (!node._feedUpdate && node.matches?.('.msg.user, .msg.assistant')) addedMsgs.push(node);
+          if (node.matches('.msg') || node.closest('.chat-scroll')) continue;
           if (node.matches?.('.h-stat-val')) animateStatNum(node);
-          else node.querySelectorAll?.('.h-stat-val').forEach(animateStatNum);
+          else node.querySelectorAll?.('.h-stat-val').forEach(el => animateStatNum(el));
         }
       }
       if (addedMsgs.length === 0 || addedMsgs.length > 4) return;
@@ -4781,6 +4851,15 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       try {
         if (localStorage.getItem('ach-side-stale-days') !== next) {
           localStorage.setItem('ach-side-stale-days', next);
+          changed = true;
+        }
+      } catch {}
+    }
+    if (Number.isFinite(Number(prefs.dormantHours)) && Number(prefs.dormantHours) >= 1 && Number(prefs.dormantHours) <= 24) {
+      const next = String(Math.floor(Number(prefs.dormantHours)));
+      try {
+        if (localStorage.getItem('ach-dormant-hours') !== next) {
+          localStorage.setItem('ach-dormant-hours', next);
           changed = true;
         }
       } catch {}

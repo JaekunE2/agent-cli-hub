@@ -11,12 +11,23 @@ function mountSubagents(bar, params) {
   const button = host.querySelector('button');
   const counter = button.querySelector('[data-ts-count]');
   const list = host.querySelector('.ts-subagent-list');
+  list.innerHTML = `<p class="muted"></p><p hidden></p>
+    <div hidden><h3>실행 중</h3></div>
+    <div hidden><h3>대기 중</h3></div>
+    <div hidden><h3>백그라운드 서비스</h3></div>
+    <details hidden><summary></summary><div hidden><h3>종료된 작업</h3></div></details>`;
+  const [meta, message] = list.querySelectorAll('p');
+  const groups = list.querySelectorAll('div');
+  const historyGroup = list.querySelector('details');
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
   const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
   const request = new AbortController();
   let viewer;
   positionSubagents = () => {
     const toolboxes = document.querySelectorAll('#view [data-ts-bar] .ts-right');
-    const toolbox = [...toolboxes].find(element => element.getClientRects().length);
+    const toolbox = [...toolboxes].find(element => !element.closest('[hidden]') && element.getClientRects().length);
     const target = toolbox || bar;
     if (host.parentElement !== target) target.append(host);
   };
@@ -69,27 +80,55 @@ function mountSubagents(bar, params) {
       : services.length ? '백그라운드 서비스 보기' : '실행 중인 작업이 없습니다.';
     if (list.hidden) return;
     placePopover();
-    const group = (title, entries) => entries.length ? `<h3>${title}</h3>${entries.map(item => {
-      const opensSession = item.targetTermId || item.targetSessionId;
-      const action = opensSession ? '세션 열기' : '뷰어 열기';
-      const elapsed = Math.max(0, (item.finishedAt || Date.now()) - item.startedAt);
-      const unit = elapsed < 60_000 ? 'second' : elapsed < 3_600_000 ? 'minute' : 'hour';
-      const duration = new Intl.NumberFormat(uiLocale(), { style: 'unit', unit }).format(Math.floor(elapsed / { second: 1000, minute: 60_000, hour: 3_600_000 }[unit]));
-      return `<button type="button" data-ts-item="${esc(item.id)}" title="${action}">
-        <span><strong>${esc(item.name || item.tool)}</strong> · ${esc(providerName(item.agent))}
-        <small>${item.tool === 'run_command' && item.agent === 'agy' && !item.daemon ? '백그라운드 작업' : esc(item.description || '')}</small></span>
-        <span>${item.startedAt ? esc(duration) : ''} ${opensSession ? '↗' : '›'}</span>
-      </button>`;
-    }).join('')}` : '';
-    const focused = document.activeElement?.dataset.tsItem;
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const name = $('#bar [data-session-title]')?.textContent || params.sessionId || params.termId;
-    const meta = '<p class="muted">' + esc(name) + (updated ? ' · 마지막 수신 ' + esc(updated) : '') + '</p>';
-    const content = group('실행 중', running) + group('대기 중', waiting) + group('백그라운드 서비스', services);
-    const open = list.querySelector('details')?.open;
-    list.innerHTML = meta + (failure ? `<p role="alert">수집 실패 · ${esc(failure)}</p>` :
-      (content || '<p>' + (updated ? '실행 중인 작업이 없습니다.' : '작업 확인 중…') + '</p>') +
-      (past.length ? `<details ${open ? 'open' : ''}><summary>이전 작업 ${past.length}개</summary>${group('종료된 작업',past)}</details>` : ''));
-    if (focused) ([...list.querySelectorAll('button')].find(b => b.dataset.tsItem === focused) || list).focus();
+    setText(meta, name + (updated ? ' · 마지막 수신 ' + updated : ''));
+    const empty = !running.length && !waiting.length && !services.length;
+    message.hidden = !failure && !empty;
+    if (failure) message.setAttribute('role','alert');
+    else message.removeAttribute('role');
+    setText(message, failure ? '수집 실패 · ' + failure : updated ? '실행 중인 작업이 없습니다.' : '작업 확인 중…');
+    historyGroup.hidden = !!failure || !past.length;
+    setText(historyGroup.querySelector('summary'), '이전 작업 ' + past.length + '개');
+
+    // Keep buttons mounted across poll and hook updates so focus and animations stay put.
+    const rows = new Map(Array.from(list.querySelectorAll('[data-ts-item]'), row => [row.dataset.tsItem, row]));
+    const live = new Set();
+    const now = Date.now();
+    [running, waiting, services, past].forEach((entries, i) => {
+      const group = groups[i];
+      group.hidden = !!failure || !entries.length;
+      let cursor = group.firstElementChild.nextElementSibling;
+      for (const item of entries) {
+        const id = String(item.id);
+        let row = rows.get(id);
+        if (!row) {
+          row = document.createElement('button');
+          row.type = 'button';
+          row.dataset.tsItem = id;
+          row.innerHTML = '<span><strong></strong><small></small></span><span></span>';
+        }
+        live.add(row);
+        const opens = item.targetTermId || item.targetSessionId;
+        const title = opens ? '세션 열기' : '뷰어 열기';
+        if (row.title !== title) row.title = title;
+        const description = item.tool === 'run_command' && item.agent === 'agy' && !item.daemon
+          ? '백그라운드 작업' : item.description;
+        setText(row.querySelector('strong'), item.name || item.tool || '');
+        setText(row.querySelector('small'), [providerName(item.agent), description].filter(Boolean).join(' · '));
+        const elapsed = Math.max(0, (item.finishedAt || now) - item.startedAt);
+        const unit = elapsed < 60_000 ? 'second' : elapsed < 3_600_000 ? 'minute' : 'hour';
+        const duration = item.startedAt ? new Intl.NumberFormat(uiLocale(), {style:'unit',unit})
+          .format(Math.floor(elapsed / {second:1000,minute:60_000,hour:3_600_000}[unit])) : '';
+        setText(row.lastElementChild, duration + (opens ? ' ↗' : ' ›'));
+        if (row !== cursor) group.insertBefore(row, cursor);
+        cursor = row.nextElementSibling;
+      }
+    });
+    for (const row of rows.values()) if (!live.has(row)) row.remove();
+    if (focused && document.activeElement !== focused) {
+      (focused.getClientRects().length ? focused : list).focus({preventScroll:true});
+    }
   }
   async function refresh(afterHook = false) {
     if (document.hidden || request.signal.aborted) return;

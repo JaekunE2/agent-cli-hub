@@ -62,48 +62,44 @@ function homeAttentionHTML() {
   </section>`;
 }
 
-const homeStatValues = new Map();
-const homeStatRafs = new Map();
-function rollStatText(el, from, to, suffix) {
-  if (homeStatRafs.has(el)) cancelAnimationFrame(homeStatRafs.get(el));
-  const start = performance.now();
-  const dur = 240;
-  const tick = (now) => {
-    const p = Math.min(1, (now - start) / dur);
-    const eased = 1 - Math.pow(1 - p, 3);
-    const cur = Math.round(from + (to - from) * eased);
-    el.textContent = `${cur}${suffix}`;
-    if (p < 1 && el.isConnected) homeStatRafs.set(el, requestAnimationFrame(tick));
-    else { el.textContent = `${to}${suffix}`; homeStatRafs.delete(el); }
-  };
-  homeStatRafs.set(el, requestAnimationFrame(tick));
+function updateHomeStats(host, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const cards = [...template.content.children];
+  if (!cards[0]?.dataset.hnav || cards.length !== host.children.length ||
+      cards.some((card,i) => card.dataset.hnav !== host.children[i].dataset.hnav)) {
+    host.replaceChildren(template.content);
+    return;
+  }
+  for (const [i, next] of cards.entries()) {
+    const card = host.children[i];
+    for (const selector of ['.h-stat-lbl', '.h-stat-sub', '.h-dots']) {
+      const old = card.querySelector(selector), part = next.querySelector(selector);
+      if (!old.isEqualNode(part)) old.replaceWith(part);
+    }
+    const dial = card.querySelector('sakuga-dial'), fresh = next.querySelector('sakuga-dial');
+    if (!fresh) dial?.remove();
+    else if (!dial) card.querySelector('.h-stat-val').after(fresh);
+    else if (dial.getAttribute('value') !== fresh.getAttribute('value'))
+      dial.setAttribute('value', fresh.getAttribute('value'));
+    const value = card.querySelector('.h-stat-val');
+    const text = next.querySelector('.h-stat-val').textContent;
+    if ((value._statTarget ?? value.textContent) !== text) window.animateStatNum(value, text);
+  }
 }
 
 function updateHomeWidget(id, html) {
   const host = document.getElementById(id);
-  if (!host || host.contains(document.activeElement) || host._homeHTML === html) return;
-  host.innerHTML = html;
-  host._homeHTML = html;
-  if (id === 'homeStats') {
-    const reduce = window.hubMotion.reduced();
-    for (const card of host.querySelectorAll('.h-stat[data-hnav]')) {
-      const key = card.dataset.hnav;
-      const valEl = card.querySelector('.h-stat-val');
-      const m = valEl && /^(-?\d+)(.*)$/.exec(valEl.textContent.trim());
-      if (!m) continue;
-      const next = Number(m[1]);
-      const prev = homeStatValues.get(key);
-      homeStatValues.set(key, next);
-      if (!reduce && prev !== undefined && prev !== next) rollStatText(valEl, prev, next, m[2]);
-    }
+  if (!host || host._homeHTML === html) return;
+  if (id === 'homeStats') updateHomeStats(host, html);
+  else {
+    if (host.contains(document.activeElement)) return;
+    if (!patchWidgetReadings(host, host._homeHTML, html)) host.innerHTML = html;
   }
+  host._homeHTML = html;
 }
 
 function homeStatsHTML() {
-  const cons = visibleConsoles();
-  const runTerms = sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t));
-  const busyN = runTerms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-
   const u = state.usage;
   const okAccs = (u?.accounts || []).filter((a) => a.ok && a.meters?.length);
   const swapAccs = state.agySwapAccounts || [];
@@ -139,9 +135,9 @@ function homeStatsHTML() {
   const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
   const gpuWait = g?.waiting?.length || 0;
   const gpuUtil = g0?.util != null && Number.isFinite(Number(g0.util)) ? Number(g0.util) : null;
-  if (!runTerms.length && !cons.length && !state.recent?.length && !state.activeApiChats?.length
-      && minRemaining == null && !g0 && !gpuWait && !nextEv && !overN && !calendar?.error) {
-    return '<span class="ums" data-hstats-empty>열린 세션과 예정된 일정이 없습니다.</span>';
+  if (minRemaining == null && !g0 && !gpuWait && !nextEv && !overN && !calendar?.error
+      && !state.recent?.length && !state.activeApiChats?.length) {
+    return '<span class="ums" data-hstats-empty>표시할 사용량과 예정된 일정이 없습니다.</span>';
   }
   // Draw the small dot display separately from the animated numeric value.
   const dots = rows => {
@@ -156,11 +152,6 @@ function homeStatsHTML() {
     : dots(fallback);
   const dateMark = `<time class="h-dots" datetime="${today}" aria-label="${'오늘'} ${now.getDate()}일">${now.getDate()}</time>`;
   return `
-    <button type="button" class="h-stat h-stat-term" data-hnav="terms"${busyN ? ' data-home-busy' : ''}>
-      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico acc">${ICO.terminal}</span>열린 터미널</span></div>
-      <div class="h-reading"><div class="h-stat-val">${runTerms.length + cons.length}개</div>${dots([' #        ','  #       ','   #      ','  #       ',' #   #####'])}</div>
-      <div class="h-stat-sub">${busyN ? `실행 중 ${busyN}` : '실행 중인 세션 없음'}</div>
-    </button>
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${remTone === 'lo' ? 'AI 남은 한도' : 'AI 한도 임박'}</span></div>
       <div class="h-reading"><div class="h-stat-val">${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
@@ -188,49 +179,10 @@ function homeSessionTarget(sid) {
 }
 
 function homeListsHTML() {
-  const cons = sortConsolesByState(visibleConsoles());
-  const terms = sortTermsByState(sessionListTerms().filter((t) => t.exited === null && !isProjectSubSession(t)));
-  const recentMap = new Map((state.recent || []).map((r) => [r.sessionId, r]));
-  const merged = [
-    ...terms.map((t) => ({ kind: 'term', rank: STATE_RANK[termStateOf(t)] ?? 9, item: t })),
-    ...cons.map((c) => ({ kind: 'console', rank: STATE_RANK[consoleStateOf(c)] ?? 9, item: c })),
-  ].sort((a, b) => compareUnifiedEntries(a, b, recentMap)).slice(0, 4);
-  const folders = merged.map(({ kind, item }) => kind === 'term' ? folderTarget(item, true)
-    : folderTarget(sessionOfConsole(item) || item, false, true));
-  const paths = folders.map((f) => (f.primaryCwd || '').split(/[\\/]/).filter(Boolean));
-  const metaRow = (idx, label) => {
-    const parts = paths[idx];
-    let suffix = parts.at(-1) || '';
-    for (let n = 2; n <= parts.length && paths.some((p) => p.join('/') !== parts.join('/') && p.slice(1 - n).join('/') === suffix); n++) {
-      suffix = parts.slice(-n).join('/');
-    }
-    return `<div class="home-session-meta">${folderBadge({ ...folders[idx], suffix })}<span class="m-row-s">${esc(label)}</span></div>`;
-  };
-  const termRows = merged.map((entry, idx) => {
-    if (entry.kind === 'term') {
-      const t = entry.item;
-      const meta = termStatusMeta(t);
-      const kind = t.operator ? 'operator' : t.agent || 'shell';
-      const pj = projectOfTerm(t);
-      return `<div class="m-row" data-open-term="${esc(t.id)}">
-        ${agentIcon(kind, meta.dot)}
-        <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button>${metaRow(idx, pj?.name || termKindLabel(t))}</div>
-        <div class="m-row-end"><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.shortLabel)}</span></div>
-      </div>`;
-    }
-    const c = entry.item;
-    const st = consoleStateOf(c);
-    return `<div class="m-row" data-open-con="${esc(c.id)}">
-      ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
-      <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button>${metaRow(idx, '외부 콘솔')}</div>
-      <div class="m-row-end"><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
-    </div>`;
-  }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">열린 터미널이 없습니다. 위에서 바로 시작해 보세요.</div>';
-
   const recents = visibleRecentSessions(state.recentAgent).slice(0,4);
   const recentRows = recents.map((r) => {
     const linked = homeSessionTarget(r.sessionId);
-    const ag = r.agent || 'claude';
+    const ag = displayAgent(r);
     return `<div class="m-row" data-hrecent="${esc(r.sessionId)}">
       ${agentIcon(ag)}
       <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${esc(ago(r.lastUserAt || r.mtime))}</div></div>
@@ -281,7 +233,7 @@ function homeListsHTML() {
       <div class="sheet-hd"><h2><span class="sheet-ico ok">${ICO.clock}</span>스케줄</h2><button class="ghost btn-sm" data-hnav="schedules">전체 보기 →</button></div>
       <div>${schedRows}</div>
     </section>`;
-  if (!merged.length && !recentMap.size && !state.activeApiChats?.length && !installed.length
+  if (!state.recent?.length && !state.activeApiChats?.length && !installed.length
       && !schedList.length && !state.homeAppsError && !state.homeSchedulesError) {
     return `<section class="h-empty-card" data-hfirst>
       <b>어떤 작업을 시작할까요?</b>
@@ -292,10 +244,6 @@ function homeListsHTML() {
   const alertFirst = schedList.some(failed);
   return `
     ${alertFirst ? scheduleCard : ''}
-    <section class="sheet">
-      <div class="sheet-hd"><h2><span class="sheet-ico acc">${ICO.terminal}</span>열린 터미널</h2><button class="ghost btn-sm" data-hnav="terms">전체 보기 →</button></div>
-      <div>${termRows}</div>
-    </section>
     <section class="sheet">
       <div class="sheet-hd"><h2><span class="sheet-ico cal">${ICO.chat}</span>최근 대화</h2><button class="ghost btn-sm" data-hnav="terms-recent">전체 보기 →</button></div>
       <div>${recentRows}</div>
@@ -868,17 +816,12 @@ function viewHome() {
     }
     const openProj = e.target.closest('[data-open-proj]');
     if (openProj) return typeof openProject === 'function' ? openProject(openProj.dataset.openProj) : select({ kind: 'projects', id: openProj.dataset.openProj });
-    const openT = e.target.closest('[data-open-term]');
-    if (openT) return select({ kind: 'term', id: openT.dataset.openTerm });
-    const openC = e.target.closest('[data-open-con]');
-    if (openC) return select({ kind: 'console', id: openC.dataset.openCon });
     const hrec = e.target.closest('[data-hrecent]');
     if (hrec) return select(homeSessionTarget(hrec.dataset.hrecent) || { kind: 'recent', id: hrec.dataset.hrecent }, 'chat');
     const nav = e.target.closest('[data-hnav]');
     if (nav) {
       const target = nav.dataset.hnav;
       if (target === 'terms-recent') { state.termsTab = 'recent'; return select({ kind: 'terms' }); }
-      if (target === 'terms') { state.termsTab = 'active'; return select({ kind: 'terms' }); }
       return select({ kind: target });
     }
   };
@@ -907,7 +850,7 @@ async function setListedFavorite(key, keys, on, trigger) {
 }
 
 function recentRowHTML(r) {
-  const ag = r.agent || 'claude';
+  const ag = displayAgent(r);
   const on = state.favs.has(`sid:${r.sessionId}`);
   const sub = [base(r.cwd), ago(r.lastUserAt || r.mtime)].filter(Boolean).join(' · ') || providerName(ag);
   return `<div class="m-row" data-key="recent:${esc(r.sessionId)}">
@@ -1012,7 +955,7 @@ function paintTermsBody() {
         const c = entry.item;
         const st = consoleStateOf(c);
         return `<div class="m-row" data-open-con="${esc(c.id)}">
-          ${agentIcon(sessionOfConsole(c) ? 'claude' : 'shell', st === 'busy' ? 'busy' : 'idle')}
+          ${agentIcon(displayAgent(sessionOfConsole(c)) || 'shell', st === 'busy' ? 'busy' : 'idle')}
           <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
           <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
         </div>`;

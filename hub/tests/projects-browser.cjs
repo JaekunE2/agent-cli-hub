@@ -5,7 +5,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-browser-test-'));
   const store = require('../projects')(path.join(dir, 'projects.json'));
   const fixture = await require('./browser-fixture')(store);
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, args: ['--disable-gpu'] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -141,7 +141,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.deepEqual(await page.locator('#projectContent [data-term]').evaluateAll(cards => cards.map(c => c.dataset.term)), ['3']);
     // Verify Dashboard Terminals status filter tabs (전체 / 실행 중 / 대기 / 종료됨)
     await page.locator('#side [data-key="home"]').click();
-    await page.locator('button.h-stat-term[data-hnav="terms"]').click();
+    await page.locator('#homeLists [data-hnav="terms-recent"]').click();
+    await page.locator('[data-terms-tab="active"]').click();
     await page.locator('[data-tview-filt="busy"]').waitFor();
     await page.locator('[data-tview-filt="exited"]').click();
     await page.getByText('선택한 상태의 터미널이 없습니다').waitFor();

@@ -14,7 +14,7 @@ window.HubEvidence=(()=>{
       if (m.role==='user') {
         turn=null;
         if (!m.smartRequestId) return;
-        turn={sid,cwd,request:m.text,answers:[],files:[],checks:[],runs:[],calls};
+        turn={sid,cwd,messages,earlier:()=>turns,request:m.text,answers:[],files:[],checks:[],runs:[],calls};
         turns.set(m.smartRequestId,turn);
       } else if (turn && m.role==='assistant') {
         if (m.workResult?.plan) turn.plan=m.workResult.plan;

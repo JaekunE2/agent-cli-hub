@@ -10,6 +10,35 @@ function applyTerminalFont(term, refit) {
   });
 }
 
+let xtermMeasureCtx = null;
+// Replace xterm DomRenderer's offsetWidth-based WidthCache._measure with Canvas 2D measureText
+// to prevent per-glyph full-page forced reflows in split/docked layouts.
+function patchXtermWidthCache(term) {
+  try {
+    const wc = term?._core?._renderService?._renderer?.value?._widthCache;
+    if (!wc || typeof wc._measure !== 'function' || wc._measure._canvasPatched) return;
+    if (!xtermMeasureCtx) {
+      const canvas = document.createElement('canvas');
+      xtermMeasureCtx = canvas.getContext('2d');
+    }
+    const ctx = xtermMeasureCtx;
+    if (!ctx) return;
+    const origMeasure = wc._measure.bind(wc);
+    const patched = function (ch, attr) {
+      try {
+        const bold = (attr & 1) ? (this._weightBold || 'bold') : (this._weight || 'normal');
+        const italic = (attr & 2) ? 'italic ' : '';
+        ctx.font = `${italic}${bold} ${this._fontSize || 13}px ${this._font || 'monospace'}`;
+        return ctx.measureText(ch).width;
+      } catch {
+        return origMeasure(ch, attr);
+      }
+    };
+    patched._canvasPatched = true;
+    wc._measure = patched;
+  } catch {}
+}
+
 // Read-only mirror: the xterm keeps the pty's exact cols/rows and is scaled down
 // with CSS to fit the card, so full-screen TUIs like claude lay out correctly.
 function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
@@ -20,6 +49,7 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   inner.setAttribute('translate', 'no');
   inner.classList.add('notranslate');
   term.open(inner);
+  patchXtermWidthCache(term);
   const url = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`);
   const m = { id:String(t.id), term, host, attempts:0 };
   const output = host.parentElement?.querySelector('.mini-output');
@@ -558,6 +588,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
   screen.open(wrapEl);
+  patchXtermWidthCache(screen);
   const termIdBadge = $('#tTermIdBadge', fullEl);
   termIdBadge.textContent = `t:${termId}`;
   termIdBadge.setAttribute('aria-label', `t:${termId} · 터미널 ID 복사`);

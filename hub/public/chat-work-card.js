@@ -73,6 +73,7 @@ function chatWorkCardHTML(result, open) {
     </span></summary>
     <div class="chat-work-body">
       ${fileRows}
+      ${files.filter(f=>f.hasDiff).length>1?'<button type="button" class="ghost btn-sm" data-work-batch>선택 파일 되돌리기</button>':''}
       ${result.moreFiles ? '<small>기록된 파일 20개만 표시합니다.</small>' : ''}
       ${checks.map(check => `<div class="chat-work-check"><code>${esc(check.command)}</code>
         <span class="badge ${check.failed ? 'lim' : 'ok'}">${check.failed ? '실패' : check.count ? `테스트 ${check.count}개 통과` : '종료 코드 0'}</span>
@@ -391,8 +392,313 @@ async function settleRegionCheck(target, sid, messages, base, persistent = false
   return entry.check;
 }
 
-async function openChatWorkDiff(sid, result, file) {
-  const target = artifactChatTarget();
+// Only reverse complete hunks at the recorded lines. Keep edits elsewhere intact.
+function reverseWorkPatch(content, patch, selected = null) {
+  if (!patch || typeof content !== 'string' || /[\0\ufffd]|\r(?!\n)/.test(content)) return null;
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  if (eol === '\r\n' && /(^|[^\r])\n/.test(content)) return null;
+  const bom = content.startsWith('\ufeff') ? '\ufeff' : '';
+  const rows = content.slice(bom.length).split(eol);
+  const ending = content.endsWith(eol) ? eol : '';
+  if (ending) rows.pop();
+  const hunks = [];
+  for (const group of patch.replaceAll('\r\n','\n').replace(/\n+$/, '').split(/\n{2,}/)) {
+    const lines = group.split('\n');
+    let end = 0, delta = 0;
+    for (let i = 0; i < lines.length;) {
+      const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[i++]);
+      if (!header || !+header[1] || !+header[3]) return null;
+      const at = +header[3] - 1, before = [], after = [];
+      while (i < lines.length && !lines[i].startsWith('@@ ')) {
+        const line = lines[i++];
+        if (!/^[ +\-]/.test(line)) return null;
+        if (line[0] !== '+') before.push(line.slice(1));
+        if (line[0] !== '-') after.push(line.slice(1));
+      }
+      const start = +header[1] - (before.length ? 1 : 0);
+      if (start + delta !== at || at < end || !after.some(line => line.trim()) || before.length !== Number(header[2] ?? 1) ||
+          after.length !== Number(header[4] ?? 1)) return null;
+      delta += after.length - before.length;
+      end = at + after.length;
+      hunks.push({at, before, after});
+    }
+  }
+  if (selected != null && (/\n{2,}/.test(patch.trimEnd()) || !hunks[selected])) return null;
+  for (const {at, before, after} of (selected == null ? hunks.reverse() : [hunks[selected]])) {
+    if (!after.every((line,i) => line === rows[at+i])) return null;
+    rows.splice(at, after.length, ...before);
+  }
+  const restored = bom + rows.join(eol) + ending;
+  return restored !== content ? restored : null;
+}
+
+function canUndoWork(file, data) {
+  return data.patch && !data.partial && !/^@@ -(?:0,0 |\d+(?:,\d+)? \+0,0 )/m.test(data.patch) &&
+    !/(^|[\\/])(\.git|\.hub-trash|\.\.)($|[\\/])/i.test(file);
+}
+
+async function prepareWorkChange(cwd, file, data, selected) {
+  if (!canUndoWork(file,data)) throw Error('기록이 일부만 남았거나 파일을 추가·삭제한 경우 비교만 가능합니다.');
+  const source = await readWorkFile(cwd, file);
+  const content = reverseWorkPatch(source.content, data.patch, selected);
+  if (content == null || !source.hash) throw Error('현재 파일과 변경 기록이 일치하지 않아 되돌릴 수 없습니다.');
+  return {abs:source.abs, previous:source.content,
+    body:{cwd:source.root, path:source.path, content, expectedHash:source.hash}};
+}
+
+async function saveWorkChange({abs, previous, body}) {
+  const saved = await api('/api/code/file', {method:'POST',body,requireOk:true});
+  if (!saved.ok || !saved.hash) throw Error(saved.error || '저장 결과를 확인할 수 없습니다.');
+  return {abs, previous:body.content, body:{...body, content:previous, expectedHash:saved.hash}};
+}
+
+function workButton(parent, label, run) {
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='ghost btn-sm';
+  button.textContent=label;
+  button.onclick=run;
+  parent.append(button);
+  return button;
+}
+
+function mountWorkUndo(dialog, cwd, file, data) {
+  const foot=document.createElement('div');
+  foot.className='chat-work-undo';
+  foot.innerHTML='<span role="status"></span>';
+  $('.box',dialog).append(foot);
+  const status=foot.firstChild;
+  if (!canUndoWork(file,data)) {
+    status.textContent='기록이 일부만 남았거나 파일을 추가·삭제한 경우 비교만 가능합니다.';
+    return;
+  }
+  let change, redo, busy=false;
+  const cancel=workButton(foot,'취소',reset);
+  const undo=workButton(foot,'',e=>begin(e,null));
+  undo.classList.add('danger');
+  const chunks=dialog.querySelectorAll('[data-work-hunk]');
+  const picks=[];
+  if (chunks.length>1 && !/\n{2,}/.test(data.patch.trimEnd())) {
+    chunks.forEach((node,i)=>picks.push(workButton(node,'구간 되돌리기',e=>begin(e,i))));
+  }
+  function reset() {
+    change=null;
+    cancel.hidden=true;
+    for(const b of picks)b.disabled=!!redo;
+    status.textContent=redo?'되돌렸습니다. 백업은 코드 → 버전에서 확인하세요.':'';
+    undo.textContent=redo?'다시 적용':'이 파일 변경 되돌리기';
+  }
+  reset();
+  async function begin(event, index) {
+    if (busy || event.detail>1) return;
+    busy=undo.disabled=cancel.hidden=true;
+    for(const b of picks)b.disabled=true;
+    try {
+      if (change) {
+        status.textContent=redo?'적용 중…':'되돌리는 중…';
+        const inverse=await saveWorkChange(change);
+        const compare=$('.work-compare',dialog);
+        if(compare)compare.hidden=true;
+        const applied=!!redo;
+        redo=applied?null:inverse;
+        reset();
+        if(applied)status.textContent='다시 적용했습니다.';
+        if(!dialog.open)toast(status.textContent);
+        return;
+      }
+      status.textContent='현재 파일 확인 중…';
+      change=redo || await prepareWorkChange(cwd,file,data,index);
+      if (!dialog.open) return;
+      const prompt=redo?'이 파일에 변경을 다시 적용할까요?':index==null?'이 답변에서 변경한 부분만 되돌릴까요?':
+        chunks[index].dataset.workHunk+' · '+'이 구간만 되돌릴까요?';
+      status.textContent=change.abs+'\n'+prompt;
+      undo.textContent=redo?'다시 적용 확인':'되돌리기 확인';
+      cancel.hidden=false;
+      cancel.focus();
+    } catch(e) {
+      reset();
+      status.textContent=e.status===409?'확인 중 파일이 변경되어 저장하지 않았습니다. 다시 확인하세요.':e.message;
+      if(!dialog.open)toast(status.textContent,5000,'danger');
+    } finally {busy=undo.disabled=false;}
+  }
+}
+
+async function readWorkFile(cwd, file) {
+  const read = root => api('/api/code/file?' + new URLSearchParams({cwd:root,path:file}), {requireOk:true});
+  try { return await read(cwd); }
+  catch (error) {
+    // GemLatch records paths relative to the repository, even from a nested session.
+    if (/^(?:[a-z]:|[\\/])/i.test(file) || !/파일을 찾을 수 없습니다|file not found/i.test(error.message)) throw error;
+    const git = await api('/api/git/review?' + new URLSearchParams({cwd,summary:1}));
+    if (!git.ok || !git.root || git.root === cwd) throw error;
+    return read(git.root);
+  }
+}
+
+const workReviewed = (()=>{
+  try {return new Set(JSON.parse(sessionStorage.getItem('workReviewed')||'[]'));}
+  catch{return new Set();}
+})();
+function bindWorkReview(button,sid,result,file) {
+  const key=JSON.stringify([sid,result,file]);
+  button.dataset.reviewKey=key;
+  button.classList.toggle('work-reviewed',workReviewed.has(key));
+}
+function workReviewTools(dialog,{sid,result,file,cwd,ctx,data,target}) {
+  const panel=$('.chat-work-diff',dialog);
+  const bar=document.createElement('div');
+  bar.className='work-review-tools';
+  panel.after(bar);
+  const key=JSON.stringify([sid,result,file]);
+  const review=workButton(bar,'검토 완료',()=>{
+    if(workReviewed.has(key))workReviewed.delete(key);
+    else workReviewed.add(key);
+    if(workReviewed.size>300)workReviewed.delete(workReviewed.values().next().value);
+    try{sessionStorage.setItem('workReviewed',JSON.stringify([...workReviewed]));}catch{}
+    document.querySelectorAll('[data-review-key]').forEach(b=>{
+      if(b.dataset.reviewKey===key)b.classList.toggle('work-reviewed',workReviewed.has(key));
+    });
+    paint();
+  });
+  const paint=()=>{
+    review.textContent=workReviewed.has(key)?'✓ 검토 완료':'검토 완료';
+    review.setAttribute('aria-pressed',String(workReviewed.has(key)));
+  };
+  paint();
+  if(target) for(const node of panel.querySelectorAll('[data-work-hunk]')){
+    workButton(node,'수정 요청',()=>{
+      const location=node.dataset.workHunk;
+      const draft='다음 파일의 지정 구간만 수정하고 나머지는 유지하세요.'+'\n'+quotePath(file)+' '+location+'\n';
+      if(stageReviewInChat(draft,[],target))dialog.close();
+    });
+  }
+  const history=document.createElement('details');
+  history.innerHTML='<summary>파일 이력</summary>';
+  bar.append(history);
+  let n=0;
+  for(const m of ctx.messages||[]) {
+    const r=m.workResult;
+    const f=r?.files?.find(f=>f.path===file);
+    if(!f)continue;
+    n++;
+    const time=Date.parse(m.ts);
+    const label=(time?new Date(time).toLocaleString():'#'+n)+' · +'+(f.added??'?')+' / −'+(f.removed??'?');
+    const b=workButton(history,(r.id===result?'현재 기록 · ':'')+label,()=>{
+      dialog.close();
+      openChatWorkDiff(sid,r.id,file,cwd,ctx);
+    });
+    b.disabled=r.id===result||!f.hasDiff;
+  }
+  if(!n)history.append('불러온 대화에 다른 변경 기록이 없습니다.');
+  if(!cwd)return;
+  const note=document.createElement('div');
+  note.className='work-peers';
+  panel.before(note);
+  const norm=p=>p.replaceAll('\\','/').replace(/^\.\//,'');
+  const rel=norm(file).startsWith(norm(cwd)+'/')?norm(file).slice(norm(cwd).length+1):norm(file);
+  api('/api/session/edit-overlaps?'+new URLSearchParams({cwd,context:'1'})).then(info=>{
+    if(!dialog.open)return;
+    const agents=(info.sessions||[]).filter(s=>s.files.some(p=>norm(p)===rel)).map(s=>s.label);
+    const match=info.overlaps?.find(f=>norm(f.path)===rel);
+    if(match||agents.length)note.textContent=(match?'⚠ 동시 편집 주의':'최근 15분 편집 기록')+' · '+(match?.agents||agents).join(', ');
+  }).catch(()=>{});
+  const compare=workButton(bar,'현재와 비교',async()=>{
+    if(!output.hidden){output.hidden=true;return;}
+    compare.disabled=true;
+    try {
+      const source=await readWorkFile(cwd,file);
+      const lines=source.content.replace(/^\ufeff/,'').split(/\r?\n/);
+      const last=data.patch.replace(/\n+$/,'').split(/\n{2,}/).at(-1);
+      let body='';
+      for(const block of last.split(/^@@ /m).slice(1)){
+        const [head,...patch]=block.split('\n');
+        const match=/\+(\d+)(?:,(\d+))? @@/.exec(head);
+        if(!match)continue;
+        const start=Number(match[1])-1;
+        const after=patch.filter(line=>/^[ +]/.test(line)).map(line=>line.slice(1));
+        if(start<0 || !after.length || after.length!==Number(match[2]??1))continue;
+        body+='@@ '+head+'\n'+HUB_EDITOR_TOOLS.diff(after.join('\n'),lines.slice(start,start+after.length).join('\n'))+'\n';
+      }
+      output.textContent=body?'마지막 변경 구간과 현재 같은 줄 비교'+'\n'+body:'비교할 수 있는 구간이 없습니다.';
+    } catch(e){output.textContent=e.message;}
+    finally{compare.disabled=false;output.hidden=false;output.scrollIntoView({block:'nearest'});}
+  });
+  const output=document.createElement('pre');
+  output.hidden=true;
+  output.className='work-compare';
+  bar.after(output);
+}
+
+function openWorkBatch(sid,result,cwd,files) {
+  const {dialog,panel}=workDialog('선택 파일 되돌리기');
+  panel.className='work-batch';
+  panel.replaceChildren();
+  const rows=files.filter(f=>f.hasDiff).map(f=>{
+    const label=document.createElement('label');
+    const input=document.createElement('input');
+    input.type='checkbox';
+    label.append(input,document.createTextNode(f.path));
+    panel.append(label);
+    return {input,file:f.path,label};
+  });
+  const msg=document.createElement('div');
+  msg.setAttribute('role','status');
+  panel.after(msg);
+  let pending=[];
+  const reset=()=>{
+    pending=[];
+    rows.forEach(r=>{r.input.disabled=false;r.label.lastChild.textContent=r.file;});
+    cancel.hidden=true;
+    go.textContent='선택 파일 확인';
+  };
+  const cancel=workButton($('.box',dialog),'취소',()=>{reset();msg.textContent='';});
+  const go=workButton($('.box',dialog),'',async event=>{
+    if(go.disabled||event.detail>1)return;
+    const selected=rows.filter(r=>r.input.checked);
+    if(!selected.length){msg.textContent='파일을 선택하세요.';return;}
+    go.disabled=cancel.hidden=true;
+    rows.forEach(r=>r.input.disabled=true);
+    let file='',done=0;
+    try {
+      if(!pending.length) {
+        msg.textContent='현재 파일 확인 중…';
+        for(const r of selected) {
+          file=r.file;
+          const data=await api('/api/transcript/work-diff?'+new URLSearchParams({id:sid,result,file}),{requireOk:true});
+          if(!dialog.open)return;
+          const change=await prepareWorkChange(cwd,file,data);
+          if(!dialog.open)return;
+          if(pending.some(c=>c.abs===change.abs))throw Error('같은 파일이 중복되었습니다.');
+          pending.push(change);
+          r.label.lastChild.textContent=change.abs;
+        }
+        msg.textContent='선택한 파일을 순서대로 저장합니다. 충돌하면 그 자리에서 중단합니다.';
+        go.textContent='되돌리기 확인';
+        cancel.hidden=false;
+        cancel.focus();
+        return;
+      }
+      for(const change of pending) {
+        if(!dialog.open)break;
+        file=change.abs;
+        msg.textContent=(done+1)+' / '+pending.length+' · '+file;
+        await saveWorkChange(change);
+        selected[done++].input.checked=false;
+      }
+      msg.textContent=done+' / '+pending.length+' · '+'되돌렸습니다. 백업은 코드 → 버전에서 확인하세요.';
+      if(dialog.open)go.hidden=true;
+    } catch(e){
+      msg.textContent=done+' / '+selected.length+' · '+file+' · '+e.message;
+      reset();
+    } finally{
+      if(!dialog.open && (pending.length||done))toast(msg.textContent);
+      go.disabled=false;
+    }
+  });
+  reset();
+}
+
+function workDialog(file) {
   const dialog = document.createElement('dialog');
   dialog.className = 'dlg artifact-preview chat-work-dialog';
   dialog.innerHTML = `<div class="box wide">
@@ -402,9 +708,26 @@ async function openChatWorkDiff(sid, result, file) {
   </div>`;
   const panel = $('.chat-work-diff', dialog);
   $('button', dialog).onclick = () => dialog.close();
+  let outside = false;
+  dialog.onpointerdown = e => { outside = e.target === dialog && e.button === 0; };
+  dialog.onpointerup = e => { outside &&= e.target === dialog; };
+  dialog.onpointercancel = () => { outside = false; };
+  dialog.onclick = e => {
+    if (outside && e.target === dialog) {
+      e.stopPropagation();
+      dialog.close();
+    }
+    outside = false;
+  };
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
   dialog.showModal();
+  return {dialog,panel};
+}
+
+async function openChatWorkDiff(sid,result,file,cwd,ctx={}) {
+  const target=artifactChatTarget();
+  const {dialog,panel}=workDialog(file);
   try {
     const params = new URLSearchParams({ id: sid, result, file });
     const data = await api(`/api/transcript/work-diff?${params}`);
@@ -419,6 +742,7 @@ async function openChatWorkDiff(sid, result, file) {
       const lineNode = document.createElement('div');
       lineNode.className = gitDiffLineClass(line);
       lineNode.textContent = line || ' ';
+      if (hunk) lineNode.dataset.workHunk = hunk[0];
       if (line.startsWith('+') && !line.startsWith('+++') && lineNumber && target) {
         const at = lineNumber;
         const ask = document.createElement('button');
@@ -434,6 +758,10 @@ async function openChatWorkDiff(sid, result, file) {
       }
       if (/^[+ ]/.test(line) && !line.startsWith('+++') && lineNumber) lineNumber++;
       panel.append(lineNode);
+    }
+    if (data.patch) {
+      workReviewTools(dialog,{sid,result,file,cwd,ctx,data,target});
+      if (cwd) mountWorkUndo(dialog,cwd,file,data);
     }
     if (data.partial) panel.append('\n일부 변경만 표시합니다.');
   } catch {

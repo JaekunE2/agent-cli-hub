@@ -94,6 +94,7 @@ function mountChatQueue(root, chatHost) {
         <div class="chat-queue-text">${esc(item.text)}</div>
         ${item.error ? `<p class="ums">${esc(item.error)}</p>` : ''}
         ${sendNow || blocked ? `<div class="chat-queue-actions">
+          ${blocked || (live && !item.afterTurn && item.state==='queued') ? '<button type="button" class="btn-sm" data-queue-action="trace">전송 원인 추적</button>' : ''}
           ${live && /CLI 입력창/.test(item.error || '') ? '<button type="button" class="btn-sm" data-queue-action="inspect">터미널 확인</button>' : ''}
           ${sendNow ? '<button type="button" class="btn-sm" data-queue-action="send-now">즉시 보내기</button>' : ''}
           ${live && item.state === 'uncertain' ? '<button type="button" class="btn-sm" data-queue-action="retry">다시 전송</button>' : ''}
@@ -182,6 +183,10 @@ function mountChatQueue(root, chatHost) {
     if (!button || changing) return;
     const row = button.closest('[data-queue-id]');
     const action = button.dataset.queueAction;
+    if(action==='trace'){
+      const term=state.terms.find(t=>String(t.id)===String(termId));
+      return openChatTerminalControls(term,String(termId),text=>stageReviewInChat(text,[],{kind:'term',id:termId}),true);
+    }
     if (action === 'inspect') return select({ kind: 'term', id: String(termId) }, IS_MOBILE ? 'screen' : 'split');
     if (action === 'retry' && row.dataset.state === 'uncertain'
       && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;

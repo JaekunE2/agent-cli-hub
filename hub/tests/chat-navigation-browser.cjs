@@ -23,8 +23,15 @@ const {chromium}=require('playwright');
    await p.locator('[data-end-focus]').click();
    const prompt=p.locator('[data-chat-prompt]').first();
    await prompt.focus();
-   if(width===390)assert.equal(await p.locator('#bar').isVisible(),false);
+   if(width===390){
+     await p.setViewportSize({width,height:480});
+     await p.locator('html[data-short-viewport]').waitFor();
+     const smart=await p.locator('#bar .smart-switch:not([data-unavailable])').count();
+     await p.locator(smart?'#bar .session-head':'#bar').waitFor({state:'hidden'});
+     if(smart)assert.equal(await p.locator('#bar .smart-switch').first().isVisible(),true);
+   }
    await prompt.blur();
+   if(width===390)await p.setViewportSize({width,height:820});
    await p.locator('#bar').waitFor();
    await tools('채팅 미니맵');
    await p.locator('.chat-map button').first().click();

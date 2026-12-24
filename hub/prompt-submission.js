@@ -4,6 +4,11 @@ const DRAFT = 'CLI 입력창에 제출되지 않은 다른 내용이 있습니�
 const UNCONFIRMED = '작업 지시를 제출했지만 CLI가 실행을 시작했다는 신호가 없습니다.';
 const PASTE = /^\[+pasted (?:content|text) (\d+) chars?\]+$/i;
 const PASTE_MARKER = /^\[+pasted (?:content|text) \d+ chars?\]+/i;
+function isImagePath(text) {
+  const path = /^"([^"\r\n]+)"$/.exec(text)?.[1] ?? text;
+  if (path === text && /[\s"]/.test(path)) return false;
+  return !!path && /^(?:[A-Z]:[\\/]|\/|\\\\)/i.test(path) && /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(path);
+}
 const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
@@ -109,6 +114,9 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
       return true;
     }
     if (pasteMarker !== 'codex') return false;
+    // Codex replaces a single image path with a badge. It carries no file identity,
+    // so only trust the transition after our own paste into an empty composer.
+    if (pasted && shown === '[Image #1]' && isImagePath(text)) return true;
     const matchBadge = (line) => {
       const m = PASTE.exec(line.trim());
       if (!m) return false;
@@ -141,6 +149,9 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     || (explicitDraft && draft && (freshPaste(draft) || (!PASTE_MARKER.test(draft.trimStart()) && expected.endsWith(unwrap(draft)))));
   if (!alreadyPresent) {
     if (draft && !isPlaceholder(draft)) {
+      if (pasteMarker === 'codex' && /^\[Image #\d+\]$/i.test(draft)) {
+        throw new Error('Codex 입력창에 미제출 이미지가 있습니다. 터미널에서 확인 후 Enter로 제출하거나 첨부를 제거한 뒤 다시 보내세요.');
+      }
       if ((clearDraft || sameOwnSmartDraft(draft)) && !explicitDraft) {
         await write('\x05\x15');
         let cleared = await waitFor(async () => {
@@ -224,15 +235,18 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
   let baseline = view;
   const since = Date.now();
   const key = queueKey?.(view) || '\r';
+  const image = pasteMarker === 'codex' && view.draft === '[Image #1]' && isImagePath(text);
   const accepted = async () => {
     if (await confirmed?.(since)) return true;
     view = await current();
-    return !sameDraft(view.draft) && (key !== '\r' || await flushQueue?.(view, baseline, write) || await started(view, baseline, since));
+    if (sameDraft(view.draft)) return false;
+    if (image && require('./codex-queued-prompt')(view.screen, baseline.screen, baseline.draft)) return true;
+    return key !== '\r' || await flushQueue?.(view, baseline, write) || await started(view, baseline, since);
   };
   await write(key);
   if (await waitFor(accepted, pasteMarker === 'agy' ? 1800 : 2500, 150)) return;
   if (await accepted()) return;
-  if (repeatSubmit && key === '\r' && sameDraft(view.draft)) {
+  if (repeatSubmit && !image && key === '\r' && sameDraft(view.draft)) {
     baseline = view;
     await write('\r');
     if (clearDraft) {
