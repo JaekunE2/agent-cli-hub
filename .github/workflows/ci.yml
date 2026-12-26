@@ -28,6 +28,8 @@ jobs:
           node-version: '22'
       - run: npm ci --prefix apps/ai-relay/muse --ignore-scripts
       - run: npm ci --prefix apps/muse-dots --ignore-scripts
+      - run: node apps/ai-relay/muse/setup.mjs --driver-only
+      - run: node apps/muse-dots/setup.mjs --driver-only
       - run: npm run test:apps --prefix hub
 
   verify:

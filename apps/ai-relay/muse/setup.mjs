@@ -11,7 +11,7 @@ if (createHash('sha256').update(data).digest('hex') !==
     '0d31e74f32f7b7876be0278cadec133203461456d7cea5e8f802ec500c730540') {
   throw Error('드라이버 검증 실패')
 }
-execSync('npm install --ignore-scripts --no-audit --no-fund', { stdio: 'inherit' })
+if (!process.argv.includes('--driver-only')) execSync('npm install --ignore-scripts --no-audit --no-fund', { stdio: 'inherit' })
 // Apply Hub hooks only to the verified, pinned driver revision.
 const lines=data.toString('utf8').split('\n')
 for(const edit of JSON.parse(readFileSync('driver-edits.json','utf8')))lines.splice(...edit)
